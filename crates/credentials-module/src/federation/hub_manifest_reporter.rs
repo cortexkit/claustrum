@@ -394,7 +394,22 @@ async fn publish(
                 putting = false;
                 let (Some(input), Some(latest)) = (&input, &mut state) else { continue };
                 match done {
-                    Finished::Read(Ok(Some(entry))) if holds_bytes(&entry, latest) => backoff.reset(),
+                    Finished::Read(Ok(Some(entry))) if holds_bytes(&entry, latest) => {
+                        if latest.sent {
+                            backoff.reset();
+                        } else {
+                            // A reconnect repair may have published before the hub-move
+                            // transaction cleared sent. Finding the bytes proves delivery.
+                            match mark_sent(&store, &keys, input, latest).await {
+                                Ok(true) => {
+                                    latest.sent = true;
+                                    backoff.reset();
+                                }
+                                Ok(false) => refresh_at = Some(Instant::now()),
+                                Err(_) => attempt = Some(point_read(Arc::clone(&hub), Instant::now() + backoff.next_delay())),
+                            }
+                        }
+                    }
                     Finished::Read(Ok(entry)) => {
                         let published = entry
                             .as_ref()

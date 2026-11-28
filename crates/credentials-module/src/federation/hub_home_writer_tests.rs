@@ -1,8 +1,10 @@
 use super::*;
 use crate::federation::{
-    hub::{stand_in::StandIn, HubWatch},
+    hub::{stand_in::StandIn, HubIdentity, HubWatch, MANIFEST_ACTIVE},
+    hub_manifest_reporter,
     sharing::decode_snapshot,
 };
+use crate::hub_tasks;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
@@ -12,6 +14,7 @@ use credentials_core::{
     key::MasterKey,
     oauth::OAuthCredential,
     record::{CredentialKind, RecordIdentity, VaultRecord},
+    store::{GhManifestActivationReport, GhManifestVerdict},
     test_support::TestTempDir,
 };
 use serde_json::Value;
@@ -24,6 +27,7 @@ use tokio::{sync::Notify, task::JoinHandle};
 
 const HOME_BOX: &str = "00000000000000000000000000000001";
 const MEMBER_BOX: &str = "00000000000000000000000000000002";
+const NEW_MEMBER_BOX: &str = "00000000000000000000000000000003";
 const HOME: &str = "fed-computer:00000000000000000000000000000007";
 const FP: &str = "00000000000000000000000000000008";
 const MEMBER: &str = "fed-computer:00000000000000000000000000000008";
@@ -102,14 +106,22 @@ fn transfer_record(scalar: u8) -> VaultRecord {
 }
 
 fn joined(paired: &[(&str, &str)], peers: &[(&str, &str, u8)]) -> HubBindings {
+    let peers: Vec<_> = peers
+        .iter()
+        .map(|&(fp, pairing, scalar)| (fp, pairing, scalar, MEMBER_BOX))
+        .collect();
+    joined_with_boxes(paired, &peers)
+}
+
+fn joined_with_boxes(paired: &[(&str, &str)], peers: &[(&str, &str, u8, &str)]) -> HubBindings {
     let paired = decode_snapshot(&json!({
         "self": {"static_public_key_hex": "00".repeat(32)},
         "devices": paired.iter().map(|(fp, pairing)| json!({
             "fingerprint": fp, "pairing_id": pairing, "class":"computer", "shares": [{"share":"vault", "enabled":false}]
         })).collect::<Vec<_>>(),
     })).unwrap();
-    let peer_keys = json!({"peers": peers.iter().map(|(fp, pairing, scalar)| json!({
-        "fingerprint": fp, "pairing_id": pairing, "class":"computer", "machine_id": MEMBER_BOX,
+    let peer_keys = json!({"peers": peers.iter().map(|(fp, pairing, scalar, box_id)| json!({
+        "fingerprint": fp, "pairing_id": pairing, "class":"computer", "machine_id": box_id,
         "key_record": { "keys": {"vault_transfer_x25519": {"pub": key(*scalar).iter().map(|b| format!("{b:02x}")).collect::<String>()}}}
     })).collect::<Vec<_>>()});
     HubBindings::join(HOME_BOX, &paired, &peer_keys).unwrap()
@@ -178,7 +190,7 @@ struct Rig {
     client: super::super::hub::stand_in::StandInClient,
     binding: watch::Sender<Option<HubBindings>>,
     decided: Arc<Notify>,
-    task: Option<JoinHandle<()>>,
+    task: Option<hub_tasks::AbortOnDrop>,
     _root: TestTempDir,
 }
 
@@ -191,18 +203,7 @@ impl Rig {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let path = root.join("store.db");
-        let sqlite = open_sqlite(&StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "vault".into(),
-            isolation: Isolation::Module,
-            backend: StorageBackend::Sqlite {
-                path: path.to_string_lossy().into_owned(),
-            },
-        })
-        .unwrap();
-        EncryptedStore::migrate(&sqlite).unwrap();
-        let store =
-            Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([24; 32])).unwrap());
+        let store = open_vault(&path);
         let hub = StandIn::new();
         Self {
             store,
@@ -282,18 +283,18 @@ impl Rig {
     fn start_on(&mut self, hub: Arc<dyn Hub>, mut hooks: TestHooks) {
         assert!(self.task.is_none());
         hooks.decided = Some(Arc::clone(&self.decided));
-        self.task = Some(tokio::spawn(run_inner(
+        self.task = Some(hub_tasks::AbortOnDrop(tokio::spawn(run_inner(
             Arc::clone(&self.store),
             hub,
             self.binding.subscribe(),
             hooks,
-        )));
+        ))));
     }
 
     async fn stop(&mut self) {
-        let task = self.task.take().unwrap();
-        task.abort();
-        assert!(wait(task).await.unwrap_err().is_cancelled());
+        let mut task = self.task.take().unwrap();
+        task.0.abort();
+        assert!(wait(&mut task.0).await.unwrap_err().is_cancelled());
     }
 
     async fn entry(&self) -> Option<HubEntry> {
@@ -315,12 +316,18 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
+fn open_vault(path: &std::path::Path) -> Arc<EncryptedStore> {
+    let sqlite = open_sqlite(&StorageDescriptor {
+        module_id: "claustrum".into(),
+        storage_namespace: "vault".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    })
+    .unwrap();
+    EncryptedStore::migrate(&sqlite).unwrap();
+    Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([24; 32])).unwrap())
 }
 
 fn hub_key() -> String {
@@ -994,4 +1001,246 @@ async fn a_rewound_target_seals_above_the_generation_already_on_the_hub() {
             .is_some_and(|row| row.generation == aad.generation)
     })
     .await;
+}
+
+const HUB_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HUB_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn named_hub(id: &str, generation: u64) -> Option<HubIdentity> {
+    Some(HubIdentity {
+        id: id.into(),
+        generation,
+    })
+}
+
+fn seeded_hub(rig: &Rig) -> Option<String> {
+    use rusqlite::OptionalExtension as _;
+    rig.raw
+        .query_row(
+            "SELECT value FROM settings WHERE name = 'federation.last_seeded_hub_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+async fn wait_named_hub(rig: &Rig, id: &str) {
+    let mut writes = rig.store.subscribe_writes();
+    wait(async {
+        while seeded_hub(rig).as_deref() != Some(id) {
+            writes.changed().await.unwrap();
+        }
+    })
+    .await;
+}
+
+async fn publication(hub: &StandIn) -> (Box<dyn HubWatch>, Box<dyn HubWatch>) {
+    let observer = hub.client(HOME_BOX);
+    (
+        observer.watch_bucket(SHARED_LOGINS).await.unwrap(),
+        observer.watch_bucket(MANIFEST_ACTIVE).await.unwrap(),
+    )
+}
+
+async fn counters((logins, report): &mut (Box<dyn HubWatch>, Box<dyn HubWatch>)) -> [i64; 3] {
+    let mut generations = BTreeSet::new();
+    let mut boxes = BTreeSet::new();
+    for _ in 0..2 {
+        let entry = put(logins.as_mut()).await;
+        let envelope: LoginEnvelope = serde_json::from_slice(&entry.value).unwrap();
+        let aad: LoginAad = serde_json::from_str(&envelope.aad).unwrap();
+        assert_eq!(entry.key, format!("{HOME_BOX}.{}", aad.member_box));
+        generations.insert((aad.member_box.clone(), aad.generation.get()));
+        boxes.insert(aad.member_box);
+    }
+    assert_eq!(
+        boxes,
+        BTreeSet::from([MEMBER_BOX.to_owned(), NEW_MEMBER_BOX.to_owned()])
+    );
+    let [(_, first), (_, second)] = generations
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let entry = put(report.as_mut()).await;
+    assert_eq!(entry.key, HOME_BOX);
+    let envelope: Value = serde_json::from_slice(&entry.value).unwrap();
+    let body: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["version"], 1);
+    [first, second, body["seq"].as_i64().unwrap()]
+}
+
+fn start_publishers(rig: &mut Rig) -> JoinHandle<()> {
+    rig.start();
+    tokio::spawn(hub_manifest_reporter::run(
+        Arc::clone(&rig.store),
+        Arc::new(rig.client.clone()),
+    ))
+}
+
+async fn stop_publishers(rig: &mut Rig, reporter: JoinHandle<()>) {
+    reporter.abort();
+    assert!(wait(reporter).await.unwrap_err().is_cancelled());
+    rig.stop().await;
+}
+
+async fn delivered_vault() -> (Rig, JoinHandle<()>, [i64; 3]) {
+    let mut rig = Rig::new();
+    rig.setup();
+    rig.grant(NEW_MEMBER, NEW_PAIR, ID);
+    rig.bind(Some(joined_with_boxes(
+        &[(FP, PAIR), (NEW_FP, NEW_PAIR)],
+        &[
+            (FP, PAIR, MEMBER_SCALAR, MEMBER_BOX),
+            (NEW_FP, NEW_PAIR, MEMBER_SCALAR, NEW_MEMBER_BOX),
+        ],
+    )));
+    rig.store.ensure_fleet_keys(0).unwrap();
+    rig.store
+        .record_hub_own_report(
+            &GhManifestActivationReport {
+                member_id: HOME,
+                version: 1,
+                payload_sha256: HUB_A,
+                verdict: GhManifestVerdict::Valid,
+                reason: None,
+                reported_at_ms: 0,
+            },
+            AuditCtx::vault(AuditOp::GhManifestActivation),
+        )
+        .unwrap();
+    let mut watch = publication(&rig.hub).await;
+    let reporter = start_publishers(&mut rig);
+    let before = counters(&mut watch).await;
+    let mut writes = rig.store.subscribe_writes();
+    wait(async {
+        while !rig
+            .store
+            .list_hub_login_targets()
+            .unwrap()
+            .iter()
+            .all(|row| row.delivered)
+        {
+            writes.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(rig.store.hub_report_task_state().unwrap().unwrap().sent);
+    (rig, reporter, before)
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_move_reseeds_both_buckets_on_a_live_connection_replacement() {
+    let (mut rig, reporter, before) = delivered_vault().await;
+    rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
+    let store = Arc::clone(&rig.store);
+    let client = rig.client.clone();
+    let tracker = tokio::spawn(async move { hub_tasks::track_hub_identity(&store, &client).await });
+    wait_named_hub(&rig, HUB_A).await;
+
+    let new = StandIn::new();
+    let mut watch = publication(&new).await;
+    rig.client.connect_to(&new, named_hub(HUB_B, 2));
+    let after = counters(&mut watch).await;
+    wait_named_hub(&rig, HUB_B).await;
+    assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
+    assert_eq!(counters(&mut publication(&rig.hub).await).await, before);
+
+    tracker.abort();
+    assert!(wait(tracker).await.unwrap_err().is_cancelled());
+    stop_publishers(&mut rig, reporter).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_move_queue_survives_restart_before_publication() {
+    let (mut rig, reporter, before) = delivered_vault().await;
+    stop_publishers(&mut rig, reporter).await;
+    rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+
+    let new = StandIn::new();
+    rig.client.connect_to(&new, named_hub(HUB_B, 2));
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    drop(rig.store);
+    rig.store = open_vault(&rig._root.join("store.db"));
+    assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_B));
+    let queued = rig.store.list_hub_login_targets().unwrap();
+    assert_eq!(queued.len(), 2);
+    assert!(
+        queued.iter().all(|row| !row.delivered),
+        "all login lists must remain queued after reopening the store"
+    );
+    assert!(
+        !rig.store.hub_report_task_state().unwrap().unwrap().sent,
+        "the report must remain queued after reopening the store"
+    );
+
+    // Startup sees the already-recorded destination and resumes the queued work.
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    let mut watch = publication(&new).await;
+    let reporter = start_publishers(&mut rig);
+    let after = counters(&mut watch).await;
+    assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
+    stop_publishers(&mut rig, reporter).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_move_observation_only_queues_when_the_id_differs() {
+    let (mut rig, reporter, before) = delivered_vault().await;
+    stop_publishers(&mut rig, reporter).await;
+    let logins = rig.store.list_hub_login_targets().unwrap();
+    let report = rig.store.hub_report_task_state().unwrap();
+    assert_eq!(seeded_hub(&rig), None);
+
+    for identity in [named_hub(HUB_A, 1), named_hub(HUB_A, 2), None] {
+        let writes = rig.store.subscribe_writes();
+        let first = seeded_hub(&rig).is_none();
+        rig.client.connect_to(&rig.hub, identity);
+        hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+            .await
+            .unwrap();
+        assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
+        assert_eq!(writes.has_changed().unwrap(), first);
+        assert!(rig.store.list_hub_login_targets().unwrap() == logins);
+        assert!(rig.store.hub_report_task_state().unwrap() == report);
+        assert_eq!(counters(&mut publication(&rig.hub).await).await, before);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_move_marks_an_already_repaired_report_sent_without_rewriting_it() {
+    let (mut rig, reporter, _) = delivered_vault().await;
+    rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+
+    let new = StandIn::new();
+    let mut watch = publication(&new).await;
+    rig.client.connect_to(&new, named_hub(HUB_B, 2));
+    // Let ordinary reconnect repair publish first, before the observer queues the move.
+    counters(&mut watch).await;
+    let published = new.entry(MANIFEST_ACTIVE, HOME_BOX).unwrap().unwrap();
+    let mut writes = rig.store.subscribe_writes();
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    wait(async {
+        while !rig.store.hub_report_task_state().unwrap().unwrap().sent {
+            writes.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!(
+        new.entry(MANIFEST_ACTIVE, HOME_BOX).unwrap().unwrap(),
+        published
+    );
+    stop_publishers(&mut rig, reporter).await;
 }

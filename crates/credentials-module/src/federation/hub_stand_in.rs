@@ -95,7 +95,7 @@ impl StandIn {
 
     pub(crate) fn client(&self, box_id: &str) -> StandInClient {
         StandInClient {
-            hub: self.clone(),
+            route: Arc::new(Mutex::new((self.clone(), None))),
             box_id: box_id.into(),
             connections: watch::channel(0).0,
         }
@@ -289,12 +289,21 @@ struct ParkedWrite {
 
 #[derive(Clone)]
 pub(crate) struct StandInClient {
-    hub: StandIn,
+    route: Arc<Mutex<(StandIn, Option<HubIdentity>)>>,
     box_id: String,
     connections: watch::Sender<u64>,
 }
 
 impl StandInClient {
+    fn hub(&self) -> StandIn {
+        self.route.lock().unwrap().0.clone()
+    }
+
+    pub(crate) fn connect_to(&self, hub: &StandIn, identity: Option<HubIdentity>) {
+        *self.route.lock().unwrap() = (hub.clone(), identity);
+        self.replace_connection();
+    }
+
     pub(crate) fn replace_connection(&self) {
         self.connections.send_modify(|generation| *generation += 1);
     }
@@ -312,8 +321,9 @@ impl StandInClient {
             value,
             expected,
         };
+        let hub = self.hub();
         let delayed = {
-            let mut state = self.hub.0.lock().unwrap();
+            let mut state = hub.0.lock().unwrap();
             let bucket = state.bucket(bucket)?;
             if bucket.delay.as_ref().is_some_and(|(armed, _)| armed == key) {
                 bucket.delay.take().map(|(_, parked)| parked)
@@ -322,11 +332,10 @@ impl StandInClient {
             }
         };
         let Some(delayed) = delayed else {
-            return self.hub.commit(write);
+            return hub.commit(write);
         };
         // The hub can receive a write after the caller has dropped the old connection.
         // Only the reply is tied to the caller's future.
-        let hub = self.hub.clone();
         let (ack, reply) = oneshot::channel();
         tokio::spawn(async move {
             let _ = delayed.parked.send(());
@@ -347,12 +356,17 @@ impl Hub for StandInClient {
         &self.box_id
     }
 
+    fn identity(&self) -> Option<HubIdentity> {
+        self.route.lock().unwrap().1.clone()
+    }
+
     fn connection_changes(&self) -> watch::Receiver<u64> {
         self.connections.subscribe()
     }
 
     async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
-        let mut state = self.hub.0.lock().unwrap();
+        let hub = self.hub();
+        let mut state = hub.0.lock().unwrap();
         let bucket = state.bucket(bucket)?;
         let (tx, rx) = mpsc::unbounded_channel();
         for item in bucket.history() {
@@ -367,7 +381,7 @@ impl Hub for StandInClient {
     }
 
     async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
-        self.hub.entry(bucket, key)
+        self.hub().entry(bucket, key)
     }
 
     async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> WriteResult {

@@ -21216,6 +21216,8 @@ mod tests {
     ///   info!     hub sharing off on the legacy launch path: fixed text only
     ///   warn/info! hub connection: missing ck-bus grant, or hub unavailable and
     ///             retrying; fixed text only, never credential or connection details
+    ///   info!     hub change queued publication of login lists and the local report:
+    ///             fixed text and hub generation only
     ///   warn!     hub login value over its size or generation limit, or unsealable:
     ///             fixed text, member id and a limit boolean; never the value
     ///   warn!     hub manifest report persistence, admission reconcile or activation
@@ -21250,6 +21252,7 @@ mod tests {
     fn every_daemon_output_site_is_enumerated() {
         let request_action = include_str!("broker_action.rs");
         let policy_token = include_str!("policy_token.rs");
+        let hub_tasks = include_str!("federation/hub_tasks.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -21306,6 +21309,7 @@ mod tests {
             )),
             request_action,
             policy_token,
+            hub_tasks,
             include_str!("org_learner.rs"),
         ];
         let count = |shape: &str| -> usize {
@@ -21323,7 +21327,7 @@ mod tests {
         let observed = (println, eprintln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 39, 0),
+            (1, 2, 40, 0),
             "the daemon's output sites changed (println, eprintln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -21342,6 +21346,13 @@ mod tests {
             "println", "eprintln", "trace", "debug", "info", "warn", "error",
         ];
         let account_sites = output_site_arguments(sources[5], &shapes);
+        assert_eq!(
+            output_site_arguments(hub_tasks, &shapes),
+            vec![(
+                "info".into(),
+                "target: \"federation\", generation, \"hub changed; queued vault re-seed\"".into()
+            )]
+        );
         assert_eq!(
             output_site_arguments(sources[6], &shapes),
             vec![(

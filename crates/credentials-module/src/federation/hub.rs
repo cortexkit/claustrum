@@ -3,6 +3,7 @@
 use std::{fmt, time::Duration};
 
 use async_trait::async_trait;
+use cortexkit_bus_client::ConnectionState;
 use tokio::sync::watch;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -11,6 +12,12 @@ pub(crate) mod stand_in;
 
 pub(crate) const SHARED_LOGINS: &str = "vault-shared-logins";
 pub(crate) const MANIFEST_ACTIVE: &str = "vault-manifest-active";
+
+#[derive(Clone)]
+pub(crate) struct HubIdentity {
+    pub(crate) id: String,
+    pub(crate) generation: u64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HubOperation {
@@ -73,6 +80,12 @@ pub(crate) trait HubWatch: Send {
 #[async_trait]
 pub(crate) trait Hub: Send + Sync {
     fn box_id(&self) -> &str;
+    fn identity(&self) -> Option<HubIdentity> {
+        None
+    }
+    fn connection_state(&self) -> Option<watch::Receiver<ConnectionState>> {
+        None
+    }
     fn connection_changes(&self) -> watch::Receiver<u64>;
     async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError>;
     async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError>;

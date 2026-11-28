@@ -48,7 +48,11 @@ pub(super) fn read_setting(
     .optional()
 }
 
-fn write_setting_tx(tx: &rusqlite::Transaction, name: &str, value: &str) -> rusqlite::Result<()> {
+pub(super) fn write_setting_tx(
+    tx: &rusqlite::Transaction,
+    name: &str,
+    value: &str,
+) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3) \
          ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",

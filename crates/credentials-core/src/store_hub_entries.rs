@@ -8,6 +8,8 @@ use crate::federation::{check_member_id, is_lower_hex_16_bytes, SELF_MEMBER_SETT
 use crate::hub_counters::{HubGeneration, HubReportSeq};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
+const LAST_SEEDED_HUB_SETTING: &str = "federation.last_seeded_hub_id";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubLoginKind {
     Snapshot,
@@ -212,6 +214,30 @@ fn hub_login_target(row: &Row<'_>) -> rusqlite::Result<HubLoginTarget> {
 }
 
 impl EncryptedStore {
+    /// Record a ready hub's id and return whether publication was queued for a move.
+    /// The first observed id is recorded without invalidating existing deliveries.
+    pub fn observe_hub_id(&self, id: &str) -> Result<bool, StoreOpError> {
+        use super::federation_store::{read_setting, write_setting_tx};
+
+        Ok(self.fenced_write(|tx| {
+            let previous = read_setting(tx, LAST_SEEDED_HUB_SETTING)?;
+            if previous.as_deref() == Some(id) {
+                return Ok(false);
+            }
+            if previous.is_some() {
+                // The existing writers can replay the stored bytes. On restart the
+                // home writer rechecks the logins a member can read and may seal a newer generation.
+                tx.execute(
+                    "UPDATE hub_login_targets SET delivered = 0 WHERE delivered = 1",
+                    [],
+                )?;
+                tx.execute("UPDATE hub_report_task SET sent = 0 WHERE sent = 1", [])?;
+            }
+            write_setting_tx(tx, LAST_SEEDED_HUB_SETTING, id)?;
+            Ok(previous.is_some())
+        })?)
+    }
+
     pub fn list_hub_login_targets(&self) -> Result<Vec<HubLoginTarget>, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             let mut stmt = conn.prepare(&format!(

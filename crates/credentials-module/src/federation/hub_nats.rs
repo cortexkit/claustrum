@@ -10,13 +10,16 @@ use async_nats::connection::State;
 use async_nats::jetstream::kv::{self, CreateErrorKind, UpdateErrorKind};
 use async_trait::async_trait;
 use cortexkit_bus_client::{
-    BucketItem, BucketWatch, BusClientOptions, Error, HubClient, HubUnavailableReason,
+    BucketItem, BucketWatch, BusClientOptions, ConnectionState, Error, HubClient,
+    HubUnavailableReason,
 };
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::federation::hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation, HubWatch};
+use crate::federation::hub::{
+    Backoff, Hub, HubEntry, HubError, HubEvent, HubIdentity, HubOperation, HubWatch,
+};
 
 const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
 
@@ -57,8 +60,7 @@ impl HubHealth {
     pub(crate) fn sample(&self, now: Instant) -> Option<HubUnreachable> {
         let mut state = self.lock();
         if let Some(client) = &state.client {
-            // HubClient has no reconnect watch. Sample the current raw NATS client so
-            // reconnects that reuse a credential count, not just credential replacements.
+            // Watch for outages even when reconnecting uses the same credential.
             let connection = client.client().map(|nats| nats.connection_state());
             state.observe(now, connection);
         }
@@ -149,6 +151,23 @@ impl NatsHub {
 impl Hub for NatsHub {
     fn box_id(&self) -> &str {
         &self.box_id
+    }
+
+    fn identity(&self) -> Option<HubIdentity> {
+        // The credential can change before its replacement connection is ready.
+        let nats = self.client.client().ok()?;
+        if nats.connection_state() != State::Connected {
+            return None;
+        }
+        let hub = self.client.hub()?;
+        Some(HubIdentity {
+            id: hub.id().to_owned(),
+            generation: hub.generation(),
+        })
+    }
+
+    fn connection_state(&self) -> Option<watch::Receiver<ConnectionState>> {
+        Some(self.client.connection_state())
     }
 
     fn connection_changes(&self) -> watch::Receiver<u64> {

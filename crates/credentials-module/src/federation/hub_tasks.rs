@@ -2,12 +2,16 @@
 
 use std::{future::Future, sync::Arc};
 
-use credentials_core::store::EncryptedStore;
+use cortexkit_bus_client::ConnectionState;
+use credentials_core::store::{EncryptedStore, StoreOpError};
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::federation::{
-    hub::Hub, hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
-    hub_member_watcher, manifest_watch_ingress::ManifestWatchHub, sharing, OutboundClient,
+    hub::{Backoff, Hub},
+    hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
+    hub_member_watcher,
+    manifest_watch_ingress::ManifestWatchHub,
+    sharing, OutboundClient,
 };
 
 /// Owns a task for the lifetime of the daemon's registration loop.
@@ -16,6 +20,53 @@ pub(crate) struct AbortOnDrop(pub(crate) JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+pub(super) async fn observe_hub_identity(
+    store: &Arc<EncryptedStore>,
+    hub: &dyn Hub,
+) -> Result<(), StoreOpError> {
+    if let Some(identity) = hub.identity() {
+        let store = Arc::clone(store);
+        let moved = tokio::task::spawn_blocking(move || store.observe_hub_id(&identity.id))
+            .await
+            .map_err(|_| StoreOpError::Store("hub identity store job stopped".into()))??;
+        if moved {
+            let generation = identity.generation;
+            tracing::info!(target: "federation", generation, "hub changed; queued vault re-seed");
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn track_hub_identity(store: &Arc<EncryptedStore>, hub: &dyn Hub) {
+    let mut replacements = hub.connection_changes();
+    let mut state = hub.connection_state();
+    let mut backoff = Backoff::default();
+    loop {
+        let retry = if observe_hub_identity(store, hub).await.is_ok() {
+            backoff.reset();
+            None
+        } else {
+            Some(backoff.next_delay())
+        };
+        tokio::select! {
+            change = replacements.changed() => if change.is_err() { return },
+            // A reconnect using the same credential is not a replacement.
+            connected = async {
+                let state = state.as_mut().expect("connection state is monitored");
+                while state.changed().await.is_ok() {
+                    if matches!(*state.borrow_and_update(), ConnectionState::Connected) {
+                        return true;
+                    }
+                }
+                false
+            }, if state.is_some() => {
+                if !connected { state = None; }
+            },
+            _ = async { tokio::time::sleep(retry.expect("retry is scheduled")).await }, if retry.is_some() => {},
+        }
     }
 }
 
@@ -48,6 +99,7 @@ pub(crate) fn start(
         // The same Hub stays with all workers as its NATS connection changes.
         // In particular the home writer retains pending work across replacement.
         tokio::join!(
+            track_hub_identity(&store, hub.as_ref()),
             hub_binding::run_binding_feed(hub.box_id(), outbound, pairings_rx.clone(), joined_tx),
             hub_home_writer::run(Arc::clone(&store), Arc::clone(&hub), joined_rx.clone()),
             hub_member_watcher::run(
@@ -57,7 +109,12 @@ pub(crate) fn start(
                 pairings_rx.clone(),
             ),
             hub_manifest_reporter::run(Arc::clone(&store), Arc::clone(&hub)),
-            hub_manifest_collector::run(store, Arc::clone(&hub), joined_rx, pairings_rx),
+            hub_manifest_collector::run(
+                Arc::clone(&store),
+                Arc::clone(&hub),
+                joined_rx,
+                pairings_rx
+            ),
         );
     });
     [AbortOnDrop(sharing), AbortOnDrop(tasks)]

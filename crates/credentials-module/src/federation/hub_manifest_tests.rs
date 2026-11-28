@@ -24,7 +24,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use super::{
     hub::{
         stand_in::{StandIn, StandInClient},
-        Hub, HubEntry, HubOperation, MANIFEST_ACTIVE,
+        Hub, HubEntry, HubIdentity, HubOperation, MANIFEST_ACTIVE,
     },
     hub_binding::{HubBinding, HubBindings},
     hub_manifest::{seal, verify},
@@ -607,6 +607,56 @@ async fn collector_checks_admission_provenance_and_replays_only_greater_sequence
     rig.views(Some(REPAIR), Some((REPAIR, PEER_BOX, &pem)));
     wait(|| rig.ready()).await;
     assert_eq!(rig.seq(PEER_BOX), Some(1));
+    stop(task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn collector_accepts_newer_signed_reports_at_low_kv_revisions_after_a_hub_move() {
+    let rig = Rig::new();
+    rig.grant(PAIR);
+    let pem = rig.peer.pem();
+    let old = signed(&pem, PEER_BOX, PEER, 7, GhManifestVerdict::Valid);
+    let new = signed(&pem, PEER_BOX, PEER, 8, GhManifestVerdict::Invalid);
+    for _ in 1..50 {
+        rig.put(HOME_BOX, b"");
+    }
+    assert_eq!(rig.hub.tamper(MANIFEST_ACTIVE, PEER_BOX, &old).unwrap(), 50);
+    let identity = |digit: &str, generation| {
+        Some(HubIdentity {
+            id: digit.repeat(64),
+            generation,
+        })
+    };
+    rig.home_client.connect_to(&rig.hub, identity("a", 1));
+    let (tx, mut processed) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(hub_manifest_collector::collect(
+        Arc::clone(&rig.home.store),
+        Arc::new(rig.home_client.clone()),
+        rig.joined.subscribe(),
+        rig.paired.subscribe(),
+        Some(tx),
+    ));
+    assert_eq!(bounded(processed.recv()).await, Some(50));
+    assert_eq!(rig.seq(PEER_BOX), Some(7));
+    assert!(rig.ready());
+
+    let destination = StandIn::new();
+    assert_eq!(
+        destination.tamper(MANIFEST_ACTIVE, PEER_BOX, &new).unwrap(),
+        1
+    );
+    rig.home_client.connect_to(&destination, identity("b", 2));
+    assert_eq!(bounded(processed.recv()).await, Some(1));
+    assert_eq!(rig.seq(PEER_BOX), Some(8));
+    assert_eq!(rig.stored_peer().unwrap().0, GhManifestVerdict::Invalid);
+
+    assert_eq!(
+        destination.tamper(MANIFEST_ACTIVE, PEER_BOX, &old).unwrap(),
+        2
+    );
+    assert_eq!(bounded(processed.recv()).await, Some(2));
+    assert_eq!(rig.seq(PEER_BOX), Some(8));
+    assert_eq!(rig.stored_peer().unwrap().0, GhManifestVerdict::Invalid);
     stop(task).await;
 }
 

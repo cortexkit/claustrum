@@ -25,7 +25,7 @@ use super::{
 };
 
 pub(super) enum Delivery {
-    Opened,
+    Opened { hub_id: Option<String> },
     Entry(HubEntry),
     Reset,
 }
@@ -40,7 +40,16 @@ pub(super) async fn watch_reports(hub: &dyn Hub, own_only: bool, tx: mpsc::Sende
             opened = hub.watch_bucket(MANIFEST_ACTIVE) => opened,
         };
         if let Ok(mut watch) = opened {
-            if tx.send(Delivery::Opened).await.is_err() {
+            let hub_id = if own_only {
+                None
+            } else {
+                hub.identity().map(|identity| identity.id)
+            };
+            // Do not attach the replacement's id to a watch opened on the old connection.
+            if connections.has_changed().unwrap_or(true) {
+                continue;
+            }
+            if tx.send(Delivery::Opened { hub_id }).await.is_err() {
                 return;
             }
             loop {
@@ -376,7 +385,7 @@ async fn publish(
                         attempt = None;
                         refresh_at = Some(Instant::now());
                     }
-                    Some(Delivery::Opened) => {
+                    Some(Delivery::Opened { .. }) => {
                         repair = true;
                         if !putting { attempt = None; }
                     }

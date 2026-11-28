@@ -61,6 +61,8 @@ pub(crate) async fn run(
                     Arc::clone(&hub),
                     bindings.clone(),
                     pairings.clone(),
+                    #[cfg(test)]
+                    None,
                 );
                 tokio::pin!(active);
                 let mut retry = None;
@@ -96,11 +98,12 @@ pub(crate) async fn run(
     }
 }
 
-async fn collect(
+pub(super) async fn collect(
     store: Arc<EncryptedStore>,
     hub: Arc<dyn Hub>,
     bindings: Bindings,
     pairings: Pairings,
+    #[cfg(test)] processed: Option<mpsc::UnboundedSender<u64>>,
 ) {
     let writes = store.subscribe_writes();
     let mut backoff = Backoff::default();
@@ -117,6 +120,7 @@ async fn collect(
     let (tx, mut rx) = mpsc::channel(1);
     let mut collector = Collector {
         store,
+        hub_id: hub.identity().map(|identity| identity.id),
         hub: Arc::clone(&hub),
         bindings,
         pairings,
@@ -126,6 +130,8 @@ async fn collect(
         reads: JoinSet::new(),
         local_refresh: Retry::now(),
         reset: Retry::default(),
+        #[cfg(test)]
+        processed,
     };
     // Check pairing and persisted box provenance before the first hub read.
     while collector.local_refresh.at.is_some() {
@@ -250,6 +256,7 @@ type ReadDone = (HubBinding, Result<Option<HubEntry>, HubError>);
 struct Collector {
     store: Arc<EncryptedStore>,
     hub: Arc<dyn Hub>,
+    hub_id: Option<String>,
     bindings: Bindings,
     pairings: Pairings,
     writes: watch::Receiver<()>,
@@ -258,6 +265,8 @@ struct Collector {
     reads: JoinSet<ReadDone>,
     local_refresh: Retry,
     reset: Retry,
+    #[cfg(test)]
+    processed: Option<mpsc::UnboundedSender<u64>>,
 }
 
 impl Collector {
@@ -381,23 +390,35 @@ impl Collector {
                     if let Some(Ok((id, (binding, entry)))) = done { self.read_done(id, &binding, entry); }
                 }
                 delivery = rx.recv(), if self.reset.at.is_none() && self.local_refresh.at.is_none() => match delivery {
-                    Some(Delivery::Opened) => {},
+                    Some(Delivery::Opened { hub_id: Some(id) }) => {
+                        if self.hub_id.as_ref().is_some_and(|previous| *previous != id) {
+                            // KV revisions start over on the new hub. Keep the durable
+                            // signed sequence and accepted report for each peer.
+                            self.forget_bucket_work();
+                        }
+                        self.hub_id = Some(id);
+                    }
+                    Some(Delivery::Opened { hub_id: None }) => {},
                     Some(Delivery::Entry(entry)) => self.on_entry(entry),
                     Some(Delivery::Reset) => {
-                        // Old work belongs to the old bucket, even if it has not committed.
-                        self.reads.abort_all();
-                        self.marks.clear();
-                        for member in self.members.values_mut() {
-                            member.queue.clear();
-                            member.reading = None;
-                            member.store_retry = Retry::default();
-                            member.reread = Retry::default();
-                        }
+                        self.forget_bucket_work();
                         self.reset = Retry::now();
                     }
                     None => return,
                 }
             }
+        }
+    }
+
+    fn forget_bucket_work(&mut self) {
+        // Queued values and point reads refer to the old bucket's revision space.
+        self.reads.abort_all();
+        self.marks.clear();
+        for member in self.members.values_mut() {
+            member.queue.clear();
+            member.reading = None;
+            member.store_retry = Retry::default();
+            member.reread = Retry::default();
         }
     }
 
@@ -471,6 +492,10 @@ impl Collector {
                     if acted {
                         self.marks
                             .insert(work.entry.key, mark.max(work.entry.revision));
+                        #[cfg(test)]
+                        if let Some(processed) = &self.processed {
+                            let _ = processed.send(work.entry.revision);
+                        }
                     }
                     member.queue.pop_front();
                     member.store_retry = Retry::default();

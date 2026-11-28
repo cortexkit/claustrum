@@ -1138,12 +1138,39 @@ async fn hub_move_reseeds_both_buckets_on_a_live_connection_replacement() {
     let client = rig.client.clone();
     let tracker = tokio::spawn(async move { hub_tasks::track_hub_identity(&store, &client).await });
     wait_named_hub(&rig, HUB_A).await;
+    rig.raw
+        .execute_batch(
+            "CREATE TABLE observed_hub_moves (hub_id TEXT NOT NULL);\
+         CREATE TRIGGER observe_hub_move AFTER UPDATE ON settings \
+         WHEN NEW.name = 'federation.last_seeded_hub_id' \
+         BEGIN INSERT INTO observed_hub_moves VALUES (NEW.value); END;",
+        )
+        .unwrap();
+    let moves = || {
+        rig.raw
+            .query_row("SELECT COUNT(*) FROM observed_hub_moves", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+
+    // ck-bus publishes candidate metadata before installing the new connection.
+    rig.client.propose_identity(named_hub(HUB_B, 2).unwrap());
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
+    assert_eq!(moves(), 0);
 
     let new = StandIn::new();
     let mut watch = publication(&new).await;
     rig.client.connect_to(&new, named_hub(HUB_B, 2));
     let after = counters(&mut watch).await;
     wait_named_hub(&rig, HUB_B).await;
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    assert_eq!(moves(), 1);
     assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
     assert_eq!(counters(&mut publication(&rig.hub).await).await, before);
 

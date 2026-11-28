@@ -19,6 +19,31 @@ pub(crate) struct HubIdentity {
     pub(crate) generation: u64,
 }
 
+pub(crate) struct InstalledHubIdentity {
+    changes: watch::Receiver<u64>,
+    identity: Option<HubIdentity>,
+}
+
+impl InstalledHubIdentity {
+    pub(crate) fn new(changes: watch::Receiver<u64>, identity: Option<HubIdentity>) -> Self {
+        Self { changes, identity }
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        sample: impl FnOnce() -> Option<HubIdentity>,
+    ) -> Option<HubIdentity> {
+        // HubClient::hub() can name a candidate while client() still uses the old
+        // connection. Keep the installed id until connection_changes() reports a
+        // replacement; ordinary reconnects and watch reopens must not resample it.
+        if self.changes.has_changed().unwrap_or(false) {
+            self.changes.borrow_and_update();
+            self.identity = sample();
+        }
+        self.identity.clone()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HubOperation {
     Put,
@@ -80,6 +105,7 @@ pub(crate) trait HubWatch: Send {
 #[async_trait]
 pub(crate) trait Hub: Send + Sync {
     fn box_id(&self) -> &str;
+    /// The installed connection's hub, if the bus names it.
     fn identity(&self) -> Option<HubIdentity> {
         None
     }

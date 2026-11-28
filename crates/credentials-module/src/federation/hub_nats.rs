@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use crate::federation::hub::{
     Backoff, Hub, HubEntry, HubError, HubEvent, HubIdentity, HubOperation, HubWatch,
+    InstalledHubIdentity,
 };
 
 const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
@@ -112,9 +113,11 @@ pub(crate) async fn connect() -> Result<NatsHub, Error> {
         .map_err(|_| Error::Reply("cannot connect to the supervisor for a hub credential"))?;
     let client = HubClient::connect(Arc::new(subc), BusClientOptions::new("claustrum")?).await?;
     let box_id = hub_box_id(&client)?;
+    let identity = InstalledHubIdentity::new(client.connection_changes(), hub_identity(&client));
     Ok(NatsHub {
         client: Arc::new(client),
         box_id,
+        identity: Mutex::new(identity),
     })
 }
 
@@ -129,9 +132,18 @@ fn hub_box_id(client: &HubClient) -> Result<String, Error> {
         .ok_or(Error::Reply("hub credential is missing the box id"))
 }
 
+fn hub_identity(client: &HubClient) -> Option<HubIdentity> {
+    let hub = client.hub()?;
+    Some(HubIdentity {
+        id: hub.id().to_owned(),
+        generation: hub.generation(),
+    })
+}
+
 pub(crate) struct NatsHub {
     client: Arc<HubClient>,
     box_id: String,
+    identity: Mutex<InstalledHubIdentity>,
 }
 
 impl NatsHub {
@@ -154,16 +166,10 @@ impl Hub for NatsHub {
     }
 
     fn identity(&self) -> Option<HubIdentity> {
-        // The credential can change before its replacement connection is ready.
-        let nats = self.client.client().ok()?;
-        if nats.connection_state() != State::Connected {
-            return None;
-        }
-        let hub = self.client.hub()?;
-        Some(HubIdentity {
-            id: hub.id().to_owned(),
-            generation: hub.generation(),
-        })
+        self.identity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(|| hub_identity(&self.client))
     }
 
     fn connection_state(&self) -> Option<watch::Receiver<ConnectionState>> {

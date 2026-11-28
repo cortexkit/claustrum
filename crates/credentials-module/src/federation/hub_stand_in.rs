@@ -94,10 +94,15 @@ impl StandIn {
     }
 
     pub(crate) fn client(&self, box_id: &str) -> StandInClient {
+        let (connections, changes) = watch::channel(0);
         StandInClient {
-            route: Arc::new(Mutex::new((self.clone(), None))),
+            route: Arc::new(Mutex::new(Route {
+                hub: self.clone(),
+                candidate: None,
+                installed: InstalledHubIdentity::new(changes, None),
+            })),
             box_id: box_id.into(),
-            connections: watch::channel(0).0,
+            connections,
         }
     }
 
@@ -289,18 +294,30 @@ struct ParkedWrite {
 
 #[derive(Clone)]
 pub(crate) struct StandInClient {
-    route: Arc<Mutex<(StandIn, Option<HubIdentity>)>>,
+    route: Arc<Mutex<Route>>,
     box_id: String,
     connections: watch::Sender<u64>,
 }
 
+struct Route {
+    hub: StandIn,
+    candidate: Option<HubIdentity>,
+    installed: InstalledHubIdentity,
+}
+
 impl StandInClient {
     fn hub(&self) -> StandIn {
-        self.route.lock().unwrap().0.clone()
+        self.route.lock().unwrap().hub.clone()
+    }
+
+    pub(crate) fn propose_identity(&self, identity: HubIdentity) {
+        self.route.lock().unwrap().candidate = Some(identity);
     }
 
     pub(crate) fn connect_to(&self, hub: &StandIn, identity: Option<HubIdentity>) {
-        *self.route.lock().unwrap() = (hub.clone(), identity);
+        let mut route = self.route.lock().unwrap();
+        route.hub = hub.clone();
+        route.candidate = identity;
         self.replace_connection();
     }
 
@@ -357,7 +374,13 @@ impl Hub for StandInClient {
     }
 
     fn identity(&self) -> Option<HubIdentity> {
-        self.route.lock().unwrap().1.clone()
+        let mut route = self.route.lock().unwrap();
+        let Route {
+            candidate,
+            installed,
+            ..
+        } = &mut *route;
+        installed.get(|| candidate.clone())
     }
 
     fn connection_changes(&self) -> watch::Receiver<u64> {

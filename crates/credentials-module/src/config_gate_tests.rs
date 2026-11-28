@@ -21,17 +21,20 @@ struct Rig {
 
 impl Rig {
     async fn new(gated: bool, persisted: Option<bool>, disk: &str) -> Self {
-        Self::new_with_hub(gated, persisted, disk, std::future::ready(None)).await
+        Self::new_with_hub(gated, persisted, disk, |_| std::future::ready(None)).await
     }
 
-    async fn new_with_hub(
+    async fn new_with_hub<H>(
         gated: bool,
         persisted: Option<bool>,
         disk: &str,
-        hub: impl std::future::Future<Output = Option<Arc<dyn crate::federation::hub::Hub>>>
+        hub: impl FnOnce(Arc<crate::hub_nats::HubHealth>) -> H + Send + 'static,
+    ) -> Self
+    where
+        H: std::future::Future<Output = Option<Arc<dyn crate::federation::hub::Hub>>>
             + Send
             + 'static,
-    ) -> Self {
+    {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "config-gate-{}-{}",
@@ -227,21 +230,23 @@ impl Rig {
 
 #[tokio::test(start_paused = true)]
 async fn daemon_serves_when_hub_is_unavailable_and_retries_in_the_background() {
-    use cortexkit_bus_client::Error;
+    use cortexkit_bus_client::{Error, HubUnavailableReason};
     let (attempts, mut observed) = mpsc::unbounded_channel();
     let mut first = true;
-    let hub = crate::hub_nats::connect_with_retry(move || {
-        let first = std::mem::take(&mut first);
-        let attempts = attempts.clone();
-        async move {
-            attempts.send(()).unwrap();
-            if first {
-                Err(Error::HubUnavailable)
-            } else {
-                std::future::pending().await
+    let hub = move |health| {
+        crate::hub_nats::connect_with_retry(health, move || {
+            let first = std::mem::take(&mut first);
+            let attempts = attempts.clone();
+            async move {
+                attempts.send(()).unwrap();
+                if first {
+                    Err(Error::HubUnavailable(HubUnavailableReason::Unreachable))
+                } else {
+                    std::future::pending().await
+                }
             }
-        }
-    });
+        })
+    };
     let mut rig = Rig::new_with_hub(false, None, "{}", hub).await;
     transport_support::wait_for_signal(observed.recv())
         .await
@@ -261,10 +266,12 @@ async fn daemon_serves_when_hub_is_unavailable_and_retries_in_the_background() {
 async fn daemon_serves_when_hub_is_not_granted_and_does_not_retry() {
     use cortexkit_bus_client::Error;
     let (attempts, mut observed) = mpsc::unbounded_channel();
-    let hub = crate::hub_nats::connect_with_retry(move || {
-        attempts.send(()).unwrap();
-        std::future::ready(Err(Error::HubNotGranted))
-    });
+    let hub = move |health| {
+        crate::hub_nats::connect_with_retry(health, move || {
+            attempts.send(()).unwrap();
+            std::future::ready(Err(Error::HubNotGranted))
+        })
+    };
     let mut rig = Rig::new_with_hub(false, None, "{}", hub).await;
     transport_support::wait_for_signal(observed.recv())
         .await

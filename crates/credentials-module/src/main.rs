@@ -490,22 +490,23 @@ where
         config,
         config_path,
         registration::install_claim_minter,
-        hub_nats::connect_with_retry(hub_nats::connect),
+        |health| hub_nats::connect_with_retry(health, hub_nats::connect),
     )
     .await
 }
 
-async fn module_loop_with_config_path<R>(
+async fn module_loop_with_config_path<R, H>(
     mut read_half: R,
     egress: Egress,
     config: &ModuleConfig,
     config_path: PathBuf,
     install_claim_minter: impl FnOnce(Arc<dyn registration::ClaimMinter>) -> Result<(), registration::RegistrationError>
         + Send,
-    hub: impl std::future::Future<Output = Option<Arc<dyn federation::hub::Hub>>> + Send + 'static,
+    start_hub: impl FnOnce(Arc<hub_nats::HubHealth>) -> H,
 ) -> Result<(), ModuleError>
 where
     R: AsyncRead + Unpin + Send + 'static,
+    H: std::future::Future<Output = Option<Arc<dyn federation::hub::Hub>>> + Send + 'static,
 {
     // HELLO is a channel-0 control frame — send it on the control lane.
     send_hello(&egress.control, config).await?;
@@ -606,6 +607,8 @@ where
     admin.home().attach_outbound(outbound.clone());
     surface.remote().attach_outbound(outbound.clone());
     let config_uses_channel = claims.is_some();
+    let hub_health = Arc::new(hub_nats::HubHealth::default());
+    let hub = start_hub(Arc::clone(&hub_health));
     let _sharing_guards = hub_tasks::start(
         Arc::clone(surface.store()),
         outbound.clone(),
@@ -628,7 +631,7 @@ where
     // Keep the cached health snapshot current OFF the probe path. The health.check
     // reply must be cheap/in-memory (spec §2), so the live store scan runs here on a
     // cadence, never on the channel-0 dispatch. Aborted on loop exit via the guard.
-    let health_refresher = spawn_health_refresher(Arc::clone(&surface));
+    let health_refresher = spawn_health_refresher(Arc::clone(&surface), hub_health);
     let _refresher_guard = AbortOnDrop(health_refresher);
     let _watch_guard = watch_scoped::CloseOnDrop(Arc::clone(&surface));
 
@@ -908,7 +911,10 @@ fn place_engram_catalog(data_dir: &std::path::Path) -> std::io::Result<bool> {
 /// ticks on [`HEALTH_REFRESH_INTERVAL`] and recomputes off the probe path, so the
 /// channel-0 `health.check` reply is always a cheap in-memory read of the last
 /// computed snapshot (spec §2: the reply must not do live store work).
-fn spawn_health_refresher(surface: Arc<ReadSurface>) -> tokio::task::JoinHandle<()> {
+fn spawn_health_refresher(
+    surface: Arc<ReadSurface>,
+    hub: Arc<hub_nats::HubHealth>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(HEALTH_REFRESH_INTERVAL);
         // Skip missed ticks rather than bursting to catch up if a scan ran long.
@@ -916,7 +922,8 @@ fn spawn_health_refresher(surface: Arc<ReadSurface>) -> tokio::task::JoinHandle<
         loop {
             ticker.tick().await;
             let surface = Arc::clone(&surface);
-            if tokio::task::spawn_blocking(move || surface.refresh_health())
+            let hub = hub.sample(tokio::time::Instant::now());
+            if tokio::task::spawn_blocking(move || surface.refresh_health_with_hub(hub))
                 .await
                 .is_err()
             {
@@ -1714,12 +1721,32 @@ fn health_report(health: &credentials_core::health::VaultHealth) -> ModuleContro
 }
 
 fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
-    let mut report = health_report(&surface.health_snapshot());
+    let (health, hub) = surface.health_snapshot_with_hub();
+    let mut report = health_report(&health);
     if let ModuleControlResponse::HealthCheck {
+        status,
+        detail,
         metrics: Some(metrics),
-        ..
     } = &mut report
     {
+        if let Some(hub) = hub {
+            if *status == HealthStatus::Ok {
+                *status = HealthStatus::Degraded;
+            }
+            let detail = match detail {
+                Some(detail) => {
+                    detail.push_str("; ");
+                    detail
+                }
+                None => detail.insert(String::new()),
+            };
+            detail.push_str("bus_unreachable (hub");
+            if let Some(reason) = hub.reason {
+                detail.push_str(": ");
+                detail.push_str(reason.as_str());
+            }
+            detail.push(')');
+        }
         metrics
             .as_object_mut()
             .expect("health metrics object")

@@ -1,29 +1,99 @@
 //! Production JetStream transport for the vault's shared hub buckets.
 
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use async_nats::connection::State;
 use async_nats::jetstream::kv::{self, CreateErrorKind, UpdateErrorKind};
 use async_trait::async_trait;
-use cortexkit_bus_client::{BucketItem, BucketWatch, BusClientOptions, Error, HubClient};
+use cortexkit_bus_client::{
+    BucketItem, BucketWatch, BusClientOptions, Error, HubClient, HubUnavailableReason,
+};
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::federation::hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation, HubWatch};
 
-pub(crate) async fn connect_with_retry<F>(mut connect: impl FnMut() -> F) -> Option<Arc<dyn Hub>>
+const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+pub struct HubUnreachable {
+    pub(crate) reason: Option<HubUnavailableReason>,
+}
+
+#[derive(Default)]
+pub(crate) struct HubHealth(Mutex<HubHealthState>);
+
+#[derive(Default)]
+struct HubHealthState {
+    client: Option<Arc<HubClient>>,
+    outage: Option<(Instant, HubUnreachable)>,
+}
+
+impl HubHealthState {
+    fn observe(&mut self, now: Instant, connection: Result<State, Error>) {
+        let reason = match connection {
+            Ok(State::Connected) | Err(Error::HubNotGranted) => {
+                self.outage = None;
+                return;
+            }
+            Err(Error::HubUnavailable(reason)) => Some(reason),
+            _ => None,
+        };
+        let (_, failure) = self.outage.get_or_insert((now, HubUnreachable { reason }));
+        failure.reason = reason;
+    }
+}
+
+impl HubHealth {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HubHealthState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn sample(&self, now: Instant) -> Option<HubUnreachable> {
+        let mut state = self.lock();
+        if let Some(client) = &state.client {
+            // HubClient has no reconnect watch. Sample the current raw NATS client so
+            // reconnects that reuse a credential count, not just credential replacements.
+            let connection = client.client().map(|nats| nats.connection_state());
+            state.observe(now, connection);
+        }
+        state.outage.and_then(|(since, failure)| {
+            (now.saturating_duration_since(since) >= MIN_HUB_OUTAGE_FOR_DEGRADED).then_some(failure)
+        })
+    }
+}
+
+pub(crate) async fn connect_with_retry<F>(
+    health: Arc<HubHealth>,
+    mut connect: impl FnMut() -> F,
+) -> Option<Arc<dyn Hub>>
 where
-    F: Future<Output = Result<Arc<dyn Hub>, Error>>,
+    F: Future<Output = Result<NatsHub, Error>>,
 {
     let mut backoff = Backoff::default();
     let mut reported_unavailable = false;
     loop {
         match connect().await {
-            Ok(hub) => return Some(hub),
+            Ok(hub) => {
+                let mut state = health.lock();
+                state.client = Some(Arc::clone(&hub.client));
+                state.outage = None;
+                return Some(Arc::new(hub));
+            }
             Err(Error::HubNotGranted) => {
+                health
+                    .lock()
+                    .observe(Instant::now(), Err(Error::HubNotGranted));
                 tracing::warn!(target: "federation", "hub sharing disabled: missing ck-bus hub grant for claustrum");
                 return None;
             }
-            Err(_) => {
+            Err(error) => {
+                health.lock().observe(Instant::now(), Err(error));
                 if !reported_unavailable {
                     reported_unavailable = true;
                     tracing::info!(target: "federation", "hub unavailable; retrying in the background");
@@ -34,16 +104,16 @@ where
     }
 }
 
-pub(crate) async fn connect() -> Result<Arc<dyn Hub>, Error> {
+pub(crate) async fn connect() -> Result<NatsHub, Error> {
     let subc = SubcConsumer::connect_default(ConsumerOptions::default())
         .await
-        .map_err(|_| Error::HubUnavailable)?;
+        .map_err(|_| Error::Reply("cannot connect to the supervisor for a hub credential"))?;
     let client = HubClient::connect(Arc::new(subc), BusClientOptions::new("claustrum")?).await?;
     let box_id = hub_box_id(&client)?;
-    Ok(Arc::new(NatsHub {
+    Ok(NatsHub {
         client: Arc::new(client),
         box_id,
-    }))
+    })
 }
 
 fn hub_box_id(client: &HubClient) -> Result<String, Error> {
@@ -54,10 +124,10 @@ fn hub_box_id(client: &HubClient) -> Result<String, Error> {
     client
         .box_id()
         .map(|box_id| box_id.as_str().to_owned())
-        .ok_or(Error::HubUnavailable)
+        .ok_or(Error::Reply("hub credential is missing the box id"))
 }
 
-struct NatsHub {
+pub(crate) struct NatsHub {
     client: Arc<HubClient>,
     box_id: String,
 }
@@ -195,6 +265,129 @@ fn map_update_error(kind: UpdateErrorKind) -> HubError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{health_report_with_usage, HealthStatus, ModuleControlResponse};
+    use credentials_core::audit::{AuditCtx, AuditOp};
+
+    #[test]
+    fn hub_health_is_ok_at_59_seconds_degraded_at_60_and_clears_on_reconnect() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(72);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        surface.refresh_health();
+        let hub = HubHealth::default();
+        let start = Instant::now();
+        let healthy = health_report_with_usage(&surface);
+        assert!(matches!(
+            healthy,
+            ModuleControlResponse::HealthCheck {
+                status: HealthStatus::Ok,
+                detail: None,
+                ..
+            }
+        ));
+        let healthy_bytes = serde_json::to_vec(&healthy).unwrap();
+        let refresh = |now| surface.refresh_health_with_hub(hub.sample(now));
+        let wire_bytes = || serde_json::to_vec(&health_report_with_usage(&surface)).unwrap();
+
+        refresh(start + Duration::from_secs(120));
+        assert_eq!(
+            wire_bytes(),
+            healthy_bytes,
+            "a never-started hub is healthy"
+        );
+
+        let outage = start + Duration::from_secs(120);
+        hub.lock().observe(outage, Ok(State::Disconnected));
+        let before_limit = outage + Duration::from_secs(59);
+        hub.lock().observe(before_limit, Ok(State::Pending));
+        refresh(before_limit);
+        assert_eq!(wire_bytes(), healthy_bytes);
+
+        let at_limit = outage + Duration::from_secs(60);
+        refresh(at_limit - Duration::from_nanos(1));
+        assert_eq!(wire_bytes(), healthy_bytes);
+        hub.lock().observe(at_limit, Ok(State::Disconnected));
+        refresh(at_limit);
+        let ModuleControlResponse::HealthCheck { status, detail, .. } =
+            health_report_with_usage(&surface)
+        else {
+            panic!("expected a health response");
+        };
+        assert_eq!(status, HealthStatus::Degraded);
+        assert_eq!(detail.as_deref(), Some("bus_unreachable (hub)"));
+
+        hub.lock().observe(at_limit, Ok(State::Connected));
+        assert_ne!(
+            wire_bytes(),
+            healthy_bytes,
+            "the probe reads the cached snapshot"
+        );
+        refresh(at_limit);
+        assert_eq!(wire_bytes(), healthy_bytes);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_hub_failures_report_the_typed_reason_but_missing_grant_does_not() {
+        use crate::tests::federation_fixture_support::wait_for_signal;
+        use tokio::sync::{mpsc, oneshot};
+
+        let (surface, _, _, _root) = crate::tests::tmp_surface_with_store(73);
+        let original = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        let hub = Arc::new(HubHealth::default());
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let (refuse_grant, grant_refusal) = oneshot::channel();
+        let mut first = true;
+        let mut grant_refusal = Some(grant_refusal);
+        let start = Instant::now();
+        let retry = tokio::spawn(connect_with_retry(Arc::clone(&hub), move || {
+            let wait_for_grant =
+                (!std::mem::take(&mut first)).then(|| grant_refusal.take().unwrap());
+            attempted.send(()).unwrap();
+            async move {
+                if let Some(wait_for_grant) = wait_for_grant {
+                    wait_for_grant.await.unwrap();
+                    Err(Error::HubNotGranted)
+                } else {
+                    Err(Error::HubUnavailable(HubUnavailableReason::Moving))
+                }
+            }
+        }));
+        wait_for_signal(attempts.recv()).await.unwrap();
+        let before_limit = start + Duration::from_secs(59);
+        assert!(hub.sample(before_limit).is_none());
+        let at_limit = start + Duration::from_secs(60);
+        surface.refresh_health_with_hub(hub.sample(at_limit));
+
+        let degraded = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["metrics"], original["metrics"]);
+        assert_eq!(
+            degraded["detail"].as_str().unwrap(),
+            format!(
+                "{}; bus_unreachable (hub: moving)",
+                original["detail"].as_str().unwrap()
+            )
+        );
+
+        surface.force_stale_refresher_for_test();
+        let failing = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        assert_eq!(failing["status"], "failing");
+        assert!(failing["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("; bus_unreachable (hub: moving)"));
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        wait_for_signal(attempts.recv()).await.unwrap();
+        refuse_grant.send(()).unwrap();
+        assert!(wait_for_signal(retry).await.unwrap().is_none());
+        surface.refresh_health_with_hub(hub.sample(at_limit + Duration::from_secs(60)));
+        assert_eq!(
+            serde_json::to_value(health_report_with_usage(&surface)).unwrap(),
+            original
+        );
+    }
 
     #[test]
     fn watch_maps_put_tombstone_caught_up_reset_and_transient_error() {
@@ -239,7 +432,9 @@ mod tests {
             })
         );
         assert_eq!(
-            map_watch_item(Err(Error::HubUnavailable)),
+            map_watch_item(Err(Error::HubUnavailable(
+                HubUnavailableReason::Unreachable
+            ))),
             Err(HubError::Unavailable)
         );
     }

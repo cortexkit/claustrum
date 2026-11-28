@@ -2246,7 +2246,7 @@ pub struct ReadSurface {
     // this cached snapshot, never a fresh store scan. std::sync::Mutex (not the
     // tokio one) because every critical section here is a trivial clone/swap with
     // no await held across the lock.
-    health: std::sync::Mutex<VaultHealth>,
+    health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubUnreachable>)>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -2855,7 +2855,7 @@ impl ReadSurface {
             limiter: Mutex::new(limiter),
             open_refusals: std::sync::Mutex::new(HashMap::new()),
             live_routes: OnceLock::new(),
-            health: std::sync::Mutex::new(initial),
+            health: std::sync::Mutex::new((initial, None)),
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
@@ -4966,8 +4966,10 @@ impl ReadSurface {
     /// The subc L3 health reply: return the PRECOMPUTED snapshot. This is the
     /// probe path, so it must be cheap and in-memory (spec §2) — it does NOT touch
     /// the store, keychain, or lease. The snapshot is kept current by
-    /// [`Self::refresh_health`] on a background cadence off this path.
-    pub fn health_snapshot(&self) -> VaultHealth {
+    /// [`Self::refresh_health_with_hub`] on a background cadence off this path.
+    pub fn health_snapshot_with_hub(
+        &self,
+    ) -> (VaultHealth, Option<crate::hub_nats::HubUnreachable>) {
         // Liveness is measured on the monotonic clock, LIVE on every probe (never
         // stored in the snapshot), so a wall-clock jump cannot fake a fresh refresher.
         let age = self
@@ -4978,10 +4980,18 @@ impl ReadSurface {
         self.health_snapshot_with_refresh_age(age)
     }
 
-    /// [`Self::health_snapshot`] judged for a given time since the last completed
+    #[cfg(test)]
+    pub fn health_snapshot(&self) -> VaultHealth {
+        self.health_snapshot_with_hub().0
+    }
+
+    /// [`Self::health_snapshot_with_hub`] judged for a given time since the last completed
     /// refresh. Production passes the live monotonic age; tests pass ages exactly at
     /// and just past the stale limit, which a real clock cannot hit precisely.
-    fn health_snapshot_with_refresh_age(&self, age: Duration) -> VaultHealth {
+    fn health_snapshot_with_refresh_age(
+        &self,
+        age: Duration,
+    ) -> (VaultHealth, Option<crate::hub_nats::HubUnreachable>) {
         // The lock guards a trivial clone with no await held; poisoning can only
         // happen if a refresher panicked mid-write, in which case the last-good
         // snapshot under the guard is still a valid read.
@@ -4996,7 +5006,7 @@ impl ReadSurface {
         // possibly-healthy frozen snapshot. This is what turns a silent refresher
         // death into an alert instead of a mask.
         if age > HEALTH_STALE_LIMIT {
-            snapshot.mark_refresher_stalled();
+            snapshot.0.mark_refresher_stalled();
         }
         snapshot
     }
@@ -5024,10 +5034,15 @@ impl ReadSurface {
     /// snapshot. Called OFF the probe path — at boot and on the background cadence —
     /// so the live store reads here never block a health.check reply. Stamps the
     /// last-refresh clock on success so the probe can detect a wedged/dead refresher.
-    pub fn refresh_health(&self) {
+    pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubUnreachable>) {
         let fresh = Self::compute_health(&self.engine);
-        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = (fresh, hub);
         *self.last_refresh.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+    }
+
+    #[cfg(test)]
+    pub fn refresh_health(&self) {
+        self.refresh_health_with_hub(None);
     }
 
     /// Recompute from lifecycle states and intent counts, off the probe path.
@@ -6890,7 +6905,7 @@ mod health_staleness_tests {
     fn a_refresh_exactly_at_the_stale_limit_is_trusted_and_one_tick_past_is_stalled() {
         let (surface, _root) = healthy_surface();
 
-        let at_limit = surface.health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT);
+        let (at_limit, _) = surface.health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT);
         assert!(
             !at_limit.refresher_stalled,
             "a refresh exactly at the stale limit is not stalled"
@@ -6900,7 +6915,7 @@ mod health_staleness_tests {
             credentials_core::health::VaultHealthStatus::Failing
         );
 
-        let past_limit =
+        let (past_limit, _) =
             surface.health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT + Duration::from_nanos(1));
         assert!(
             past_limit.refresher_stalled,

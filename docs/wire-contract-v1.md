@@ -1753,6 +1753,18 @@ The supervisor's health probe reports a cached snapshot recomputed every 5 s off
 probe path, so it never contends with serving. Worst-case staleness is ~35 s when
 combined with the prober's own cadence.
 
+If the vault has been unable to connect to the federation hub continuously for at least
+60 s, health is `degraded` and `detail` includes `bus_unreachable (hub)`. The timer starts
+on the first failed initial connection attempt or the first poll that sees an established
+connection unable to reach the hub. The next poll that sees a successful connection clears
+the reason. A typed reason from the bus client is included when available, for example
+`bus_unreachable (hub: moving)` (`not_set_up`, `unreachable`, or `moving`). A link that was
+never started, a deliberate idle disconnect, and a refusal because the vault lacks
+permission to connect to the hub are not outages.
+Other health details and metrics are unchanged; a `failing` store or refresher still
+takes precedence. The vault starts and continues to serve operations that don't need the
+hub.
+
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a
 database outage must not be plottable as "0 active credentials", which is
 indistinguishable from an empty vault.

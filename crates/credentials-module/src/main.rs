@@ -21350,7 +21350,8 @@ mod tests {
             output_site_arguments(hub_tasks, &shapes),
             vec![(
                 "info".into(),
-                "target: \"federation\", generation, \"hub changed; queued vault re-seed\"".into()
+                "target: \"federation\", generation, \"new hub id recorded; queued vault re-seed\""
+                    .into()
             )]
         );
         assert_eq!(

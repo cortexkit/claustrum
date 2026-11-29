@@ -34,7 +34,7 @@ pub(super) async fn observe_hub_identity(
             .map_err(|_| StoreOpError::Store("hub identity store job stopped".into()))??;
         if queued {
             let generation = identity.generation;
-            tracing::info!(target: "federation", generation, "hub changed; queued vault re-seed");
+            tracing::info!(target: "federation", generation, "new hub id recorded; queued vault re-seed");
         }
     }
     Ok(())

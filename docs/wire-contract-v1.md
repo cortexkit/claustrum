@@ -6113,13 +6113,17 @@ default's release name and digest, not a digest of the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
-| 2 (current default) | `cortexkit-defaults-2026.11.2` | `github-2026.11.2.json` | `c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db` | 45 |
+| 2 (current default) | `cortexkit-defaults-2026.11.3` | `github-2026.11.3.json` | `dce7cdd135b180c0a2969a679da4901bf50f4a0fa053b3fd8c9040f192292399` | 45 |
+| 2 (still accepted) | `cortexkit-defaults-2026.11.2` | `github-2026.11.2.json` | `c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db` | 45 |
 | 1 (still accepted) | `cortexkit-defaults-2026.11` | `github-2026.11.json` | `aca7b285dce9d1ebff602aae291d0205779a932fc47cf2afd380b3ee5d91f1a7` | 39 |
 
-Revision 2 adds six repository reads: issue timelines, commit check runs and
-status, matching Git refs, Actions runs, and Actions run jobs. `github.repo.get`
-still matches only the repository root, and the action list is unchanged. Policies
-that cite revision 1 are still checked against its unchanged rules.
+Release `cortexkit-defaults-2026.11.2` adds six repository reads: issue timelines,
+commit check runs and status, matching Git refs, Actions runs, and Actions run jobs.
+`github.repo.get` still matches only the repository root, and the action list is
+unchanged. Release `cortexkit-defaults-2026.11.3` adds `pull_requests: write` to
+`add_reaction` and `pull_requests: read` to `github.issue.get` because those issue
+endpoints also accept pull request numbers. Policies that cite an earlier release
+are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
@@ -6444,11 +6448,12 @@ Sign and derive require the newest manifest to have no paired policy. Sign requi
 the next policy version and, if a policy is stored, the same bindings as the head,
 including identities. Derive copies the head policy's rules if one exists;
 otherwise it uses the [current embedded GitHub rule set](#rule-sets-kinds-and-actions)
-(revision 2). To override that choice, `ck auth policy derive --rules-release <release>`
-requests a named embedded release. The returned rule set contains all rules from
-that release and cites its name and SHA-256 in `source`. Derive still requires its
-`identities` object to map exactly the manifest's agents to distinct active GitHub
-App credentials, and preserves the head's bindings and identities when a head exists.
+(`cortexkit-defaults-2026.11.3`). To override that choice,
+`ck auth policy derive --rules-release <release>` requests a named embedded release.
+The returned rule set contains all rules from that release and cites its name and
+SHA-256 in `source`. Derive still requires its `identities` object to map exactly
+the manifest's agents to distinct active GitHub App credentials, and preserves the
+head's bindings and identities when a head exists.
 
 Derive uses `v: 2` without `rules_release` and requires `v: 3` with it. The vault
 refuses either version with the wrong shape. Older daemons refuse derive `v: 3`

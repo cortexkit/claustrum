@@ -1,6 +1,6 @@
 use super::{
-    github_default_rule_set, github_rule_set_for_release, GITHUB_DEFAULT_RELEASE,
-    GITHUB_DEFAULT_SHA256, GITHUB_RELEASES,
+    github_default_rule_set, github_rule_set_for_named_release, github_rule_set_for_release,
+    GITHUB_DEFAULT_RELEASE, GITHUB_DEFAULT_SHA256, GITHUB_RELEASES,
 };
 use crate::agent_policy::{
     canonical_bytes, policy_sha256, Approval, Class, Constraints, Identity, Request,
@@ -33,7 +33,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.11.2");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.11.3");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -77,10 +77,36 @@ fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speec
 }
 
 #[test]
+fn github_default_numbered_issue_requests_cover_pull_requests() {
+    let rules = github_default_rule_set().unwrap();
+    let mut mismatches = Vec::new();
+    for kind in &rules.kinds {
+        // GitHub's numbered issue endpoints also accept pull request numbers.
+        if !kind.requests.iter().any(|request| {
+            matches!(request, Request::Rest(rest) if rest.path.contains("/issues/{number}"))
+        }) {
+            continue;
+        }
+        let levels = kind.credential.as_ref().map(|credential| {
+            let permissions = &credential.github_permissions;
+            (permissions.get("issues"), permissions.get("pull_requests"))
+        });
+        if !matches!(levels, Some((Some(issues), Some(pull_requests))) if issues == pull_requests) {
+            mismatches.push((&kind.kind, levels));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "numbered issue kinds must grant the same level for issues and pull_requests: {mismatches:?}"
+    );
+}
+
+#[test]
 fn github_revision_two_only_appends_six_non_overlapping_reads() {
     let first = &GITHUB_RELEASES[0];
     let revision_one = github_rule_set_for_release(first.release, first.sha256).unwrap();
-    let mut revision_two = github_default_rule_set().unwrap();
+    let mut revision_two =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.11.2").unwrap();
     let appended = revision_two.kinds.split_off(revision_one.kinds.len());
     revision_two.revision = revision_one.revision;
     revision_two.source = revision_one.source.clone();

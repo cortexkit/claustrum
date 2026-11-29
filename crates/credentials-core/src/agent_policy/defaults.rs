@@ -13,10 +13,11 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // the bound repository to the token partner, and the HTTP broker can't route it.
 // github.repo.get still covers only the exact repository root. Revision 2 adds
 // six specific reads below it: issue timelines, commit check runs and status,
-// matching Git refs, Actions runs and their jobs.
-const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.11.2";
+// matching Git refs, Actions runs and their jobs. Release 2026.11.3 also grants
+// pull_requests to reactions and issue reads, which can target pull requests.
+const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.11.3";
 const GITHUB_DEFAULT_SHA256: &str =
-    "c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db";
+    "dce7cdd135b180c0a2969a679da4901bf50f4a0fa053b3fd8c9040f192292399";
 
 struct Release {
     release: &'static str,
@@ -36,6 +37,11 @@ const GITHUB_RELEASES: &[Release] = &[
         release: "cortexkit-defaults-2026.11.2",
         sha256: "c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db",
         bytes: include_bytes!("../../policy-defaults/github-2026.11.2.json"),
+    },
+    Release {
+        release: GITHUB_DEFAULT_RELEASE,
+        sha256: GITHUB_DEFAULT_SHA256,
+        bytes: include_bytes!("../../policy-defaults/github-2026.11.3.json"),
     },
 ];
 

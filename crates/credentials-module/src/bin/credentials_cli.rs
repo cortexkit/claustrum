@@ -3693,7 +3693,8 @@ mod deposit_cli_tests {
         use serde_json::{json, Value};
 
         const OLD_RELEASE: &str = "cortexkit-defaults-2026.11";
-        const NEW_RELEASE: &str = "cortexkit-defaults-2026.11.2";
+        const PREVIOUS_RELEASE: &str = "cortexkit-defaults-2026.11.2";
+        const NEW_RELEASE: &str = "cortexkit-defaults-2026.11.3";
         let root = root("policy-cli");
         let global = global(&root);
         let json_output = |args: &[&str]| {
@@ -3781,6 +3782,7 @@ mod deposit_cli_tests {
             (text, parsed)
         };
         let (_, seeded) = derive_policy("42", None);
+        assert_eq!(seeded.rule_sets["github"].source.release, NEW_RELEASE);
         assert_eq!(
             seeded.rule_sets["github"],
             github_default_rule_set().unwrap()
@@ -3818,7 +3820,9 @@ mod deposit_cli_tests {
         let error = String::from_utf8_lossy(&unknown.stderr);
         assert!(error.contains("rules_release_unknown"), "{error}");
         assert!(
-            error.contains(&format!("known releases: {OLD_RELEASE}, {NEW_RELEASE}")),
+            error.contains(&format!(
+                "known releases: {OLD_RELEASE}, {PREVIOUS_RELEASE}, {NEW_RELEASE}"
+            )),
             "{error}"
         );
         assert_eq!(std::fs::read_to_string(&policy_file).unwrap(), copied_text);

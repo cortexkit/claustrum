@@ -3832,7 +3832,7 @@ mod deposit_cli_tests {
         let (upgraded_text, upgraded) = derive_policy("43", Some(NEW_RELEASE));
         let rules = &upgraded.rule_sets["github"];
         assert_eq!(rules.source.release, NEW_RELEASE);
-        assert_eq!((rules.revision, rules.kinds.len()), (2, 45));
+        assert_eq!((rules.revision, rules.kinds.len()), (3, 45));
         assert_eq!(*rules, github_default_rule_set().unwrap());
         assert_eq!(upgraded.bindings, head.bindings);
         let second = sign("43");

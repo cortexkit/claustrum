@@ -61,7 +61,7 @@ fn signer_accepts_the_named_release_unchanged() {
     assert_eq!(validate_policy_with_rules(revision_two), Ok(()));
 
     let current = github_default_rule_set().unwrap();
-    assert_eq!((current.revision, current.kinds.len()), (2, 45));
+    assert_eq!((current.revision, current.kinds.len()), (3, 45));
     assert_eq!(validate_policy_with_rules(current), Ok(()));
 }
 

@@ -17,7 +17,7 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // pull_requests to reactions and issue reads, which can target pull requests.
 const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.11.3";
 const GITHUB_DEFAULT_SHA256: &str =
-    "dce7cdd135b180c0a2969a679da4901bf50f4a0fa053b3fd8c9040f192292399";
+    "e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f";
 
 struct Release {
     release: &'static str,

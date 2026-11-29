@@ -6101,19 +6101,22 @@ separator, even for a key that otherwise signs arbitrary bytes.
 
 A GitHub rule set has `rule_set: "github"`, an integer `revision`, `source`,
 `extractor: "github-rest-graphql/v1"`, `hosts`, `redirect_hosts`, `kinds` and
-`actions`. All members are required. `source` is an object containing `release`
-(1–64 ASCII characters from `[a-z0-9._-]`) and `sha256` (64 lowercase hex digits).
+`actions`. All members are required. The `revision` is the version of the shipped
+rule set, not the version of the policy that contains it. `source` is an object
+containing `release` (1–64 ASCII characters from `[a-z0-9._-]`) and `sha256`
+(64 lowercase hex digits).
 The model validates the shape. To check narrowing, the signer finds the service's
 default rule set embedded in the vault release named by `source.release` and checks
 its identity against `source.sha256`. The identity is the SHA-256 of the default's
 RFC 8785 JSON Canonicalization Scheme bytes with the `source` member omitted.
 The vault embeds the release artifacts from `crates/credentials-core/policy-defaults/`
 at build time and adds `source` when loading one. A narrowed rule set keeps the
-default's release name and digest, not a digest of the narrowed rules.
+default's revision, release name, and digest. The digest is never recomputed from
+the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
-| 2 (current default) | `cortexkit-defaults-2026.11.3` | `github-2026.11.3.json` | `dce7cdd135b180c0a2969a679da4901bf50f4a0fa053b3fd8c9040f192292399` | 45 |
+| 3 (current default) | `cortexkit-defaults-2026.11.3` | `github-2026.11.3.json` | `e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f` | 45 |
 | 2 (still accepted) | `cortexkit-defaults-2026.11.2` | `github-2026.11.2.json` | `c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db` | 45 |
 | 1 (still accepted) | `cortexkit-defaults-2026.11` | `github-2026.11.json` | `aca7b285dce9d1ebff602aae291d0205779a932fc47cf2afd380b3ee5d91f1a7` | 39 |
 

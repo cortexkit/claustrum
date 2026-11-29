@@ -392,7 +392,7 @@ impl Collector {
                 delivery = rx.recv(), if self.reset.at.is_none() && self.local_refresh.at.is_none() => match delivery {
                     Some(Delivery::Opened { hub_id: Some(id) }) => {
                         if self.hub_id.as_ref().is_some_and(|previous| *previous != id) {
-                            // KV revisions start over on the new hub. Keep the durable
+                            // Key-value revisions start over on the new hub. Keep the durable
                             // signed sequence and accepted report for each peer.
                             self.forget_bucket_work();
                         }

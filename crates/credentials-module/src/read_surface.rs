@@ -4964,7 +4964,7 @@ impl ReadSurface {
     }
 
     /// The subc L3 health reply: return the PRECOMPUTED snapshot. This is the
-    /// probe path, so it must be cheap and in-memory (spec §2) — it does NOT touch
+    /// probe path, so it must be cheap and in-memory — it does NOT touch
     /// the store, keychain, or lease. The snapshot is kept current by
     /// [`Self::refresh_health_with_hub`] on a background cadence off this path.
     pub fn health_snapshot_with_hub(

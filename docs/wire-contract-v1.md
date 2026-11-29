@@ -4957,10 +4957,10 @@ The Home records an authenticated report only for a currently paired, non-retire
 computer with a `secret_use` grant, and only for a `seq` newer than the last it
 accepted for that member and box under the current pairing. Losing admission,
 a confirmed delete or purge, or definite verification failure clears the derived
-report fields. A bucket reset clears the other computers' fields and uses the
-same watch to process the relist. When the vault moves to a different hub, the
-Home also discards its old KV revision marks, but keeps accepted reports and
-their signed sequence high-water marks. A failed hub read or a watch with no
+report fields. A bucket reset clears the other computers' fields, and the same watch then
+reads every report in the bucket again. When the vault moves to a different hub, the
+Home also forgets the bucket's key-value revision numbers it has seen, but keeps accepted
+reports and their signed sequence high-water marks. A failed hub read or a watch with no
 value on open is not evidence of absence. The Home's own slot is never cleared
 by the hub collector. See the signed report and Node verifier in the
 [test samples](../crates/credentials-module/tests/fixtures/hub-wire-v1/).

@@ -33,9 +33,9 @@ impl InstalledHubIdentity {
         &mut self,
         sample: impl FnOnce() -> Option<HubIdentity>,
     ) -> Option<HubIdentity> {
-        // HubClient::hub() can name a candidate while client() still uses the old
-        // connection. Keep the installed id until connection_changes() reports a
-        // replacement; ordinary reconnects and watch reopens must not resample it.
+        // Before bus-client 0.2.2, hub() could name a candidate before it was installed.
+        // Bus-client 0.2.2 publishes the installed hub with connection_changes(). Latch
+        // it there so same-credential reconnects and watch reopens use the same id.
         if self.changes.has_changed().unwrap_or(false) {
             self.changes.borrow_and_update();
             self.identity = sample();

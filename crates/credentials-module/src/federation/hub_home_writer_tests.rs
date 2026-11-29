@@ -334,10 +334,32 @@ fn hub_key() -> String {
     format!("{HOME_BOX}.{MEMBER_BOX}")
 }
 
+const PROGRESS_TIMEOUT: Duration = Duration::from_secs(10);
+
 async fn wait<T>(signal: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), signal)
+    tokio::time::timeout(PROGRESS_TIMEOUT, signal)
         .await
         .expect("expected progress")
+}
+
+async fn close_vault(mut store: Arc<EncryptedStore>) {
+    // Aborting the publishers does not stop work already running in spawn_blocking.
+    // Use a wall-clock guard: yielding in this loop keeps paused Tokio time from advancing.
+    let deadline = std::time::Instant::now() + PROGRESS_TIMEOUT;
+    loop {
+        match Arc::try_unwrap(store) {
+            Ok(store) => {
+                drop(store);
+                return;
+            }
+            Err(shared) => store = shared,
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cannot reopen vault: the old EncryptedStore is still shared after the publishers stopped",
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 async fn until(mut ready: impl FnMut() -> bool) {
@@ -1193,7 +1215,7 @@ async fn hub_move_queue_survives_restart_before_publication() {
     hub_tasks::observe_hub_identity(&rig.store, &rig.client)
         .await
         .unwrap();
-    drop(rig.store);
+    close_vault(rig.store).await;
     rig.store = open_vault(&rig._root.join("store.db"));
     assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_B));
     let queued = rig.store.list_hub_login_targets().unwrap();

@@ -1131,7 +1131,9 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         ("retired", Some("retired"), false),
         ("absent", None, false),
     ] {
-        // Each copied database needs its own lease directory while the source is open.
+        // The store's single-writer lease file lives in the database's folder and is named
+        // for the module and namespace, which every copy shares with the still-open source.
+        // A folder per copy keeps each copy's lease from colliding with the source's.
         let copy_dir = root.join(label);
         std::fs::create_dir(&copy_dir).unwrap();
         let path = copy_dir.join("store.db").to_string_lossy().into_owned();

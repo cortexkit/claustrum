@@ -583,8 +583,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     // Reopen from disk the way the upgraded daemon does, then migrate to the newest step.
     let path = root.join("store.db");
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-gateway-upgrade-from-descriptors".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),

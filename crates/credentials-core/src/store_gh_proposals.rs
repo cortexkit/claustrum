@@ -146,7 +146,7 @@ impl EncryptedStore {
             conn.query_row(
                 "SELECT state, record_version, envelope, github_app_agent FROM credentials WHERE credential_id=?1",
                 [record_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Option<String>>(3)?)),
+                |row| Ok((row.get::<_, String>(0)?, super::get_sql_uint::<u64>(row, 1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Option<String>>(3)?)),
             ).optional()
         }).map_err(|_| Error::StoreError)?;
         let Some((state, version, blob, attested_agent)) = row else {

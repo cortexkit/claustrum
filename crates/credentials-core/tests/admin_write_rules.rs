@@ -22,8 +22,8 @@ fn store() -> (TestTempDir, EncryptedStore) {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let raw = open_sqlite(&StorageDescriptor {
-        module_id: "admin-write-rules".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: dir.join("store.db").to_string_lossy().into_owned(),

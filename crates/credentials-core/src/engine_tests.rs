@@ -151,8 +151,8 @@ pub(super) fn tmp_descriptor() -> (TestTempDir, StorageDescriptor) {
     ));
     let db = root.join("store.db");
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db.to_string_lossy().into_owned(),
@@ -2374,7 +2374,7 @@ async fn anthropic_profile_survives_restart_until_next_refresh_without_extra_ver
             .store()
             .with_raw_conn(|conn| {
                 conn.query_row("SELECT COUNT(*) FROM held_detected_plans", [], |row| {
-                    row.get::<_, usize>(0)
+                    crate::store::get_sql_uint::<usize>(row, 0)
                 })
             })
             .unwrap(),

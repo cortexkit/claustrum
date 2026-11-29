@@ -159,7 +159,7 @@ fn gh_manifest_watch_metadata_reads_one_query_and_only_metadata_columns() {
     let reads = Arc::new(Mutex::new(Reads::default()));
     let counts = Arc::clone(&reads);
     store
-        .with_raw_conn(|conn| {
+        .with_raw_writer_mut(|conn| {
             conn.authorizer(Some(move |context: AuthContext<'_>| {
                 let mut reads = counts.lock().unwrap();
                 match context.action {
@@ -175,11 +175,11 @@ fn gh_manifest_watch_metadata_reads_one_query_and_only_metadata_columns() {
                     _ => {}
                 }
                 Authorization::Allow
-            }));
-            Ok(())
+            }))
         })
         .unwrap();
     let metadata = store.latest_gh_manifest_metadata();
+    store.clear_writer_authorizer().unwrap();
 
     assert_eq!(metadata.unwrap(), Some((28, HASH.to_owned())));
     let mut reads = reads.lock().unwrap();

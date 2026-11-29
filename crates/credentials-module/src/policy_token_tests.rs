@@ -978,7 +978,7 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
         refusal("corrupt", "permanent")
     );
     let conn = Connection::open(&rig.path).unwrap();
-    let (state, version): (String, u64) = conn
+    let (state, version): (String, i64) = conn
         .query_row(
             "SELECT state, record_version FROM credentials WHERE credential_id = ?1",
             [APP],
@@ -992,7 +992,7 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
         &app_record(None).encode().unwrap(),
         &RecordBinding {
             credential_id: APP,
-            record_version: version,
+            record_version: u64::try_from(version).expect("stored record version is nonnegative"),
         },
     )
     .unwrap();

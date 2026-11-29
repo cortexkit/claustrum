@@ -255,7 +255,7 @@ fn pending(
     store.fenced_write(|tx| {
         tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7)",rusqlite::params![id,name,incarnation,MEMBER,bytes,digest,NOW+600_000])?;
         if is_flow {
-            tx.execute("UPDATE secret_pending_requests SET flow_id=?2,flow_version=?3,flow_code_hash=?4,flow_install_id=?5,methods=?6 WHERE request_id=?1",rusqlite::params![id,identity.flow_id,identity.version,identity.code_hash,identity.install_id,methods.as_ref().map(|m|serde_json::to_string(m).unwrap())])?;
+            tx.execute("UPDATE secret_pending_requests SET flow_id=?2,flow_version=?3,flow_code_hash=?4,flow_install_id=?5,methods=?6 WHERE request_id=?1",rusqlite::params![id,identity.flow_id,super::sql_i64(identity.version)?,identity.code_hash,identity.install_id,methods.as_ref().map(|m|serde_json::to_string(m).unwrap())])?;
         } else {
             tx.execute("UPDATE secret_pending_requests SET mapped_owner='reserved:prefrontal-core',mapped_kind='head',mapped_ref='H',mapped_epoch=7,coverage='scope',agent_id='agent-A' WHERE request_id=?1",[id])?;
         }
@@ -365,7 +365,6 @@ fn desktop_dev_agent_and_flow_approvals_share_phone_grants_and_emit_vectors() {
                 let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
                 let columns = stmt
                     .column_names()
-                    .iter()
                     .map(|s| s.to_string())
                     .collect::<Vec<_>>();
                 let row = stmt.query_row([], |row| {
@@ -443,7 +442,7 @@ fn secret_flow_approval_consumes_once_and_binds_grant_audit_to_exact_envelope() 
     );
     let rows: Vec<GrantRow> = store.store.with_conn(|c| {
         let mut query = c.prepare("SELECT g.secret_name,g.flow_id,g.flow_version,g.flow_code_hash,g.flow_install_id,g.methods,g.envelope_sha256,a.payload_hash,g.granted_at_ms,g.card_ref FROM secret_flow_grants g JOIN audit_log a ON a.op='secret_grant_create' AND a.credential_id='secret|'||g.secret_name ORDER BY g.secret_name")?;
-        let rows = query.query_map([], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))?;
+        let rows = query.query_map([], |r|Ok((r.get(0)?,r.get(1)?,super::get_sql_uint(r, 2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))?;
         rows.collect()
     }).unwrap();
     assert_eq!(

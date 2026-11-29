@@ -491,7 +491,7 @@ fn read_record(
         .query_row(
             "SELECT state, incarnation, record_version, envelope, github_app_agent FROM credentials WHERE credential_id = ?1",
             [identity],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get::<_, Vec<u8>>(3)?, r.get(4)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get(1)?, super::get_sql_uint(r, 2)?, r.get::<_, Vec<u8>>(3)?, r.get(4)?)),
         )
         .optional()?;
     let Some((state, incarnation, record_version, envelope, attested_agent)) = row else {

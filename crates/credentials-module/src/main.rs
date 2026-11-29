@@ -4114,8 +4114,8 @@ mod tests {
         ));
         let db_path = root.join("store.db");
         let descriptor = StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "default".into(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: db_path.to_string_lossy().into_owned(),

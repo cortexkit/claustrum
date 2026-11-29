@@ -508,8 +508,8 @@ mod tests {
         // Reopen from disk the way the daemon does after an upgrade.
         use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
         let descriptor = StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "taxonomy-registered-descriptor-upgrade".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: path.to_string_lossy().into_owned(),

@@ -268,8 +268,8 @@ mod tests {
 
     fn migrated_store(data_dir: &Path) -> SqliteStore {
         let store = open_sqlite(&StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "vault".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),

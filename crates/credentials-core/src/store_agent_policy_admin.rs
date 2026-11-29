@@ -460,7 +460,7 @@ impl EncryptedStore {
         let (version, blob) = conn.query_row(
             "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state = ?2",
             rusqlite::params![id, RecordState::Active.as_str()],
-            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            |row| Ok((super::get_sql_uint::<u64>(row, 0)?, row.get::<_, Vec<u8>>(1)?)),
         ).optional().map_err(sql)?.ok_or_else(invalid)?;
         self.open_github_app_material(id, version, &blob)?
             .map(|_| ())

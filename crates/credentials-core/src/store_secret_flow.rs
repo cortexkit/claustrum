@@ -363,14 +363,15 @@ impl EncryptedStore {
                     return Ok(Err(SecretError::NotFound));
                 }
             }
+            let version_sql = version.map(super::sql_i64).transpose()?;
             let mut stmt = tx.prepare("SELECT grant_id,secret_name,incarnation,flow_id,flow_version FROM secret_flow_grants WHERE flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3 ORDER BY grant_id")?;
-            let grants = stmt.query_map(rusqlite::params![install_id, version, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,u64>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let grants = stmt.query_map(rusqlite::params![install_id, version_sql, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?, super::get_sql_uint::<u64>(r, 4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, name, incarnation, flow_id, flow_version) in &grants {
                 tx.execute("DELETE FROM secret_flow_grants WHERE grant_id=?1", [id])?;
                 phone::audit(tx, &self.audit_key, AuditOp::SecretGrantRevoke, Some(format!("secret|{name}")), SecretSender::Basal.actor(),
                     &[id.as_bytes(), incarnation.as_bytes(), flow_id.as_bytes(), flow_version.to_string().as_bytes()])?;
             }
-            tx.execute("DELETE FROM secret_pending_requests WHERE consumed=0 AND flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3", rusqlite::params![install_id, version, asking_member])?;
+            tx.execute("DELETE FROM secret_pending_requests WHERE consumed=0 AND flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3", rusqlite::params![install_id, version_sql, asking_member])?;
             phone::audit(tx, &self.audit_key, AuditOp::SecretGrantRevoke, Some(format!("secret-flow|{install_id}")), SecretSender::Basal.actor(),
                 &[install_id.as_bytes(), version.map(|v| v.to_string()).unwrap_or_default().as_bytes(), grants.len().to_string().as_bytes()])?;
             Ok(Ok(grants.len()))
@@ -396,13 +397,13 @@ fn flow_pending(
     tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", rusqlite::params![now, member])?;
     // Reused only for the same asker: the same flow identity on another computer gets
     // its own approval request.
-    let prior = tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND incarnation=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4 AND flow_install_id=?5 AND methods IS ?6 AND mapped_owner IS NULL AND mapped_kind IS NULL AND mapped_ref IS NULL AND mapped_epoch IS NULL AND coverage IS NULL AND agent_id IS NULL AND asking_member_id=?7", rusqlite::params![record.incarnation, call.flow.flow_id, call.flow.version, call.flow.code_hash, call.flow.install_id, methods, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Vec<u8>>(1)?, r.get::<_,i64>(2)?))).optional()?;
+    let prior = tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND incarnation=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4 AND flow_install_id=?5 AND methods IS ?6 AND mapped_owner IS NULL AND mapped_kind IS NULL AND mapped_ref IS NULL AND mapped_epoch IS NULL AND coverage IS NULL AND agent_id IS NULL AND asking_member_id=?7", rusqlite::params![record.incarnation, call.flow.flow_id, super::sql_i64(call.flow.version)?, call.flow.code_hash, call.flow.install_id, methods, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Vec<u8>>(1)?, r.get::<_,i64>(2)?))).optional()?;
     if let Some((id, bytes, expiry)) = prior {
         return Ok(Ok(approval_reply(&id, &bytes, expiry)));
     }
     // The per-install limit counts this asker's requests only, like the agent path's
     // per-scope limit.
-    let (total, install): (usize,usize) = tx.query_row("SELECT COUNT(*),COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NOT NULL", rusqlite::params![call.flow.install_id, asking_member], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (total, install): (usize,usize) = tx.query_row("SELECT COUNT(*),COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NOT NULL", rusqlite::params![call.flow.install_id, asking_member], |r| Ok((super::get_sql_uint(r, 0)?, super::get_sql_uint(r, 1)?)))?;
     if total >= MAX_FLOW_SECRET_PENDING_TOTAL || install >= MAX_FLOW_SECRET_PENDING_PER_INSTALL {
         return Ok(Err(SecretError::PendingLimit));
     }
@@ -425,7 +426,7 @@ fn flow_pending(
     let bytes =
         serde_json::to_vec(&statement).map_err(|_| rusqlite_err("statement encoding failed"))?;
     let digest = phone::hex(&payload_hash(&bytes));
-    tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,flow_id,flow_version,flow_code_hash,flow_install_id,methods,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)", rusqlite::params![id, call.name, record.incarnation, member, call.flow.flow_id, call.flow.version, call.flow.code_hash, call.flow.install_id, methods, bytes, digest, expiry, asking_member])?;
+    tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,flow_id,flow_version,flow_code_hash,flow_install_id,methods,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)", rusqlite::params![id, call.name, record.incarnation, member, call.flow.flow_id, super::sql_i64(call.flow.version)?, call.flow.code_hash, call.flow.install_id, methods, bytes, digest, expiry, asking_member])?;
     Ok(Ok(approval_reply(&id, &bytes, expiry)))
 }
 
@@ -441,7 +442,7 @@ fn choose_flow_grant(
             call.name,
             incarnation,
             call.flow.flow_id,
-            call.flow.version,
+            super::sql_i64(call.flow.version)?,
             call.flow.code_hash,
             call.flow.install_id,
             asking_member

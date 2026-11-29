@@ -1523,8 +1523,8 @@ mod tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let descriptor = StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "default".into(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),
@@ -3252,8 +3252,8 @@ mod tests {
         drop(admin);
         drop(store);
         let descriptor = StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "default".into(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),

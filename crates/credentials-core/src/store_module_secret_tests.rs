@@ -50,19 +50,19 @@ fn module_secret_metadata_lists_do_not_read_envelopes() {
     put(&store, "first", "a");
     put(&store, "second", "b");
     store
-        .with_raw_conn(|conn| {
+        .with_raw_writer_mut(|conn| {
             conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
                 AuthAction::Read {
                     table_name: "module_secrets",
                     column_name: "envelope",
                 } => Authorization::Deny,
                 _ => Authorization::Allow,
-            }));
-            Ok(())
+            }))
         })
         .unwrap();
     assert_eq!(store.list_module_secrets(&owner("first")).unwrap().len(), 1);
     assert_eq!(store.list_all_module_secrets().unwrap().len(), 2);
+    store.clear_writer_authorizer().unwrap();
 }
 
 #[test]
@@ -818,7 +818,7 @@ fn module_secret_rotation_reseals_and_reports_quarantine_with_a_continuous_chain
     assert_eq!(store.verify_audit_chain().unwrap(), None);
     let credential = store.store.with_conn(|conn| conn.query_row(
         "SELECT record_version,envelope,key_id FROM credentials WHERE credential_id='apikey:example'", [],
-        |r| Ok((r.get::<_, u64>(0)?,r.get::<_, Vec<u8>>(1)?,r.get::<_, String>(2)?)),
+        |r| Ok((super::get_sql_uint::<u64>(r, 0)?,r.get::<_, Vec<u8>>(1)?,r.get::<_, String>(2)?)),
     )).unwrap();
     assert_eq!(credential.2, store.key_id.to_hex());
     assert!(envelope::open(

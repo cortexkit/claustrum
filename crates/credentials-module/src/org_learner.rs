@@ -327,7 +327,7 @@ mod tests {
             // Passes triggered by unrelated store writes cannot advance the retry.
             assert!(learner.pass().await.is_some());
             assert_eq!(fixture.calls.lock().unwrap().len(), index + 1);
-            let count: usize = conn
+            let count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM credential_orgs", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(count, 0);

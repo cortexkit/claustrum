@@ -599,8 +599,8 @@ fn declaration_change_key_and_clear_are_atomic_audited_and_restart_stable() {
 
     use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
     let sqlite = open_sqlite(&StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-declaration-seen".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

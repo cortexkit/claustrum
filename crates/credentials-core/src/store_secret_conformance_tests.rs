@@ -395,8 +395,8 @@ fn assert_released_for_every_entry(store: &EncryptedStore, call: &mut SecretUse,
 
 fn reopen(root: &std::path::Path, key: u8) -> EncryptedStore {
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "multi-host-conformance".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

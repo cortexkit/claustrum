@@ -90,8 +90,8 @@ mod tests {
     fn cached_home_watch_matches_the_decoder_and_only_opens_changed_rows() {
         let root = TestTempDir::new(format!("home-watch-cache-{}", std::process::id()));
         let raw = open_sqlite(&StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "vault".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),

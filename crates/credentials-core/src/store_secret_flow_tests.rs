@@ -97,7 +97,7 @@ fn framed_hash(fields: &[&str]) -> String {
 fn grant_rows(store: &EncryptedStore) -> Vec<(String, String, String, u64)> {
     store.store.with_conn(|c| {
         c.prepare("SELECT grant_id,incarnation,flow_id,flow_version FROM secret_flow_grants ORDER BY grant_id")?
-            .query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?.collect()
+            .query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,super::get_sql_uint(r, 3)?)))?.collect()
     }).unwrap()
 }
 
@@ -419,7 +419,7 @@ fn secret_flow_install_approval_releases_three_runs_and_audits_exact_hashes() {
         vec![("secret|key".into(), expected_hash.clone())]
     );
     store.store.with_conn(|c| {
-        let row: (String,u64,String,String,String,String,String) = c.query_row("SELECT flow_id,flow_version,flow_code_hash,flow_install_id,methods,envelope_sha256,card_ref FROM secret_flow_grants", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+        let row: (String,u64,String,String,String,String,String) = c.query_row("SELECT flow_id,flow_version,flow_code_hash,flow_install_id,methods,envelope_sha256,card_ref FROM secret_flow_grants", [], |r| Ok((r.get(0)?,super::get_sql_uint(r, 1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
         assert_eq!(row, (identity().flow_id, identity().version, identity().code_hash, identity().install_id, "[\"GET\"]".into(), expected_hash, "card-1".into()));
         Ok(())
     }).unwrap();

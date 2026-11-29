@@ -37,8 +37,8 @@ pub(super) fn rig() -> (TestTempDir, HomeVault, rusqlite::Connection) {
     ));
     let path = root.join("store.db");
     let descriptor = StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "vault".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),

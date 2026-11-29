@@ -229,18 +229,18 @@ impl EncryptedStore {
             }
             if wanted.is_some_and(|value| value != SECRET_HOME_SELF) {
                 let count = |table: &str| -> rusqlite::Result<u64> {
-                    tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                    tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| super::get_sql_uint(r, 0))
                 };
                 let agent_secrets = count("agent_secrets")?;
                 let now = now_ms();
                 let grants: u64 = tx.query_row(
                     "SELECT COUNT(*) FROM secret_grants WHERE duration='permanent' OR expires_at_ms>?1",
-                    [now], |r| r.get(0),
+                    [now], |r| super::get_sql_uint(r, 0),
                 )?;
                 let flow_grants = count("secret_flow_grants")?;
                 let pending_requests: u64 = tx.query_row(
                     "SELECT COUNT(*) FROM secret_pending_requests WHERE consumed=0 AND request_expires_at_ms>?1",
-                    [now], |r| r.get(0),
+                    [now], |r| super::get_sql_uint(r, 0),
                 )?;
                 if agent_secrets + grants + flow_grants + pending_requests > 0 {
                     return Ok(Err(StoreOpError::SecretHomeNotEmpty {
@@ -687,7 +687,7 @@ pub fn list_agent_secrets_read_only(
                     Ok(OperatorFlowGrantRow {
                         grant_id: r.get(0)?,
                         flow_id: r.get(1)?,
-                        flow_version: r.get(2)?,
+                        flow_version: super::get_sql_uint(r, 2)?,
                         flow_code_hash: r.get(3)?,
                         flow_install_id: r.get(4)?,
                         methods,

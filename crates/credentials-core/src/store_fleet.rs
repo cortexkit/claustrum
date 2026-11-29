@@ -278,7 +278,7 @@ impl EncryptedStore {
         let (state, version, blob): (String, u64, Vec<u8>) = conn.query_row(
             "SELECT state, record_version, envelope FROM credentials WHERE credential_id = ?1",
             [WRAP_KEY_ID],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, super::get_sql_uint(r, 1)?, r.get(2)?)),
         )?;
         if state != "active" {
             return Err(FleetError::EpochUnavailable);
@@ -1257,8 +1257,8 @@ mod tests {
         let count = audit_len(&store);
         drop(store);
         let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "taxonomy-fleet-receipts".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: cortexkit_store::Isolation::Module,
             backend: cortexkit_store::StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),
@@ -1471,8 +1471,8 @@ mod tests {
         set_self(&a, 3);
         drop(a);
         let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "taxonomy-fleet-self".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: cortexkit_store::Isolation::Module,
             backend: cortexkit_store::StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),

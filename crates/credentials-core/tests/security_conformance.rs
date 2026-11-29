@@ -33,8 +33,8 @@ fn tmp_root(tag: &str) -> TestTempDir {
 
 fn descriptor(root: &std::path::Path) -> StorageDescriptor {
     StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

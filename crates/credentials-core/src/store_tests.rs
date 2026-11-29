@@ -179,7 +179,7 @@ fn repeated_scoped_first_use_makes_no_attempt_to_acquire_the_writer() {
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
     store
-        .with_raw_conn(|conn| {
+        .with_raw_writer_mut(|conn| {
             conn.busy_handler(Some(|_| {
                 WRITER_CONTENTION.with(|count| count.set(count.get() + 1));
                 false
@@ -199,6 +199,9 @@ fn repeated_scoped_first_use_makes_no_attempt_to_acquire_the_writer() {
     }
     assert_eq!(WRITER_CONTENTION.with(std::cell::Cell::get), 0);
     assert_eq!(store.recent_auth_events(5).unwrap().len(), 1);
+    store
+        .with_raw_writer_mut(|conn| conn.busy_handler(None::<fn(i32) -> bool>))
+        .unwrap();
     reservation.rollback().unwrap();
 }
 
@@ -502,8 +505,8 @@ fn the_online_grant_listing_keeps_read_and_sign_separate_and_orders_by_prefix() 
     ));
     let db = root.join("store.db");
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db.to_string_lossy().into_owned(),
@@ -576,8 +579,8 @@ fn a_store_ahead_of_this_binary_refuses_to_migrate() {
     ));
     let db = root.join("store.db");
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db.to_string_lossy().into_owned(),
@@ -644,10 +647,27 @@ fn tmp_store(seed: u8) -> (TestTempDir, EncryptedStore) {
     (root, store)
 }
 
+#[test]
+fn linked_sqlite_has_wal_reset_fix() {
+    let (_root, store) = tmp_store(7);
+    let version: String = store
+        .with_raw_conn(|conn| conn.query_row("SELECT sqlite_version()", [], |row| row.get(0)))
+        .expect("read SQLite version from the vault connection");
+    let components: Vec<u32> = version
+        .split('.')
+        .map(|part| part.parse().expect("numeric SQLite version component"))
+        .collect();
+    assert_eq!(components.len(), 3, "unexpected SQLite version: {version}");
+    assert!(
+        components.as_slice() >= &[3, 51, 3],
+        "SQLite {version} predates the WAL-reset fix in 3.51.3"
+    );
+}
+
 fn store_at(db: &std::path::Path, seed: u8) -> EncryptedStore {
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db.to_string_lossy().into_owned(),
@@ -669,14 +689,13 @@ fn writer_selects(store: &EncryptedStore) -> std::sync::Arc<std::sync::atomic::A
     let count = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&count);
     store
-        .with_raw_conn(|conn| {
+        .with_raw_writer_mut(|conn| {
             conn.authorizer(Some(move |context: AuthContext<'_>| {
                 if matches!(context.action, AuthAction::Select) {
                     observed.fetch_add(1, Ordering::Relaxed);
                 }
                 Authorization::Allow
-            }));
-            Ok(())
+            }))
         })
         .unwrap();
     count
@@ -738,6 +757,7 @@ fn public_read_snapshots_issue_no_selects_on_the_writer() {
     );
     store.connector_inventory().unwrap();
     assert_eq!(selects.load(Ordering::Relaxed), 0);
+    store.clear_writer_authorizer().unwrap();
 }
 
 #[test]
@@ -823,6 +843,7 @@ fn pending_enrollment_poll_issues_no_selects_on_the_writer() {
         "documented diagnostic event still uses the writer"
     );
     assert!(writes.has_changed().unwrap());
+    store.clear_writer_authorizer().unwrap();
 }
 
 #[test]
@@ -934,7 +955,7 @@ fn health_counts_intents_and_states_without_inventory_or_intent_details() {
         .open_intent("oauth:healthy", 1, "intent-hash")
         .unwrap();
     store
-        .with_raw_conn(|conn| {
+        .with_raw_writer_mut(|conn| {
             conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
                 AuthAction::Read {
                     table_name: "credential_gateway_settings",
@@ -945,14 +966,14 @@ fn health_counts_intents_and_states_without_inventory_or_intent_details() {
                     column_name: "old_refresh_hash",
                 } => Authorization::Deny,
                 _ => Authorization::Allow,
-            }));
-            Ok(())
+            }))
         })
         .unwrap();
     let health = store.health_snapshot();
     assert_eq!(health.status, crate::health::VaultHealthStatus::Ok);
     assert_eq!(health.active, 1);
     assert_eq!(health.open_intents, 1);
+    store.clear_writer_authorizer().unwrap();
 }
 
 #[test]
@@ -1695,7 +1716,7 @@ fn held_plan_rows(store: &EncryptedStore) -> usize {
     store
         .with_raw_conn(|conn| {
             conn.query_row("SELECT COUNT(*) FROM held_detected_plans", [], |row| {
-                row.get(0)
+                super::get_sql_uint(row, 0)
             })
         })
         .unwrap()
@@ -1721,8 +1742,8 @@ fn hold_test_plan(store: &EncryptedStore, record: &VaultRecord) {
 fn migration_32_adds_held_plans_without_rewriting_records_and_refuses_older_binaries() {
     let root = TestTempDir::new("ck-held-plan-migration");
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -1789,8 +1810,8 @@ fn migration_32_adds_held_plans_without_rewriting_records_and_refuses_older_bina
 fn incarnation_migration_backfills_distinct_non_null_row_identities() {
     let root = TestTempDir::new("ck-incarnation-migration");
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -3588,8 +3609,8 @@ fn wrong_key_fails_closed_at_open() {
     // re-open the same database under a different master key.
     drop(store);
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db_path.to_string_lossy().into_owned(),
@@ -4158,8 +4179,8 @@ fn rotated_vault_reopens_only_under_new_key() {
     drop(store);
 
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db_path.to_string_lossy().into_owned(),

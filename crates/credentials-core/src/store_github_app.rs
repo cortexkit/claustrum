@@ -421,8 +421,8 @@ impl EncryptedStore {
                  AND EXISTS (SELECT 1 FROM credentials WHERE credential_id = ?8 AND incarnation = ?9 \
                              AND state = 'active' AND github_app_relay_slot = ?10)",
                 params![
-                    relay.companion_id, record.record_version, self.key_id.to_hex(), blob, now_ms(),
-                    previous_version, relay.companion.incarnation, relay.app, relay.app_incarnation, relay.slot,
+                    relay.companion_id, super::sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now_ms(),
+                    super::sql_i64(previous_version)?, relay.companion.incarnation, relay.app, relay.app_incarnation, relay.slot,
                 ],
             )?;
             if changed != 1 {

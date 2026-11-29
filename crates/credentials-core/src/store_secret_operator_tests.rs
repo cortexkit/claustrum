@@ -695,8 +695,8 @@ fn read_only_listing_says_a_pre_migration_store_has_no_agent_secret_tables() {
     ));
     let path = root.join("store.db");
     let sqlite = open_sqlite(&StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "op-list-premigration".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),

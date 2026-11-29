@@ -68,8 +68,8 @@ impl EncryptedStore {
                    AND EXISTS (SELECT 1 FROM credentials WHERE credential_id = ?1 \
                                AND incarnation = ?6 AND record_version = ?7 \
                                AND state IN ('active', 'needs_reauth'))",
-                rusqlite::params![intent.credential_id, intent.record_version, intent.old_refresh_hash,
-                                  intent.lease_epoch, intent.started_at_ms, incarnation, version],
+                rusqlite::params![intent.credential_id, super::sql_i64(intent.record_version)?, intent.old_refresh_hash,
+                                  super::sql_i64(intent.lease_epoch)?, intent.started_at_ms, incarnation, super::sql_i64(version)?],
             )?;
             if cleared != 0 {
                 tx.execute(
@@ -315,7 +315,7 @@ impl EncryptedStore {
                         [credential_id],
                         |row| {
                             Ok((
-                                row.get::<_, u64>(0)?,
+                                super::get_sql_uint::<u64>(row, 0)?,
                                 row.get::<_, String>(1)?,
                                 row.get::<_, String>(2)?,
                                 crate::plan_detection::DetectedPlan {

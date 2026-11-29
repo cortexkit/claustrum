@@ -121,8 +121,8 @@ async fn kill9_between_response_and_commit_resolves_to_needs_reauth() {
     // The kernel released the helper's lease lock on death, so we can now open the
     // same database as the "new owner" and reconcile the dangling intent.
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db_path.to_string_lossy().into_owned(),

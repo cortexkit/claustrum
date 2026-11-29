@@ -1131,16 +1131,16 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         ("retired", Some("retired"), false),
         ("absent", None, false),
     ] {
-        let path = root
-            .join(format!("{label}.db"))
-            .to_string_lossy()
-            .into_owned();
+        // Each copied database needs its own lease directory while the source is open.
+        let copy_dir = root.join(label);
+        std::fs::create_dir(&copy_dir).unwrap();
+        let path = copy_dir.join("store.db").to_string_lossy().into_owned();
         store
             .with_raw_conn(|conn| conn.execute("VACUUM INTO ?1", [&path]))
             .unwrap();
         let copy = open_sqlite(&StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: format!("root-setting-{label}"),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite { path },
         })
@@ -1228,16 +1228,15 @@ fn migration_53_broker_action_adds_only_its_table_to_a_step_52_copy() {
         Ok(())
     }).unwrap();
 
-    let path = root
-        .join("broker-action-copy.db")
-        .to_string_lossy()
-        .into_owned();
+    let copy_dir = root.join("broker-action-copy");
+    std::fs::create_dir(&copy_dir).unwrap();
+    let path = copy_dir.join("store.db").to_string_lossy().into_owned();
     store
         .with_raw_conn(|conn| conn.execute("VACUUM INTO ?1", [&path]))
         .unwrap();
     let copy = open_sqlite(&StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "broker-action-copy".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite { path },
     })
@@ -3709,8 +3708,8 @@ fn approved_restart_poll_rotation_and_total_poll_transitions_hold() {
     drop(store);
 
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -4387,8 +4386,8 @@ fn lease_free_readers_leave_expired_pending_rows_untouched_until_writer_reopens(
     drop(read_only);
 
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),

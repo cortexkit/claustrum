@@ -4082,8 +4082,8 @@ mod operator_sign_tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let descriptor = StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "default".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),
@@ -4160,7 +4160,9 @@ mod operator_sign_tests {
             for payload in refused {
                 let changes: u64 = store
                     .with_raw_conn(|conn| {
-                        conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+                        conn.query_row("SELECT total_changes()", [], |r| {
+                            crate::store::get_sql_uint(r, 0)
+                        })
                     })
                     .unwrap();
                 assert!(
@@ -4173,7 +4175,9 @@ mod operator_sign_tests {
                 );
                 let after: u64 = store
                     .with_raw_conn(|conn| {
-                        conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+                        conn.query_row("SELECT total_changes()", [], |r| {
+                            crate::store::get_sql_uint(r, 0)
+                        })
                     })
                     .unwrap();
                 assert_eq!(after, changes, "refused operator input must write nothing");
@@ -4372,8 +4376,8 @@ mod remote_record_handle_tests {
     fn vault() -> (TestTempDir, EncryptedStore) {
         let root = TestTempDir::new(format!("remote-record-handle-{}", std::process::id()));
         let descriptor = StorageDescriptor {
-            module_id: "cortexkit-credentials".into(),
-            storage_namespace: "default".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),

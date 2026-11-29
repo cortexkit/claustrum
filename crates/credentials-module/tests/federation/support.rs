@@ -2035,8 +2035,8 @@ impl HomeStore {
 
     fn open_inner(data_dir: &Path, clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Self {
         let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: "federation-home".into(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: cortexkit_store::Isolation::Module,
             backend: cortexkit_store::StorageBackend::Sqlite {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),

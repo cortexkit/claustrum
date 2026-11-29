@@ -719,7 +719,7 @@ pub(super) fn sweep(
     key: &[u8; 32],
     now: i64,
 ) -> rusqlite::Result<()> {
-    let expired = tx.prepare("SELECT grant_id,secret_name,incarnation,expires_at_ms FROM secret_grants WHERE duration != 'permanent' AND expires_at_ms <= ?1")?.query_map([now], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let expired = tx.prepare("SELECT grant_id,secret_name,incarnation,expires_at_ms FROM secret_grants WHERE duration != 'permanent' AND expires_at_ms <= ?1")?.query_map([now], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,super::get_sql_uint::<u64>(r, 3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, name, incarnation, expiry) in expired {
         tx.execute("DELETE FROM secret_grants WHERE grant_id=?1", [&id])?;
         audit(
@@ -817,7 +817,7 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
         // coverage and never expires, and carries `methods` only for an API key.
         let flow_grants = flows.query_map([secret["incarnation"].as_str().expect("incarnation")], |r| {
             let methods: Option<String> = r.get(4)?;
-            let mut grant = json!({"grant_id":r.get::<_,String>(0)?,"flow":{"flow_id":r.get::<_,String>(1)?,"version":r.get::<_,u64>(2)?,"install_id":r.get::<_,String>(3)?},"duration":"version"});
+            let mut grant = json!({"grant_id":r.get::<_,String>(0)?,"flow":{"flow_id":r.get::<_,String>(1)?,"version":super::get_sql_uint::<u64>(r, 2)?,"install_id":r.get::<_,String>(3)?},"duration":"version"});
             if let Some(methods) = methods {
                 grant["methods"] = serde_json::from_str(&methods).map_err(|e| {
                     rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))

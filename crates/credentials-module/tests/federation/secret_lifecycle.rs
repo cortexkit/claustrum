@@ -480,7 +480,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
                 "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i+1<?1)
                  INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms,flow_id,flow_install_id)
                  SELECT printf('test-%d',i),'approve','key','fixture','fixture',X'','fixture',?2,'fixture','other-install' FROM n",
-                rusqlite::params![MAX_FLOW_SECRET_PENDING_TOTAL, now + 1],
+                rusqlite::params![i64::try_from(MAX_FLOW_SECRET_PENDING_TOTAL).unwrap(), now + 1],
             ).unwrap();
         }
         for (name, tag, is_remote) in [

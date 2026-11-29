@@ -241,8 +241,8 @@ fn old_store(version: u32) -> (crate::test_support::TestTempDir, SqliteStore) {
         std::process::id()
     ));
     let sqlite = open_sqlite(&StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "flow-schema".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: store_file(&root).to_string_lossy().into_owned(),
@@ -462,7 +462,7 @@ fn flow_versions_keep_the_protocol_integer_range_in_grants_and_pending_requests(
         for table in ["secret_flow_grants", "secret_pending_requests"] {
             for version in ["1", "9007199254740991"] {
                 conn.execute_batch(&format!("UPDATE {table} SET flow_version={version}"))?;
-                let stored: u64 = conn.query_row(&format!("SELECT flow_version FROM {table}"), [], |r| r.get(0))?;
+                let stored: u64 = conn.query_row(&format!("SELECT flow_version FROM {table}"), [], |r| super::get_sql_uint(r, 0))?;
                 assert_eq!(stored.to_string(), version);
             }
             for invalid in ["0", "-1", "9007199254740992", "1.5", "'v1'"] {

@@ -1259,8 +1259,8 @@ mod lock_registry_tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let raw = open_sqlite(&StorageDescriptor {
-            module_id: "lock-registry".into(),
-            storage_namespace: "default".into(),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: dir.join("store.db").to_string_lossy().into_owned(),

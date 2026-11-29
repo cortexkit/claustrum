@@ -19,8 +19,8 @@ const FP: &str = "11111111111111111111111111111111";
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: tag.into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -901,8 +901,8 @@ async fn manifest_approve_phone_commits_verifiable_bytes_and_resends_across_rest
     drop(conn);
     drop(store);
     let sqlite = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "manifest-restart".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

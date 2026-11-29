@@ -846,8 +846,8 @@ fn phone_gate_persists_and_defaults_off_and_audits_once() {
         .unwrap();
     drop(store);
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-phone-gate".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -929,8 +929,8 @@ fn phone_gate_cache_loads_unreadable_closed_and_only_publishes_commits() {
     // Damage to the persisted setting is observed on reopen.
     drop(store);
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-phone-gate-cache".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

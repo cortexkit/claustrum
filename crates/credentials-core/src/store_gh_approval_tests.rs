@@ -301,8 +301,8 @@ fn gh_manifest_approval_commits_signature_audits_siblings_and_persistent_exact_r
     );
     drop(store);
     let sqlite = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-manifest-approval-success".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: dir.join("store.db").to_string_lossy().into_owned(),

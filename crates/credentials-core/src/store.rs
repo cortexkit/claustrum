@@ -148,6 +148,34 @@ use refresh::clear_intent_tx;
 /// other domain chain in the same database).
 const SCHEMA_NAMESPACE: &str = "credentials";
 
+// SQLite INTEGER is signed. Keep unsigned Rust values at the API boundary and
+// report the same SQL conversion errors as for out-of-range integer columns and binds.
+pub(crate) fn get_sql_uint<T: TryFrom<i64>>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let value: i64 = row.get(index)?;
+    T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+fn get_sql_optional_uint<T: TryFrom<i64>>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let value: Option<i64> = row.get(index)?;
+    value
+        .map(|value| {
+            T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+        })
+        .transpose()
+}
+
+fn sql_i64<T: TryInto<i64, Error = std::num::TryFromIntError>>(value: T) -> rusqlite::Result<i64> {
+    value
+        .try_into()
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
+}
+
 /// The migration that added `credential_categories` and the `selector_kind` column on
 /// `read_grants`.
 ///
@@ -1991,6 +2019,24 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
         self.store.with_conn(f).map_err(StoreOpError::from)
+    }
+
+    /// Run a test-only closure with mutable access to the live writer so tests can
+    /// install and remove connection-local SQLite hooks.
+    #[cfg(test)]
+    fn with_raw_writer_mut<T>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.store.with_conn_mut(f).map_err(StoreOpError::from)
+    }
+
+    #[cfg(test)]
+    fn clear_writer_authorizer(&self) -> Result<(), StoreOpError> {
+        use rusqlite::hooks::{AuthContext, Authorization};
+        self.with_raw_writer_mut(|conn| {
+            conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        })
     }
 
     /// [`Self::fenced_write`], refusing first if the active transfer key's fence forbids

@@ -108,6 +108,49 @@ fn every_cli_command_runs_in_the_isolated_home() {
 }
 
 #[test]
+fn offline_writer_reopens_the_daemon_owned_store() {
+    let vault = GrantCliVault::new("daemon-owned-offline-writer");
+    let mut daemon_descriptor = StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: vault
+                .data_dir
+                .join("store.db")
+                .to_string_lossy()
+                .into_owned(),
+        },
+    };
+    let sqlite = open_sqlite(&daemon_descriptor).expect("open the supervisor's vault descriptor");
+    EncryptedStore::migrate(&sqlite).unwrap();
+    drop(sqlite);
+
+    vault.bootstrap();
+    let put = vault.run(&[
+        "put",
+        "--id",
+        "apikey:offline-owner-test",
+        "--payload-file",
+        &payload_file("fixture"),
+    ]);
+    assert!(
+        put.status.success(),
+        "{}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+
+    daemon_descriptor.storage_namespace = "other".into();
+    let Err(error) = open_sqlite(&daemon_descriptor) else {
+        panic!("a writer with the wrong namespace opened the daemon-owned store");
+    };
+    assert!(
+        matches!(error, cortexkit_store::StoreError::OwnershipMismatch { .. }),
+        "{error}"
+    );
+}
+
+#[test]
 fn put_rejects_inline_payload_without_echoing_it_and_names_safe_inputs() {
     let vault = GrantCliVault::new("inline-payload-refused");
     vault.bootstrap();
@@ -2704,8 +2747,8 @@ fn ssh_enrollment_cli_replaces_targets_denies_while_off_and_mint_replace_unmarks
     drop(conn);
     success(&["mint-signing-key", "--id", id, "--replace"]);
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db.to_string_lossy().into_owned(),
@@ -2892,8 +2935,8 @@ fn mint_signing_key_custodies_a_usable_key_and_prints_its_public_half() {
     );
 
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: data_dir.join("store.db").to_string_lossy().into_owned(),
@@ -3158,8 +3201,8 @@ fn assert_minted_signature_audit_policy(enabled: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: data_dir.join("store.db").to_string_lossy().into_owned(),
@@ -3236,8 +3279,8 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
         String::from_utf8_lossy(&mint.stderr)
     );
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: vault
@@ -4157,7 +4200,7 @@ fn events_distinguishes_no_events_from_no_table_and_takes_no_lease() {
     std::fs::create_dir_all(&old).unwrap();
     let conn = open_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
-        storage_namespace: "default".into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: old.join("store.db").to_string_lossy().into_owned(),
@@ -4616,7 +4659,7 @@ fn admin_write_refused_while_lease_held() {
         // locks, the admin write is no longer refused, and this test stops proving
         // mutual exclusion while still passing on its other assertions.
         module_id: credentials_core::contract::MODULE_ID.into(),
-        storage_namespace: "default".into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: data_dir.join("store.db").to_string_lossy().into_owned(),
@@ -4717,7 +4760,7 @@ fn read_only_inventory_verbs_succeed_while_exclusive_lease_is_held() {
 
     let descriptor = StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
-        storage_namespace: "default".into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: vault

@@ -371,7 +371,7 @@ impl EncryptedStore {
                 statement.identity,
                 legs_json,
                 created_at_ms,
-                expires_at_ms
+                super::sql_i64(expires_at_ms)?
             ],
         )?;
         append_audit_tx(

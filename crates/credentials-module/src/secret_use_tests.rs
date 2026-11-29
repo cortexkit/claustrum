@@ -6,8 +6,8 @@ use subc_protocol::scope::{ScopeAttributes, ScopeParent};
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-use-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: tag.into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

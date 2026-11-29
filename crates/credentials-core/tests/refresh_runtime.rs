@@ -26,8 +26,8 @@ fn store() -> (TestTempDir, Arc<EncryptedStore>, rusqlite::Connection) {
     ));
     let path = dir.join("store.db");
     let raw = open_sqlite(&StorageDescriptor {
-        module_id: "refresh-runtime".into(),
-        storage_namespace: "default".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),

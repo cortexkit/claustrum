@@ -859,8 +859,8 @@ async fn a_report_leaves_a_refreshable_credential_active_rather_than_latching() 
     // checked deposits require a real App key and an authenticated installations list.
     let seeded = match start_vault_with_seed(|ctx| {
         let descriptor = StorageDescriptor {
-            module_id: MODULE_ID.to_string(),
-            storage_namespace: "default".to_string(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: std::path::Path::new(&ctx.data_dir)
@@ -1328,8 +1328,8 @@ async fn real_daemon_boot_gate_records_why_a_dangling_intent_forced_reauth() {
         // corruption-guard branch and yields `hash_mismatch` instead of the
         // ordinary interrupted-rotation reason this test is about.
         let descriptor = StorageDescriptor {
-            module_id: MODULE_ID.to_string(),
-            storage_namespace: "default".to_string(),
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: std::path::Path::new(&ctx.data_dir)

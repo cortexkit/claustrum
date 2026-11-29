@@ -84,7 +84,7 @@ impl EncryptedStore {
         let row = conn.query_row(
             "SELECT incarnation, record_version, envelope FROM credentials WHERE credential_id = ?1",
             [credential_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, Vec<u8>>(2)?)),
+            |row| Ok((row.get::<_, String>(0)?, super::get_sql_uint::<u64>(row, 1)?, row.get::<_, Vec<u8>>(2)?)),
         ).optional()?;
         let Some((incarnation, record_version, blob)) = row else {
             return Ok(None);

@@ -106,7 +106,7 @@ impl EncryptedStore {
             if runtime.contains(&id) {
                 continue;
             }
-            let version = row.get(1)?;
+            let version = super::get_sql_uint(row, 1)?;
             let bytes: Vec<u8> = row.get(2)?;
             let Ok(plaintext) = envelope::open(
                 &self.key,
@@ -246,7 +246,7 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
                          AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.credential_id=rc.credential_id)\
                      )",
                     [&grant.selector],
-                    |row| row.get::<_, usize>(0),
+                    |row| super::get_sql_uint::<usize>(row, 0),
                 )?
             } else {
                 0

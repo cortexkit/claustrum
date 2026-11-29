@@ -2701,8 +2701,8 @@ fn a_remote_issue_is_audited_once_per_material_across_a_reopen() {
     drop(store);
 
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-federation-issue-once".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -3084,10 +3084,10 @@ fn sealed(tag: u8) -> crate::federation::SealedTransfer {
     }
 }
 
-fn reopen(root: &crate::test_support::TestTempDir, label: &str, seed: u8) -> EncryptedStore {
+fn reopen(root: &crate::test_support::TestTempDir, seed: u8) -> EncryptedStore {
     let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: format!("taxonomy-{label}"),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
@@ -3160,7 +3160,7 @@ fn a_crash_after_the_outgoing_commit_leaves_the_identical_bytes_for_resume() {
         .expect("commit");
     drop(store);
 
-    let store = reopen(&root, label, 231);
+    let store = reopen(&root, 231);
     let row = store
         .outgoing_transfer(TRANSFER_ID)
         .unwrap()

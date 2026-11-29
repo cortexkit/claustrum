@@ -30,7 +30,7 @@ impl EncryptedStore {
             let rows = stmt.query_map([], |row| {
                 Ok(OrgProbeTarget {
                     credential_id: row.get(0)?,
-                    record_version: row.get(1)?,
+                    record_version: super::get_sql_uint(row, 1)?,
                     incarnation: row.get(2)?,
                 })
             })?;
@@ -55,7 +55,7 @@ impl EncryptedStore {
                 ),
                 rusqlite::params![
                     target.credential_id,
-                    target.record_version,
+                    super::sql_i64(target.record_version)?,
                     target.incarnation
                 ],
                 |row| row.get(0),
@@ -93,7 +93,7 @@ impl EncryptedStore {
                      incarnation = excluded.incarnation, org_id = excluded.org_id, observed_at_ms = excluded.observed_at_ms \
                  WHERE credential_orgs.record_version != excluded.record_version \
                     OR credential_orgs.incarnation != excluded.incarnation",
-                rusqlite::params![target.credential_id, target.record_version, target.incarnation, org_id, observed_at_ms],
+                rusqlite::params![target.credential_id, super::sql_i64(target.record_version)?, target.incarnation, org_id, observed_at_ms],
             )?;
             if inserted != 0 {
                 append_audit_tx(tx, &self.audit_key, &AuditRecord {

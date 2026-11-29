@@ -441,8 +441,8 @@ fn gh_manifest_admin_export_reproduces_retained_envelope_after_restart_without_s
     let retained = serde_json::to_vec(&signed["envelope"]).unwrap();
     drop(store);
     let sqlite = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: "taxonomy-manifest-admin-export".into(),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: dir.join("store.db").to_string_lossy().into_owned(),

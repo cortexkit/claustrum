@@ -458,7 +458,7 @@ fn policy_read<T>(
     let rollout = tx.query_row(
         "SELECT manifest_version, version FROM agent_policies ORDER BY manifest_version DESC LIMIT 1",
         [],
-        |row| Ok(AgentPolicyRollout { manifest_version: row.get(0)?, policy_version: row.get(1)? }),
+        |row| Ok(AgentPolicyRollout { manifest_version: super::get_sql_uint(row, 0)?, policy_version: super::get_sql_uint(row, 1)? }),
     ).optional()?.filter(|pair| Some(pair.policy_version) != ready_version);
     let ready = project_ready(&tx, summary)?;
     tx.commit()?;

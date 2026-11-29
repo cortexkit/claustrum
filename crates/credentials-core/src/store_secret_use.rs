@@ -345,7 +345,7 @@ impl EncryptedStore {
         if !local.is_ssh() {
             return Ok(None);
         }
-        let row: Option<(String, u64, Vec<u8>)> = conn.query_row("SELECT incarnation,record_version,envelope FROM credentials WHERE credential_id=?1 AND state='active'", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let row: Option<(String, u64, Vec<u8>)> = conn.query_row("SELECT incarnation,record_version,envelope FROM credentials WHERE credential_id=?1 AND state='active'", [id], |r| Ok((r.get(0)?, super::get_sql_uint(r, 1)?, r.get(2)?))).optional()?;
         let Some((incarnation, version, blob)) = row else {
             return Ok(None);
         };
@@ -1338,7 +1338,7 @@ fn pending(
         }
         // The per-scope limit counts this asker's requests only, so another computer
         // cannot use up the quota of a scope stamp it happens to share.
-        let (total,scope_count):(usize,usize)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(mapped_owner=?1 AND mapped_kind=?2 AND mapped_ref=?3 AND asking_member_id=?4),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL",rusqlite::params![call.scope.owner,call.scope.kind,call.scope.scope_ref,asking_member],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (total,scope_count):(usize,usize)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(mapped_owner=?1 AND mapped_kind=?2 AND mapped_ref=?3 AND asking_member_id=?4),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL",rusqlite::params![call.scope.owner,call.scope.kind,call.scope.scope_ref,asking_member],|r|Ok((super::get_sql_uint(r, 0)?,super::get_sql_uint(r, 1)?)))?;
         if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
             return Ok(Err(SecretError::PendingLimit));
         }
@@ -1378,7 +1378,7 @@ fn pending(
         let bytes = serde_json::to_vec(&statement)
             .map_err(|_| rusqlite_err("statement encoding failed"))?;
         let digest = phone::hex(&payload_hash(&bytes));
-        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.scope.epoch,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use])?;
+        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use])?;
         Ok(Ok(approval_reply(&id, &bytes, expiry)))
     };
     run()
@@ -1633,10 +1633,10 @@ mod receipt_tests {
         (root, store)
     }
 
-    fn reopen(root: &crate::test_support::TestTempDir, tag: &str) -> EncryptedStore {
+    fn reopen(root: &crate::test_support::TestTempDir) -> EncryptedStore {
         let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: "claustrum".into(),
-            storage_namespace: format!("taxonomy-{tag}"),
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: cortexkit_store::Isolation::Module,
             backend: cortexkit_store::StorageBackend::Sqlite {
                 path: root.join("store.db").to_string_lossy().into_owned(),
@@ -1654,7 +1654,7 @@ mod receipt_tests {
     /// A flow grant for [`ASKER`] matching [`flow_call`].
     fn flow_grant(store: &EncryptedStore, id: &str) {
         let flow = flow_call().flow;
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT ?1,name,incarnation,?2,?3,?4,?5,'[\"GET\"]',?6,'envelope-hash',?7 FROM agent_secrets WHERE name='key'", rusqlite::params![id, flow.flow_id, flow.version, flow.code_hash, flow.install_id, NOW, ASKER]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT ?1,name,incarnation,?2,?3,?4,?5,'[\"GET\"]',?6,'envelope-hash',?7 FROM agent_secrets WHERE name='key'", rusqlite::params![id, flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW, ASKER]).map(|_| ())).unwrap();
     }
 
     fn count(store: &EncryptedStore, query: &str) -> i64 {
@@ -1921,7 +1921,7 @@ mod receipt_tests {
         let seals = Cell::new(0);
         assert_eq!(forward(&store, &aad(), NOW, &seals), Ok(sealed(1)));
         drop(store);
-        let store = reopen(&root, tag);
+        let store = reopen(&root);
         assert_eq!(forward(&store, &aad(), NOW + 1, &seals), Ok(sealed(1)));
         assert_eq!(releases(&store), 1);
         // A local call that reaches the write path sweeps the payload at expiry,
@@ -2185,7 +2185,7 @@ mod receipt_tests {
 
         // Flow releases follow the same rule.
         let flow = flow_call().flow;
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT 'local-flow',name,incarnation,?1,?2,?3,?4,'[\"GET\"]',?5,'envelope-hash','' FROM agent_secrets WHERE name='key'", rusqlite::params![flow.flow_id, flow.version, flow.code_hash, flow.install_id, NOW]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT 'local-flow',name,incarnation,?1,?2,?3,?4,'[\"GET\"]',?5,'envelope-hash','' FROM agent_secrets WHERE name='key'", rusqlite::params![flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW]).map(|_| ())).unwrap();
         flow_grant(&store, "forwarded-flow");
         store.secret_flow_use(&flow_call(), || NOW).unwrap();
         let flow_aad = aad().iter().rev().copied().collect::<Vec<_>>();

@@ -1086,7 +1086,7 @@ impl EncryptedStore {
                         let envelope: Vec<u8> = row.get(2)?;
                         Ok(AccountMachineKey {
                             incarnation: row.get(0)?,
-                            record_version: row.get(1)?,
+                            record_version: super::get_sql_uint(row, 1)?,
                             envelope_digest: sha256_hex_of_bytes(&envelope),
                             credential_id: credential_id.clone(),
                             envelope,
@@ -1781,7 +1781,7 @@ impl EncryptedStore {
             let categories: usize = tx.query_row(
                 "SELECT COUNT(*) FROM credential_categories WHERE credential_id = ?1",
                 [credential_id],
-                |row| row.get(0),
+                |row| super::get_sql_uint(row, 0),
             )?;
             let companion = managed_github_app_companion(tx, credential_id)?;
             clear_agent_ssh_state_tx(tx, credential_id)?;
@@ -1804,7 +1804,7 @@ impl EncryptedStore {
                 handles = tx.query_row(
                     "SELECT COUNT(*) FROM handles WHERE credential_id = ?1 AND revoked = 0",
                     [credential_id],
-                    |row| row.get(0),
+                    |row| super::get_sql_uint(row, 0),
                 )?;
                 tx.execute(
                     "DELETE FROM handles WHERE credential_id = ?1",
@@ -1949,7 +1949,7 @@ impl EncryptedStore {
             tx.execute(
                 "UPDATE credentials SET state = 'corrupt', updated_at_ms = ?1
                  WHERE credential_id = ?2 AND record_version = ?3",
-                rusqlite::params![now, credential_id, expected_version],
+                rusqlite::params![now, credential_id, super::sql_i64(expected_version)?],
             )
             .map(Some)
         })?;

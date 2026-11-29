@@ -41,8 +41,8 @@ fn record(email: Option<String>) -> Result<credentials_core::record::VaultRecord
 fn store(label: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let dir = TestTempDir::new(format!("gmail-{label}-{}", std::process::id()));
     let raw = open_sqlite(&StorageDescriptor {
-        module_id: "gmail-tests".into(),
-        storage_namespace: "vault".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: dir.join("store.db").to_string_lossy().into_owned(),

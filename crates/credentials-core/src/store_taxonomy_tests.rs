@@ -8,8 +8,8 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 pub(super) fn sqlite(label: &str, seed: u8) -> (TestTempDir, SqliteStore) {
     let root = TestTempDir::new(format!("taxonomy-{label}-{}-{seed}", std::process::id()));
     let descriptor = StorageDescriptor {
-        module_id: "claustrum".into(),
-        storage_namespace: format!("taxonomy-{label}"),
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),

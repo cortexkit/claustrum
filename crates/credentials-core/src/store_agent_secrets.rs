@@ -79,7 +79,7 @@ impl EncryptedStore {
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, u64>(1)?,
+                        super::get_sql_uint::<u64>(r, 1)?,
                         r.get::<_, Vec<u8>>(2)?,
                     ))
                 },
@@ -159,7 +159,7 @@ pub(super) fn rotate_agent_secrets_tx(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, u64>(3)?,
+                super::get_sql_uint::<u64>(r, 3)?,
                 r.get::<_, Vec<u8>>(4)?,
                 r.get::<_, String>(5)?,
             ))

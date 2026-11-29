@@ -19,7 +19,7 @@ impl EncryptedStore {
             // table cannot be read, as the credential table may still be serviceable.
             if let Ok((open, overdue)) = conn.query_row(
                 "SELECT COUNT(*), COUNT(CASE WHEN started_at_ms < ?1 THEN 1 END) FROM refresh_intent",
-                [cutoff], |row| Ok((row.get(0)?, row.get(1)?)),
+                [cutoff], |row| Ok((super::get_sql_uint(row, 0)?, super::get_sql_uint(row, 1)?)),
             ) {
                 summary.health.open_intents = open;
                 summary.health.overdue_intents = overdue;
@@ -31,7 +31,7 @@ impl EncryptedStore {
                 "SELECT CASE WHEN state <> 'active' AND length(CAST(credential_id AS BLOB)) <= ?1 \
                   THEN credential_id END, state FROM credentials ORDER BY credential_id",
             )?;
-            let mut rows = stmt.query([MAX_LISTED_ID_BYTES])?;
+            let mut rows = stmt.query([super::sql_i64(MAX_LISTED_ID_BYTES)?])?;
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
                 let state: String = row.get(1)?;
@@ -63,7 +63,7 @@ fn sample_overdue_intents(
     )?;
     let mut rows = stmt.query(rusqlite::params![
         cutoff,
-        crate::health::MAX_LISTED_ID_BYTES
+        super::sql_i64(crate::health::MAX_LISTED_ID_BYTES)?
     ])?;
     while summary.wants_overdue_sample() {
         let Some(row) = rows.next()? else {

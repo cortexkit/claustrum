@@ -90,7 +90,7 @@ pub fn check_condition_link(
 fn condition_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Condition> {
     Ok(Condition {
         reason: row.get(0)?,
-        since_ms: row.get(1)?,
+        since_ms: super::get_sql_uint(row, 1)?,
         action_url: row.get(2)?,
     })
 }
@@ -180,7 +180,7 @@ pub(super) fn scoped_inventory_conditions(
                 ScopedInventoryCondition {
                     incarnation,
                     reason: row.get(2)?,
-                    since_ms: row.get(3)?,
+                    since_ms: super::get_sql_uint(row, 3)?,
                 },
             );
         }
@@ -200,7 +200,7 @@ pub(super) fn write_remote_condition_tx(
              (credential_id, incarnation, reason, since_ms, action_url) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(credential_id) DO UPDATE SET incarnation = excluded.incarnation, \
              reason = excluded.reason, since_ms = excluded.since_ms, action_url = excluded.action_url",
-            rusqlite::params![id, incarnation, condition.reason, condition.since_ms, condition.action_url],
+            rusqlite::params![id, incarnation, condition.reason, super::sql_i64(condition.since_ms)?, condition.action_url],
         )?;
     } else if read_schema_version(tx)? >= CONDITION_SCHEMA_VERSION {
         tx.execute(
@@ -281,7 +281,7 @@ impl EncryptedStore {
                     "SELECT record_version, state, envelope FROM credentials \
                      WHERE credential_id = ?1 AND incarnation = ?2",
                     rusqlite::params![id, incarnation],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((super::get_sql_uint(row, 0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
             let Some((version, state, blob)) = row else {
@@ -319,7 +319,7 @@ impl EncryptedStore {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(credential_id) DO UPDATE SET \
                          incarnation = excluded.incarnation, reason = excluded.reason, since_ms = excluded.since_ms, \
                          reporter = excluded.reporter, action_url = excluded.action_url",
-                        rusqlite::params![id, incarnation, report.reason, since, ctx.actor, report.action_url],
+                        rusqlite::params![id, incarnation, report.reason, super::sql_i64(since)?, ctx.actor, report.action_url],
                     )?;
                     applied = true;
                     self.audit_condition(tx, id, AuditOp::ReportCondition, ctx)?;
@@ -342,7 +342,7 @@ impl EncryptedStore {
         self.fenced_write_or_refuse(|tx| {
             let version: Option<u64> = tx.query_row(
                 "SELECT record_version FROM credentials WHERE credential_id = ?1 AND incarnation = ?2",
-                rusqlite::params![id, incarnation], |row| row.get(0),
+                rusqlite::params![id, incarnation], |row| super::get_sql_uint(row, 0),
             ).optional()?;
             let Some(version) = version else {
                 return Ok(Err(StoreOpError::NotFound));

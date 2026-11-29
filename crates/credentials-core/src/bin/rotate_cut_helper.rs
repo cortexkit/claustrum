@@ -83,8 +83,8 @@ fn main() {
     let k1 = resolver::bootstrap(&config).expect("bootstrap");
     record_key(&keys_file, "k1", &k1);
     let descriptor = StorageDescriptor {
-        module_id: "cortexkit-credentials".into(),
-        storage_namespace: "vault".into(),
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: db_path.clone(),

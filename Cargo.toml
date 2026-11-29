@@ -42,7 +42,7 @@ subc-config = "0.1.11"
 # Same release family as subc-protocol, which subc-client-rs pins it alongside.
 subc-control = "0.43.0"
 
-cortexkit-store = "0.2.4"
+cortexkit-store = "0.5.1"
 # 0.1.4: `durable_replace`, the crash-durable replace every temp-then-rename publish
 # in this workspace goes through (MoveFileExW write-through on Windows).
 cortexkit-lease = "0.1.4"
@@ -61,7 +61,7 @@ tracing = "0.1"
 
 # The same rusqlite (bundled) cortexkit-store uses, so the Connection/Transaction
 # types the fenced-write closures expose unify with ours.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

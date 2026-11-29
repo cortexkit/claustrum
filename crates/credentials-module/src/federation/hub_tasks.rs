@@ -29,10 +29,10 @@ pub(super) async fn observe_hub_identity(
 ) -> Result<(), StoreOpError> {
     if let Some(identity) = hub.identity() {
         let store = Arc::clone(store);
-        let moved = tokio::task::spawn_blocking(move || store.observe_hub_id(&identity.id))
+        let queued = tokio::task::spawn_blocking(move || store.observe_hub_id(&identity.id))
             .await
             .map_err(|_| StoreOpError::Store("hub identity store job stopped".into()))??;
-        if moved {
+        if queued {
             let generation = identity.generation;
             tracing::info!(target: "federation", generation, "hub changed; queued vault re-seed");
         }

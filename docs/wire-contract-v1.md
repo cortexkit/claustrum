@@ -2284,13 +2284,14 @@ No pairing id is included in a hub value. A home publishes a snapshot only while
 sharing is enabled and the member holds a current `remote_read` grant; the
 projection includes only the logins those grants cover.
 
-When the bus names a different hub, the vault schedules its login lists and its
-own signed activation report for publication from local state. It does not copy
-values from the old hub. The publishers can replay the stored values at the
-same generation or sequence; a fresh seal or signature follows the existing
-rules for advancing those counters. The first named hub is recorded without
-forcing a rewrite; reconnecting to the same hub or using an older bus that does
-not name its hub also does not force a rewrite.
+When the bus first names a hub or names a hub with a different id, the vault
+records the id and queues all its login lists and its own signed activation
+report for publication in the same store transaction. It publishes from local
+state, not by copying values from the old hub. The publishers can replay the
+stored values at the same generation or sequence and leave matching values in
+place. A fresh seal or signature follows the existing rules for advancing those
+counters. Seeing the same hub id again or using a bus that does not name its hub
+does not queue a re-seed.
 
 The outer JSON object is exactly `{v, enc_b64, ciphertext_b64, aad}`, with `v: 1`.
 The seal uses RFC 9180 Auth mode and the suite in §13, with the home's active

@@ -1241,26 +1241,93 @@ async fn hub_move_queue_survives_restart_before_publication() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn hub_move_observation_only_queues_when_the_id_differs() {
+async fn first_hub_identity_reseeds_the_current_hub_but_repeated_identity_does_not() {
     let (mut rig, reporter, before) = delivered_vault().await;
     stop_publishers(&mut rig, reporter).await;
-    let logins = rig.store.list_hub_login_targets().unwrap();
-    let report = rig.store.hub_report_task_state().unwrap();
     assert_eq!(seeded_hub(&rig), None);
 
-    for identity in [named_hub(HUB_A, 1), named_hub(HUB_A, 2), None] {
+    let mut queued_logins = rig.store.list_hub_login_targets().unwrap();
+    queued_logins
+        .iter_mut()
+        .for_each(|row| row.delivered = false);
+    let mut queued_report = rig.store.hub_report_task_state().unwrap().unwrap();
+    queued_report.sent = false;
+    rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
+    assert!(rig.store.list_hub_login_targets().unwrap() == queued_logins);
+    assert!(rig.store.hub_report_task_state().unwrap() == Some(queued_report));
+
+    // Remove the hub copies to exercise the writes; publishers leave matching
+    // values in place when checking delivery.
+    let keys = [
+        (SHARED_LOGINS, format!("{HOME_BOX}.{MEMBER_BOX}")),
+        (SHARED_LOGINS, format!("{HOME_BOX}.{NEW_MEMBER_BOX}")),
+        (MANIFEST_ACTIVE, HOME_BOX.to_owned()),
+    ];
+    for (bucket, key) in &keys {
+        rig.hub.delete(bucket, key).unwrap();
+    }
+    let mut watch = publication(&rig.hub).await;
+    let reporter = start_publishers(&mut rig);
+    let after = counters(&mut watch).await;
+    assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
+    stop_publishers(&mut rig, reporter).await;
+
+    let entries = |hub: &StandIn| {
+        keys.each_ref()
+            .map(|(bucket, key)| hub.entry(bucket, key).unwrap())
+    };
+    let republished = entries(&rig.hub);
+    let logins = rig.store.list_hub_login_targets().unwrap();
+    let report = rig.store.hub_report_task_state().unwrap();
+    for identity in [named_hub(HUB_A, 2), None] {
         let writes = rig.store.subscribe_writes();
-        let first = seeded_hub(&rig).is_none();
         rig.client.connect_to(&rig.hub, identity);
         hub_tasks::observe_hub_identity(&rig.store, &rig.client)
             .await
             .unwrap();
         assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
-        assert_eq!(writes.has_changed().unwrap(), first);
+        assert!(!writes.has_changed().unwrap());
         assert!(rig.store.list_hub_login_targets().unwrap() == logins);
         assert!(rig.store.hub_report_task_state().unwrap() == report);
-        assert_eq!(counters(&mut publication(&rig.hub).await).await, before);
+        assert_eq!(entries(&rig.hub), republished);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_hub_identity_reseeds_an_empty_replacement_hub() {
+    let (mut rig, reporter, before) = delivered_vault().await;
+    stop_publishers(&mut rig, reporter).await;
+    assert_eq!(seeded_hub(&rig), None);
+
+    let new = StandIn::new();
+    let mut watch = publication(&new).await;
+    rig.client.connect_to(&new, named_hub(HUB_B, 2));
+    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
+        .await
+        .unwrap();
+    assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_B));
+
+    // Check the queue before starting the publishers: their startup repair can
+    // fill an empty hub even if observing its id did not queue a re-seed.
+    let queued = rig.store.list_hub_login_targets().unwrap();
+    assert_eq!(queued.len(), 2);
+    assert!(
+        queued.iter().all(|row| !row.delivered),
+        "first observation must queue every delivered login list"
+    );
+    assert!(
+        !rig.store.hub_report_task_state().unwrap().unwrap().sent,
+        "first observation must queue the sent report"
+    );
+
+    let reporter = start_publishers(&mut rig);
+    let after = counters(&mut watch).await;
+    assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
+    stop_publishers(&mut rig, reporter).await;
 }
 
 #[tokio::test(start_paused = true)]

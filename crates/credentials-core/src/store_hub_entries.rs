@@ -214,8 +214,9 @@ fn hub_login_target(row: &Row<'_>) -> rusqlite::Result<HubLoginTarget> {
 }
 
 impl EncryptedStore {
-    /// Record a ready hub's id and return whether publication was queued for a move.
-    /// The first observed id is recorded without invalidating existing deliveries.
+    /// Queue publication and record a ready hub's id on first observation or when
+    /// the id changes. A first id can name a new hub that has none of our values.
+    /// Return whether the id was recorded and publication queued.
     pub fn observe_hub_id(&self, id: &str) -> Result<bool, StoreOpError> {
         use super::federation_store::{read_setting, write_setting_tx};
 
@@ -224,17 +225,14 @@ impl EncryptedStore {
             if previous.as_deref() == Some(id) {
                 return Ok(false);
             }
-            if previous.is_some() {
-                // The existing writers can replay the stored bytes. On restart the
-                // home writer rechecks the logins a member can read and may seal a newer generation.
-                tx.execute(
-                    "UPDATE hub_login_targets SET delivered = 0 WHERE delivered = 1",
-                    [],
-                )?;
-                tx.execute("UPDATE hub_report_task SET sent = 0 WHERE sent = 1", [])?;
-            }
+            // Leave the counters and bytes intact so publishers can replay the same values.
+            tx.execute(
+                "UPDATE hub_login_targets SET delivered = 0 WHERE delivered = 1",
+                [],
+            )?;
+            tx.execute("UPDATE hub_report_task SET sent = 0 WHERE sent = 1", [])?;
             write_setting_tx(tx, LAST_SEEDED_HUB_SETTING, id)?;
-            Ok(previous.is_some())
+            Ok(true)
         })?)
     }
 

@@ -1961,6 +1961,14 @@ federation log tells you why sharing has not started:
 A hub outage does not itself remove any previously stored login copies. Changes to
 shared login lists and remote manifest version reports cannot arrive during the outage.
 
+The first time ck-bus names the connected hub, or when its hub id changes, each
+vault queues its login lists and its own signed activation report from local
+state. This covers a hub move even if the destination is the first hub the vault
+has seen named. No data is copied from the old hub, and matching values already
+on the connected hub can be left in place. Seeing the same hub id again, or
+connecting through an older ck-bus that does not report a hub id, does not queue
+a re-seed.
+
 #### Keep this computer's vault separate
 
 Edit `<config home>/cortexkit/claustrum.jsonc` to opt this computer out of automatic

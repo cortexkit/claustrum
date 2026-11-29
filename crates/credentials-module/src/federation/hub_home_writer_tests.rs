@@ -1105,6 +1105,18 @@ async fn stop_publishers(rig: &mut Rig, reporter: JoinHandle<()>) {
     reporter.abort();
     assert!(wait(reporter).await.unwrap_err().is_cancelled());
     rig.stop().await;
+    // A store job the publishers had already handed to spawn_blocking keeps running
+    // after the abort and can still commit. Tests that watch for writes after this
+    // point must not see it, so wait until the rig holds the only store reference.
+    // Use a wall-clock guard: yielding keeps paused Tokio time from advancing.
+    let deadline = std::time::Instant::now() + PROGRESS_TIMEOUT;
+    while Arc::strong_count(&rig.store) > 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a stopped publisher still holds the store",
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 async fn delivered_vault() -> (Rig, JoinHandle<()>, [i64; 3]) {

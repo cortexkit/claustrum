@@ -1,15 +1,16 @@
 //! Interactive, device, API-key, gateway, and browser login and logout commands.
 
+use super::login_shared::uses_device_login;
 #[cfg(all(test, unix))]
 use super::spawn_browser;
 use super::{
     api_key_login, browser_login, check_deposit_provider_flags, commit_admin,
     commit_admin_with_key, commit_login_admin, google_login, has_flag, login_listener,
-    login_provider, login_wire, normalize_gateway_base_url, optional, parse_credential_id,
+    login_provider, login_shared, normalize_gateway_base_url, optional, parse_credential_id,
     parse_gateway_header, parse_inventory, preflight_login, provider_id_flags, provider_login,
     put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody,
-    CliError, CredentialKind, DeviceKind, ExchangeWire, GlobalArgs, LoginProvider, RecordIdentity,
-    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode,
+    VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -403,16 +404,6 @@ fn pick_login_interactively(
     }
 }
 
-/// Whether a login runs the device-code flow instead of the browser authorize flow.
-///
-/// A provider with no authorize URL can only log in by device code, so it must take
-/// this path even without `--device`. Listing device-only providers by name let a new
-/// one (Meta) fall through to the browser flow, which then failed building an
-/// authorize URL from the empty string.
-fn uses_device_login(wire: &LoginProvider, requested_device: bool) -> bool {
-    requested_device || (wire.device.is_some() && wire.authorize_url.is_empty())
-}
-
 fn cmd_device_login(
     global: &GlobalArgs,
     args: &[String],
@@ -421,10 +412,7 @@ fn cmd_device_login(
     wire: &LoginProvider,
     replace: bool,
 ) -> Result<(), CliError> {
-    use credentials_core::device_flow::{
-        authorize_device_flow, authorize_openai_device_flow, DeviceBodyEncoding, DeviceFlowConfig,
-    };
-    use credentials_core::refresh_adapters::{github_copilot, kimi, meta, xai, RefreshAdapter};
+    use login_shared::{DeviceRecordError, StartDeviceError};
 
     let preflighted_key = preflight_login(
         global,
@@ -436,127 +424,63 @@ fn cmd_device_login(
     let http = login_transport()?;
     let http = http.as_ref();
     let clock = LoginClock::new()?;
-    let print_device_instructions = |auth: &credentials_core::DeviceAuthorization| {
+    let Some(kind) = wire.device else {
+        return Err(CliError::Usage(format!(
+            "provider '{provider}' does not support device login"
+        )));
+    };
+    let tokens = tokio_block_on(async {
+        let auth = login_shared::authorize_device(http, kind, &global.data_dir, &clock, &|| false)
+            .await
+            .map_err(|error| match error {
+                StartDeviceError::Flow(error) => device_login_error(error),
+                StartDeviceError::KimiDeviceId(error) => {
+                    CliError::Io(format!("Kimi device id: {error}"))
+                }
+            })?;
         println!("Enter this code: {}", auth.user_code);
         println!("Verification URL: {}", auth.verification_uri);
         if let Some(complete) = auth.verification_uri_complete.as_deref() {
             println!("Direct verification URL: {complete}");
         }
-    };
-    let run_standard = |cfg: &DeviceFlowConfig| {
-        tokio_block_on(async {
-            let auth = authorize_device_flow(http, cfg, &clock, &|| false).await?;
-            print_device_instructions(&auth);
-            auth.poll(http, &clock, &|| false).await
-        })
-        .map_err(device_login_error)
-    };
+        auth.poll(http, &clock, &|| false)
+            .await
+            .map_err(device_login_error)
+    })?;
 
-    let tokens = match wire.device {
-        Some(DeviceKind::Meta) => run_standard(&meta::device_config())?,
-        Some(DeviceKind::GithubCopilot) => {
-            let mut cfg = DeviceFlowConfig::new(
-                github_copilot::DEVICE_CODE_URL,
-                github_copilot::DEVICE_TOKEN_URL,
-                github_copilot::CLIENT_ID,
-                DeviceBodyEncoding::Json,
-            );
-            cfg.scope = Some("read:user".into());
-            cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
-            run_standard(&cfg)?
-        }
-        Some(DeviceKind::Kimi) => {
-            let path = kimi::device_id_path(&global.data_dir);
-            let device_id = kimi::ensure_device_id(&path)
-                .map_err(|e| CliError::Io(format!("Kimi device id: {e}")))?;
-            let mut cfg = DeviceFlowConfig::new(
-                kimi::DEVICE_AUTH_URL,
-                kimi::TOKEN_URL,
-                kimi::CLIENT_ID,
-                DeviceBodyEncoding::Form,
-            );
-            cfg.extra_headers = vec![
-                ("Accept".into(), "application/json".into()),
-                ("User-Agent".into(), kimi::USER_AGENT.into()),
-                ("X-Msh-Platform".into(), kimi::PLATFORM.into()),
-                ("X-Msh-Device-Id".into(), device_id),
-            ];
-            run_standard(&cfg)?
-        }
-        Some(DeviceKind::Xai) => {
-            let mut cfg = DeviceFlowConfig::new(
-                xai::DEVICE_CODE_URL,
-                xai::DEVICE_TOKEN_URL,
-                xai::GROK_CLI_CLIENT_ID,
-                DeviceBodyEncoding::Form,
-            );
-            cfg.scope = Some(xai::DEVICE_SCOPE.into());
-            cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
-            run_standard(&cfg)?
-        }
-        Some(DeviceKind::OpenAi) => tokio_block_on(async {
-            let auth = authorize_openai_device_flow(
-                http,
-                credentials_core::refresh_adapters::openai::CODEX_CLIENT_ID,
-                &clock,
-                &|| false,
-            )
-            .await?;
-            print_device_instructions(&auth);
-            auth.poll(http, &clock, &|| false).await
-        })
-        .map_err(device_login_error)?,
-        None => {
-            return Err(CliError::Usage(format!(
-                "provider '{provider}' does not support device login"
-            )))
-        }
-    };
-
-    let record = if matches!(wire.device, Some(DeviceKind::Meta)) {
-        let presence = |present| if present { "present" } else { "absent" };
+    let presence = |present| if present { "present" } else { "absent" };
+    if matches!(kind, DeviceKind::Meta) {
         println!(
             "Meta device-token response: refresh token {}; expiry field {}",
             presence(tokens.refresh_token.is_some()),
             presence(tokens.expiry_field_present)
         );
-        let (record, fields) = tokio_block_on(meta::login_record(tokens, http))
-            .map_err(|e| CliError::Io(format!("Meta Muse login failed: {e}")))?;
-        println!(
-            "Meta key response: expiry field {}",
-            presence(fields.key_expiry_field_present)
-        );
-        record
-    } else if matches!(wire.device, Some(DeviceKind::GithubCopilot)) {
-        let github_credential = credentials_core::oauth::OAuthCredential {
-            access_token: String::new().into(),
-            refresh_token: tokens.access_token.into(),
-            expires_at_ms: None,
-            token_url: github_copilot::TOKEN_URL.into(),
-            client_id: Some(github_copilot::CLIENT_ID.into()),
-            client_secret: None,
-            scopes: vec!["read:user".into()],
-        };
-        let exchanged = tokio_block_on(
-            github_copilot::GithubCopilotAdapter::new().refresh(&github_credential, http),
-        )
-        .map_err(|e| CliError::Io(e.to_string()))?;
-        let oauth = credentials_core::oauth::OAuthCredential {
-            access_token: exchanged.access_token.clone(),
-            refresh_token: exchanged.refresh_token,
-            expires_at_ms: exchanged.expires_at_ms,
-            token_url: github_copilot::TOKEN_URL.into(),
-            client_id: Some(github_copilot::CLIENT_ID.into()),
-            client_secret: None,
-            scopes: vec!["read:user".into()],
-        };
-        let payload = credentials_core::secret::SecretBytes::new(
-            oauth.access_token.expose().as_bytes().to_vec(),
-        );
-        VaultRecord::new_oauth("login", wire.adapter_name, oauth, payload)
-    } else {
-        device_oauth_record(wire, tokens)?
-    };
+    }
+    let completed = tokio_block_on(login_shared::device_record(
+        wire,
+        kind,
+        tokens,
+        http,
+        &|| false,
+    ))
+    .map_err(|error| match error {
+        DeviceRecordError::Cancelled => {
+            device_login_error(credentials_core::device_flow::DeviceFlowError::Cancelled)
+        }
+        DeviceRecordError::MissingRefreshToken => CliError::Io(format!(
+            "{} device flow returned no refresh token",
+            wire.key
+        )),
+        DeviceRecordError::Meta(error) => CliError::Io(format!("Meta Muse login failed: {error}")),
+        DeviceRecordError::Copilot(error) => CliError::Io(error.to_string()),
+    })?;
+    if let Some(present) = completed.meta_key_expiry_field_present {
+        println!("Meta key response: expiry field {}", presence(present));
+    }
+    if let Some(identity) = completed.reported_identity.as_ref() {
+        print_login_identity(wire.key, identity);
+    }
+    let record = completed.record;
     if replace {
         commit_login_admin(
             global,
@@ -644,57 +568,9 @@ fn device_login_error(error: credentials_core::device_flow::DeviceFlowError) -> 
     CliError::Io(format!("device login failed: {legacy}"))
 }
 
-fn device_oauth_record(
-    wire: &LoginProvider,
-    tokens: credentials_core::device_flow::DeviceTokens,
-) -> Result<VaultRecord, CliError> {
-    let refresh_token = tokens.refresh_token.ok_or_else(|| {
-        CliError::Io(format!(
-            "{} device flow returned no refresh token",
-            wire.key
-        ))
-    })?;
-    let tokens = credentials_core::oauth_login::LoginTokens {
-        access_token: tokens.access_token,
-        refresh_token,
-        expires_at_ms: tokens.expires_at_ms,
-        id_token: tokens.id_token,
-        account: None,
-        organization: None,
-    };
-    let identity = match wire.device {
-        Some(DeviceKind::OpenAi | DeviceKind::Xai) => login_identity(wire.key, &tokens),
-        _ => RecordIdentity::default(),
-    };
-    let oauth = credentials_core::oauth::OAuthCredential {
-        access_token: tokens.access_token.into(),
-        refresh_token: tokens.refresh_token.into(),
-        expires_at_ms: tokens.expires_at_ms,
-        token_url: wire.token_url.to_string(),
-        client_id: Some(wire.client_id.to_string()),
-        client_secret: None,
-        scopes: wire.scopes.iter().map(|scope| scope.to_string()).collect(),
-    };
-    let payload =
-        credentials_core::secret::SecretBytes::new(oauth.access_token.expose().as_bytes().to_vec());
-    Ok(VaultRecord::new_oauth("login", wire.adapter_name, oauth, payload).with_identity(identity))
-}
-
-fn login_identity(
-    provider: &str,
-    tokens: &credentials_core::oauth_login::LoginTokens,
-) -> RecordIdentity {
-    use credentials_core::oauth_login::{
-        account_id_for_adapter, decode_jwt_claims, extract_chatgpt_account_id,
-    };
-
-    let account_from_token = if provider == "xai" {
-        account_id_for_adapter(provider, &tokens.access_token)
-    } else {
-        extract_chatgpt_account_id(tokens)
-    };
+fn print_login_identity(provider: &str, identity: &RecordIdentity) {
     if provider == "openai" {
-        match account_from_token.as_deref() {
+        match identity.account_id.as_deref() {
             Some(account) => println!("chatgpt account id: {account}"),
             None => println!(
                 "WARNING: the minted token carries no chatgpt_account_id claim; \
@@ -702,31 +578,12 @@ fn login_identity(
             ),
         }
     }
-    // Account identity is display metadata, not used for authorization. Anthropic
-    // sends it inline; OIDC providers include it in the identity token.
-    let identity = RecordIdentity {
-        account_id: tokens
-            .account
-            .as_ref()
-            .and_then(|a| a.uuid.clone())
-            .or(account_from_token),
-        email: tokens
-            .account
-            .as_ref()
-            .and_then(|a| a.email_address.clone())
-            .or_else(|| {
-                let claims = decode_jwt_claims(tokens.id_token.as_deref()?)?;
-                Some(claims.get("email")?.as_str()?.to_owned())
-            }),
-        org_name: tokens.organization.as_ref().and_then(|o| o.name.clone()),
-    };
     if let Some(email) = identity.email.as_deref() {
         match identity.org_name.as_deref() {
             Some(org) => println!("account: {email} · {org}"),
             None => println!("account: {email}"),
         }
     }
-    identity
 }
 
 struct OtherApiKeyChoice {
@@ -983,10 +840,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
     check_deposit_provider_flags(explicit_id.as_deref(), &explicit_ids)?;
-    use credentials_core::oauth_login::{
-        access_token_expiry_ms, exchange_authorization_code, exchange_authorization_code_form,
-        generate_pkce, generate_state,
-    };
+    use credentials_core::oauth_login::{generate_pkce, generate_state};
 
     // With --provider the flow is fully flag-driven (scriptable); without it, the
     // interactive picker owns provider + id + replace selection.
@@ -1190,19 +1044,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             }
         }
 
-        let record =
-            VaultRecord::new_static(CredentialKind::ApiKey, "login", key.into_bytes(), None);
-        // The account id becomes the record's identity, which the read surface serves as
-        // `identity.account_id` on `credential.get_scoped` and `credential.list_scoped`:
-        // consumers such as Broca need it to build the provider's request URLs.
-        let record = match account_id {
-            Some(account_id) => record.with_identity(RecordIdentity {
-                account_id: Some(account_id),
-                email: None,
-                org_name: None,
-            }),
-            None => record,
-        };
+        let record = login_shared::api_key_record(key, account_id);
 
         let (audit_op, store_mode) = if replace {
             (AdminAuditOp::Overwrite, StoreMode::ReplaceUnconditional)
@@ -1375,7 +1217,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // the browser, which is the most expensive place to fail. So the authorize URL
     // and both exchange arms below read this plan, and nothing past here works out a
     // redirect of its own.
-    let plan = login_wire::plan_login_wire(
+    let plan = login_shared::plan_login_wire(
         wire,
         listener.is_some(),
         &pkce.challenge,
@@ -1398,76 +1240,18 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     let http = login_transport()?;
     let http = http.as_ref();
     let now_ms = LoginClock::new()?.wall_ms_or(|| chrono::Utc::now().timestamp_millis());
-    let tokens = match wire.exchange {
-        ExchangeWire::AnthropicJson => tokio_block_on(exchange_authorization_code(
-            http,
-            wire.token_url,
-            wire.client_id,
-            plan.redirect_uri,
-            &callback,
-            &state,
-            &pkce.verifier,
-            now_ms,
-        )),
-        ExchangeWire::RfcForm => {
-            // xAI's public-client token endpoint echoes the PKCE challenge in the
-            // exchange body (alongside the verifier); OpenAI sends none.
-            let extra_body: &[(&str, &str)] = if wire.exchange_echoes_challenge {
-                &[
-                    ("code_challenge", &pkce.challenge),
-                    ("code_challenge_method", "S256"),
-                ]
-            } else {
-                &[]
-            };
-            tokio_block_on(exchange_authorization_code_form(
-                http,
-                wire.token_url,
-                wire.client_id,
-                plan.redirect_uri,
-                &callback,
-                &state,
-                &pkce.verifier,
-                extra_body,
-                now_ms,
-            ))
-        }
-    }
+    let tokens = tokio_block_on(login_shared::exchange_code(
+        http, wire, &plan, &callback, &state, &pkce, now_ms,
+    ))
     .map_err(|e| CliError::Io(e.to_string()))?;
 
-    // The OpenAI browser-flow exchange returns no expires_in; the access token is a
-    // JWT carrying its own `exp` (seconds). Fall back to it so the refresh engine
-    // sees the real expiry instead of never-expires (the official codex CLI reads
-    // the same claim).
-    let expires_at_ms = tokens
-        .expires_at_ms
-        .or_else(|| access_token_expiry_ms(&tokens.access_token));
-
-    let identity = login_identity(&provider, &tokens);
-
-    // Build the canonical oauth credential + record. token_url and client_id are
-    // stored on the record so the refresh path uses the same endpoint/client that
-    // minted this token.
-    let oauth = credentials_core::oauth::OAuthCredential {
-        access_token: tokens.access_token.clone().into(),
-        refresh_token: tokens.refresh_token.clone().into(),
-        expires_at_ms,
-        token_url: wire.token_url.to_string(),
-        client_id: Some(wire.client_id.to_string()),
-        client_secret: None,
-        scopes: wire.scopes.iter().map(|s| s.to_string()).collect(),
-    };
-    let payload =
-        credentials_core::secret::SecretBytes::new(oauth.access_token.expose().as_bytes().to_vec());
-    let mut record =
-        VaultRecord::new_oauth("login", wire.adapter_name, oauth, payload).with_identity(identity);
-    if wire.adapter_name == "anthropic"
-        && tokio_block_on(credentials_core::plan_detection::detect_login_plan(
-            http,
-            &mut record,
-        ))
-        .is_err()
-    {
+    let (mut record, identity) = login_shared::browser_record(wire, tokens);
+    print_login_identity(&provider, &identity);
+    if tokio_block_on(login_shared::browser_plan_unavailable(
+        http,
+        wire,
+        &mut record,
+    )) {
         println!(
             "NOTE: subscription profile unavailable; storing login without a newly detected tier."
         );
@@ -1935,6 +1719,7 @@ mod login_regressions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::login_shared::device_oauth_record;
 
     #[test]
     fn openai_and_xai_device_records_keep_account_email() {

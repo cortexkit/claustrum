@@ -518,6 +518,46 @@ fn browser_callback_wins_without_waiting_for_stdin_to_close() {
 }
 
 #[test]
+fn provider_denial_keeps_cli_listener_and_paste_live() {
+    const PARSE_MESSAGE: &str =
+        "Could not parse the login callback. Paste the complete callback URL or code and state.";
+    let fixture = Fixture::new();
+    let server = fixture.exchange(true);
+    let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
+    let mut login = Login::start(command);
+    let url = login.authorize_url();
+    let state = param(&url, "state");
+
+    login.paste(&format!("error=access_denied&state={state}"));
+    login.until(PARSE_MESSAGE);
+
+    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+    write!(
+        browser,
+        "GET /callback?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    let mut page = String::new();
+    browser.read_to_string(&mut page).unwrap();
+    assert!(page.contains("400 Bad Request"));
+
+    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+    write!(
+        browser,
+        "GET /callback?code=after-denial&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    let mut page = String::new();
+    browser.read_to_string(&mut page).unwrap();
+    assert!(page.contains("Callback received"));
+    let output = login.finish(true);
+    assert_eq!(output.matches(PARSE_MESSAGE).count(), 2);
+    assert_eq!(server.join().unwrap()["code"], "after-denial");
+}
+
+#[test]
 fn new_openai_api_keys_and_chatgpt_sign_in_list_distinct_provider_ids() {
     let fixture = Fixture::new();
     let server = fixture.exchange(true);

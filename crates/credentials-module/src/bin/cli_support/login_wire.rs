@@ -1,98 +1,16 @@
-//! Which wire the interactive browser login uses, and the operator text that
-//! matches it.
-//!
-//! WHY THIS IS ONE PLACE. Two values have to agree for a login to complete, and
-//! they are read at opposite ends of the flow: the `redirect_uri` sent in the
-//! authorize URL, and the `redirect_uri` replayed in the PKCE token exchange. The
-//! provider compares them byte for byte and refuses the exchange on any difference
-//! — AFTER the operator has already approved in the browser, which is the most
-//! expensive place to fail. So the choice is made once, here, and handed back as a
-//! single plan the caller uses everywhere.
-//!
-//! CLI-ONLY, like the listener beside it. The daemon never opens a browser and
-//! never prompts.
-
-use credentials_core::catalog::LoginProvider;
-use credentials_core::oauth_login::build_authorize_url;
-
-/// The wire choices for ONE login flow: the URL the operator opens, the redirect
-/// that URL carries, and the paste prompt describing what that redirect produces.
-pub struct LoginWirePlan {
-    /// The authorize URL to print and open. Carries [`Self::redirect_uri`].
-    pub authorize_url: String,
-    /// The redirect in the authorize URL, which the token exchange MUST replay
-    /// unchanged.
-    pub redirect_uri: &'static str,
-    /// The prompt to print when the callback has to be pasted, describing the
-    /// artifact this redirect actually leaves the operator looking at.
-    pub paste_prompt: &'static str,
-}
-
-/// Resolve the redirect and its matching paste prompt for one login, then build the
-/// authorize URL from that single choice.
-///
-/// `listener_bound` is whether a CLI-local loopback listener is holding the
-/// provider's redirect socket. When nothing is listening, a redirect to that socket
-/// can only produce a failed page, so a provider that also registers a code-display
-/// redirect is asked for that one instead: an operator approving on a second
-/// machine then has a short code to carry back rather than the address bar of a
-/// connection error.
-pub fn plan_login_wire(
-    wire: &LoginProvider,
-    listener_bound: bool,
-    challenge: &str,
-    state: &str,
-    extra_authorize_params: &[(&str, &str)],
-) -> Result<LoginWirePlan, String> {
-    let (redirect_uri, paste_prompt) = resolve_redirect(wire, listener_bound);
-    let authorize_url = build_authorize_url(
-        wire.authorize_url,
-        wire.client_id,
-        redirect_uri,
-        wire.scopes,
-        challenge,
-        state,
-        extra_authorize_params,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(LoginWirePlan {
-        authorize_url,
-        redirect_uri,
-        paste_prompt,
-    })
-}
-
-/// The redirect choice itself, without building anything: which redirect this login
-/// sends and the prompt that describes what it leaves behind.
-///
-/// The two are taken as a PAIR, so a catalog row that filled in only one of them
-/// falls back to the loopback redirect whole rather than sending a code-display
-/// redirect with address-bar instructions. The catalog test asserts the pair is
-/// always complete, which makes this a floor rather than the expected shape.
-fn resolve_redirect(wire: &LoginProvider, listener_bound: bool) -> (&'static str, &'static str) {
-    match (
-        listener_bound,
-        wire.code_redirect_uri,
-        wire.code_paste_prompt,
-    ) {
-        (false, Some(code_redirect), Some(code_prompt)) => (code_redirect, code_prompt),
-        _ => (wire.redirect_uri, wire.paste_prompt),
-    }
-}
+//! Regression tests for the CLI's browser wire plan.
 
 #[cfg(test)]
 mod tests {
     use credentials_core::catalog::{login_provider, LOGIN_PROVIDERS};
 
-    use super::*;
+    use crate::login_shared::{plan_login_wire, resolve_redirect};
 
-    /// The `cmd_login` source, for the assertions below that are about WHERE a value
-    /// is read. A behavioral test can prove the authorize URL and the plan agree; it
-    /// cannot reach the exchange arms without a live provider, and those arms are
-    /// exactly where a re-derived redirect costs the operator an approval already
-    /// given.
-    fn cmd_login_source() -> &'static str {
+    /// Read the CLI command and the shared exchange it calls. The source checks
+    /// pin their use of the redirect selected at authorization.
+    fn cmd_login_source() -> String {
         const CLI: &str = include_str!("login_cli.rs");
+        const SHARED: &str = include_str!("../../login_shared.rs");
         let start = CLI
             .find("\npub(super) fn cmd_login(")
             .expect("cmd_login is defined");
@@ -101,7 +19,13 @@ mod tests {
             .find("\npub(super) fn ")
             .map(|offset| offset + 1)
             .unwrap_or(body.len());
-        &body[..end]
+        let (_, exchange) = SHARED
+            .split_once("pub(crate) async fn exchange_code(")
+            .unwrap();
+        let (exchange, _) = exchange
+            .split_once("pub(crate) fn uses_device_login(")
+            .unwrap();
+        [&body[..end], exchange].concat()
     }
 
     /// Pull `redirect_uri` back out of a built authorize URL and undo the

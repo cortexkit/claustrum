@@ -18,7 +18,8 @@
 //! - State is checked before acknowledging receipt. The terminal reports the
 //!   outcome of the exchange and the deposit.
 
-use credentials_core::oauth_login::{parse_callback, states_equal, Callback};
+use super::login_shared::{classify_callback, CallbackInput, InvalidCallback};
+use credentials_core::oauth_login::Callback;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -513,9 +514,9 @@ fn callback_query<'a>(
 }
 
 pub fn validated_callback(raw: &str, expected_state: &str) -> Result<Callback, &'static str> {
-    match parse_callback(raw) {
-        Some(callback) if !callback.code.is_empty() && states_equal(&callback.state, expected_state) => Ok(callback),
-        Some(callback) if !states_equal(&callback.state, expected_state) => Err("The callback state does not match this login. Paste the callback from the URL above."),
+    match classify_callback(raw, expected_state) {
+        CallbackInput::Code(callback) => Ok(callback),
+        CallbackInput::Invalid(InvalidCallback::StateMismatch) => Err("The callback state does not match this login. Paste the callback from the URL above."),
         _ => Err("Could not parse the login callback. Paste the complete callback URL or code and state."),
     }
 }

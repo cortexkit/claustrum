@@ -82,6 +82,8 @@ use credential_cli::{
 
 #[path = "cli_support/login_cli.rs"]
 mod login_cli;
+#[path = "../login_shared.rs"]
+mod login_shared;
 
 use login_cli::{cmd_login, cmd_logout, login_id_is_valid};
 
@@ -135,6 +137,7 @@ mod google_login;
 mod import_picker;
 #[path = "cli_support/login_listener.rs"]
 mod login_listener;
+#[cfg(test)]
 #[path = "cli_support/login_wire.rs"]
 mod login_wire;
 #[path = "cli_support/provider_login.rs"]
@@ -150,8 +153,7 @@ use credentials_core::admin_ops::{
     ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::catalog::{
-    default_provider_ids as catalog_default_provider_ids, login_provider, DeviceKind, ExchangeWire,
-    LoginProvider,
+    default_provider_ids as catalog_default_provider_ids, login_provider, DeviceKind, LoginProvider,
 };
 use credentials_core::contract::{MODULE_ID, STORAGE_NAMESPACE};
 use credentials_core::credential_id::{default_refresh_adapter, parse_credential_id, AuthMethod};
@@ -161,6 +163,7 @@ use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
 };
+use login_shared::{store_op, DepositError, ReservedDefaultProviderId};
 use ring::rand::SystemRandom;
 use ring::signature::Ed25519KeyPair;
 
@@ -1949,42 +1952,25 @@ fn deposit_provider_ids(
     explicit: Vec<String>,
 ) -> Result<Vec<String>, CliError> {
     check_deposit_provider_flags(Some(id), &explicit)?;
-    // A marker in the service does not prove the record has gateway settings.
-    // Leave all provider-id changes for these records to the atomic store check.
-    if parse_credential_id(id).provider.contains("-gw-") {
-        return Ok(Vec::new());
-    }
-    if explicit.is_empty() {
-        let registered =
+    login_shared::deposit_provider_ids(
+        id,
+        explicit,
+        || {
             credentials_core::store::registered_providers_read_only(&store_path(global))
-                .unwrap_or_default();
-        let defaults: Vec<String> =
-            credentials_core::store::RegisteredProvider::for_id(&registered, id)
-                .map(|row| row.provider_ids.clone())
-                .unwrap_or_else(|| {
-                    catalog_default_provider_ids(id)
-                        .iter()
-                        .map(|id| id.to_string())
-                        .collect()
-                });
-        if defaults.is_empty() || !stored_login_provider_ids(global, id).is_empty() {
-            Ok(Vec::new())
-        } else {
-            if let Some(value) = defaults.iter().find(|id| id.contains("-gw-")) {
-                let service = parse_credential_id(id).provider;
-                let error = StoreOpError::InvalidProviderId {
-                    rule: credentials_core::provider_ids::ProviderIdRule::Reserved,
-                    value: value.clone(),
-                };
-                return Err(CliError::Usage(format!(
-                    "{error}; registered service {service} has a reserved default provider id; repair it with ck auth provider set --service {service} before depositing"
-                )));
-            }
-            Ok(defaults)
-        }
-    } else {
-        Ok(explicit)
-    }
+                .unwrap_or_default()
+        },
+        || !stored_login_provider_ids(global, id).is_empty(),
+    )
+    .map_err(|ReservedDefaultProviderId(value)| {
+        let service = parse_credential_id(id).provider;
+        let error = StoreOpError::InvalidProviderId {
+            rule: credentials_core::provider_ids::ProviderIdRule::Reserved,
+            value,
+        };
+        CliError::Usage(format!(
+            "{error}; registered service {service} has a reserved default provider id; repair it with ck auth provider set --service {service} before depositing"
+        ))
+    })
 }
 
 /// The provider ids already stored for `id`, without a lease or a master key.
@@ -2015,36 +2001,41 @@ fn commit_login_deposit(
     ids: &[String],
 ) -> Result<serde_json::Value, CliError> {
     if ids.is_empty() {
-        return commit_admin_with_key(global, op, Some(key));
+        let mut key = Some(key);
+        return login_shared::commit_deposit(op, id, ids, |op| {
+            commit_admin_with_key(global, op, key.take())
+        })
+        .map_err(|error| match error {
+            DepositError::Store(error) | DepositError::SetProviders(error) => error,
+        });
     }
-    let add = set_providers_op(id, SetProvidersMode::Add, ids);
     if let Some(conn) = &global.subc_conn {
-        match admin_client::commit(
-            &global.data_dir,
-            &resolver_config(global),
-            conn,
-            &op,
-            Some(&key),
-        ) {
-            admin_client::RouteCommit::Committed(result) => {
-                // The live vault already owns the deposit. Keep the metadata write on
-                // that route rather than attempting to acquire its offline writer lease.
-                let second = provider_route_result(admin_client::commit(
-                    &global.data_dir,
-                    &resolver_config(global),
-                    conn,
-                    &add,
-                    Some(&key),
-                ));
-                second.map_err(|error| provider_deposit_error(id, ids, error))?;
-                return Ok(result);
+        use admin_client::RouteCommit;
+
+        enum RouteDepositFailure {
+            NoLiveModule(String, Box<AdminOpBody>),
+            Other(CliError),
+        }
+
+        // Keep both writes on the same route. Falling back after the deposit
+        // would attempt to acquire the running daemon's writer lease.
+        let result = login_shared::commit_deposit(op, id, ids, |op| {
+            match admin_client::commit(
+                &global.data_dir,
+                &resolver_config(global),
+                conn,
+                &op,
+                Some(&key),
+            ) {
+                RouteCommit::NoLiveModule(message) => {
+                    Err(RouteDepositFailure::NoLiveModule(message, Box::new(op)))
+                }
+                outcome => provider_route_result(outcome).map_err(RouteDepositFailure::Other),
             }
-            admin_client::RouteCommit::Refused(m) => return Err(CliError::RouteRefused(m)),
-            admin_client::RouteCommit::LocalFailure(m) => return Err(CliError::LocalFailure(m)),
-            admin_client::RouteCommit::Indeterminate(m) => {
-                return Err(CliError::RouteIndeterminate(m))
-            }
-            admin_client::RouteCommit::NoLiveModule(m) => {
+        });
+        return match result {
+            Ok(result) => Ok(result),
+            Err(DepositError::Store(RouteDepositFailure::NoLiveModule(m, op))) => {
                 if non_empty_env("SUBC_CONNECTION_FILE")
                     .map(PathBuf::from)
                     .as_ref()
@@ -2053,21 +2044,45 @@ fn commit_login_deposit(
                     return Err(CliError::LocalFailure(m));
                 }
                 eprintln!("(no live module: {m}; using the offline lease path)");
+                commit_offline_login_deposit(global, key, *op, id, ids)
             }
-        }
+            Err(DepositError::Store(RouteDepositFailure::Other(error))) => Err(error),
+            Err(DepositError::SetProviders(error)) => {
+                let error = match error {
+                    RouteDepositFailure::NoLiveModule(message, _) => {
+                        CliError::LocalFailure(message)
+                    }
+                    RouteDepositFailure::Other(error) => error,
+                };
+                Err(provider_deposit_error(id, ids, error))
+            }
+        };
     }
-    let store = open_for_admin_with_key(global, true, Some(key))?;
-    let result =
-        credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)?;
-    credentials_core::admin_ops::apply(&store, add, "offline-cli")
-        .map_err(CliError::Store)
-        .map_err(|error| provider_deposit_error(id, ids, error))?;
-    Ok(result)
+    commit_offline_login_deposit(global, key, op, id, ids)
 }
 
-fn provider_route_result(outcome: admin_client::RouteCommit) -> Result<(), CliError> {
+fn commit_offline_login_deposit(
+    global: &GlobalArgs,
+    key: MasterKey,
+    op: AdminOpBody,
+    id: &str,
+    ids: &[String],
+) -> Result<serde_json::Value, CliError> {
+    let store = open_for_admin_with_key(global, true, Some(key))?;
+    login_shared::commit_deposit(op, id, ids, |op| {
+        credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)
+    })
+    .map_err(|error| match error {
+        DepositError::Store(error) => error,
+        DepositError::SetProviders(error) => provider_deposit_error(id, ids, error),
+    })
+}
+
+fn provider_route_result(
+    outcome: admin_client::RouteCommit,
+) -> Result<serde_json::Value, CliError> {
     match outcome {
-        admin_client::RouteCommit::Committed(_) => Ok(()),
+        admin_client::RouteCommit::Committed(result) => Ok(result),
         admin_client::RouteCommit::Refused(m) => Err(CliError::RouteRefused(m)),
         admin_client::RouteCommit::Indeterminate(m) => Err(CliError::RouteIndeterminate(m)),
         admin_client::RouteCommit::LocalFailure(m) | admin_client::RouteCommit::NoLiveModule(m) => {
@@ -2389,27 +2404,6 @@ fn parse_ssh_key_target(input: &str) -> Result<credentials_core::record::AgentSs
     };
     target.validate().map_err(|_| invalid())?;
     Ok(target)
-}
-
-/// Build an admin store op, upgrading unconditional replacement to the identity-policy
-/// discriminator so an older daemon refuses semantics it cannot preserve.
-fn store_op(id: &str, record: VaultRecord, audit_op: AdminAuditOp, mode: StoreMode) -> AdminOpBody {
-    match mode {
-        StoreMode::ReplaceUnconditional => AdminOpBody::StoreWithIdentityPolicy {
-            v: ADMIN_OP_SCHEMA_V1,
-            id: id.to_string(),
-            record: Box::new(record),
-            audit_op,
-            clear_identity: false,
-        },
-        mode => AdminOpBody::Store {
-            v: ADMIN_OP_SCHEMA_V1,
-            id: id.to_string(),
-            record: Box::new(record),
-            audit_op,
-            mode,
-        },
-    }
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

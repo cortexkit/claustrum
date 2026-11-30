@@ -33,6 +33,10 @@ mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
 mod limiter;
+// Used by the login.* methods.
+#[allow(dead_code)]
+#[path = "login_shared.rs"]
+mod login_shared;
 mod manifest;
 mod manifest_active_report;
 mod manifest_identity;

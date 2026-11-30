@@ -52,17 +52,22 @@ pub(crate) fn classify_callback(raw: &str, expected_state: &str) -> CallbackInpu
     }
 
     let raw = raw.trim();
-    let url = reqwest::Url::parse(raw).unwrap_or_else(|_| {
-        // Use the same form decoder for bare queries. Escape controls so URL
-        // parsing does not discard them from the returned state.
-        let query = raw
-            .replace('\t', "%09")
-            .replace('\r', "%0D")
-            .replace('\n', "%0A");
-        let mut url = reqwest::Url::parse("callback:?").expect("valid callback query container");
-        url.set_query(Some(&query));
-        url
-    });
+    let url = match reqwest::Url::parse(raw) {
+        Ok(url) => url,
+        Err(_) => {
+            // Use the same form decoder for bare queries. Escape controls so URL
+            // parsing does not discard them from the returned state.
+            let query = raw
+                .replace('\t', "%09")
+                .replace('\r', "%0D")
+                .replace('\n', "%0A");
+            let Ok(mut url) = reqwest::Url::parse("callback:?") else {
+                return CallbackInput::Invalid(InvalidCallback::Unparseable);
+            };
+            url.set_query(Some(&query));
+            url
+        }
+    };
     if matches_denial(&url, expected_state) {
         return CallbackInput::Denied;
     }

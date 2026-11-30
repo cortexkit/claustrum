@@ -1,0 +1,1223 @@
+//! Route-owned sign-in sessions. The registry owns the listener and phase changes;
+//! workers carry only a generation key and an abort receiver.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
+use std::time::Duration;
+
+use credentials_core::catalog::{
+    api_key_provider, login_provider, ApiKeyProvider, DeviceKind, LoginProvider,
+};
+use credentials_core::device_flow::{
+    DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
+};
+use credentials_core::google_login::GoogleLoginProvider;
+use credentials_core::oauth_login::{generate_pkce, generate_state, login_id_is_valid};
+use credentials_core::refresh_adapters::HttpTransport;
+use credentials_core::secret::SecretString;
+use credentials_core::store::StoreOpError;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subc_protocol::{EnvelopeHeader, Flags, Frame, FrameType, Priority};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use crate::admin_surface::AdminSurface;
+use crate::login_shared::{self, CallbackInput, LoginWirePlan};
+use crate::operator_admission::{while_live, OperatorBind};
+use crate::{
+    route_result_frame, uniform_not_found, wrap_result, ModuleError, RouteEpochs, RouteRequest,
+};
+
+// THRESHOLD: starting, live and committing work all spend the same vault slots.
+const MAX_ACTIVE_LOGINS: usize = 4;
+// THRESHOLD: retained events do not spend a slot but still reserve their ids.
+const MAX_LOGIN_TERMINALS: usize = 4;
+// THRESHOLD: a held authorization cannot reserve a slot indefinitely.
+const LOGIN_START_LIMIT: Duration = Duration::from_secs(300);
+const SESSION_LIFETIME: Duration = Duration::from_secs(300);
+
+type Route = (u16, u32);
+type AbortRx = watch::Receiver<()>;
+type WatchRx = oneshot::Receiver<Value>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Method {
+    Start,
+    Complete,
+    Cancel,
+    Watch,
+}
+
+impl Method {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "login.start" => Self::Start,
+            "login.complete" => Self::Complete,
+            "login.cancel" => Self::Cancel,
+            "login.watch" => Self::Watch,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Refusal {
+    InvalidParams,
+    Exists,
+    ProviderUnknown,
+    ProviderUnsupported,
+    SessionUnknown,
+    SessionClosed,
+    SessionLimit,
+    PortBusy,
+    ProviderError,
+    StartFailed,
+    CallbackInvalid,
+    Retired,
+}
+
+impl Refusal {
+    fn body(self) -> Value {
+        let (code, class, message) = match self {
+            Self::InvalidParams => (
+                "invalid_params",
+                "permanent",
+                "The login parameters are invalid.",
+            ),
+            Self::Exists => (
+                "exists",
+                "permanent",
+                "A credential already exists for this id.",
+            ),
+            Self::ProviderUnknown => (
+                "login_provider_unknown",
+                "permanent",
+                "The login provider is unknown.",
+            ),
+            Self::ProviderUnsupported => (
+                "login_provider_unsupported",
+                "permanent",
+                "The provider does not support desktop login.",
+            ),
+            Self::SessionUnknown => (
+                "login_session_unknown",
+                "permanent",
+                "The login session is unknown.",
+            ),
+            Self::SessionClosed => (
+                "login_session_closed",
+                "permanent",
+                "The login session no longer accepts input.",
+            ),
+            Self::SessionLimit => (
+                "login_session_limit",
+                "transient",
+                "Too many login sessions are active.",
+            ),
+            Self::PortBusy => (
+                "login_port_busy",
+                "transient",
+                "The local login port is unavailable.",
+            ),
+            Self::ProviderError => (
+                "provider_error",
+                "transient",
+                "The provider could not start device login.",
+            ),
+            Self::StartFailed => (
+                "login_start_failed",
+                "transient",
+                "The vault could not start login.",
+            ),
+            Self::CallbackInvalid => (
+                "callback_invalid",
+                "permanent",
+                "The login callback is invalid.",
+            ),
+            Self::Retired => return uniform_not_found(),
+        };
+        wrap_result(json!({"error": {"code": code, "class": class, "message": message}}))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartParams {
+    provider: String,
+    id: Option<String>,
+    replace: bool,
+    device: Option<bool>,
+    account_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionParams {
+    session: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompleteParams {
+    session: String,
+    callback: Option<SecretString>,
+    key: Option<SecretString>,
+}
+
+struct Target {
+    id: String,
+    replace: bool,
+    actor: &'static str,
+}
+
+enum Selection {
+    Key(&'static ApiKeyProvider, Option<String>),
+    Device(&'static LoginProvider, DeviceKind),
+    Browser(&'static LoginProvider),
+}
+
+impl StartParams {
+    fn resolve(self, actor: &'static str) -> Result<(Target, Selection), Refusal> {
+        let wire = login_provider(&self.provider);
+        let google_id =
+            GoogleLoginProvider::parse(&self.provider).map(GoogleLoginProvider::default_id);
+        let key = api_key_provider(&self.provider);
+        let proprietary = matches!(
+            self.provider.as_str(),
+            "cursor" | "devin" | "snowflake" | "digitalocean"
+        );
+        let default = wire
+            .map(|p| p.default_id)
+            .or(google_id)
+            .or(key.map(|p| p.default_id));
+        let device = self.device.unwrap_or(false);
+        let id = self.id.or_else(|| default.map(str::to_owned));
+        if proprietary {
+            return Err(Refusal::ProviderUnsupported);
+        }
+        let id = id.ok_or(Refusal::ProviderUnknown)?;
+        let selection = if let Some(row) =
+            key.filter(|_| wire.is_none() && google_id.is_none() || id.starts_with("apikey:"))
+        {
+            if !login_id_is_valid(row.default_id, &id)
+                || device
+                || login_shared::check_account_id(row, self.account_id.as_deref()).is_err()
+            {
+                return Err(Refusal::InvalidParams);
+            }
+            Selection::Key(row, self.account_id)
+        } else {
+            let default = default.ok_or(Refusal::ProviderUnknown)?;
+            if !login_id_is_valid(default, &id) || self.account_id.is_some() {
+                return Err(Refusal::InvalidParams);
+            }
+            // The catalog has Google-family entries for metadata, but the CLI
+            // uses a separate Google OAuth flow the daemon does not serve.
+            if google_id.is_some() {
+                return Err(Refusal::ProviderUnsupported);
+            }
+            let wire = wire.ok_or(Refusal::ProviderUnsupported)?;
+            if login_shared::uses_device_login(wire, device) {
+                Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
+            } else {
+                Selection::Browser(wire)
+            }
+        };
+        Ok((
+            Target {
+                id,
+                replace: self.replace,
+                actor,
+            },
+            selection,
+        ))
+    }
+}
+
+#[derive(Clone)]
+struct SessionKey {
+    id: String,
+    // A timed-out worker must not be able to change a later session that redraws its id.
+    generation: Arc<()>,
+    route: Route,
+}
+
+struct Entry {
+    generation: Arc<()>,
+    route: Route,
+    phase: Phase,
+    watcher: Option<(u64, oneshot::Sender<Value>)>,
+}
+
+enum Phase {
+    Starting(watch::Sender<()>),
+    Live(Box<Live>),
+    Committing { route_closed: bool },
+    Terminal(Value),
+}
+
+struct Live {
+    abort: watch::Sender<()>,
+    target: Target,
+    input: Option<InputMode>,
+    deadline: Instant,
+    listener: Option<TcpListener>,
+}
+
+struct Browser {
+    wire: &'static LoginProvider,
+    plan: LoginWirePlan,
+    state: String,
+    verifier: SecretString,
+    challenge: String,
+}
+
+enum InputMode {
+    Key(&'static ApiKeyProvider, Option<String>),
+    Device,
+    Browser(Browser),
+}
+
+enum ClaimedInput {
+    Browser(Browser, SecretString),
+    Key(&'static ApiKeyProvider, Option<String>, SecretString),
+    Device(
+        &'static LoginProvider,
+        DeviceKind,
+        DeviceTokens,
+        Arc<dyn HttpTransport>,
+    ),
+    Denied,
+}
+
+struct Claimed {
+    session: SessionKey,
+    abort: AbortRx,
+    input: ClaimedInput,
+}
+
+#[derive(Default)]
+struct Registry {
+    entries: HashMap<String, Entry>,
+    terminal_order: HashMap<Route, VecDeque<String>>,
+    active: usize,
+    closing: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LoginSessions {
+    registry: Mutex<Registry>,
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    hooks: TestHooks,
+}
+
+impl LoginSessions {
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn close(&self, route: Route) {
+        self.registry().close(route);
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        self.registry().closing = true;
+    }
+
+    pub(crate) fn cancel_watch(&self, header: EnvelopeHeader) {
+        self.registry()
+            .cancel_watch((header.channel, header.epoch), header.corr);
+    }
+
+    fn clock(&self) -> &(dyn DeviceClock + Send) {
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(clock) = &self.hooks.clock {
+            return clock.as_ref();
+        }
+        &SystemDeviceClock
+    }
+
+    fn draw(&self) -> Result<[u8; 16], Refusal> {
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(draw) = &self.hooks.entropy {
+            return draw().ok_or(Refusal::StartFailed);
+        }
+        let mut bytes = [0; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| Refusal::StartFailed)?;
+        Ok(bytes)
+    }
+
+    fn transport(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(http) = &self.hooks.transport {
+            return Ok(Arc::clone(http));
+        }
+        credentials_core::http::ReqwestTransport::new()
+            .map(|http| Arc::new(http) as Arc<dyn HttpTransport>)
+            .map_err(|_| Refusal::StartFailed)
+    }
+
+    fn bind(&self, redirect: &str) -> Option<TcpListener> {
+        let addr: std::net::SocketAddr =
+            login_shared::loopback_bind_addr(redirect)?.parse().ok()?;
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        let addr = {
+            if self.hooks.fail_listener {
+                return None;
+            }
+            self.hooks
+                .listener_port
+                .map_or(addr, |port| std::net::SocketAddr::new(addr.ip(), port))
+        };
+        let listener = std::net::TcpListener::bind(addr).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        TcpListener::from_std(listener).ok()
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "test-support"))]
+type CommitHook =
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> + Send + Sync;
+
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[derive(Default)]
+struct TestHooks {
+    clock: Option<Arc<dyn DeviceClock + Send>>,
+    entropy: Option<Arc<dyn Fn() -> Option<[u8; 16]> + Send + Sync>>,
+    transport: Option<Arc<dyn HttpTransport>>,
+    listener_port: Option<u16>,
+    fail_listener: bool,
+    commit: Option<Arc<CommitHook>>,
+}
+
+fn failure(reason: &'static str) -> Value {
+    json!({"event": "failed", "reason": reason})
+}
+
+impl Registry {
+    fn reserve(
+        &mut self,
+        route: Route,
+        mut draw: impl FnMut() -> Result<[u8; 16], Refusal>,
+    ) -> Result<(SessionKey, AbortRx), Refusal> {
+        if self.closing {
+            return Err(Refusal::Retired);
+        }
+        if self.active == MAX_ACTIVE_LOGINS {
+            return Err(Refusal::SessionLimit);
+        }
+        loop {
+            let id: String = draw()?.iter().map(|b| format!("{b:02x}")).collect();
+            let std::collections::hash_map::Entry::Vacant(slot) = self.entries.entry(id.clone())
+            else {
+                continue;
+            };
+            let generation = Arc::new(());
+            let (abort, rx) = watch::channel(());
+            slot.insert(Entry {
+                generation: Arc::clone(&generation),
+                route,
+                phase: Phase::Starting(abort),
+                watcher: None,
+            });
+            self.active += 1;
+            return Ok((
+                SessionKey {
+                    id,
+                    generation,
+                    route,
+                },
+                rx,
+            ));
+        }
+    }
+
+    fn entry(&mut self, key: &SessionKey) -> Option<&mut Entry> {
+        self.entries
+            .get_mut(&key.id)
+            .filter(|entry| Arc::ptr_eq(&entry.generation, &key.generation))
+    }
+
+    fn release_start(&mut self, key: &SessionKey) {
+        if self
+            .entry(key)
+            .is_some_and(|entry| matches!(entry.phase, Phase::Starting(_)))
+        {
+            self.entries.remove(&key.id);
+            self.active -= 1;
+        }
+    }
+
+    fn publish(
+        &mut self,
+        key: &SessionKey,
+        target: Target,
+        input: InputMode,
+        deadline: Instant,
+        listener: Option<TcpListener>,
+    ) -> Option<()> {
+        let entry = self.entry(key)?;
+        let Phase::Starting(abort) = &entry.phase else {
+            return None;
+        };
+        entry.phase = Phase::Live(Box::new(Live {
+            abort: abort.clone(),
+            target,
+            input: Some(input),
+            deadline,
+            listener,
+        }));
+        Some(())
+    }
+
+    fn owned(&mut self, route: Route, id: &str) -> Result<&mut Entry, Refusal> {
+        self.entries
+            .get_mut(id)
+            .filter(|entry| {
+                entry.route == route
+                    && !matches!(
+                        entry.phase,
+                        Phase::Starting(_) | Phase::Committing { route_closed: true }
+                    )
+            })
+            .ok_or(Refusal::SessionUnknown)
+    }
+
+    fn watch(&mut self, route: Route, id: &str, corr: u64) -> Result<Watch, Refusal> {
+        let entry = self.owned(route, id)?;
+        if let Phase::Terminal(terminal) = &entry.phase {
+            return Ok(Watch::Terminal(terminal.clone()));
+        }
+        let (send, receive) = oneshot::channel();
+        entry.watcher = Some((corr, send));
+        Ok(Watch::Waiting(receive))
+    }
+
+    fn cancel_watch(&mut self, route: Route, corr: u64) {
+        for entry in self
+            .entries
+            .values_mut()
+            .filter(|entry| entry.route == route)
+        {
+            if entry
+                .watcher
+                .as_ref()
+                .is_some_and(|(active, _)| *active == corr)
+            {
+                entry.watcher = None;
+            }
+        }
+    }
+
+    fn cancel(&mut self, route: Route, id: &str, now: Instant) -> Result<(), Refusal> {
+        let entry = self.owned(route, id)?;
+        if let Phase::Live(live) = &entry.phase {
+            let reason = if now >= live.deadline {
+                "expired"
+            } else {
+                "cancelled"
+            };
+            self.terminal(id, failure(reason));
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, route: Route) {
+        self.terminal_order.remove(&route);
+        self.entries.retain(|_, entry| {
+            if entry.route != route {
+                return true;
+            }
+            if let Phase::Committing { route_closed } = &mut entry.phase {
+                *route_closed = true;
+                entry.watcher = None;
+                return true;
+            }
+            if !matches!(entry.phase, Phase::Terminal(_)) {
+                self.active -= 1;
+            }
+            if matches!(entry.phase, Phase::Live(_)) {
+                if let Some((_, watcher)) = entry.watcher.take() {
+                    let _ = watcher.send(failure("cancelled"));
+                }
+            }
+            false
+        });
+    }
+
+    fn terminal(&mut self, id: &str, terminal: Value) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        let route = entry.route;
+        self.active -= 1;
+        if matches!(entry.phase, Phase::Committing { route_closed: true }) {
+            self.entries.remove(id);
+            return;
+        }
+        // Drop the listener and abort the workers before making the outcome visible.
+        entry.phase = Phase::Terminal(terminal.clone());
+        if let Some((_, watch)) = entry.watcher.take() {
+            let _ = watch.send(terminal);
+        }
+        let order = self.terminal_order.entry(route).or_default();
+        order.push_back(id.to_owned());
+        if order.len() > MAX_LOGIN_TERMINALS {
+            if let Some(oldest) = order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
+    fn fail_live(&mut self, key: &SessionKey, reason: &'static str, now: Instant) {
+        if let Some(Entry {
+            phase: Phase::Live(live),
+            ..
+        }) = self.entry(key)
+        {
+            let reason = if now >= live.deadline {
+                "expired"
+            } else {
+                reason
+            };
+            self.terminal(&key.id, failure(reason));
+        }
+    }
+
+    fn claim_input(
+        &mut self,
+        route: Route,
+        id: &str,
+        callback: Option<&str>,
+        key: Option<SecretString>,
+        now: Instant,
+    ) -> Result<Claimed, Refusal> {
+        let entry = self.owned(route, id)?;
+        let Phase::Live(live) = &mut entry.phase else {
+            return Err(Refusal::SessionClosed);
+        };
+        if now >= live.deadline {
+            self.terminal(id, failure("expired"));
+            return Err(Refusal::SessionClosed);
+        }
+        let input = match (&live.input, callback, key) {
+            (None, _, _) => return Err(Refusal::SessionClosed),
+            (Some(InputMode::Browser(browser)), Some(text), None) => {
+                match login_shared::classify_callback(text, &browser.state) {
+                    CallbackInput::Code(callback) => {
+                        let Some(InputMode::Browser(browser)) = live.input.take() else {
+                            return Err(Refusal::SessionClosed);
+                        };
+                        ClaimedInput::Browser(browser, callback.code.into())
+                    }
+                    CallbackInput::Denied => {
+                        live.input = None;
+                        ClaimedInput::Denied
+                    }
+                    CallbackInput::Invalid(_) => return Err(Refusal::CallbackInvalid),
+                }
+            }
+            (Some(InputMode::Key(_, _)), None, Some(secret)) => {
+                let Some(InputMode::Key(row, account)) = live.input.take() else {
+                    return Err(Refusal::SessionClosed);
+                };
+                ClaimedInput::Key(row, account, secret)
+            }
+            _ => return Err(Refusal::InvalidParams),
+        };
+        Ok(Claimed {
+            session: SessionKey {
+                id: id.into(),
+                generation: Arc::clone(&entry.generation),
+                route,
+            },
+            abort: live.abort.subscribe(),
+            input,
+        })
+    }
+
+    fn claim_commit(&mut self, key: &SessionKey, now: Instant) -> Option<Target> {
+        let entry = self.entry(key)?;
+        let Phase::Live(live) = &entry.phase else {
+            return None;
+        };
+        if now >= live.deadline {
+            self.terminal(&key.id, failure("expired"));
+            return None;
+        }
+        let Phase::Live(live) = std::mem::replace(
+            &mut entry.phase,
+            Phase::Committing {
+                route_closed: false,
+            },
+        ) else {
+            return None;
+        };
+        Some(live.target)
+    }
+
+    fn finish_commit(&mut self, key: &SessionKey, terminal: Value) {
+        if self
+            .entry(key)
+            .is_some_and(|entry| matches!(entry.phase, Phase::Committing { .. }))
+        {
+            self.terminal(&key.id, terminal);
+        }
+    }
+}
+
+enum Watch {
+    Waiting(WatchRx),
+    Terminal(Value),
+}
+
+struct StartReservation {
+    routes: Arc<RouteEpochs>,
+    key: SessionKey,
+}
+
+pub(crate) struct CloseLogins(pub(crate) Arc<RouteEpochs>);
+
+impl Drop for CloseLogins {
+    fn drop(&mut self) {
+        self.0.close_login_routes();
+    }
+}
+
+impl Drop for StartReservation {
+    fn drop(&mut self) {
+        self.routes.3.registry().release_start(&self.key);
+    }
+}
+
+pub(crate) fn serve(
+    method: Method,
+    request: RouteRequest,
+    writer: mpsc::Sender<Frame>,
+    admin: Arc<AdminSurface>,
+    routes: Arc<RouteEpochs>,
+) {
+    let header = request.header;
+    let route = (header.channel, header.epoch);
+    let Ok(body) = request.body else { return };
+    let bind = admin
+        .capture_operator_bind(header.channel, header.epoch)
+        .filter(|bind| {
+            bind.admits(
+                header.channel,
+                header.epoch,
+                &body.params,
+                |channel, epoch| routes.matches(channel, epoch),
+            )
+        });
+    let Some(bind) = bind else {
+        tokio::spawn(send_reply(writer, routes, header, uniform_not_found()));
+        return;
+    };
+    let sessions = &routes.3;
+    let reply = match method {
+        Method::Start => {
+            tokio::spawn(async move {
+                let result = start(body.params, &admin, &routes, bind, route).await;
+                send_reply(
+                    writer,
+                    routes,
+                    header,
+                    result.map(wrap_result).unwrap_or_else(Refusal::body),
+                )
+                .await
+            });
+            return;
+        }
+        Method::Complete => decode::<CompleteParams>(body.params).and_then(|params| {
+            let claimed = bind
+                .while_live(&routes.0, || {
+                    sessions.registry().claim_input(
+                        route,
+                        &params.session,
+                        params.callback.as_ref().map(|text| text.expose().as_str()),
+                        params.key,
+                        sessions.clock().now(),
+                    )
+                })
+                .ok_or(Refusal::Retired)??;
+            tokio::spawn(complete_claimed(Arc::clone(&routes), claimed));
+            Ok(json!({}))
+        }),
+        Method::Cancel => decode::<SessionParams>(body.params).and_then(|params| {
+            bind.while_live(&routes.0, || {
+                sessions
+                    .registry()
+                    .cancel(route, &params.session, sessions.clock().now())
+            })
+            .ok_or(Refusal::Retired)??;
+            Ok(json!({}))
+        }),
+        Method::Watch => {
+            match decode::<SessionParams>(body.params).and_then(|params| {
+                bind.while_live(&routes.0, || {
+                    sessions
+                        .registry()
+                        .watch(route, &params.session, header.corr)
+                })
+                .ok_or(Refusal::Retired)?
+            }) {
+                Ok(watch) => {
+                    tokio::spawn(serve_watch(writer, routes, header, watch));
+                    return;
+                }
+                Err(error) => Err(error),
+            }
+        }
+    };
+    tokio::spawn(send_reply(
+        writer,
+        routes,
+        header,
+        reply.map(wrap_result).unwrap_or_else(Refusal::body),
+    ));
+}
+
+fn decode<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, Refusal> {
+    // A JSON array can deserialize as a serde struct; these wire methods take objects.
+    if !params.is_object() {
+        return Err(Refusal::InvalidParams);
+    }
+    serde_json::from_value(params).map_err(|_| Refusal::InvalidParams)
+}
+
+async fn start(
+    params: Value,
+    admin: &AdminSurface,
+    routes: &Arc<RouteEpochs>,
+    bind: OperatorBind,
+    route: Route,
+) -> Result<Value, Refusal> {
+    let (target, selection) = decode::<StartParams>(params)?.resolve(bind.actor())?;
+    let sessions = &routes.3;
+    let (key, mut abort) = bind
+        .while_live(&routes.0, || {
+            sessions.registry().reserve(route, || sessions.draw())
+        })
+        .ok_or(Refusal::Retired)??;
+    let reservation = StartReservation {
+        routes: Arc::clone(routes),
+        key,
+    };
+    let key = &reservation.key;
+
+    let store = Arc::clone(admin.login_engine().store());
+    let id = target.id.clone();
+    let exists = tokio::select! {
+        biased;
+        _ = abort.changed() => return Err(Refusal::Retired),
+        result = tokio::task::spawn_blocking(move || store.meta(&id)) => match result {
+            Ok(Ok(_)) => true,
+            Ok(Err(StoreOpError::NotFound)) => false,
+            _ => return Err(Refusal::StartFailed),
+        }
+    };
+    if exists && !target.replace {
+        return Err(Refusal::Exists);
+    }
+
+    match selection {
+        Selection::Key(row, account) => {
+            let deadline = sessions.clock().now() + SESSION_LIFETIME;
+            bind.while_live(&routes.0, || {
+                sessions.registry().publish(
+                    key,
+                    target,
+                    InputMode::Key(row, account),
+                    deadline,
+                    None,
+                )
+            })
+            .flatten()
+            .ok_or(Refusal::Retired)?;
+            tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
+            Ok(json!({"session": key.id, "mode": "key"}))
+        }
+        Selection::Browser(wire) => {
+            let (reply, deadline, path) = bind
+                .while_live(&routes.0, || start_browser(sessions, key, target, wire))
+                .ok_or(Refusal::Retired)??;
+            if let Some(path) = path {
+                tokio::spawn(listen(Arc::clone(routes), key.clone(), abort.clone(), path));
+            }
+            tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
+            Ok(reply)
+        }
+        Selection::Device(wire, kind) => {
+            let clock = sessions.clock();
+            let http = sessions.transport()?;
+            let data_dir = match (kind, admin.login_data_dir()) {
+                (DeviceKind::Kimi, None) => return Err(Refusal::StartFailed),
+                (_, path) => path.unwrap_or_else(|| std::path::Path::new("")),
+            };
+            let deadline = clock.now() + LOGIN_START_LIMIT;
+            let authorization = {
+                let stopped = abort.clone();
+                let aborted = || stopped.has_changed().is_err();
+                tokio::select! {
+                    biased;
+                    _ = abort.changed() => return Err(Refusal::Retired),
+                    _ = clock.sleep_until(deadline) => return Err(Refusal::ProviderError),
+                    result = login_shared::authorize_device(http.as_ref(), kind, data_dir, clock, &aborted) => result.map_err(|_| Refusal::ProviderError)?,
+                }
+            };
+            if clock.now() >= deadline || authorization.verification_uri.trim().is_empty() {
+                return Err(Refusal::ProviderError);
+            }
+            let deadline = authorization.deadline();
+            let mut reply = json!({"session": key.id, "mode": "device", "url": authorization.verification_uri, "user_code": authorization.user_code});
+            if let Some(url) = &authorization.verification_uri_complete {
+                reply["url_complete"] = json!(url);
+            }
+            bind.while_live(&routes.0, || {
+                sessions
+                    .registry()
+                    .publish(key, target, InputMode::Device, deadline, None)
+            })
+            .flatten()
+            .ok_or(Refusal::Retired)?;
+            tokio::spawn(poll_device(
+                Arc::clone(routes),
+                key.clone(),
+                abort,
+                wire,
+                kind,
+                http,
+                authorization,
+            ));
+            Ok(reply)
+        }
+    }
+}
+
+fn start_browser(
+    sessions: &LoginSessions,
+    key: &SessionKey,
+    target: Target,
+    wire: &'static LoginProvider,
+) -> Result<(Value, Instant, Option<&'static str>), Refusal> {
+    let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
+    let verifier = pkce.verifier.into();
+    let state = generate_state().map_err(|_| Refusal::StartFailed)?;
+    let nonce = wire
+        .needs_oidc_nonce
+        .then(generate_state)
+        .transpose()
+        .map_err(|_| Refusal::StartFailed)?;
+    let mut extra = wire.extra_authorize_params.to_vec();
+    if let Some(nonce) = nonce.as_deref() {
+        extra.push(("nonce", nonce));
+    }
+    let listener = sessions.bind(wire.redirect_uri);
+    if listener.is_none() && (wire.code_redirect_uri.is_none() || wire.code_paste_prompt.is_none())
+    {
+        return Err(Refusal::PortBusy);
+    }
+    let plan =
+        login_shared::plan_login_wire(wire, listener.is_some(), &pkce.challenge, &state, &extra)
+            .map_err(|_| Refusal::StartFailed)?;
+    let path = listener
+        .as_ref()
+        .map(|_| login_shared::redirect_path(plan.redirect_uri));
+    let mode = if path.is_some() { "loopback" } else { "paste" };
+    let reply = json!({"session": key.id, "mode": mode, "url": plan.authorize_url});
+    let deadline = sessions.clock().now() + SESSION_LIFETIME;
+    let browser = Browser {
+        wire,
+        plan,
+        state,
+        verifier,
+        challenge: pkce.challenge,
+    };
+    sessions
+        .registry()
+        .publish(key, target, InputMode::Browser(browser), deadline, listener)
+        .ok_or(Refusal::Retired)?;
+    Ok((reply, deadline, path))
+}
+
+fn fail_live(routes: &RouteEpochs, key: &SessionKey, reason: &'static str) {
+    let (channel, epoch) = key.route;
+    while_live(&routes.0, channel, epoch, || {
+        routes
+            .3
+            .registry()
+            .fail_live(key, reason, routes.3.clock().now());
+    });
+}
+
+async fn expire(routes: Arc<RouteEpochs>, key: SessionKey, mut abort: AbortRx, deadline: Instant) {
+    tokio::select! {
+        biased;
+        _ = abort.changed() => {},
+        _ = routes.3.clock().sleep_until(deadline) => fail_live(&routes, &key, "expired"),
+    }
+}
+
+async fn poll_device(
+    routes: Arc<RouteEpochs>,
+    key: SessionKey,
+    mut abort: AbortRx,
+    wire: &'static LoginProvider,
+    kind: DeviceKind,
+    http: Arc<dyn HttpTransport>,
+    authorization: credentials_core::DeviceAuthorization,
+) {
+    let clock = routes.3.clock();
+    let deadline = authorization.deadline();
+    let result = {
+        let stopped = abort.clone();
+        let aborted = || stopped.has_changed().is_err();
+        tokio::select! {
+            biased;
+            _ = abort.changed() => return,
+            _ = clock.sleep_until(deadline) => Err(DeviceFlowError::Expired(credentials_core::device_flow::DeviceExpiry::Deadline)),
+            result = authorization.poll(http.as_ref(), clock, &aborted) => result,
+        }
+    };
+    match result {
+        Ok(tokens) => {
+            complete_claimed(
+                routes,
+                Claimed {
+                    session: key,
+                    abort,
+                    input: ClaimedInput::Device(wire, kind, tokens, http),
+                },
+            )
+            .await
+        }
+        Err(DeviceFlowError::Cancelled) => {}
+        Err(DeviceFlowError::Expired(_)) => fail_live(&routes, &key, "expired"),
+        Err(DeviceFlowError::ProviderDenied) => fail_live(&routes, &key, "provider_denied"),
+        Err(DeviceFlowError::ProviderError(_)) => fail_live(&routes, &key, "provider_error"),
+    }
+}
+
+async fn listen(routes: Arc<RouteEpochs>, key: SessionKey, mut abort: AbortRx, path: &'static str) {
+    let sessions = &routes.3;
+    loop {
+        // Poll while borrowing the registry's listener, without retaining a socket
+        // reference across the await. Cancel or commit can close the port immediately.
+        let accept = std::future::poll_fn(|cx| {
+            let mut registry = sessions.registry();
+            let Some(Entry {
+                phase: Phase::Live(live),
+                ..
+            }) = registry.entry(&key)
+            else {
+                return Poll::Ready(None);
+            };
+            let Some(listener) = &live.listener else {
+                return Poll::Ready(None);
+            };
+            listener.poll_accept(cx).map(Some)
+        });
+        let mut stream = tokio::select! {
+            biased;
+            _ = abort.changed() => return,
+            result = accept => match result {
+                Some(Ok((stream, _))) => stream,
+                Some(Err(_)) => { fail_live(&routes, &key, "provider_error"); return; }
+                None => return,
+            },
+        };
+        let request = tokio::select! {
+            biased;
+            _ = abort.changed() => return,
+            request = login_shared::read_request_target(&mut stream) => request,
+        };
+        let claimed = request.and_then(|(method, target)| {
+            let (request_path, query) = target.split_once('?').unwrap_or((&target, ""));
+            if method != "GET" || request_path != path {
+                return None;
+            }
+            while_live(&routes.0, key.route.0, key.route.1, || {
+                let mut registry = sessions.registry();
+                // A stale accept from another generation must not claim the new session.
+                registry.entry(&key)?;
+                registry
+                    .claim_input(
+                        key.route,
+                        &key.id,
+                        Some(query),
+                        None,
+                        sessions.clock().now(),
+                    )
+                    .ok()
+            })
+            .flatten()
+        });
+        let accepted = claimed.is_some();
+        if let Some(claimed) = claimed {
+            tokio::spawn(complete_claimed(Arc::clone(&routes), claimed));
+        }
+        answer_browser(stream, accepted).await;
+        if accepted {
+            return;
+        }
+    }
+}
+
+async fn answer_browser(mut stream: TcpStream, accepted: bool) {
+    // Both responses are fixed and fit in a single socket write. Never reflect a code,
+    // state, or provider error in a browser page.
+    let (status, body) = if accepted {
+        ("200 OK", "Callback received. Return to the desktop app.\n")
+    } else {
+        (
+            "400 Bad Request",
+            "Invalid callback. Return to the desktop app.\n",
+        )
+    };
+    let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+async fn complete_claimed(routes: Arc<RouteEpochs>, claimed: Claimed) {
+    let Claimed {
+        session,
+        input,
+        abort,
+    } = claimed;
+    if abort.has_changed().is_err() {
+        return;
+    }
+    if matches!(input, ClaimedInput::Denied) {
+        fail_live(&routes, &session, "provider_denied");
+        return;
+    }
+    let Some(target) = while_live(&routes.0, session.route.0, session.route.1, || {
+        routes
+            .3
+            .registry()
+            .claim_commit(&session, routes.3.clock().now())
+    })
+    .flatten() else {
+        return;
+    };
+
+    // Replace this no-write hand-off when implementing login commit: run provider
+    // exchanges while live, then claim the commit before touching the store.
+    discard_input(target, input);
+    let terminal = failure("provider_error");
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    let terminal = if let Some(commit) = &routes.3.hooks.commit {
+        commit().await
+    } else {
+        terminal
+    };
+    routes.3.registry().finish_commit(&session, terminal);
+}
+
+fn discard_input(target: Target, input: ClaimedInput) {
+    let Target { actor, .. } = target;
+    let _ = actor;
+    match input {
+        ClaimedInput::Browser(browser, code) => {
+            let Browser {
+                wire,
+                plan,
+                verifier,
+                challenge,
+                ..
+            } = browser;
+            drop((wire, plan, verifier, challenge, code));
+        }
+        ClaimedInput::Key(row, account, key) => drop((row, account, key)),
+        ClaimedInput::Device(wire, kind, tokens, http) => drop((wire, kind, tokens, http)),
+        ClaimedInput::Denied => {}
+    }
+}
+
+async fn send_reply(
+    writer: mpsc::Sender<Frame>,
+    routes: Arc<RouteEpochs>,
+    header: EnvelopeHeader,
+    body: Value,
+) -> Result<(), ModuleError> {
+    enqueue(&writer, &routes, header, route_result_frame(header, body)?).await;
+    Ok(())
+}
+
+async fn enqueue(
+    writer: &mpsc::Sender<Frame>,
+    routes: &RouteEpochs,
+    header: EnvelopeHeader,
+    frame: Frame,
+) -> bool {
+    if !routes.matches(header.channel, header.epoch) {
+        return false;
+    }
+    let Ok(permit) = writer.reserve().await else {
+        return false;
+    };
+    while_live(&routes.0, header.channel, header.epoch, || {
+        permit.send(frame)
+    })
+    .is_some()
+}
+
+async fn serve_watch(
+    writer: mpsc::Sender<Frame>,
+    routes: Arc<RouteEpochs>,
+    header: EnvelopeHeader,
+    watch: Watch,
+) -> Result<(), ModuleError> {
+    let send = |ty, body| {
+        let writer = &writer;
+        let routes = &routes;
+        async move {
+            let frame = Frame::build_with_version(
+                header.ver,
+                ty,
+                Flags::new(false, Priority::Interactive, false),
+                header.channel,
+                header.epoch,
+                header.corr,
+                body,
+            )
+            .map_err(|error| ModuleError::Message(error.to_string()))?;
+            Ok::<bool, ModuleError>(enqueue(writer, routes, header, frame).await)
+        }
+    };
+    let terminal = match watch {
+        Watch::Terminal(event) => Some(event),
+        Watch::Waiting(receiver) => {
+            if !send(
+                FrameType::StreamData,
+                serde_json::to_vec(&json!({"event": "waiting"})).map_err(ModuleError::Json)?,
+            )
+            .await?
+            {
+                return Ok(());
+            }
+            receiver.await.ok()
+        }
+    };
+    if let Some(event) = terminal {
+        send(
+            FrameType::StreamData,
+            serde_json::to_vec(&event).map_err(ModuleError::Json)?,
+        )
+        .await?;
+    }
+    send(FrameType::StreamEnd, Vec::new()).await?;
+    Ok(())
+}
+
+#[cfg(all(test, debug_assertions, feature = "test-support"))]
+#[path = "../tests/support/login_daemon.rs"]
+mod tests;

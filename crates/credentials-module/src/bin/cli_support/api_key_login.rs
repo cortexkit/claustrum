@@ -1,32 +1,7 @@
 pub use credentials_core::catalog::{ApiKeyProvider, AuthScheme, KeyValidation, API_KEY_PROVIDERS};
 use credentials_core::refresh_adapters::HttpTransport;
 
-/// Check the account id given for `row` (from `--account-id` or the login prompt).
-///
-/// A row without an `account_id_prompt` takes none: an account id stored on such a
-/// record would be served to consumers as the account's identity although nothing ever
-/// asked for or checked it. A row with one requires it in the row's format.
-///
-/// The refusal never repeats the value: an operator who pastes the token into the
-/// account-id field by mistake would otherwise see the secret echoed back.
-pub fn check_account_id(row: &ApiKeyProvider, account_id: Option<&str>) -> Result<(), String> {
-    match (row.account_id_prompt, account_id) {
-        (None, None) => Ok(()),
-        (None, Some(_)) => Err(format!(
-            "--account-id does not apply to {}: only providers whose login asks for an \
-             account id take one",
-            row.display_name
-        )),
-        (Some(_), None) => Err(format!("{} needs an account id", row.display_name)),
-        (Some(prompt), Some(value)) if prompt.format.accepts(value) => Ok(()),
-        (Some(prompt), Some(value)) => Err(format!(
-            "the {} account id given ({} characters) is not valid: expected {}",
-            row.display_name,
-            value.chars().count(),
-            prompt.format.describe()
-        )),
-    }
-}
+pub use super::login_shared::check_account_id;
 
 /// The whole login-time check for `row`: the account id first, then the key probe.
 ///

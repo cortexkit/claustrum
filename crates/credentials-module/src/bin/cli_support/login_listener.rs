@@ -18,7 +18,8 @@
 //! - State is checked before acknowledging receipt. The terminal reports the
 //!   outcome of the exchange and the deposit.
 
-use super::login_shared::{classify_callback, CallbackInput, InvalidCallback};
+use super::login_shared::{classify_callback, read_request_target, CallbackInput, InvalidCallback};
+pub use super::login_shared::{loopback_bind_addr, redirect_path as callback_path};
 use credentials_core::oauth_login::Callback;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -26,46 +27,6 @@ use std::time::{Duration, Instant};
 
 /// How long to keep the browser callback socket open. Pasting need not wait for it.
 pub const LISTEN_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// The loopback bind address for a provider's redirect URI, if the redirect is a
-/// loopback URL this CLI can listen on. `None` for a remote redirect (e.g.
-/// Anthropic's platform.claude.com callback), which stays paste-only.
-///
-/// Parsed WITHOUT a URL crate (the module binary has no `url` dep): pull the scheme
-/// authority (`host:port`) out of `scheme://<authority>/...` and require a
-/// loopback host with an explicit port.
-pub fn loopback_bind_addr(redirect_uri: &str) -> Option<String> {
-    let after_scheme = redirect_uri.split_once("://")?.1;
-    // The authority is everything up to the first '/', '?', or '#'.
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .filter(|a| !a.is_empty())?;
-    // Reject userinfo (`user@host`) — a real redirect never carries it, and it would
-    // let a crafted string smuggle a non-loopback host past the check.
-    if authority.contains('@') {
-        return None;
-    }
-    let (host, port_str) = authority.rsplit_once(':')?;
-    let port: u16 = port_str.parse().ok()?;
-    let is_loopback = host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .map(|ip| ip.is_loopback())
-            .unwrap_or(false);
-    if !is_loopback {
-        return None;
-    }
-    // A literal loopback address (`[::1]`, `127.0.0.2`) is bound exactly as written, since
-    // that is the address the browser will connect to. The name `localhost` still binds
-    // numeric 127.0.0.1: resolving it here could pick `::1` on its own, and a browser
-    // that then tries 127.0.0.1 would never reach the listener.
-    if host == "localhost" {
-        return Some(format!("127.0.0.1:{port}"));
-    }
-    Some(format!("{host}:{port}"))
-}
 
 /// Try to capture the OAuth callback by listening on the redirect's loopback
 /// address. Returns the captured callback string (a `code=..&state=..` querystring,
@@ -182,33 +143,6 @@ pub async fn receive_code(
     )
     .await;
     query
-}
-
-async fn read_request_target(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    use tokio::io::AsyncReadExt;
-
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut request = Vec::new();
-        let mut chunk = [0; 1024];
-        loop {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            request.extend_from_slice(&chunk[..n]);
-            if request.len() > 16 * 1024 {
-                return None;
-            }
-            if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let text = std::str::from_utf8(&request).ok()?;
-                let mut parts = text.lines().next()?.split_whitespace();
-                return Some((parts.next()?.into(), parts.next()?.into()));
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 async fn write_response_async(stream: &mut tokio::net::TcpStream, response: &str) {
@@ -488,18 +422,6 @@ fn accept_until(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> 
         }
     }
     None
-}
-
-pub fn callback_path(redirect_uri: &str) -> &str {
-    let authority_and_path = redirect_uri
-        .split_once("://")
-        .map_or(redirect_uri, |(_, tail)| tail);
-    authority_and_path
-        .find('/')
-        .map_or("/", |start| &authority_and_path[start..])
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("/")
 }
 
 fn callback_query<'a>(

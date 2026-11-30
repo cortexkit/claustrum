@@ -1,0 +1,1183 @@
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use credentials_core::audit::{AuditCtx, AuditOp};
+use credentials_core::record::{CredentialKind, VaultRecord};
+use credentials_core::refresh_adapters::{HttpResponse, RefreshError};
+use subc_protocol::scope::{ScopeKind, ScopeStamp};
+use subc_protocol::Principal;
+use tokio::io::AsyncReadExt;
+use tokio::sync::Notify;
+
+use super::*;
+use crate::operator_op_tests::{reserved, Rig};
+use crate::{handle_frame, Egress, ReadRequest, PROTOCOL_VERSION};
+
+const CHANNEL: u16 = 7;
+const EPOCH: u32 = 1;
+
+struct Clock {
+    origin: Instant,
+    elapsed: watch::Sender<Duration>,
+    delays: mpsc::UnboundedSender<Duration>,
+}
+
+impl Clock {
+    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Duration>) {
+        let (delays, receiver) = mpsc::unbounded_channel();
+        (
+            Arc::new(Self {
+                origin: Instant::now(),
+                elapsed: watch::channel(Duration::ZERO).0,
+                delays,
+            }),
+            receiver,
+        )
+    }
+
+    fn step(&self, duration: Duration) {
+        self.elapsed.send_modify(|elapsed| *elapsed += duration);
+    }
+}
+
+#[async_trait::async_trait]
+impl DeviceClock for Clock {
+    fn now(&self) -> Instant {
+        self.origin + *self.elapsed.borrow()
+    }
+
+    fn now_ms(&self) -> i64 {
+        1_755_000_000_000
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        let deadline = self.now() + duration;
+        let _ = self.delays.send(duration);
+        self.sleep_until(deadline).await;
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        let mut elapsed = self.elapsed.subscribe();
+        let _ = elapsed
+            .wait_for(|elapsed| self.origin + *elapsed >= deadline)
+            .await;
+    }
+}
+
+struct Provider {
+    count: Arc<AtomicUsize>,
+    requests: mpsc::UnboundedSender<oneshot::Sender<HttpResponse>>,
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for Provider {
+    async fn post(
+        &self,
+        _: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        let (reply, result) = oneshot::channel();
+        self.requests.send(reply).unwrap();
+        Ok(result
+            .await
+            .expect("test supplies every uncancelled request"))
+    }
+}
+
+fn rig(mut hooks: TestHooks) -> Rig {
+    hooks.listener_port = hooks.listener_port.or(Some(0));
+    let mut rig = Rig::new(vec![]);
+    rig.routes = Arc::new(RouteEpochs(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        LoginSessions {
+            hooks,
+            ..LoginSessions::default()
+        },
+    ));
+    rig
+}
+
+struct NoOutbound;
+
+#[async_trait::async_trait]
+impl HttpTransport for NoOutbound {
+    async fn post(
+        &self,
+        _: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        panic!("this test must not reach provider I/O")
+    }
+}
+
+struct DeviceRig {
+    rig: Rig,
+    clock: Arc<Clock>,
+    sleeps: mpsc::UnboundedReceiver<Duration>,
+    requests: mpsc::UnboundedReceiver<oneshot::Sender<HttpResponse>>,
+    count: Arc<AtomicUsize>,
+}
+
+impl DeviceRig {
+    async fn new() -> Self {
+        let (clock, sleeps) = Clock::new();
+        let (send, requests) = mpsc::unbounded_channel();
+        let count = Arc::new(AtomicUsize::new(0));
+        let rig = rig(TestHooks {
+            clock: Some(clock.clone()),
+            transport: Some(Arc::new(Provider {
+                count: count.clone(),
+                requests: send,
+            })),
+            ..TestHooks::default()
+        });
+        rig.bind_desktop().await;
+        Self {
+            rig,
+            clock,
+            sleeps,
+            requests,
+            count,
+        }
+    }
+
+    async fn start(&mut self, provider: &str, authorization: Value) -> Value {
+        let mut reply = request(
+            &self.rig,
+            1,
+            "login.start",
+            json!({"provider": provider, "replace": false, "device": true}),
+        )
+        .await;
+        respond(self.requests.recv().await.unwrap(), 200, authorization);
+        frame_result(reply.recv().await.unwrap())
+    }
+
+    async fn poll(&mut self, delay: Duration) -> oneshot::Sender<HttpResponse> {
+        assert_eq!(self.sleeps.recv().await.unwrap(), delay);
+        self.clock.step(delay);
+        self.requests.recv().await.unwrap()
+    }
+}
+
+fn respond(sender: oneshot::Sender<HttpResponse>, status: u16, body: Value) {
+    sender
+        .send(HttpResponse {
+            status,
+            body: serde_json::to_vec(&body).unwrap(),
+        })
+        .unwrap();
+}
+
+fn auth(expires_in: u64) -> Value {
+    json!({"device_code": "inert-private", "user_code": "TEST-LOGIN", "verification_uri": "urn:fixture:verification", "expires_in": expires_in, "interval": 5})
+}
+
+fn request_frame((channel, epoch): Route, corr: u64, method: &str, params: Value) -> Frame {
+    Frame::build_with_version(
+        PROTOCOL_VERSION,
+        FrameType::Request,
+        crate::control_flags(),
+        channel,
+        epoch,
+        corr,
+        serde_json::to_vec(&json!({"method": method, "params": params})).unwrap(),
+    )
+    .unwrap()
+}
+
+async fn request(rig: &Rig, corr: u64, method: &str, params: Value) -> mpsc::Receiver<Frame> {
+    request_on(rig, (CHANNEL, EPOCH), corr, method, params).await
+}
+
+async fn request_on(
+    rig: &Rig,
+    binding: Route,
+    corr: u64,
+    method: &str,
+    params: Value,
+) -> mpsc::Receiver<Frame> {
+    let (control, _) = mpsc::channel(1);
+    let (route, receiver) = mpsc::channel(4);
+    handle_frame(
+        request_frame(binding, corr, method, params),
+        &Egress { control, route },
+        &rig.surface,
+        &rig.admin,
+        &rig.routes,
+    )
+    .await
+    .unwrap();
+    receiver
+}
+
+async fn goodbye(rig: &Rig) {
+    let (control, _) = mpsc::channel(1);
+    let (route, _) = mpsc::channel(1);
+    let goodbye = Frame::build_with_version(
+        PROTOCOL_VERSION,
+        FrameType::Goodbye,
+        crate::control_flags(),
+        CHANNEL,
+        EPOCH,
+        0,
+        vec![],
+    )
+    .unwrap();
+    handle_frame(
+        goodbye,
+        &Egress { control, route },
+        &rig.surface,
+        &rig.admin,
+        &rig.routes,
+    )
+    .await
+    .unwrap();
+}
+
+fn frame_result(frame: Frame) -> Value {
+    assert_eq!(frame.header.ty, FrameType::Response);
+    serde_json::from_slice::<Value>(&frame.body).unwrap()["result"].clone()
+}
+
+async fn call(rig: &Rig, method: &str, params: Value) -> Value {
+    frame_result(rig.request(method, params).await)
+}
+
+async fn start_key(rig: &Rig) -> Value {
+    call(
+        rig,
+        "login.start",
+        json!({"provider": "google", "id": "apikey:google", "replace": false}),
+    )
+    .await
+}
+
+async fn start_browser(rig: &Rig) -> Value {
+    call(
+        rig,
+        "login.start",
+        json!({"provider": "openai", "replace": false}),
+    )
+    .await
+}
+
+fn id(start: &Value) -> &str {
+    start["session"]
+        .as_str()
+        .expect("start returns a session id")
+}
+
+fn error(result: &Value, code: &str, class: &str) {
+    assert_eq!(result["error"]["code"], code);
+    assert_eq!(result["error"]["class"], class);
+    assert!(result["error"]["message"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}
+
+async fn watch_event(receiver: &mut mpsc::Receiver<Frame>, corr: u64, event: Value) {
+    let frame = receiver.recv().await.unwrap();
+    assert_eq!(
+        (frame.header.ty, frame.header.corr, frame.header.epoch),
+        (FrameType::StreamData, corr, EPOCH)
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap(), event);
+}
+
+async fn watch_end(receiver: &mut mpsc::Receiver<Frame>, corr: u64) {
+    let frame = receiver.recv().await.unwrap();
+    assert_eq!(
+        (frame.header.ty, frame.header.corr, frame.header.epoch),
+        (FrameType::StreamEnd, corr, EPOCH)
+    );
+    assert!(frame.body.is_empty());
+    assert!(receiver.recv().await.is_none());
+}
+
+async fn watch_waiting(rig: &Rig, session: &str, corr: u64) -> mpsc::Receiver<Frame> {
+    let mut rx = request(rig, corr, "login.watch", json!({"session": session})).await;
+    watch_event(&mut rx, corr, json!({"event": "waiting"})).await;
+    rx
+}
+
+fn assert_no_session(rig: &Rig) {
+    let registry = rig.routes.3.registry();
+    assert_eq!(registry.active, 0);
+    assert!(registry.entries.is_empty());
+}
+
+#[tokio::test]
+async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
+    let rig = rig(TestHooks {
+        entropy: Some(Arc::new(|| panic!("a refused request must not draw an id"))),
+        ..TestHooks::default()
+    });
+    let token = rig.enroll("login-consumer");
+    let refusal = serde_json::to_vec(&uniform_not_found()).unwrap();
+    let scope = || ScopeStamp::new(reserved("prefrontal-core"), "agent", 1, ScopeKind::Head);
+    let federated = || ScopeStamp::new(reserved("callosum"), "fed", 1, ScopeKind::Federated);
+    let cases = [
+        (
+            "login.start",
+            json!({"provider":"openai", "replace":false}),
+            json!({"provider":"cursor", "replace":false}),
+        ),
+        (
+            "login.complete",
+            json!({"session":"inert", "key":"inert"}),
+            json!({"session":"inert", "key":"inert", "callback":"inert"}),
+        ),
+        (
+            "login.cancel",
+            json!({"session":"inert"}),
+            json!({"session":"inert", "extra":true}),
+        ),
+        (
+            "login.watch",
+            json!({"session":"inert"}),
+            json!({"session":"inert", "extra":true}),
+        ),
+    ];
+    for enabled in [false, true] {
+        rig.store
+            .set_secret_dev_desktop_approvals_audited(
+                enabled,
+                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+            )
+            .unwrap();
+        let audit = rig.store.read_audit(None).unwrap();
+        let rows = rig.store.list_meta().unwrap().len();
+        for (principal, app, scope) in [
+            (Principal::Unverified, None, None),
+            (Principal::Direct, None, None),
+            (Principal::Direct, None, Some(scope())),
+            (reserved("cingulate"), None, None),
+            (reserved("callosum"), None, None),
+            (Principal::Direct, Some("alfonso-desktop"), Some(scope())),
+            (
+                Principal::Direct,
+                Some("alfonso-desktop"),
+                Some(federated()),
+            ),
+            (Principal::Unverified, Some("alfonso-desktop"), None),
+            (reserved("callosum"), Some("alfonso-desktop"), None),
+        ] {
+            rig.bind(EPOCH, principal, app, scope).await;
+            for (method, valid, refused) in &cases {
+                for params in [valid.clone(), refused.clone(), json!(false)] {
+                    let reply = rig.request(method, params).await;
+                    assert_eq!(
+                        (reply.header.ty, reply.body.as_slice()),
+                        (FrameType::Response, refusal.as_slice())
+                    );
+                }
+            }
+        }
+        rig.bind_desktop().await;
+        for (method, valid, refused) in &cases {
+            for mut params in [valid.clone(), refused.clone()] {
+                params["enrollment_token"] = json!(token);
+                let reply = rig.request(method, params).await;
+                assert_eq!(
+                    (reply.header.ty, reply.body.as_slice()),
+                    (FrameType::Response, refusal.as_slice())
+                );
+            }
+        }
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+        assert_eq!(rig.store.list_meta().unwrap().len(), rows);
+        assert_no_session(&rig);
+    }
+    let unknown = rig.request("login.not_a_method", json!({})).await;
+    assert_eq!(unknown.header.ty, FrameType::Error);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unknown.body).unwrap()["code"],
+        "unknown_method"
+    );
+}
+
+#[tokio::test]
+async fn modes_and_start_validation_match_the_catalog_without_provider_io() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    rig.bind_desktop().await;
+    let good = start_browser(&rig).await;
+    assert_eq!(good["mode"], "loopback");
+    assert!(good["url"].is_string());
+    assert_eq!(
+        call(&rig, "login.cancel", json!({"session": id(&good)})).await,
+        json!({})
+    );
+    for (provider, id, account) in [
+        ("openai", "apikey:openai", None),
+        ("google", "apikey:google", None),
+        (
+            "cloudflare-workers-ai",
+            "apikey:cloudflare-workers-ai",
+            Some("0123456789abcdef0123456789abcdef"),
+        ),
+    ] {
+        let started = call(
+            &rig,
+            "login.start",
+            json!({"provider": provider, "id": id, "replace":false, "account_id": account}),
+        )
+        .await;
+        assert_eq!(started["mode"], "key");
+        assert!(started.get("url").is_none());
+        assert_eq!(started["session"].as_str().unwrap().len(), 32);
+        assert!(started["session"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        call(&rig, "login.cancel", json!({"session": started["session"]})).await;
+    }
+    let audit = rig.store.read_audit(None).unwrap();
+    for (params, code) in [
+        (
+            json!({"provider":"google", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"antigravity", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"cursor", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"devin", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"snowflake", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"digitalocean", "replace":false}),
+            "login_provider_unsupported",
+        ),
+        (
+            json!({"provider":"not-a-provider", "replace":false}),
+            "login_provider_unknown",
+        ),
+        (
+            json!({"provider":"openai", "id":"oauth:xai", "replace":false, "device":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"openai", "id":"apikey:google", "replace":false}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"openai", "id":"apikey:openai", "replace":false, "device":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"anthropic", "replace":false, "device":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"google", "id":"apikey:google", "replace":false, "account_id":"not-an-account"}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"cloudflare-workers-ai", "replace":false, "account_id":"not-an-account"}),
+            "invalid_params",
+        ),
+        (
+            json!({"provider":"cloudflare-workers-ai", "replace":false}),
+            "invalid_params",
+        ),
+        (json!({"provider":"openai"}), "invalid_params"),
+    ] {
+        let result = call(&rig, "login.start", params).await;
+        error(&result, code, "permanent");
+        assert!(!result.to_string().contains("not-an-account"));
+    }
+    assert_eq!(rig.routes.3.registry().active, 0);
+    assert_eq!(rig.routes.3.registry().entries.len(), 4);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+}
+
+#[tokio::test]
+async fn preflight_reads_the_resolved_id_and_releases_a_failed_reservation() {
+    let ok = rig(TestHooks::default());
+    ok.bind_desktop().await;
+    ok.store
+        .create(
+            "chatgpt:openai",
+            &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"inert".to_vec(), None),
+        )
+        .unwrap();
+    for id in [Value::Null, json!("chatgpt:openai")] {
+        let result = call(
+            &ok,
+            "login.start",
+            json!({"provider":"openai", "id":id, "replace":false, "device":true}),
+        )
+        .await;
+        error(&result, "exists", "permanent");
+        assert_no_session(&ok);
+    }
+    let failed = rig(TestHooks::default());
+    failed.bind_desktop().await;
+    failed
+        .db()
+        .execute(
+            "ALTER TABLE credentials RENAME TO inaccessible_credentials",
+            [],
+        )
+        .unwrap();
+    let result = start_browser(&failed).await;
+    error(&result, "login_start_failed", "transient");
+    assert_no_session(&failed);
+    let entropy = rig(TestHooks {
+        entropy: Some(Arc::new(|| None)),
+        ..TestHooks::default()
+    });
+    entropy.bind_desktop().await;
+    error(
+        &start_key(&entropy).await,
+        "login_start_failed",
+        "transient",
+    );
+    assert_no_session(&entropy);
+}
+
+#[tokio::test]
+async fn four_starting_logins_reserve_all_slots_before_provider_io() {
+    let mut device = DeviceRig::new().await;
+    let mut held = Vec::new();
+    for corr in 1..=4 {
+        let reply = request(
+            &device.rig,
+            corr,
+            "login.start",
+            json!({"provider":"xai", "replace":false, "device":true}),
+        )
+        .await;
+        held.push((reply, device.requests.recv().await.unwrap()));
+    }
+    assert_eq!(device.rig.routes.3.registry().active, 4);
+    let refused = call(
+        &device.rig,
+        "login.start",
+        json!({"provider":"xai", "replace":false, "device":true}),
+    )
+    .await;
+    error(&refused, "login_session_limit", "transient");
+    assert_eq!(device.count.load(Ordering::SeqCst), 4);
+    goodbye(&device.rig).await;
+    assert_no_session(&device.rig);
+    for (mut reply, mut outbound) in held {
+        outbound.closed().await;
+        assert!(reply.recv().await.is_none());
+    }
+    assert_eq!(device.count.load(Ordering::SeqCst), 4);
+    device.rig.bind_desktop().await;
+    assert_eq!(start_key(&device.rig).await["mode"], "key");
+}
+
+#[tokio::test]
+async fn a_held_start_is_abandoned_at_five_minutes() {
+    let mut device = DeviceRig::new().await;
+    let params = json!({"provider":"xai", "replace":false, "device":true});
+    let mut just_before = request(&device.rig, 1, "login.start", params.clone()).await;
+    let before = device.requests.recv().await.unwrap();
+    let mut reply = request(&device.rig, 2, "login.start", params).await;
+    let mut outbound = device.requests.recv().await.unwrap();
+    device.clock.step(Duration::from_secs(299));
+    respond(before, 200, auth(900));
+    let started = frame_result(just_before.recv().await.unwrap());
+    assert_eq!(started["mode"], "device");
+    device.clock.step(Duration::from_secs(1));
+    error(
+        &frame_result(reply.recv().await.unwrap()),
+        "provider_error",
+        "transient",
+    );
+    outbound.closed().await;
+    assert_eq!(device.rig.routes.3.registry().active, 1);
+    goodbye(&device.rig).await;
+    assert_no_session(&device.rig);
+    assert_eq!(device.count.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn device_start_returns_only_public_instructions_and_drops_failed_starts() {
+    let mut device = DeviceRig::new().await;
+    let mut reply = request(
+        &device.rig,
+        1,
+        "login.start",
+        json!({"provider":"xai", "replace":false, "device":true}),
+    )
+    .await;
+    respond(
+        device.requests.recv().await.unwrap(),
+        503,
+        json!({"error":"inert-secret"}),
+    );
+    let refused = frame_result(reply.recv().await.unwrap());
+    error(&refused, "provider_error", "transient");
+    assert!(!refused.to_string().contains("inert-secret"));
+    assert_no_session(&device.rig);
+
+    let mut missing = auth(900);
+    missing.as_object_mut().unwrap().remove("verification_uri");
+    let refused = device.start("xai", missing).await;
+    error(&refused, "provider_error", "transient");
+    assert_no_session(&device.rig);
+
+    let mut wire = auth(900);
+    wire["verification_uri_complete"] = json!("urn:fixture:verification:complete");
+    let complete = device.start("xai", wire).await;
+    assert_eq!(complete["mode"], "device");
+    assert_eq!(complete["url"], "urn:fixture:verification");
+    assert_eq!(
+        complete["url_complete"],
+        "urn:fixture:verification:complete"
+    );
+    assert_eq!(complete["user_code"], "TEST-LOGIN");
+    assert!(!complete.to_string().contains("inert-private"));
+
+    let standard = device.start("xai", auth(900)).await;
+    assert_eq!(standard["url"], "urn:fixture:verification");
+    assert!(standard.get("url_complete").is_none());
+    let openai = device
+        .start(
+            "openai",
+            json!({"device_auth_id":"inert-private", "user_code":"TEST-LOGIN", "expires_in": 900}),
+        )
+        .await;
+    assert_eq!(openai["mode"], "device");
+    assert_eq!(openai["url"], "https://auth.openai.com/codex/device");
+    assert!(openai.get("url_complete").is_none());
+    assert!(!openai.to_string().contains("inert-private"));
+    goodbye(&device.rig).await;
+    assert_eq!(device.count.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn device_poll_intervals_and_typed_failures_map_to_terminal_events() {
+    for (outcome, reason) in [
+        ("access_denied", "provider_denied"),
+        ("expired_token", "expired"),
+        ("503", "provider_error"),
+    ] {
+        let mut device = DeviceRig::new().await;
+        let started = device.start("xai", auth(900)).await;
+        let mut stream = watch_waiting(&device.rig, id(&started), 29).await;
+        let poll = device.poll(Duration::from_secs(5)).await;
+        respond(
+            poll,
+            400,
+            json!({"error":"authorization_pending", "interval": 7}),
+        );
+        let poll = device.poll(Duration::from_secs(7)).await;
+        respond(poll, 400, json!({"error":"slow_down"}));
+        let poll = device.poll(Duration::from_secs(12)).await;
+        if outcome == "503" {
+            respond(poll, 503, json!({}));
+            let poll = device.poll(Duration::from_secs(12)).await;
+            respond(poll, 503, json!({}));
+            assert!(stream.try_recv().is_err());
+            let poll = device.poll(Duration::from_secs(12)).await;
+            respond(poll, 503, json!({}));
+        } else {
+            respond(poll, 400, json!({"error":outcome}));
+        }
+        watch_event(&mut stream, 29, failure(reason)).await;
+        watch_end(&mut stream, 29).await;
+        assert_eq!(device.rig.routes.3.registry().active, 0);
+    }
+}
+
+#[tokio::test]
+async fn cancel_deadline_and_route_close_drop_a_poll_in_flight() {
+    for end in ["cancelled", "expired", "close"] {
+        let mut device = DeviceRig::new().await;
+        let started = device.start("xai", auth(6)).await;
+        let mut stream = watch_waiting(&device.rig, id(&started), 3).await;
+        let mut poll = device.poll(Duration::from_secs(5)).await;
+        match end {
+            "expired" => device.clock.step(Duration::from_secs(1)),
+            "close" => goodbye(&device.rig).await,
+            _ => assert_eq!(
+                call(
+                    &device.rig,
+                    "login.cancel",
+                    json!({"session": id(&started)})
+                )
+                .await,
+                json!({})
+            ),
+        }
+        poll.closed().await;
+        if end == "close" {
+            assert!(stream.recv().await.is_none());
+            assert_no_session(&device.rig);
+        } else {
+            watch_event(&mut stream, 3, failure(end)).await;
+            watch_end(&mut stream, 3).await;
+        }
+        device.clock.step(Duration::from_secs(900));
+        assert_eq!(device.count.load(Ordering::SeqCst), 2);
+        assert_eq!(device.rig.routes.3.registry().active, 0);
+    }
+}
+
+#[tokio::test]
+async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
+    let rig = rig(TestHooks::default());
+    rig.bind_desktop().await;
+    let other = (CHANNEL + 1, EPOCH);
+    rig.admin.record_connector_bind(
+        other.0,
+        other.1,
+        Principal::Direct,
+        "fixture",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
+    rig.routes.install(other.0, other.1);
+    let mut other_started = request_on(
+        &rig,
+        other,
+        1,
+        "login.start",
+        json!({"provider":"google", "id":"apikey:google", "replace":false}),
+    )
+    .await;
+    let other_started = frame_result(other_started.recv().await.unwrap());
+    let other_id = id(&other_started);
+    error(
+        &call(&rig, "login.cancel", json!({"session": other_id})).await,
+        "login_session_unknown",
+        "permanent",
+    );
+    let mut other_cancelled =
+        request_on(&rig, other, 2, "login.cancel", json!({"session": other_id})).await;
+    assert_eq!(
+        frame_result(other_cancelled.recv().await.unwrap()),
+        json!({})
+    );
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let started = start_key(&rig).await;
+        ids.push(id(&started).to_owned());
+        assert_eq!(
+            call(&rig, "login.cancel", json!({"session": id(&started)})).await,
+            json!({})
+        );
+    }
+    let oldest = &ids[0];
+    let mut old = request(&rig, 35, "login.watch", json!({"session": oldest})).await;
+    watch_event(&mut old, 35, failure("cancelled")).await;
+    watch_end(&mut old, 35).await;
+    let fifth = start_key(&rig).await;
+    call(&rig, "login.cancel", json!({"session": id(&fifth)})).await;
+    for (method, params) in [
+        ("login.watch", json!({"session": oldest})),
+        ("login.cancel", json!({"session": oldest})),
+        ("login.complete", json!({"session": oldest, "key":"inert"})),
+    ] {
+        error(
+            &call(&rig, method, params).await,
+            "login_session_unknown",
+            "permanent",
+        );
+    }
+    assert_eq!(
+        call(&rig, "login.cancel", json!({"session": ids[1]})).await,
+        json!({})
+    );
+    assert_eq!(rig.routes.3.registry().entries.len(), 5);
+    let mut still_retained = request(&rig, 36, "login.watch", json!({"session": ids[1]})).await;
+    watch_event(&mut still_retained, 36, failure("cancelled")).await;
+    watch_end(&mut still_retained, 36).await;
+    goodbye(&rig).await;
+    let mut other_terminal =
+        request_on(&rig, other, 3, "login.watch", json!({"session": other_id})).await;
+    watch_event(&mut other_terminal, 3, failure("cancelled")).await;
+    watch_end(&mut other_terminal, 3).await;
+    rig.routes.remove(other.0);
+    assert_no_session(&rig);
+}
+
+#[tokio::test]
+async fn second_watch_ends_the_first_and_cancel_ends_the_replacement() {
+    let rig = rig(TestHooks::default());
+    rig.bind_desktop().await;
+    let started = start_key(&rig).await;
+    let mut first = watch_waiting(&rig, id(&started), 23).await;
+    let mut replacement = watch_waiting(&rig, id(&started), 27).await;
+    watch_end(&mut first, 23).await;
+    error(
+        &call(
+            &rig,
+            "login.complete",
+            json!({"session": id(&started), "callback":"inert"}),
+        )
+        .await,
+        "invalid_params",
+        "permanent",
+    );
+    assert!(replacement.try_recv().is_err());
+    assert_eq!(
+        call(&rig, "login.cancel", json!({"session": id(&started)})).await,
+        json!({})
+    );
+    watch_event(&mut replacement, 27, failure("cancelled")).await;
+    watch_end(&mut replacement, 27).await;
+}
+
+fn done() -> Value {
+    json!({"event": "done", "id": "chatgpt:openai", "identity": {}, "notes": []})
+}
+
+fn browser_port(rig: &Rig, session: &str) -> u16 {
+    let registry = rig.routes.3.registry();
+    let Phase::Live(live) = &registry.entries[session].phase else {
+        panic!("expected a live session")
+    };
+    let addr = live.listener.as_ref().unwrap().local_addr().unwrap();
+    assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+    addr.port()
+}
+
+fn browser_state(start: &Value) -> String {
+    let url = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    url.query_pairs()
+        .find(|(name, _)| name == "state")
+        .unwrap()
+        .1
+        .into_owned()
+}
+
+fn outside(port: u16) -> std::net::TcpListener {
+    std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).unwrap()
+}
+
+#[tokio::test]
+async fn listener_setup_falls_back_only_for_a_code_display_wire() {
+    let outside = outside(0);
+    let port = outside.local_addr().unwrap().port();
+    for (fail_listener, port) in [(false, port), (true, 0)] {
+        let rig = rig(TestHooks {
+            fail_listener,
+            listener_port: Some(port),
+            ..TestHooks::default()
+        });
+        rig.bind_desktop().await;
+        error(&start_browser(&rig).await, "login_port_busy", "transient");
+        assert_no_session(&rig);
+        let paste = call(
+            &rig,
+            "login.start",
+            json!({"provider":"anthropic", "replace":false}),
+        )
+        .await;
+        assert_eq!(paste["mode"], "paste");
+        let url = reqwest::Url::parse(paste["url"].as_str().unwrap()).unwrap();
+        assert!(url.query_pairs().any(|(key, value)| {
+            key == "redirect_uri"
+                && value
+                    == login_provider("anthropic")
+                        .unwrap()
+                        .code_redirect_uri
+                        .unwrap()
+        }));
+        goodbye(&rig).await;
+    }
+    drop(outside);
+    let rig = rig(TestHooks {
+        listener_port: Some(port),
+        ..TestHooks::default()
+    });
+    rig.bind_desktop().await;
+    let first = start_browser(&rig).await;
+    assert_eq!(browser_port(&rig, id(&first)), port);
+    error(&start_browser(&rig).await, "login_port_busy", "transient");
+    assert_eq!(rig.routes.3.registry().active, 1);
+}
+
+#[tokio::test]
+async fn loopback_port_is_released_on_every_session_exit() {
+    for reason in ["done", "provider_denied", "cancelled", "expired", "close"] {
+        let (clock, _) = Clock::new();
+        let rig = rig(TestHooks {
+            clock: Some(clock.clone()),
+            commit: Some(Arc::new(|| Box::pin(async { done() }))),
+            ..TestHooks::default()
+        });
+        rig.bind_desktop().await;
+        let started = start_browser(&rig).await;
+        let session = id(&started);
+        let port = browser_port(&rig, session);
+        let mut watched = watch_waiting(&rig, session, 33).await;
+        let state = browser_state(&started);
+        match reason {
+            "done" => assert_eq!(call(&rig, "login.complete", json!({"session": session, "callback": format!("inert-code#{state}")})).await, json!({})),
+            "provider_denied" => assert_eq!(call(&rig, "login.complete", json!({"session": session, "callback": format!("error=access_denied&state={state}")})).await, json!({})),
+            "cancelled" => assert_eq!(call(&rig, "login.cancel", json!({"session": session})).await, json!({})),
+            "expired" => clock.step(Duration::from_secs(300)),
+            _ => goodbye(&rig).await,
+        }
+        if reason == "close" {
+            assert!(watched.recv().await.is_none());
+        } else {
+            watch_event(
+                &mut watched,
+                33,
+                if reason == "done" {
+                    done()
+                } else {
+                    failure(reason)
+                },
+            )
+            .await;
+            watch_end(&mut watched, 33).await;
+        }
+        drop(outside(port));
+        assert_eq!(rig.routes.3.registry().active, 0);
+    }
+}
+
+#[tokio::test]
+async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() {
+    let entered = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let old_ids = Mutex::new(VecDeque::from([1, 1, 2, 2, 3, 4, 5]));
+    let rig = rig(TestHooks {
+        entropy: Some(Arc::new(move || {
+            old_ids.lock().unwrap().pop_front().map(|b| [b; 16])
+        })),
+        commit: Some(Arc::new({
+            let entered = entered.clone();
+            let finish = finish.clone();
+            move || {
+                let entered = entered.clone();
+                let finish = finish.clone();
+                Box::pin(async move {
+                    entered.notify_one();
+                    finish.notified().await;
+                    done()
+                })
+            }
+        })),
+        ..TestHooks::default()
+    });
+    rig.bind_desktop().await;
+    let retained = start_key(&rig).await;
+    assert_eq!(id(&retained), "01".repeat(16));
+    call(&rig, "login.cancel", json!({"session": id(&retained)})).await;
+    let committing = start_browser(&rig).await;
+    assert_eq!(id(&committing), "02".repeat(16));
+    let port = browser_port(&rig, id(&committing));
+    let callback = format!("inert-code#{}", browser_state(&committing));
+    assert_eq!(
+        call(
+            &rig,
+            "login.complete",
+            json!({"session": id(&committing), "callback":callback})
+        )
+        .await,
+        json!({})
+    );
+    entered.notified().await;
+    drop(outside(port));
+    error(
+        &call(
+            &rig,
+            "login.complete",
+            json!({"session": id(&committing), "callback":callback}),
+        )
+        .await,
+        "login_session_closed",
+        "permanent",
+    );
+    let next = start_key(&rig).await;
+    assert_eq!(id(&next), "03".repeat(16));
+    for _ in 0..2 {
+        assert_eq!(start_key(&rig).await["mode"], "key");
+    }
+    error(&start_key(&rig).await, "login_session_limit", "transient");
+    let mut watched = watch_waiting(&rig, id(&committing), 23).await;
+    assert_eq!(
+        call(&rig, "login.cancel", json!({"session": id(&committing)})).await,
+        json!({})
+    );
+    finish.notify_one();
+    watch_event(&mut watched, 23, done()).await;
+    watch_end(&mut watched, 23).await;
+    assert_eq!(rig.routes.3.registry().active, 3);
+}
+
+#[tokio::test]
+async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() {
+    let (clock, _) = Clock::new();
+    let entered = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let finishing = Arc::new(Notify::new());
+    let rig = rig(TestHooks {
+        clock: Some(clock.clone()),
+        commit: Some(Arc::new({
+            let (entered, finish, finishing) = (entered.clone(), finish.clone(), finishing.clone());
+            move || {
+                let (entered, finish, finishing) =
+                    (entered.clone(), finish.clone(), finishing.clone());
+                Box::pin(async move {
+                    entered.notify_one();
+                    finish.notified().await;
+                    finishing.notify_one();
+                    done()
+                })
+            }
+        })),
+        ..TestHooks::default()
+    });
+    rig.bind_desktop().await;
+    let started = start_key(&rig).await;
+    let mut waiting = watch_waiting(&rig, id(&started), 23).await;
+    assert_eq!(
+        call(
+            &rig,
+            "login.complete",
+            json!({"session": id(&started), "key":"inert"})
+        )
+        .await,
+        json!({})
+    );
+    entered.notified().await;
+    clock.step(Duration::from_secs(300));
+    assert!(matches!(
+        rig.routes.3.registry().entries[id(&started)].phase,
+        Phase::Committing {
+            route_closed: false
+        }
+    ));
+    rig.bind(EPOCH + 1, Principal::Direct, Some("alfonso-desktop"), None)
+        .await;
+    assert!(waiting.recv().await.is_none());
+    assert!(matches!(
+        rig.routes.3.registry().entries[id(&started)].phase,
+        Phase::Committing { route_closed: true }
+    ));
+    finish.notify_one();
+    finishing.notified().await;
+    assert_no_session(&rig);
+    let mut watch = request_on(
+        &rig,
+        (CHANNEL, EPOCH + 1),
+        24,
+        "login.watch",
+        json!({"session": id(&started)}),
+    )
+    .await;
+    error(
+        &frame_result(watch.recv().await.unwrap()),
+        "login_session_unknown",
+        "permanent",
+    );
+}
+
+async fn browser_callback(port: u16, path: &str, query: &str) -> String {
+    let mut stream = TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    stream
+        .write_all(format!("GET {path}?{query} HTTP/1.1\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    reply
+}
+
+#[tokio::test]
+async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
+    let rig = rig(TestHooks {
+        commit: Some(Arc::new(|| Box::pin(async { done() }))),
+        ..TestHooks::default()
+    });
+    rig.bind_desktop().await;
+    let started = start_browser(&rig).await;
+    let session = id(&started);
+    let port = browser_port(&rig, session);
+    let state = browser_state(&started);
+    let path = login_shared::redirect_path(login_provider("openai").unwrap().redirect_uri);
+    let mut watched = watch_waiting(&rig, session, 31).await;
+    let valid = format!("code=inert-code&state={state}");
+    for (path, query) in [
+        (path, "code=inert-code"),
+        (path, "code=inert-code&state=wrong"),
+        (path, "error=access_denied&state=wrong"),
+        ("/other", valid.as_str()),
+    ] {
+        assert!(browser_callback(port, path, query)
+            .await
+            .starts_with("HTTP/1.1 400"));
+        assert!(watched.try_recv().is_err());
+    }
+    let result = call(
+        &rig,
+        "login.complete",
+        json!({"session":session,"callback":"inert-code#wrong"}),
+    )
+    .await;
+    error(&result, "callback_invalid", "permanent");
+    assert!(browser_callback(port, path, &valid)
+        .await
+        .starts_with("HTTP/1.1 200"));
+    watch_event(&mut watched, 31, done()).await;
+    watch_end(&mut watched, 31).await;
+    error(
+        &call(
+            &rig,
+            "login.complete",
+            json!({"session":session,"callback":valid}),
+        )
+        .await,
+        "login_session_closed",
+        "permanent",
+    );
+}
+
+#[tokio::test]
+async fn login_params_are_never_in_request_debug_or_decode_refusals() {
+    let rig = rig(TestHooks::default());
+    rig.bind_desktop().await;
+    let marker = "never-print-inert-input";
+    for method in [
+        "login.complete",
+        "login.start",
+        "login.watch",
+        "login.cancel",
+    ] {
+        let malformed = json!({"key":marker,"session":false});
+        let request = ReadRequest {
+            method: method.into(),
+            params: malformed.clone(),
+        };
+        assert!(!format!("{request:?}").contains(marker));
+        let result = call(&rig, method, malformed).await;
+        error(&result, "invalid_params", "permanent");
+        assert!(!result.to_string().contains(marker));
+    }
+}

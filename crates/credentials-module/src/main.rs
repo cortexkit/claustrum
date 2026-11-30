@@ -33,6 +33,7 @@ mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
 mod limiter;
+mod login_daemon;
 // Used by the login.* methods.
 #[allow(dead_code)]
 #[path = "login_shared.rs"]
@@ -307,6 +308,7 @@ struct RouteEpochs(
     /// its absence from the log rather than adding another line.
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
     std::sync::Mutex<Option<WatchDrainTask>>,
+    login_daemon::LoginSessions,
 );
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
@@ -315,7 +317,12 @@ const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_sec
 impl RouteEpochs {
     fn install(&self, channel: u16, epoch: u32) {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        map.insert(channel, epoch);
+        if let Some(previous) = map
+            .insert(channel, epoch)
+            .filter(|previous| *previous != epoch)
+        {
+            self.3.close((channel, previous));
+        }
         self.1
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -374,11 +381,21 @@ impl RouteEpochs {
 
     fn remove(&self, channel: u16) {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        map.remove(&channel);
+        if let Some(epoch) = map.remove(&channel) {
+            self.3.close((channel, epoch));
+        }
         self.1
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|(ch, _)| *ch != channel);
+    }
+
+    fn close_login_routes(&self) {
+        let map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        self.3.begin_shutdown();
+        for (&channel, &epoch) in map.iter() {
+            self.3.close((channel, epoch));
+        }
     }
 
     fn start_watch_drain(&self, surface: &ReadSurface, admin: &Arc<admin_surface::AdminSurface>) {
@@ -560,6 +577,7 @@ where
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     let routes = Arc::new(RouteEpochs::default());
+    let _close_logins = login_daemon::CloseLogins(Arc::clone(&routes));
     surface.set_live_routes(Arc::clone(&routes));
     let mut deferred = std::collections::VecDeque::new();
     let (gate, login_sharing_task) = if ack
@@ -1094,7 +1112,8 @@ async fn build_surface(
         admin_mac_key,
         vault_id,
         admin_key_id,
-    );
+    )
+    .with_login_data_dir(resolver_config.data_dir);
     Ok((
         ReadSurface::new(engine, FetchLimiter::new(Caps::default()))
             .with_refresh_adapter_names(adapter_names),
@@ -1363,6 +1382,7 @@ async fn handle_frame(
             Ok(true)
         }
         FrameType::Goodbye if frame.header.channel == 0 => {
+            routes.close_login_routes();
             routes.start_watch_drain(surface, admin);
             routes.finish_watch_drain().await?;
             Ok(false)
@@ -1402,6 +1422,15 @@ async fn handle_frame(
             let route = egress.route.clone();
             let admin = Arc::clone(admin);
             let request = RouteRequest::decode(frame);
+            if let Some(method) = request
+                .body
+                .as_ref()
+                .ok()
+                .and_then(|body| login_daemon::Method::parse(&body.method))
+            {
+                login_daemon::serve(method, request, route, admin, Arc::clone(routes));
+                return Ok(true);
+            }
             if request
                 .body
                 .as_ref()
@@ -1473,6 +1502,7 @@ async fn handle_frame(
             Ok(true)
         }
         FrameType::Cancel => {
+            routes.3.cancel_watch(frame.header);
             surface
                 .watches
                 .cancel(frame.header.channel, frame.header.corr);
@@ -1986,7 +2016,8 @@ impl std::fmt::Debug for ReadRequest {
                 | broker_action::OP_REQUEST_ACTION
                 | secret_phone::OP_APPROVE_ACTION
                 | policy_token::OP_POLICY_TOKEN
-        ) {
+        ) || login_daemon::Method::parse(&self.method).is_some()
+        {
             request.finish_non_exhaustive()
         } else {
             request.field("params", &self.params).finish()

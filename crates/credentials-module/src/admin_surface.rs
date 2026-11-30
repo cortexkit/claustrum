@@ -216,6 +216,7 @@ pub struct AdminSurface {
     /// shorten it.
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
+    login_data_dir: Option<std::path::PathBuf>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -378,6 +379,7 @@ impl AdminSurface {
             remote: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
+            login_data_dir: None,
             engine,
             mac_key,
             vault_id,
@@ -697,6 +699,22 @@ impl AdminSurface {
     /// This vault as a federation home: what a federation channel's calls reach.
     pub fn home(&self) -> &crate::federation::HomeVault {
         &self.home
+    }
+
+    #[allow(dead_code)] // Only the daemon starts login sessions; the library tests federation.
+    pub(crate) fn login_engine(&self) -> &RefreshEngine {
+        &self.engine
+    }
+
+    #[allow(dead_code)] // Only the daemon starts login sessions; the library tests federation.
+    pub(crate) fn with_login_data_dir(mut self, data_dir: std::path::PathBuf) -> Self {
+        self.login_data_dir = Some(data_dir);
+        self
+    }
+
+    #[allow(dead_code)] // Only the daemon starts login sessions; the library tests federation.
+    pub(crate) fn login_data_dir(&self) -> Option<&std::path::Path> {
+        self.login_data_dir.as_deref()
     }
 
     /// Attach the daemon's remote reader, which `remote add` fetches through. Only the

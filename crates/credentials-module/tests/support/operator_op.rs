@@ -26,18 +26,18 @@ const ID: &str = "apikey:operator-fixture";
 const SEED: u8 = 89;
 const DESKTOP: &str = "alfonso-desktop";
 
-struct Rig {
-    admin: Arc<admin_surface::AdminSurface>,
-    surface: Arc<ReadSurface>,
-    routes: Arc<RouteEpochs>,
-    store: Arc<EncryptedStore>,
+pub(super) struct Rig {
+    pub(super) admin: Arc<admin_surface::AdminSurface>,
+    pub(super) surface: Arc<ReadSurface>,
+    pub(super) routes: Arc<RouteEpochs>,
+    pub(super) store: Arc<EncryptedStore>,
     engine: Arc<RefreshEngine>,
     db_path: PathBuf,
     _root: TestTempDir,
 }
 
 impl Rig {
-    fn new(adapters: Vec<Arc<dyn RefreshAdapter>>) -> Self {
+    pub(super) fn new(adapters: Vec<Arc<dyn RefreshAdapter>>) -> Self {
         let (_, store, db_path, root) = tests::tmp_surface_with_store(SEED);
         Self::from_store(store, db_path, root, adapters)
     }
@@ -95,11 +95,11 @@ impl Rig {
         }
     }
 
-    fn db(&self) -> rusqlite::Connection {
+    pub(super) fn db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(&self.db_path).unwrap()
     }
 
-    fn enroll(&self, name: &str) -> String {
+    pub(super) fn enroll(&self, name: &str) -> String {
         let secret = "ac".repeat(32);
         let request = self
             .store
@@ -132,7 +132,7 @@ impl Rig {
             .unwrap();
     }
 
-    async fn bind(
+    pub(super) async fn bind(
         &self,
         epoch: u32,
         principal: Principal,
@@ -179,12 +179,12 @@ impl Rig {
         assert_eq!(replies.try_recv().unwrap().header.ty, FrameType::Response);
     }
 
-    async fn bind_desktop(&self) {
+    pub(super) async fn bind_desktop(&self) {
         self.bind(EPOCH, Principal::Direct, Some(DESKTOP), None)
             .await;
     }
 
-    async fn request(&self, method: &str, params: Value) -> Frame {
+    pub(super) async fn request(&self, method: &str, params: Value) -> Frame {
         let (control, _) = mpsc::channel(1);
         let (route, mut replies) = mpsc::channel(1);
         handle_frame(
@@ -241,7 +241,7 @@ fn remove(id: &str) -> Value {
     json!({"op":"admin.remove", "v":1, "id":id})
 }
 
-fn reserved(module_id: &str) -> Principal {
+pub(super) fn reserved(module_id: &str) -> Principal {
     Principal::Reserved {
         module_id: module_id.into(),
     }

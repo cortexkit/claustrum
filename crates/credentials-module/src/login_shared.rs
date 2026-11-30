@@ -5,7 +5,9 @@ use std::path::Path;
 use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
-use credentials_core::catalog::{default_provider_ids, DeviceKind, ExchangeWire, LoginProvider};
+use credentials_core::catalog::{
+    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, LoginProvider,
+};
 use credentials_core::credential_id::parse_credential_id;
 use credentials_core::device_flow::{
     authorize_device_flow, authorize_openai_device_flow, DeviceAbort, DeviceBodyEncoding,
@@ -29,6 +31,28 @@ pub(crate) enum CallbackInput {
     Code(Callback),
     Denied,
     Invalid(InvalidCallback),
+}
+
+/// A row without an account prompt takes no account id. A row with a prompt
+/// requires one in its declared format. The refusal never repeats the value:
+/// someone who pasted a token by mistake should not see the token echoed back.
+pub fn check_account_id(row: &ApiKeyProvider, account_id: Option<&str>) -> Result<(), String> {
+    match (row.account_id_prompt, account_id) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(format!(
+            "--account-id does not apply to {}: only providers whose login asks for an \
+             account id take one",
+            row.display_name
+        )),
+        (Some(_), None) => Err(format!("{} needs an account id", row.display_name)),
+        (Some(prompt), Some(value)) if prompt.format.accepts(value) => Ok(()),
+        (Some(prompt), Some(value)) => Err(format!(
+            "the {} account id given ({} characters) is not valid: expected {}",
+            row.display_name,
+            value.chars().count(),
+            prompt.format.describe()
+        )),
+    }
 }
 
 pub(crate) enum InvalidCallback {
@@ -132,6 +156,68 @@ pub(crate) fn resolve_redirect(
         (false, Some(code_redirect), Some(code_prompt)) => (code_redirect, code_prompt),
         _ => (wire.redirect_uri, wire.paste_prompt),
     }
+}
+
+/// Bind exactly the numeric loopback address in the redirect; resolve `localhost`
+/// to IPv4 so a browser using 127.0.0.1 can reach it.
+pub fn loopback_bind_addr(redirect_uri: &str) -> Option<String> {
+    let after_scheme = redirect_uri.split_once("://")?.1;
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let (host, port_str) = authority.rsplit_once(':')?;
+    let port: u16 = port_str.parse().ok()?;
+    if host == "localhost" {
+        return Some(format!("127.0.0.1:{port}"));
+    }
+    host.trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok()?
+        .is_loopback()
+        .then(|| format!("{host}:{port}"))
+}
+
+pub fn redirect_path(redirect_uri: &str) -> &str {
+    let authority_and_path = redirect_uri
+        .split_once("://")
+        .map_or(redirect_uri, |(_, tail)| tail);
+    authority_and_path
+        .find('/')
+        .map_or("/", |start| &authority_and_path[start..])
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("/")
+}
+
+pub(crate) async fn read_request_target(
+    stream: &mut tokio::net::TcpStream,
+) -> Option<(String, String)> {
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut request = Vec::new();
+        let mut chunk = [0; 1024];
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            request.extend_from_slice(&chunk[..n]);
+            if request.len() > 16 * 1024 {
+                return None;
+            }
+            if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let text = std::str::from_utf8(&request).ok()?;
+                let mut parts = text.lines().next()?.split_whitespace();
+                return Some((parts.next()?.into(), parts.next()?.into()));
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(crate) async fn exchange_code(

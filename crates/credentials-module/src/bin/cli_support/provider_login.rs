@@ -76,14 +76,11 @@ fn run_cursor(
     let pkce = generate_pkce().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let start = cursor::start_login(&pkce)
         .map_err(|e| CliError::Io(format!("building Cursor login URL: {e}")))?;
-    println!("Open this URL in a browser signed into the Cursor account:");
-    println!();
-    println!("  {}", start.authorize_url);
-    println!();
     super::browser_login::choose_and_present(
         args,
         super::browser_login::ApproveOn::This,
         &start.authorize_url,
+        Some("the Cursor account"),
     )?;
     println!("Waiting for browser sign-in…");
     let poller = cursor::ReqwestCursorPollTransport::new()
@@ -359,11 +356,7 @@ fn open_and_capture(
     expected_state: &str,
     paste_prompt: &str,
 ) -> Result<String, CliError> {
-    println!("Open this URL in a browser signed into the account to custody:");
-    println!();
-    println!("  {authorize_url}");
-    println!();
-    super::browser_login::choose_and_present(args, approve_on, authorize_url)?;
+    super::browser_login::choose_and_present(args, approve_on, authorize_url, None)?;
     let captured = match listener {
         Some(listener) => {
             println!("Approve in a browser on this machine — if it can reach this listener, the login completes here automatically.");

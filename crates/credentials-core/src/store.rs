@@ -124,8 +124,9 @@ pub use grants::{list_read_grants_read_only, list_read_grants_read_only_with_sch
 use handles::vault_transfer_key_fence_holds_tx;
 pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
-    auth_methods_read_only, count_refresh_intents_read_only, detected_plans_read_only,
-    list_meta_read_only, list_meta_read_only_with_schema, restore_resurrection_read_only,
+    auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
+    detected_plans_read_only, list_meta_read_only, list_meta_read_only_with_schema,
+    restore_resurrection_read_only,
 };
 use metadata::{
     detected_plans_from_conn, home_watch_candidates_from_conn, metadata_tables_for,
@@ -839,6 +840,10 @@ pub enum StoreOpError {
     AlreadyExists,
     /// A CAS overwrite's `expected_payload_hash` did not match the current record.
     CasMismatch,
+    KindMismatch {
+        credential_id: String,
+        stored_kind: CredentialKind,
+    },
     /// A credential id begins with `category:` or contains `|`, bytes reserved for category selectors and audit targets.
     InvalidCredentialId,
     /// A category name does not match `^[a-z][a-z0-9-]{1,31}$`.
@@ -1059,6 +1064,11 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::CasMismatch => {
                 f.write_str("compare-and-set failed: expected payload hash did not match")
             }
+            StoreOpError::KindMismatch { credential_id, stored_kind } => write!(
+                f,
+                "'{credential_id}' holds a {}; remove it first with ck auth remove --id {credential_id} to store a different kind.",
+                stored_kind.as_str()
+            ),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => f.write_str("invalid_category_name"),
             StoreOpError::InvalidServiceName { service } => write!(f, "Provider service {service:?} is invalid; use a non-empty name without colons, whitespace, control characters, '|' or the reserved '-gw-' marker."),
@@ -1193,6 +1203,7 @@ impl StoreOpError {
             StoreOpError::InvalidProviderId { .. } => Some("invalid_provider_id"),
             StoreOpError::InvalidGatewaySettings { .. } => Some("invalid_gateway_settings"),
             StoreOpError::GatewayFixed { .. } => Some("gateway_fixed"),
+            StoreOpError::KindMismatch { .. } => Some("kind_mismatch"),
             StoreOpError::InvalidPrincipal => Some("invalid_principal"),
             StoreOpError::DeclaredGrant { .. } | StoreOpError::SettingsGrant { .. } => {
                 Some("declared_grant")

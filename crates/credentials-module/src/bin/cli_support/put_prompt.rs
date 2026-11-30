@@ -216,9 +216,10 @@ pub(super) fn payload(is_cookie: bool) -> Result<Vec<u8>, CliError> {
 }
 
 /// Resolve an unknown API-key service before reading any secret bytes.
-pub(super) fn provider(global: &GlobalArgs, id: &str) -> Result<bool, CliError> {
+pub(super) fn provider(global: &GlobalArgs, id: &str, replacing: bool) -> Result<bool, CliError> {
     use credentials_core::store::{
-        api_key_service, registered_providers_read_only, RegisteredProvider,
+        api_key_service, check_replacement_kind_read_only, registered_providers_read_only,
+        RegisteredProvider, StoreOpError,
     };
 
     let Some(service) = api_key_service(id) else {
@@ -238,6 +239,18 @@ pub(super) fn provider(global: &GlobalArgs, id: &str) -> Result<bool, CliError> 
     if !is_terminal() {
         eprintln!("Unknown provider {service}; use ck auth provider set --service {service} to choose defaults for future keys.");
         return Ok(true);
+    }
+    if replacing {
+        // Don't ask to save settings for a replacement already known to be invalid.
+        // If the read can't establish the kind, let the write transaction decide.
+        if let Ok(key) = super::resolve_store_key(global) {
+            let kind = credentials_core::record::CredentialKind::ApiKey;
+            if let Err(error @ StoreOpError::KindMismatch { .. }) =
+                check_replacement_kind_read_only(&super::store_path(global), &key, id, kind)
+            {
+                return Err(CliError::Store(error));
+            }
+        }
     }
     let theme = ColorfulTheme::default();
     eprintln!("Provider {service} is unknown. Choose the groups whose modules may read its keys.");

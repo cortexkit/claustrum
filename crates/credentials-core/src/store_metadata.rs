@@ -374,6 +374,33 @@ pub(super) fn home_watch_candidates_from_conn(
     Ok(candidates)
 }
 
+/// Check one inventory row's kind without taking the writer lease or returning its
+/// payload. A missing or unreadable row does not establish a mismatch. The writer
+/// must still check the row it actually replaces.
+pub fn check_replacement_kind_read_only(
+    path: &std::path::Path,
+    key: &MasterKey,
+    id: &str,
+    incoming_kind: CredentialKind,
+) -> Result<(), StoreOpError> {
+    let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map)?;
+    let row: Option<(i64, Vec<u8>)> = conn
+        .query_row(
+            "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map)?;
+    if let Some((version, envelope)) = row {
+        EncryptedStore::check_replacement_kind(key, id, version, &envelope, incoming_kind)?;
+    }
+    Ok(())
+}
+
 /// Read one credential's `auth_method` without a lease, for `ck auth list --json`.
 ///
 /// The value comes from the same closed table `credential.list_scoped` reports

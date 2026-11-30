@@ -16,7 +16,7 @@ use claustrum_module_probe::federation::ingress::{OP_REMOTE_TOKEN, OP_TRANSFER_D
 use claustrum_module_probe::federation::{HomeAnswer, RemoteReader};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
 use credentials_core::admin_ops::{
-    AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    AdminAuditOp, AdminOpBody, SecretHomeTarget, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
     FEDERATION_REQUIRES_DAEMON,
 };
 use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut, SecretScope};
@@ -29,9 +29,9 @@ use credentials_core::key::MasterKey;
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::store::{
-    resolve_secret_home_role, EncryptedStore, GrantOperation, PhoneDeposit, PhoneOperation,
-    SecretHomeRole, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
-    SECRET_HOME_SETTING,
+    mint_handle, payload_hash, resolve_secret_home_role, EncryptedStore, GrantOperation,
+    PhoneDeposit, PhoneOperation, SecretHomeRole, SelectorKind, SetCategoryMode, SetProvidersMode,
+    StoreOpError, SECRET_HOME_SETTING,
 };
 use serde_json::{json, Value};
 use subc_protocol::Principal;
@@ -203,6 +203,58 @@ fn refusal(outcome: AdminOutcome) -> String {
         AdminOutcome::Ok(value) => panic!("expected a refusal, got {value}"),
         AdminOutcome::Challenge { .. } => panic!("unexpected challenge"),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReplacementSnapshot {
+    kind: CredentialKind,
+    version: u64,
+    payload_digest: [u8; 32],
+    handle_target: String,
+    audit_tip: Option<(i64, String)>,
+}
+
+fn replacement_snapshot(store: &EncryptedStore, handle: &str) -> ReplacementSnapshot {
+    let record = store.get(API_ID).unwrap();
+    ReplacementSnapshot {
+        kind: record.kind,
+        version: record.record_version,
+        payload_digest: payload_hash(record.payload.expose()),
+        handle_target: store.resolve_handle(handle).unwrap(),
+        audit_tip: store.audit_tip().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn online_admin_replace_refuses_a_kind_change_without_writing() {
+    let root = crate::support::temp_root("admin-kind-mismatch");
+    let vaults = TwoVaults::new(&root).await;
+    let vault = Vault::open(&vaults.a, None);
+    vault.put_api_key();
+    let store = vault.store();
+    let handle = mint_handle().unwrap();
+    store
+        .put_handle_hash(&handle.hash, API_ID, AuditCtx::admin(AuditOp::MintHandle))
+        .unwrap();
+    let before = replacement_snapshot(store, &handle.raw);
+    let outcome = vault
+        .run(&AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: API_ID.into(),
+            record: Box::new(VaultRecord::new_static(
+                CredentialKind::Opaque,
+                "operator",
+                b"new".to_vec(),
+                None,
+            )),
+            audit_op: AdminAuditOp::Overwrite,
+            mode: StoreMode::ReplaceUnconditional,
+        })
+        .await;
+    assert_eq!(refusal(outcome), format!(
+        "kind_mismatch/permanent: '{API_ID}' holds a api_key; remove it first with ck auth remove --id {API_ID} to store a different kind."
+    ));
+    assert_eq!(replacement_snapshot(store, &handle.raw), before);
 }
 
 /// `peer_keys_read`'s reply announcing `public_hex` for `member`, in callosum's shape.
@@ -1162,6 +1214,48 @@ async fn send_and_accept_run_through_the_admin_hook() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["sender"], a.member.as_str());
     let transfer_id = pending[0]["transfer_id"].as_str().unwrap().to_string();
+
+    let store = b.store();
+    store
+        .create(
+            API_ID,
+            &VaultRecord::new_static(
+                CredentialKind::Opaque,
+                "operator",
+                b"existing".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let handle = mint_handle().unwrap();
+    store
+        .put_handle_hash(&handle.hash, API_ID, AuditCtx::admin(AuditOp::MintHandle))
+        .unwrap();
+    let before = replacement_snapshot(store, &handle.raw);
+    let refused = refusal(
+        b.run(&AdminOpBody::TransferAccept {
+            v: ADMIN_OP_SCHEMA_V2,
+            transfer_id: transfer_id.clone(),
+            from: a.member.clone(),
+            replace: true,
+        })
+        .await,
+    );
+    assert_eq!(refused, format!(
+        "kind_mismatch/permanent: '{API_ID}' holds a opaque; remove it first with ck auth remove --id {API_ID} to store a different kind."
+    ));
+    assert_eq!(replacement_snapshot(store, &handle.raw), before);
+    let pending = store
+        .incoming_transfer(&a.member, &transfer_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pending.state,
+        credentials_core::federation::IncomingTransferState::Pending
+    );
+    store
+        .remove_audited(API_ID, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
 
     let accept = AdminOpBody::TransferAccept {
         v: ADMIN_OP_SCHEMA_V2,

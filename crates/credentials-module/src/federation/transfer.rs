@@ -179,19 +179,6 @@ pub fn transfer_eligibility(
     Ok(())
 }
 
-/// The wire spelling of an eligible kind, as the pending row stores it.
-fn kind_str(kind: CredentialKind) -> &'static str {
-    match kind {
-        CredentialKind::Oauth => "oauth",
-        CredentialKind::ApiKey => "api_key",
-        CredentialKind::Dsn => "dsn",
-        CredentialKind::Cookie => "cookie",
-        CredentialKind::Opaque => "opaque",
-        CredentialKind::SigningKey => "signing_key",
-        CredentialKind::KemKey => "kem_key",
-    }
-}
-
 // ---------------------------------------------------------------------------------
 // Wire bodies
 // ---------------------------------------------------------------------------------
@@ -396,6 +383,7 @@ pub struct TransferRefusal {
     pub class: &'static str,
     pub remedy_member: Option<String>,
     pub reason: Option<&'static str>,
+    pub(crate) admin_detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -409,12 +397,13 @@ struct RefusalBody<'a> {
 }
 
 impl TransferRefusal {
-    const fn new(code: &'static str, class: &'static str) -> Self {
+    pub const fn new(code: &'static str, class: &'static str) -> Self {
         Self {
             code,
             class,
             remedy_member: None,
             reason: None,
+            admin_detail: None,
         }
     }
 
@@ -430,6 +419,13 @@ impl TransferRefusal {
 
     fn store_error() -> Self {
         Self::new("store_error", "transient")
+    }
+
+    fn kind_mismatch(error: StoreOpError) -> Self {
+        Self {
+            admin_detail: Some(error.to_string()),
+            ..Self::new("kind_mismatch", "permanent")
+        }
     }
 
     fn too_large() -> Self {
@@ -883,7 +879,7 @@ async fn deliver_inner(
             sender_member: member.to_string(),
             transfer_id: aad.transfer_id.clone(),
             credential_id: aad.credential_id.clone(),
-            kind: kind_str(valid.kind).to_string(),
+            kind: valid.kind.as_str().to_string(),
             categories: valid.categories,
             size_bytes: size as u64,
             sealed,
@@ -1654,6 +1650,7 @@ impl Transfers {
                 StoreOpError::GitHubAppCompanionProtected => {
                     TransferRefusal::new("github_app_companion_protected", "permanent")
                 }
+                error @ StoreOpError::KindMismatch { .. } => TransferRefusal::kind_mismatch(error),
                 StoreOpError::Encode(message)
                     if message.starts_with("transfer_replace_refused") =>
                 {
@@ -1711,6 +1708,7 @@ impl Transfers {
                 StoreOpError::TransferKeyProtected => {
                     TransferRefusal::new("transfer_key_protected", "permanent")
                 }
+                error @ StoreOpError::KindMismatch { .. } => TransferRefusal::kind_mismatch(error),
                 StoreOpError::NotFound => TransferRefusal::transfer_key_missing(None),
                 _ => TransferRefusal::store_error(),
             })

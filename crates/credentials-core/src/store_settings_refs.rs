@@ -272,9 +272,7 @@ mod tests {
         ] {
             assert!(!covers("reserved", "test-module", picked, operation));
         }
-        store
-            .overwrite_unconditional_audited(picked, &signing, AuditCtx::admin(AuditOp::Overwrite))
-            .unwrap();
+        store.replace_envelope_for_test(picked, signing);
         assert!(!covers(
             "reserved",
             "test-module",

@@ -127,6 +127,36 @@ fn deposit_cookie_create_replace_preserves_creator_categories_birth_and_identity
 }
 
 #[test]
+fn deposit_cookie_replace_refuses_a_kind_change_without_writing() {
+    let (_root, store) = rig("cookie-replace-kind-mismatch", 155);
+    deposit(&store).unwrap();
+    store.replace_envelope_for_test(
+        ID,
+        VaultRecord::new_static(CredentialKind::ApiKey, "test", b"old".to_vec(), None),
+    );
+    let handle = mint_handle().unwrap();
+    store
+        .put_handle_hash(&handle.hash, ID, AuditCtx::admin(AuditOp::MintHandle))
+        .unwrap();
+    let snapshot = || {
+        let record = store.get(ID).unwrap();
+        (
+            record.kind,
+            record.record_version,
+            payload_hash(record.payload.expose()),
+            store.resolve_handle(&handle.raw).unwrap(),
+            store.audit_tip().unwrap(),
+        )
+    };
+    let before = snapshot();
+
+    assert!(matches!(deposit(&store), Err(StoreOpError::KindMismatch {
+        credential_id, stored_kind: CredentialKind::ApiKey,
+    }) if credential_id == ID));
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
 fn deposit_cookie_refuses_operator_and_other_creator_without_opening_or_mutating() {
     let (_root, store) = rig("cookie-creator", 152);
     store

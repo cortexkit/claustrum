@@ -290,6 +290,39 @@ fn route_to_home(vaults: &TwoVaults, method: &'static str, receiver: &Vault, cal
 // The self id
 // ---------------------------------------------------------------------------------
 
+#[tokio::test]
+async fn authenticated_admin_bad_version_is_refused_before_any_outbound_request() {
+    let root = crate::support::temp_root("admin-bad-outbound-version");
+    let vaults = TwoVaults::new(&root).await;
+    let vault = Vault::open(&vaults.b, None);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    vaults.callosum.answer(
+        TARGET_MODULE,
+        PAIRED_DEVICES_READ,
+        Reply::Handler(Responder(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Reply::Ok(json!({"devices": []})) })
+        }))),
+    );
+    let op = |v| AdminOpBody::FederationSelfSet {
+        v,
+        member: vault.member.clone(),
+    };
+    let audit = vault.store().audit_tip().unwrap();
+    assert_eq!(
+        refusal(vault.run(&op(99)).await),
+        "unsupported admin op schema version/variant pairing 99 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(vault.store().audit_tip().unwrap(), audit);
+
+    // The same body at its supported version reaches the observer.
+    assert!(refusal(vault.run(&op(ADMIN_OP_SCHEMA_V2)).await)
+        .starts_with("self_member_unchecked/permanent"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 /// `transfer init --self` and `federation self` accept only the id callosum computes
 /// for this computer from the `self` key of a version 1.3 `paired_devices_read` reply;
 /// a different id, or a reply with no `self`, is refused and nothing is written.
@@ -1678,7 +1711,7 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
 
 /// The manifest of daemon source files, and which of them may name the transfer
 /// sender (`Transfers`, which is what sends): only the federation module that defines
-/// it and the admin surface, whose dispatch runs only for an authenticated admin op. So
+/// it and the admin surface, which only dispatches sends for authenticated admin ops. So
 /// no read-surface op (nor the frame loop, the watch hub or the account-token path) can
 /// trigger a send. A new source file fails the manifest until it is classified here.
 #[test]
@@ -1696,6 +1729,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "fleet_ops_tests.rs",
         "module_secret.rs",
         "module_secret_tests.rs",
+        "operator_admission.rs",
         "config_gate.rs",
         "config_gate_tests.rs",
         "lib.rs",

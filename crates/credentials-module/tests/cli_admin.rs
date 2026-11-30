@@ -5890,8 +5890,8 @@ fn events_discloses_that_the_retention_cap_discarded_older_rows() {
     // the control could not distinguish a correct check from one that fires
     // unconditionally. An empty-input control tests the input, not the predicate.
 
-    // Flood one credential past the cap directly through the store, which is what a
-    // consumer looping on report_auth_failure produces.
+    // Alternate statuses to force separate rows past the cap. A flood of identical
+    // reports must not count toward the cap more than once.
     {
         let descriptor = StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
@@ -5942,13 +5942,13 @@ fn events_discloses_that_the_retention_cap_discarded_older_rows() {
                 )
                 .expect("record a below-cap event");
         }
-        for _ in 0..(credentials_core::store::AUTH_EVENTS_PER_CREDENTIAL + 5) {
+        for n in 0..(credentials_core::store::AUTH_EVENTS_PER_CREDENTIAL + 5) {
             store
                 .record_auth_event(
                     "apikey:flooded",
                     credentials_core::store::AuthObservation {
                         kind: "consumer_report",
-                        provider_status: Some(401),
+                        provider_status: Some(if n % 2 == 0 { 401 } else { 403 }),
                         detail: None,
                         reporter_source: None,
                         principal: None,
@@ -5979,6 +5979,31 @@ fn events_discloses_that_the_retention_cap_discarded_older_rows() {
         "the notice must NAME which credential lost history -- 'some rows were \
          discarded' does not tell an operator whether it was the one they are \
          investigating: {stdout}"
+    );
+
+    let db = rusqlite::Connection::open(data_dir.join("store.db")).unwrap();
+    db.execute(
+        "UPDATE auth_events SET ts_ms = 15000000, last_seen_ms = 19500000 WHERE credential_id = 'apikey:quiet'",
+        [],
+    ).unwrap();
+    let out = run(&["events", "--limit", "100"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "events must succeed: {stdout}");
+    let quiet: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.contains("apikey:quiet"))
+        .collect();
+    assert_eq!(quiet.len(), 1);
+    assert!(
+        quiet[0].ends_with("(3 times, 1970-01-01 04:10:00 to 1970-01-01 05:25:00)"),
+        "{}",
+        quiet[0]
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains("apikey:flooded") && line.ends_with("applied=no")),
+        "{stdout}"
     );
 
     let _ = std::fs::remove_dir_all(&root);

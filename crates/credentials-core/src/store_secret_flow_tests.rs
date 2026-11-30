@@ -531,7 +531,7 @@ fn secret_flow_runtime_refuses_identity_method_target_and_incarnation_without_pe
     assert_eq!(
         count(
             &store,
-            "SELECT COUNT(*) FROM auth_events WHERE detail='flow_no_grant'"
+            "SELECT SUM(repeat_count) FROM auth_events WHERE detail='flow_no_grant'"
         ),
         4
     );

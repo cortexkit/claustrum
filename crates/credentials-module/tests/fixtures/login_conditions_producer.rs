@@ -546,7 +546,8 @@ async fn applied_and_noop_samples(samples: &mut BTreeMap<&'static str, Value>) {
         }
         let previous = rig.condition();
         let audit_before = rig.store.read_audit(None).unwrap().len();
-        let events_before = rig.store.recent_auth_events(40).unwrap().len();
+        let events_before: u64 = rig.store.recent_auth_events(40).unwrap()
+            .iter().map(|event| event.repeat_count).sum();
         let (frame, reply) = rig.call(method, params).await;
         let is_report = method == OP_REPORT_CONDITION;
         assert_eq!(frame, FrameType::Response, "{name}");
@@ -598,8 +599,8 @@ async fn applied_and_noop_samples(samples: &mut BTreeMap<&'static str, Value>) {
         let events = rig.store.recent_auth_events(40).unwrap();
         let first_use = name == "report_verification_required";
         assert_eq!(
-            events.len(),
-            events_before + 1 + usize::from(first_use),
+            events.iter().map(|event| event.repeat_count).sum::<u64>(),
+            events_before + 1 + u64::from(first_use),
             "{name}"
         );
         let event = &events[0];
@@ -883,7 +884,8 @@ async fn refusal_samples(samples: &mut BTreeMap<&'static str, Value>) {
             (FrameType::Response, response)
         );
         let events = rig.store.recent_auth_events(40).unwrap();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events.iter().map(|event| event.repeat_count).sum::<u64>(), 3);
         assert!(events.iter().all(|row| row.kind == "scoped_read_refusal"));
         assert_eq!(rig.condition(), None);
         // Only the setup of the out-of-reach grant appended an audit row.

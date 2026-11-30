@@ -1443,6 +1443,51 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         observation: Option<AuthObservation<'_>>,
     ) -> Result<bool, StoreOpError> {
+        self.invalidate_in_incarnation_inner(
+            credential_id,
+            expected_version,
+            incarnation,
+            ctx,
+            observation,
+            None,
+        )
+        .map(|(changed, _)| changed)
+    }
+
+    pub(crate) fn invalidate_after_refresh_failure(
+        &self,
+        credential_id: &str,
+        expected_version: u64,
+        incarnation: &str,
+        error_kind: &'static str,
+        now: i64,
+    ) -> Result<bool, StoreOpError> {
+        self.invalidate_in_incarnation_inner(
+            credential_id,
+            expected_version,
+            incarnation,
+            AuditCtx::vault(AuditOp::Invalidate),
+            Some(AuthObservation {
+                kind: AuthEventKind::RefreshFailed.as_str(),
+                provider_status: None,
+                detail: Some(error_kind),
+                reporter_source: None,
+                principal: None,
+            }),
+            Some((error_kind, now)),
+        )
+        .map(|(_, opened_outage)| opened_outage)
+    }
+
+    fn invalidate_in_incarnation_inner(
+        &self,
+        credential_id: &str,
+        expected_version: u64,
+        incarnation: &str,
+        ctx: AuditCtx<'_>,
+        observation: Option<AuthObservation<'_>>,
+        refresh_failure: Option<(&'static str, i64)>,
+    ) -> Result<(bool, bool), StoreOpError> {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
@@ -1478,7 +1523,17 @@ impl EncryptedStore {
             if let Some(obs) = observation {
                 append_auth_event_tx(tx, credential_id, &obs, Some(expected_version), n > 0)?;
             }
+            let mut opened_outage = false;
             if n > 0 {
+                if let Some((error_kind, now)) = refresh_failure {
+                    opened_outage = refresh::record_refresh_outage_tx(
+                        tx,
+                        credential_id,
+                        incarnation,
+                        now,
+                        error_kind,
+                    )?;
+                }
                 // Same version still current: this is an authoritative revoke, so clear
                 // any dangling intent and audit it, exactly like invalidate_audited.
                 clear_intent_tx(tx, credential_id)?;
@@ -1494,9 +1549,9 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(Some(n))
+            Ok(Some((n > 0, opened_outage)))
         })?;
-        Ok(changed.ok_or(StoreOpError::NotFound)? > 0)
+        changed.ok_or(StoreOpError::NotFound)
     }
 
     /// Mark only the current token stale after a consumer reports it refused.

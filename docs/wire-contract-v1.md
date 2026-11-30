@@ -1797,7 +1797,10 @@ Stated so nobody waits for it.
   someone spends a token and reports.
 - **Why a credential was refused, over the wire.** The reason is recorded locally in
   `auth_events` for the operator (`ck auth events`); the wire answer stays uniform so it
-  cannot be used to enumerate.
+  cannot be used to enumerate. Identical consecutive observations for the same credential
+  share a row with a repeat count and first and last times. Up to 64 ordinary rows are kept
+  per credential, in addition to the retained `scoped_first_use` markers. Neither the rows
+  nor their counts or time ranges are returned over the wire.
 
 ---
 
@@ -3742,7 +3745,7 @@ call, and so is every refusal: `not_found` covers an unknown secret, a wrong kin
 a wrong target and an undeclared method alike. A flow run never creates a pending request
 and never gets `approval_required`; only `secret.request_flow_approval` does.
 
-**Refusal details.** Each refusal writes an `auth_events` row whose `detail` is the variant
+**Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,
 `target`, and for flow calls `flow_identity` (the stamp is not a complete flow identity),
 `flow_no_grant` (a complete identity with no matching grant) and `flow_method` (a grant

@@ -1036,6 +1036,32 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                           seen_at_ms INTEGER NOT NULL\
                       );",
     },
+    Migration {
+        version: REPEATED_AUTH_EVENTS_SCHEMA_VERSION,
+        // SQLite column defaults cannot refer to another column, so the insert
+        // trigger fills in ts_ms when an insert does not set last_seen_ms.
+        statements: "ALTER TABLE auth_events ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1; \
+                     ALTER TABLE auth_events ADD COLUMN last_seen_ms INTEGER; \
+                     UPDATE auth_events SET last_seen_ms = ts_ms; \
+                     CREATE TRIGGER auth_events_default_last_seen AFTER INSERT ON auth_events \
+                     WHEN NEW.last_seen_ms IS NULL BEGIN \
+                         UPDATE auth_events SET last_seen_ms = NEW.ts_ms WHERE seq = NEW.seq; \
+                     END; \
+                     CREATE TABLE refresh_outages (\
+                         credential_id TEXT NOT NULL PRIMARY KEY, \
+                         incarnation TEXT NOT NULL, \
+                         started_at_ms INTEGER NOT NULL, \
+                         attempts INTEGER NOT NULL, \
+                         first_error_kind TEXT NOT NULL\
+                     ); \
+                     CREATE TRIGGER refresh_outages_remove AFTER DELETE ON credentials BEGIN \
+                         DELETE FROM refresh_outages WHERE credential_id = OLD.credential_id; \
+                     END; \
+                     CREATE TRIGGER refresh_outages_replace AFTER UPDATE OF incarnation ON credentials \
+                     WHEN OLD.incarnation != NEW.incarnation BEGIN \
+                         DELETE FROM refresh_outages WHERE credential_id = OLD.credential_id; \
+                     END;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

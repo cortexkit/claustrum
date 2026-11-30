@@ -1002,15 +1002,25 @@ async fn an_invalid_reply_changes_only_the_fetch_outcome_and_the_cached_token_is
             after.last_fetch_outcome.as_deref(),
             Some("remote_reply_invalid")
         );
-        let rows: Vec<_> = rig
-            .b_events(TOKEN_ID)
+        let observations: u64 = rig
+            .b
+            .store
+            .recent_auth_events(500)
+            .unwrap()
             .into_iter()
-            .filter(|event| event.contains("remote_reply_invalid"))
-            .collect();
+            .filter(|event| {
+                event.credential_id == TOKEN_ID
+                    && event
+                        .detail
+                        .as_deref()
+                        .is_some_and(|detail| detail.starts_with("remote_reply_invalid"))
+            })
+            .map(|event| event.repeat_count)
+            .sum();
         assert_eq!(
-            rows.len(),
-            index + 1,
-            "{why}: one auth_events row per invalid reply"
+            observations,
+            index as u64 + 1,
+            "{why}: every invalid reply is counted in auth_events"
         );
         // The cached token is still served, with no further fetch.
         let fetches = rig.fetches();

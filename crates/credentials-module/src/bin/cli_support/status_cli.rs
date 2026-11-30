@@ -603,6 +603,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         String,
         String,
         String,
+        String,
     );
     let mut rows: Vec<EventRow> = Vec::with_capacity(events.len());
     for e in &events {
@@ -629,6 +630,15 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .as_deref()
             .map(|s| format!(" src={s}"))
             .unwrap_or_default();
+        let repeats = if e.repeat_count > 1 {
+            format!(
+                " ({} times, {when} to {})",
+                e.repeat_count,
+                format_ts_ms(e.last_seen_ms)
+            )
+        } else {
+            String::new()
+        };
         rows.push((
             when,
             e.credential_id.clone(),
@@ -638,6 +648,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             version,
             if e.applied { "yes" } else { "no" }.to_string(),
             source,
+            repeats,
         ));
     }
 
@@ -661,9 +672,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         "{:19}  {:wc$} {:wk$} {:wp$} {:ww$} {:wv$} APPLIED",
         "WHEN", "CREDENTIAL", "KIND", "PRINCIPAL", "DETAIL", "VER"
     );
-    for (when, cred, kind, principal, what, version, applied, source) in &rows {
+    for (when, cred, kind, principal, what, version, applied, source, repeats) in &rows {
         println!(
-            "{when}  {cred:wc$} {kind:wk$} {principal:wp$} {what:ww$} {version:wv$} applied={applied}{source}"
+            "{when}  {cred:wc$} {kind:wk$} {principal:wp$} {what:ww$} {version:wv$} applied={applied}{source}{repeats}"
         );
     }
     // DISCLOSE THE TRIM. The per-credential cap is enforced by a silent DELETE, so a
@@ -673,11 +684,11 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         Ok(ids) if !ids.is_empty() => {
             println!();
             println!(
-                "note: {} credential(s) are at the {}-event retention cap, so older events",
+                "note: {} credential(s) are at the {}-row diagnostic retention cap;",
                 ids.len(),
                 credentials_core::store::AUTH_EVENTS_PER_CREDENTIAL
             );
-            println!("      for them have been discarded:");
+            println!("      older rows may have been discarded:");
             for id in &ids {
                 println!("        {id}");
             }

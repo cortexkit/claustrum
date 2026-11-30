@@ -61,6 +61,10 @@ pub(super) fn load_or_create_audit_key(
                 && c.query_row("SELECT EXISTS(SELECT 1 FROM module_secrets)", [], |r| {
                     r.get::<_, bool>(0)
                 })?;
+            let outage_non_empty = schema_version >= REPEATED_AUTH_EVENTS_SCHEMA_VERSION
+                && c.query_row("SELECT EXISTS(SELECT 1 FROM refresh_outages)", [], |r| {
+                    r.get::<_, bool>(0)
+                })?;
             let query = if schema_version >= AGENT_SECRET_SCHEMA_VERSION {
                 "SELECT EXISTS(SELECT 1 FROM credentials) OR EXISTS(SELECT 1 FROM audit_log) \
                  OR EXISTS(SELECT 1 FROM agent_secrets) \
@@ -73,7 +77,7 @@ pub(super) fn load_or_create_audit_key(
                 "SELECT EXISTS(SELECT 1 FROM credentials) OR EXISTS(SELECT 1 FROM audit_log)"
             };
             c.query_row(query, [], |r| r.get::<_, i64>(0))
-                .map(|v| v != 0 || flow_non_empty || module_non_empty)
+                .map(|v| v != 0 || flow_non_empty || module_non_empty || outage_non_empty)
         })
         .map_err(StoreOpError::from)?;
     if non_empty {
@@ -186,21 +190,26 @@ pub fn auth_events_at_cap_read_only(
     )
     .map_err(map)?;
 
+    let columns = auth_events_columns(&conn).map_err(map)?;
+    if columns.is_empty() {
+        return Err(StoreOpError::NotFound);
+    }
+    // Before repeat tracking, first-use rows counted toward the cap too.
     let mut stmt = conn
         .prepare(
-            "SELECT credential_id FROM auth_events \
-             GROUP BY credential_id HAVING COUNT(*) >= ?1 ORDER BY credential_id",
+            "SELECT credential_id FROM auth_events WHERE NOT ?2 OR kind != ?3 \
+         GROUP BY credential_id HAVING COUNT(*) >= ?1 ORDER BY credential_id",
         )
-        .map_err(|e| match e {
-            rusqlite::Error::SqliteFailure(_, Some(ref m)) if m.contains("no such table") => {
-                StoreOpError::NotFound
-            }
-            other => map(other),
-        })?;
+        .map_err(map)?;
     let ids = stmt
-        .query_map(rusqlite::params![AUTH_EVENTS_PER_CREDENTIAL as i64], |r| {
-            r.get::<_, String>(0)
-        })
+        .query_map(
+            rusqlite::params![
+                AUTH_EVENTS_PER_CREDENTIAL,
+                columns.iter().any(|c| c == "repeat_count"),
+                AuthEventKind::ScopedFirstUse.as_str(),
+            ],
+            |r| r.get::<_, String>(0),
+        )
         .map_err(map)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map)?;
@@ -283,70 +292,52 @@ pub fn read_auth_events_read_only(
     // it restarts. Reported as its own outcome, because the raw sqlite "no such table"
     // reads like a broken install, and "no events" would be a lie: this vault cannot
     // record one yet.
-    let table_exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'auth_events'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(map)?
-        != 0;
-    if !table_exists {
+    let columns = auth_events_columns(&conn).map_err(map)?;
+    if columns.is_empty() {
         return Err(StoreOpError::NotFound);
     }
 
-    let mut stmt = conn
-        .prepare(auth_events_select(&conn).map_err(map)?)
-        .map_err(map)?;
+    let mut stmt = conn.prepare(&auth_events_select(&columns)).map_err(map)?;
     let rows = stmt
         .query_map(rusqlite::params![limit], auth_event_from_row)
         .map_err(map)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map)
 }
 
-/// The `auth_events` read, shared by both readers.
-///
-/// Kept beside [`auth_event_from_row`] because the two must agree on COLUMN ORDER:
-/// the mapper addresses columns positionally, so reordering this list without
-/// reordering the mapper compiles cleanly and returns wrong values silently. There
-/// are two readers (leased and lease-free), and duplicating the pair would mean two
-/// places that have to be changed together with nothing to catch a miss.
-const AUTH_EVENTS_SELECT: &str =
-    "SELECT ts_ms, credential_id, kind, provider_status, detail, reporter_source, record_version, applied, \
-            principal_kind, principal_id \
-     FROM auth_events ORDER BY seq DESC LIMIT ?1";
-
-// A read-only CLI can run before the daemon has restarted to apply migration 4. Keep
-// its existing diagnostics readable by projecting absent principal fields as NULL.
-const AUTH_EVENTS_SELECT_PRE_PRINCIPAL: &str =
-    "SELECT ts_ms, credential_id, kind, provider_status, detail, NULL AS reporter_source, record_version, applied, \
-            NULL AS principal_kind, NULL AS principal_id \
-     FROM auth_events ORDER BY seq DESC LIMIT ?1";
-
-const AUTH_EVENTS_SELECT_PRE_REPORTER_SOURCE: &str =
-    "SELECT ts_ms, credential_id, kind, provider_status, detail, NULL AS reporter_source, record_version, applied, \
-            principal_kind, principal_id \
-     FROM auth_events ORDER BY seq DESC LIMIT ?1";
-
-fn auth_events_select(conn: &rusqlite::Connection) -> rusqlite::Result<&'static str> {
+fn auth_events_columns(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare("PRAGMA table_info(auth_events)")?;
-    let columns = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let has_principal = columns.iter().any(|column| column == "principal_kind")
-        && columns.iter().any(|column| column == "principal_id");
-    let has_reporter_source = columns.iter().any(|column| column == "reporter_source");
-    if has_principal && has_reporter_source {
-        Ok(AUTH_EVENTS_SELECT)
-    } else if has_principal {
-        Ok(AUTH_EVENTS_SELECT_PRE_REPORTER_SOURCE)
+    let rows = stmt.query_map([], |row| row.get(1))?;
+    rows.collect()
+}
+
+// A read-only CLI can run before the daemon applies a migration. Supply the same
+// positional projection to both readers, substituting defaults for absent columns.
+fn auth_events_select(columns: &[String]) -> String {
+    let present = |name: &'static str, fallback| {
+        if columns.iter().any(|c| c == name) {
+            name
+        } else {
+            fallback
+        }
+    };
+    let source = present("reporter_source", "NULL");
+    let principal_kind = present("principal_kind", "NULL");
+    let principal_id = present("principal_id", "NULL");
+    let repeat = present("repeat_count", "1");
+    let last = if columns.iter().any(|c| c == "last_seen_ms") {
+        "COALESCE(last_seen_ms, ts_ms)"
     } else {
-        Ok(AUTH_EVENTS_SELECT_PRE_PRINCIPAL)
-    }
+        "ts_ms"
+    };
+    format!(
+        "SELECT ts_ms, credential_id, kind, provider_status, detail, {source}, record_version, applied, \
+                {principal_kind}, {principal_id}, {repeat}, {last} \
+         FROM auth_events ORDER BY seq DESC LIMIT ?1"
+    )
 }
 
 /// Decode one `auth_events` row. Positional, so it is bound to the column order in
-/// [`AUTH_EVENTS_SELECT`] and [`AUTH_EVENTS_SELECT_PRE_PRINCIPAL`].
+/// [`auth_events_select`].
 fn auth_event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuthEvent> {
     Ok(AuthEvent {
         ts_ms: r.get(0)?,
@@ -359,11 +350,14 @@ fn auth_event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuthEvent> {
         applied: r.get::<_, i64>(7)? != 0,
         principal_kind: r.get(8)?,
         principal_id: r.get(9)?,
+        repeat_count: get_sql_uint(r, 10)?,
+        last_seen_ms: r.get(11)?,
     })
 }
 
-/// Append one `auth_events` row. Diagnostics only: not MAC-chained, prunable, and
-/// nothing may depend on it being complete.
+/// Record an observation, merging it into the newest row if identical. These
+/// diagnostics are not authenticated by the audit chain and can be pruned. Do not rely on the
+/// diagnostic history being complete.
 ///
 /// `applied` records whether the observation actually changed the credential, which is
 /// what separates "a consumer reported a dead token and we marked it" from "a consumer
@@ -402,10 +396,10 @@ pub(super) fn record_scoped_first_use_tx(
     operation: &str,
 ) -> rusqlite::Result<()> {
     let credential_id = credential_auth_subject(credential_id);
-    let inserted = tx.execute(
+    tx.execute(
         "INSERT INTO auth_events \
-         (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id) \
-         SELECT ?1, ?2, ?3, NULL, ?4, NULL, 1, ?5, ?6 \
+         (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id, last_seen_ms) \
+         SELECT ?1, ?2, ?3, NULL, ?4, NULL, 1, ?5, ?6, ?1 \
          WHERE NOT EXISTS ( \
            SELECT 1 FROM auth_events \
            WHERE credential_id = ?2 AND kind = ?3 AND detail = ?4 \
@@ -420,9 +414,6 @@ pub(super) fn record_scoped_first_use_tx(
             principal_id,
         ],
     )?;
-    if inserted != 0 {
-        trim_auth_events_tx(tx, credential_id)?;
-    }
     Ok(())
 }
 
@@ -434,39 +425,95 @@ pub(super) fn append_secret_auth_event_tx(
     record_version: Option<u64>,
     applied: bool,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO auth_events \
-             (ts_ms, credential_id, kind, provider_status, detail, reporter_source, record_version, applied, principal_kind, principal_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        rusqlite::params![
-            now_ms(),
-            credential_id,
-            obs.kind,
-            obs.provider_status.map(|s| s as i64),
-            obs.detail,
-            obs.reporter_source.map(ReporterSource::as_str),
-            record_version.map(|v| v as i64),
-            applied as i64,
+    append_secret_auth_event_at_tx(tx, credential_id, obs, record_version, applied, now_ms())
+}
+
+pub(super) fn append_secret_auth_event_at_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    obs: &AuthObservation<'_>,
+    record_version: Option<u64>,
+    applied: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    write_auth_event_tx(
+        tx,
+        credential_id,
+        obs,
+        record_version,
+        applied,
+        now,
+        (
             obs.principal.map(AuthEventPrincipal::kind),
             obs.principal.and_then(AuthEventPrincipal::id),
-        ],
+        ),
+    )
+}
+
+fn write_auth_event_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    obs: &AuthObservation<'_>,
+    record_version: Option<u64>,
+    applied: bool,
+    now: i64,
+    (principal_kind, principal_id): (Option<&str>, Option<&str>),
+) -> rusqlite::Result<()> {
+    let status = obs.provider_status.map(i64::from);
+    let source = obs.reporter_source.map(ReporterSource::as_str);
+    let version = record_version.map(|v| v as i64);
+    let applied = i64::from(applied);
+    let args = rusqlite::params![
+        now,
+        credential_id,
+        obs.kind,
+        status,
+        obs.detail,
+        source,
+        version,
+        applied,
+        principal_kind,
+        principal_id
+    ];
+
+    // Compare only the newest row for this credential, including NULL values. A
+    // different version, outcome or reporting source is a different observation.
+    let merged = tx.execute(
+        "UPDATE auth_events SET repeat_count = repeat_count + 1, last_seen_ms = ?1 \
+         WHERE seq = (SELECT MAX(seq) FROM auth_events WHERE credential_id = ?2) \
+           AND kind = ?3 AND provider_status IS ?4 AND detail IS ?5 AND reporter_source IS ?6 \
+           AND record_version IS ?7 AND applied = ?8 AND principal_kind IS ?9 AND principal_id IS ?10",
+        args,
+    )?;
+    if merged != 0 {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO auth_events \
+             (ts_ms, credential_id, kind, provider_status, detail, reporter_source, record_version, applied, principal_kind, principal_id, last_seen_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?1)",
+        args,
     )?;
     trim_auth_events_tx(tx, credential_id)
 }
 
-// Every auth-event writer calls this in the insert transaction, so a repeated scoped
-// read refusal cannot turn diagnostics into an unbounded durable write path.
+// Ordinary auth-event inserts trim in the same transaction. First-use markers are
+// kept separately so a burst of refusals cannot reset the recorded first use.
 pub(super) fn trim_auth_events_tx(
     tx: &rusqlite::Transaction,
     credential_id: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM auth_events \
-         WHERE credential_id = ?1 AND seq NOT IN (\
-             SELECT seq FROM auth_events WHERE credential_id = ?1 \
+         WHERE credential_id = ?1 AND kind != ?3 AND seq NOT IN (\
+              SELECT seq FROM auth_events WHERE credential_id = ?1 AND kind != ?3 \
              ORDER BY seq DESC LIMIT ?2\
          )",
-        rusqlite::params![credential_id, AUTH_EVENTS_PER_CREDENTIAL as i64],
+        rusqlite::params![
+            credential_id,
+            AUTH_EVENTS_PER_CREDENTIAL,
+            AuthEventKind::ScopedFirstUse.as_str()
+        ],
     )?;
     Ok(())
 }
@@ -644,20 +691,21 @@ impl EncryptedStore {
         self.store
             .with_conn(|c| {
                 let tx = c.unchecked_transaction()?;
-                tx.execute(
-                    "INSERT INTO auth_events \
-                     (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id) \
-                     VALUES (?1, ?2, ?3, NULL, ?4, NULL, 0, ?5, ?6)",
-                     rusqlite::params![
-                         now_ms(),
-                         credential_id,
-                         AuthEventKind::ScopedReadRefusal.as_str(),
-                         refusal.as_str(),
-                        principal_kind,
-                        principal_id,
-                    ],
+                write_auth_event_tx(
+                    &tx,
+                    credential_id,
+                    &AuthObservation {
+                        kind: AuthEventKind::ScopedReadRefusal.as_str(),
+                        provider_status: None,
+                        detail: Some(refusal.as_str()),
+                        reporter_source: None,
+                        principal: None,
+                    },
+                    None,
+                    false,
+                    now_ms(),
+                    (Some(principal_kind), principal_id),
                 )?;
-                trim_auth_events_tx(&tx, credential_id)?;
                 tx.commit()
             })
             .map_err(StoreOpError::from)
@@ -667,10 +715,8 @@ impl EncryptedStore {
     ///
     /// Idempotent by construction: the INSERT is conditioned on no prior row for the
     /// same (credential, principal, operation), so a consumer calling ten thousand times
-    /// writes exactly one row. That is the whole design, and the reason is EVICTION
-    /// rather than growth -- `auth_events` trims to the newest 64 rows per credential, so
-    /// a per-call success would push out the refusal rows that answer why something
-    /// stopped working. The least interesting row would evict the most interesting.
+    /// writes exactly one row. The marker is not trimmed, so later failures cannot
+    /// make a later successful use look like the first one.
     ///
     /// WHY IT EXISTS: the audit recorded only refusals, which leaves two states
     /// indistinguishable -- a consumer whose scoped calls work, and one that never makes
@@ -755,8 +801,8 @@ impl EncryptedStore {
                 let tx = c.unchecked_transaction()?;
                 let written = tx.execute(
                     "INSERT INTO auth_events \
-                     (ts_ms, credential_id, kind, provider_status, detail, record_version, applied) \
-                     SELECT ?1, ?2, ?3, NULL, NULL, ?4, 0 \
+                     (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, last_seen_ms) \
+                     SELECT ?1, ?2, ?3, NULL, NULL, ?4, 0, ?1 \
                      WHERE NOT EXISTS ( \
                        SELECT 1 FROM auth_events \
                        WHERE credential_id = ?2 AND kind = ?3 AND record_version = ?4 \
@@ -775,12 +821,12 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
-    /// Read recent authentication events, newest first. Diagnostics for an operator
+    /// Read recent authentication event rows, newest first by insertion order. Diagnostics for an operator
     /// asking why a credential stopped working; never an authority for what happened.
     pub fn recent_auth_events(&self, limit: u32) -> Result<Vec<AuthEvent>, StoreOpError> {
         self.store
             .with_conn(|c| {
-                let mut stmt = c.prepare(auth_events_select(c)?)?;
+                let mut stmt = c.prepare(&auth_events_select(&auth_events_columns(c)?))?;
                 let rows = stmt.query_map(rusqlite::params![limit], auth_event_from_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })

@@ -1867,8 +1867,8 @@ console.log('2 Node Ed25519 verification checks passed');
                 ),
                 0
             );
-            assert_eq!(count(&store, "SELECT count(*) FROM auth_events WHERE credential_id='signing:local-login' AND detail='ssh_key'"), 3);
-            let events = count(&store, "SELECT count(*) FROM auth_events");
+            assert_eq!(count(&store, "SELECT SUM(repeat_count) FROM auth_events WHERE credential_id='signing:local-login' AND detail='ssh_key'"), 3);
+            let events = count(&store, "SELECT SUM(repeat_count) FROM auth_events");
             store
                 .set_secret_local_programs_audited(
                     false,
@@ -1884,7 +1884,10 @@ console.log('2 Node Ed25519 verification checks passed');
                 store.secret_ssh_sign(&call, || V2_NOW),
                 Err(SecretError::NotFound)
             ));
-            assert_eq!(count(&store, "SELECT count(*) FROM auth_events"), events);
+            assert_eq!(
+                count(&store, "SELECT SUM(repeat_count) FROM auth_events"),
+                events
+            );
         }
 
         #[test]

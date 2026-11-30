@@ -1003,7 +1003,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 55);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 56);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
@@ -1021,6 +1021,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         "hub_own_report",
         "hub_report_task",
         "module_secrets",
+        "refresh_outages",
         "remote_record_conditions",
     ] {
         assert_eq!(after.remove(table), Some(vec![]));
@@ -1173,10 +1174,11 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 55);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 56);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
+        assert_eq!(after.remove("refresh_outages"), Some(vec![]));
         assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
         let settings = after.get_mut("settings").unwrap();
         let seeded = settings.iter().position(|row| row[0] == seed[0]);
@@ -1356,6 +1358,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
         "hub_own_report",
         "hub_report_task",
         "module_secrets",
+        "refresh_outages",
         "remote_record_conditions",
         "settings_ref_sets",
     ] {
@@ -3475,7 +3478,7 @@ fn approval_and_denial_persist_expiry_without_denial_audits() {
             .unwrap();
         assert_eq!(state, "expired");
         assert_eq!(store.read_audit(None).unwrap().len(), before);
-        let expires: i64 = store.with_raw_conn(|conn| conn.query_row("SELECT COUNT(*) FROM auth_events WHERE credential_id = ?1 AND detail = 'expired'", [ENROLL_EXPIRE_SUBJECT], |row| row.get(0))).unwrap();
+        let expires: i64 = store.with_raw_conn(|conn| conn.query_row("SELECT SUM(repeat_count) FROM auth_events WHERE credential_id = ?1 AND detail = 'expired'", [ENROLL_EXPIRE_SUBJECT], |row| row.get(0))).unwrap();
         assert_eq!(expires, if approve { 1 } else { 2 });
     }
 }

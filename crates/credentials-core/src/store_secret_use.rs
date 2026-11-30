@@ -576,7 +576,7 @@ impl EncryptedStore {
     /// A `released` outcome is written only when the subject holds no `released` row for
     /// this sender yet: the table keeps 64 rows per subject, and a row per release would
     /// evict the refusal rows that explain why a call stopped working. Every other
-    /// outcome is written each time. Best effort, like the refusal diagnostics: a
+    /// outcome is recorded, merging identical consecutive rows. Best effort, like the refusal diagnostics: a
     /// failure here changes no reply.
     pub fn record_secret_forward(
         &self,
@@ -598,8 +598,8 @@ impl EncryptedStore {
             if outcome == "released" {
                 tx.execute(
                     "INSERT INTO auth_events \
-                     (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id) \
-                     SELECT ?1, ?2, ?3, NULL, ?4, NULL, 0, ?5, ?6 \
+                     (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id, last_seen_ms) \
+                     SELECT ?1, ?2, ?3, NULL, ?4, NULL, 0, ?5, ?6, ?1 \
                      WHERE NOT EXISTS ( \
                        SELECT 1 FROM auth_events \
                        WHERE credential_id = ?2 AND kind = ?3 AND detail = ?4 \
@@ -1674,7 +1674,7 @@ mod receipt_tests {
     fn refusals(store: &EncryptedStore) -> i64 {
         count(
             store,
-            "SELECT COUNT(*) FROM auth_events WHERE credential_id='secret|key' AND detail='release_receipt'",
+            "SELECT COALESCE(SUM(repeat_count), 0) FROM auth_events WHERE credential_id='secret|key' AND detail='release_receipt'",
         )
     }
 
@@ -2240,7 +2240,7 @@ mod forward_audit_tests {
     use super::*;
     use crate::store::taxonomy_tests::rig;
 
-    fn forward_rows(store: &EncryptedStore) -> Vec<(String, String, String, String)> {
+    fn forward_rows(store: &EncryptedStore) -> Vec<(String, String, String, String, u64)> {
         let mut rows: Vec<_> = store
             .recent_auth_events(1_000)
             .unwrap()
@@ -2252,6 +2252,7 @@ mod forward_audit_tests {
                     row.detail.unwrap_or_default(),
                     row.principal_kind.unwrap_or_default(),
                     row.principal_id.unwrap_or_default(),
+                    row.repeat_count,
                 )
             })
             .collect();
@@ -2260,7 +2261,7 @@ mod forward_audit_tests {
     }
 
     #[test]
-    fn every_outcome_but_a_release_writes_a_row_and_a_release_writes_one_per_sender() {
+    fn forwarded_outcomes_count_repeats_and_release_is_recorded_once_per_sender() {
         let (_root, store) = rig("secret-forward-audit", 68);
         store.record_secret_forward(SecretSender::Aft, Some("key"), "approval_required");
         store.record_secret_forward(SecretSender::Aft, Some("key"), "not_found");
@@ -2271,23 +2272,23 @@ mod forward_audit_tests {
         // Another sender's first release of the same secret is its own row.
         store.record_secret_forward(SecretSender::Cerebellum, Some("key"), "released");
         store.record_secret_forward(SecretSender::Basal, None, "revoked");
-        let row = |subject: &str, detail: &str, module: &str| {
+        let row = |subject: &str, detail: &str, module: &str, repeats| {
             (
                 subject.to_owned(),
                 detail.to_owned(),
                 "reserved".to_owned(),
                 module.to_owned(),
+                repeats,
             )
         };
         assert_eq!(
             forward_rows(&store),
             vec![
-                row("secret-use|unaddressed", "revoked", "basal"),
-                row("secret|key", "approval_required", "aft"),
-                row("secret|key", "not_found", "aft"),
-                row("secret|key", "not_found", "aft"),
-                row("secret|key", "released", "aft"),
-                row("secret|key", "released", "cerebellum"),
+                row("secret-use|unaddressed", "revoked", "basal", 1),
+                row("secret|key", "approval_required", "aft", 1),
+                row("secret|key", "not_found", "aft", 2),
+                row("secret|key", "released", "aft", 1),
+                row("secret|key", "released", "cerebellum", 1),
             ]
         );
     }

@@ -952,14 +952,14 @@ async fn condition_mutations_refuse_the_transfer_key_even_with_a_member_grant() 
     );
     assert_eq!(store.read_audit(None).unwrap(), audit_before);
     let events = store.recent_auth_events(100).unwrap();
-    assert_eq!(events.len(), events_before + 2);
+    assert_eq!(events.len(), events_before + 1);
     let requester = rig.requester();
-    for event in &events[..2] {
-        assert_eq!(event.kind, "scoped_read_refusal");
-        assert_eq!(event.credential_id, VAULT_TRANSFER_ID);
-        assert_eq!(event.principal_id.as_deref(), Some(requester.as_str()));
-        assert_eq!(event.detail.as_deref(), Some("transfer_key"));
-    }
+    let event = &events[0];
+    assert_eq!(event.repeat_count, 2);
+    assert_eq!(event.kind, "scoped_read_refusal");
+    assert_eq!(event.credential_id, VAULT_TRANSFER_ID);
+    assert_eq!(event.principal_id.as_deref(), Some(requester.as_str()));
+    assert_eq!(event.detail.as_deref(), Some("transfer_key"));
 }
 
 #[tokio::test]
@@ -1012,10 +1012,9 @@ async fn gateway_remote_reads_reports_and_watch_rows_are_excluded_under_each_gra
             .into_iter()
             .filter(|event| event.credential_id == id)
             .collect();
-        assert_eq!(events.len(), 2);
-        assert!(events
-            .iter()
-            .all(|event| event.detail.as_deref() == Some("ineligible")));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].repeat_count, 2);
+        assert_eq!(events[0].detail.as_deref(), Some("ineligible"));
         assert_eq!(rig.store().meta(id).unwrap().state, before.state);
         assert_eq!(
             rig.store().meta(id).unwrap().record_version,

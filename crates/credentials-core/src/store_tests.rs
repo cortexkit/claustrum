@@ -92,10 +92,8 @@ fn a_crashed_proposer_resumes_with_its_secret_and_a_stranger_does_not() {
 
 /// A SCOPED FIRST USE IS RECORDED ONCE, NOT PER CALL.
 ///
-/// The idempotence is the whole design, and the reason is EVICTION rather than
-/// growth: `auth_events` trims to the newest 64 rows per credential, so a per-call
-/// success row would push out the refusal rows that answer why something stopped
-/// working. The least interesting row would evict the most interesting.
+/// A first-use marker answers whether a particular grant has ever worked, not how
+/// often it was used. Later successes must not add rows or change its first time.
 ///
 /// Both arms are load-bearing and fail differently. Without the FIRST arm, a method
 /// that writes nothing at all passes -- and writing nothing is the status quo this
@@ -4927,11 +4925,20 @@ fn a_repeated_report_audits_once_but_is_recorded_every_time() {
     let events = store.recent_auth_events(100).expect("read events");
     assert_eq!(
         events.len(),
+        2,
+        "applied and unapplied reports are distinct"
+    );
+    assert_eq!(
+        events.iter().map(|e| e.repeat_count).sum::<u64>(),
         7,
         "every report must still be recorded as an observation"
     );
     assert_eq!(
-        events.iter().filter(|e| e.applied).count(),
+        events
+            .iter()
+            .filter(|e| e.applied)
+            .map(|e| e.repeat_count)
+            .sum::<u64>(),
         1,
         "exactly one of them applied"
     );
@@ -4975,13 +4982,13 @@ fn an_event_flood_is_bounded_per_credential_and_spares_other_credentials() {
 
     // Well past the cap, as a stuck consumer would produce.
     let flood = AUTH_EVENTS_PER_CREDENTIAL + 40;
-    for _ in 0..flood {
+    for n in 0..flood {
         store
             .record_auth_event(
                 "noisy",
                 AuthObservation {
                     kind: "consumer_report",
-                    provider_status: Some(401),
+                    provider_status: Some(401 + (n % 2) as u16),
                     detail: None,
                     reporter_source: None,
                     principal: None,
@@ -5005,6 +5012,236 @@ fn an_event_flood_is_bounded_per_credential_and_spares_other_credentials() {
              are the rows an operator reads during the incident"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn write_refresh_event(store: &EncryptedStore, id: &str, status: u16, detail: &str) {
+    store
+        .record_auth_event(
+            id,
+            AuthObservation {
+                kind: AuthEventKind::RefreshFailed.as_str(),
+                provider_status: Some(status),
+                detail: Some(detail),
+                reporter_source: None,
+                principal: None,
+            },
+            Some(1),
+        )
+        .unwrap();
+}
+
+#[test]
+fn auth_events_merge_200_consecutive_failures_without_evicting_an_older_event() {
+    let (root, store) = tmp_store(64);
+    write_refresh_event(&store, "noisy", 401, "older");
+    for now in 10_000..10_200 {
+        store
+            .fenced_write(|tx| {
+                audit_store::append_secret_auth_event_at_tx(
+                    tx,
+                    "noisy",
+                    &AuthObservation {
+                        kind: AuthEventKind::RefreshFailed.as_str(),
+                        provider_status: Some(503),
+                        detail: Some("status"),
+                        reporter_source: None,
+                        principal: None,
+                    },
+                    Some(1),
+                    false,
+                    now,
+                )
+            })
+            .unwrap();
+    }
+    for rows in [
+        store.recent_auth_events(1_000).unwrap(),
+        read_auth_events_read_only(&root.join("store.db"), 1_000).unwrap(),
+    ] {
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].repeat_count, rows[0].ts_ms, rows[0].last_seen_ms),
+            (200, 10_000, 10_199)
+        );
+        assert_eq!(rows[1].detail.as_deref(), Some("older"));
+        assert_eq!(rows[1].repeat_count, 1);
+        assert_eq!(rows[1].last_seen_ms, rows[1].ts_ms);
+    }
+}
+
+#[test]
+fn auth_events_merge_only_consecutive_identical_rows() {
+    let (_root, store) = tmp_store(64);
+    for status in [401, 403, 401, 403, 403, 401] {
+        write_refresh_event(&store, "noisy", status, "status");
+    }
+    let statuses: Vec<_> = store
+        .recent_auth_events(1_000)
+        .unwrap()
+        .iter()
+        .map(|event| (event.provider_status.unwrap(), event.repeat_count))
+        .collect();
+    assert_eq!(statuses, [(401, 1), (403, 2), (401, 1), (403, 1), (401, 1)]);
+}
+
+#[test]
+fn auth_events_keep_scoped_first_use_outside_the_retention_cap() {
+    let (root, store) = tmp_store(64);
+    let id = "apikey:first-use-probe";
+    store.create(id, &oauth_record()).unwrap();
+    let first_use = || {
+        store
+            .record_scoped_first_use(id, "reserved", Some("probe"), GrantOperation::Read)
+            .unwrap();
+    };
+    first_use();
+    let first_time = store.recent_auth_events(1).unwrap()[0].ts_ms;
+    for n in 0..63 {
+        write_refresh_event(&store, id, 401 + n % 2, "status");
+    }
+    assert!(auth_events_at_cap_read_only(&root.join("store.db"))
+        .unwrap()
+        .is_empty());
+    for n in 63..200 {
+        write_refresh_event(&store, id, 401 + n % 2, "status");
+    }
+    let rows = store.recent_auth_events(1_000).unwrap();
+    assert_eq!(rows.len(), AUTH_EVENTS_PER_CREDENTIAL as usize + 1);
+    assert_eq!(
+        rows.last().unwrap().kind,
+        AuthEventKind::ScopedFirstUse.as_str()
+    );
+    assert_eq!(rows.last().unwrap().ts_ms, first_time);
+    first_use();
+    assert_eq!(store.recent_auth_events(1_000).unwrap().len(), rows.len());
+    assert_eq!(
+        auth_events_at_cap_read_only(&root.join("store.db")).unwrap(),
+        [id]
+    );
+}
+
+#[test]
+fn auth_events_migration_backfills_repeats_and_still_refuses_a_newer_store() {
+    let root = TestTempDir::new(format!("ck-cred-event-migration-{}", std::process::id()));
+    let path = root.join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    };
+    let store = open_sqlite(&descriptor).unwrap();
+    migrate_through_for_test(&store, 55).unwrap();
+    store.with_conn(|c| c.execute(
+        "INSERT INTO auth_events (ts_ms, credential_id, kind) VALUES (123, 'one', 'refresh_failed'), (456, 'two', 'scoped_first_use')", [],
+    )).unwrap();
+    let legacy: Vec<_> = read_auth_events_read_only(&path, 5)
+        .unwrap()
+        .iter()
+        .map(|e| (e.repeat_count, e.ts_ms, e.last_seen_ms))
+        .collect();
+    assert_eq!(legacy, [(1, 456, 456), (1, 123, 123)]);
+    EncryptedStore::migrate(&store).unwrap();
+    let rows = store
+        .with_conn(|c| {
+            let mut stmt =
+                c.prepare("SELECT repeat_count, last_seen_ms FROM auth_events ORDER BY seq")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert_eq!(rows, [(1, 123), (1, 456)]);
+    let columns = |table: &str| {
+        store
+            .with_conn(|c| {
+                let mut stmt = c.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+                let rows = stmt.query_map([table], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        columns("auth_events"),
+        [
+            "seq",
+            "ts_ms",
+            "credential_id",
+            "kind",
+            "provider_status",
+            "detail",
+            "record_version",
+            "applied",
+            "principal_kind",
+            "principal_id",
+            "reporter_source",
+            "repeat_count",
+            "last_seen_ms"
+        ]
+    );
+    assert_eq!(
+        columns("refresh_outages"),
+        [
+            "credential_id",
+            "incarnation",
+            "started_at_ms",
+            "attempts",
+            "first_error_kind"
+        ]
+    );
+    store.with_conn(|c| c.execute("INSERT INTO auth_events (ts_ms, credential_id, kind) VALUES (789, 'three', 'refresh_failed')", [])).unwrap();
+    let new = &read_auth_events_read_only(&path, 1).unwrap()[0];
+    assert_eq!(
+        (new.repeat_count, new.ts_ms, new.last_seen_ms),
+        (1, 789, 789)
+    );
+    let ahead = newest_migration_version() + 1;
+    store.with_conn(|c| c.execute(
+        "INSERT INTO cortexkit_schema_version (namespace, version, applied_at_unix) VALUES (?1, ?2, 0)",
+        rusqlite::params![SCHEMA_NAMESPACE, ahead],
+    )).unwrap();
+    assert!(EncryptedStore::migrate(&store)
+        .unwrap_err()
+        .to_string()
+        .contains(&ahead.to_string()));
+}
+
+#[test]
+fn auth_events_refresh_outage_is_owned_by_the_credential_incarnation() {
+    let (_root, store) = tmp_store(64);
+    let id = "oauth:stub";
+    store.create(id, &oauth_record()).unwrap();
+    let first = store.credential_incarnation(id).unwrap();
+    assert!(store
+        .record_transient_refresh_failure(id, &first, 1, "transport", None, 100)
+        .unwrap());
+    let outage_count = || {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT count(*) FROM refresh_outages", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(outage_count(), 1);
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    assert_eq!(outage_count(), 0);
+
+    store.create(id, &oauth_record()).unwrap();
+    let next = store.credential_incarnation(id).unwrap();
+    assert_ne!(first, next);
+    assert!(!store
+        .record_transient_refresh_failure(id, &first, 1, "status", Some(503), 200)
+        .unwrap());
+    assert_eq!(outage_count(), 0);
+    assert!(store
+        .record_transient_refresh_failure(id, &next, 1, "status", Some(503), 200)
+        .unwrap());
+    assert_eq!(outage_count(), 1);
 }
 
 #[test]
@@ -5113,7 +5350,7 @@ fn exact_selectors_are_literal_not_like_patterns() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        55,
+        56,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

@@ -408,12 +408,7 @@ async fn federation_transfer_fixture_matches_the_sender_and_receiver() {
             code: code.into(),
             class: class.into(),
         };
-        let refusal = TransferRefusal {
-            code,
-            class,
-            remedy_member: None,
-            reason: None,
-        };
+        let refusal = TransferRefusal::new(code, class);
         errors.push(json!({"reply": {"result": {"error": refusal.body()}}, "keep_outgoing": outcome.keeps_row()}));
     }
     let actual = json!({"method": OP_TRANSFER_DELIVER, "aad": stable_aad, "param_fields": params.as_object().unwrap().keys().collect::<Vec<_>>(),

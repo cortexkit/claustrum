@@ -551,7 +551,7 @@ fn cmd_other_api_key_login(
         replace,
         format!("{id} already holds a credential."),
     )?;
-    if !put_prompt::provider(global, id)? {
+    if !put_prompt::provider(global, id, replace)? {
         return Ok(());
     }
     println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);

@@ -118,6 +118,50 @@ fn generate_hex_put_never_prompts_at_a_terminal() {
 }
 
 #[test]
+fn interactive_put_refuses_kind_change_before_asking_to_register_the_provider() {
+    use credentials_core::audit::{AuditCtx, AuditOp};
+    use credentials_core::record::VaultRecord;
+    use credentials_core::store::{mint_handle, payload_hash};
+
+    let fixture = Fixture::new();
+    let id = "apikey:unknown-fixture";
+    let store = fixture.store();
+    store
+        .create(
+            id,
+            &VaultRecord::new_static(CredentialKind::Opaque, "test", b"old-value".to_vec(), None),
+        )
+        .unwrap();
+    let handle = mint_handle().unwrap();
+    store
+        .put_handle_hash(&handle.hash, id, AuditCtx::admin(AuditOp::MintHandle))
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    drop(store);
+
+    let (status, screen) = terminal_cli::run(
+        fixture.command(&["put", "--id", id]),
+        &[("Replace it?", b"y\r", false)],
+    );
+    assert_eq!(status.code(), Some(1), "{screen}");
+    assert!(screen.contains(&format!("'{id}' holds a opaque; remove it first with ck auth remove --id {id} to store a different kind.")), "{screen}");
+    assert!(!screen.contains("Groups for this provider"), "{screen}");
+    assert!(!screen.contains("Value (hidden)"), "{screen}");
+
+    let store = fixture.store();
+    let record = store.get(id).unwrap();
+    assert_eq!(record.kind, CredentialKind::Opaque);
+    assert_eq!(record.record_version, 1);
+    assert_eq!(
+        payload_hash(record.payload.expose()),
+        payload_hash(b"old-value")
+    );
+    assert_eq!(store.resolve_handle(&handle.raw).unwrap(), id);
+    assert!(store.registered_providers().unwrap().is_empty());
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
+#[test]
 fn put_with_categories_at_a_terminal_does_not_offer_replacement() {
     let fixture = Fixture::new();
     let args = [

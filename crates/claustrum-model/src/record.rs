@@ -66,6 +66,19 @@ pub enum CredentialKind {
 }
 
 impl CredentialKind {
+    /// The kind name used in operator output and serialized records.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oauth => "oauth",
+            Self::ApiKey => "api_key",
+            Self::Dsn => "dsn",
+            Self::Cookie => "cookie",
+            Self::Opaque => "opaque",
+            Self::SigningKey => "signing_key",
+            Self::KemKey => "kem_key",
+        }
+    }
+
     /// The vault exercises these keys itself; ordinary reads never serve their
     /// private payloads, even to a caller holding a get-capable handle.
     pub fn is_vault_held_key(self) -> bool {

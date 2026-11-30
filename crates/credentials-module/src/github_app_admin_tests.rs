@@ -1551,7 +1551,7 @@ async fn github_app_companion_refuses_operator_ops_before_writes_or_sends() {
 async fn github_app_replace_and_remove_clear_only_the_managed_companion() {
     let record =
         VaultRecord::new_static(CredentialKind::Opaque, "test", b"hand-added".to_vec(), None);
-    let replace = |id| {
+    let replace = |id, record: &VaultRecord| {
         json!({
             "op":"admin.store_with_identity_policy", "v":1, "id":id,
             "record":record, "audit_op":"overwrite", "clear_identity":true,
@@ -1559,16 +1559,19 @@ async fn github_app_replace_and_remove_clear_only_the_managed_companion() {
     };
     let remove = |id| json!({"op":"admin.remove", "v":1, "id":id});
     const REMOVED: &str = "not_found/permanent";
-    for (op, retry_refusal, next_slug) in [
-        (
-            replace(MANAGED_ID),
-            "github_app_no_relay/permanent",
-            "new-app",
-        ),
-        (remove(MANAGED_ID), REMOVED, MANAGED),
+    for (replacing, retry_refusal, next_slug) in [
+        (true, "github_app_no_relay/permanent", "new-app"),
+        (false, REMOVED, MANAGED),
     ] {
         let rig = Rig::new(vec![], true);
         seed_app(&rig, true);
+        let op = if replacing {
+            let mut replacement = rig.store.get(MANAGED_ID).unwrap();
+            replacement.source = "test replacement".into();
+            replace(MANAGED_ID, &replacement)
+        } else {
+            remove(MANAGED_ID)
+        };
         assert_eq!(rig.call(&op.to_string()).await.0, FrameType::Response);
         assert!(matches!(
             rig.store.get(MANAGED_COMPANION),
@@ -1607,7 +1610,7 @@ async fn github_app_replace_and_remove_clear_only_the_managed_companion() {
     rig.store
         .put_legacy_github_app_companion_for_tests(MANAGED_COMPANION, &record)
         .unwrap();
-    for op in [replace(MANAGED_ID), remove(MANAGED_ID)] {
+    for op in [replace(MANAGED_ID, &record), remove(MANAGED_ID)] {
         assert_eq!(rig.call(&op.to_string()).await.0, FrameType::Response);
         let neighbour = rig.store.get(MANAGED_COMPANION).unwrap();
         assert_eq!(neighbour.record_version, 1);

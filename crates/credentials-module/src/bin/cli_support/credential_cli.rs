@@ -252,11 +252,12 @@ pub(super) fn cmd_put(
     } else {
         check_deposit_provider_flags(Some(&id), &explicit_ids)?;
     }
+    let replacing = options.has_flag("--replace") ^ options.optional("--expected-hash").is_some();
     if generate_hex.is_none()
         && options
             .optional("--kind")
             .is_none_or(|kind| kind == "api_key")
-        && !put_prompt::provider(global, &id)?
+        && !put_prompt::provider(global, &id, replacing)?
     {
         return Ok(());
     }

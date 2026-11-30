@@ -273,16 +273,12 @@ fn condition_report_uses_the_transaction_row_and_refuses_corruption_without_quar
         "clear does not check the adapter"
     );
 
-    store
-        .overwrite_unconditional_audited(ID, &api_record(), AuditCtx::admin(AuditOp::Import))
-        .unwrap();
+    store.replace_envelope_for_test(ID, api_record());
     assert!(matches!(
         report(&store, &incarnation, 3, VERIFY, None),
         Err(StoreOpError::ConditionNotAdmitted)
     ));
-    store
-        .overwrite_unconditional_audited(ID, &login("antigravity"), AuditCtx::admin(AuditOp::Login))
-        .unwrap();
+    store.replace_envelope_for_test(ID, login("antigravity"));
     let audit = store.read_audit(None).unwrap();
     let writes = store.subscribe_writes();
     store

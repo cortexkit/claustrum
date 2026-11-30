@@ -1287,6 +1287,8 @@ mod connectors_contract {
                 | "connectors.watch"
                 | OP_ADMIN_CHALLENGE
                 | OP_ADMIN_OP
+                // The trusted desktop is admitted by the daemon's signed-app stamp, not a grant.
+                | OP_OPERATOR_OP
                 | OP_ENROLL_PROPOSE
                 | OP_ENROLL_POLL
                 | OP_ENROLL_ROTATE

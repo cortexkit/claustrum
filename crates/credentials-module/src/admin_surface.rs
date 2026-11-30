@@ -58,7 +58,7 @@ const NONCE_TTL: Duration = Duration::from_secs(30);
 /// admin flow). Small: admin is a human-driven, low-rate operation.
 const MAX_OUTSTANDING_NONCES: usize = 128;
 
-/// Max op-body size. Bounds MAC work and typed decode cost per op.
+/// Max op-body size. Bounds message-authentication work and typed decode cost per op.
 pub(crate) const MAX_OP_BODY_LEN: usize = 1 << 20; // 1 MiB
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a

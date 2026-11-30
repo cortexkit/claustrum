@@ -59,6 +59,8 @@ pub fn isolate(command: &mut Command) -> &mut Command {
         .env_remove("DBUS_SESSION_BUS_PID")
         .env_remove("CK_MASTER_KEY_PATH")
         .env_remove("SUBC_CONNECTION_FILE")
+        .env_remove("CK_AUTH_TEST_LOGIN_WALL_MS")
+        .env_remove("CK_AUTH_TEST_LOGIN_REPLIES")
 }
 
 /// Assert that `command` would not see the real home. Each suite runs this against its

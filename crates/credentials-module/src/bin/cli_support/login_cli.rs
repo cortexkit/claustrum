@@ -13,6 +13,150 @@ use super::{
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
+use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
+use credentials_core::refresh_adapters::HttpTransport;
+use std::time::Duration;
+use tokio::time::Instant;
+
+struct LoginClock {
+    fixed_wall_ms: Option<i64>,
+}
+
+impl LoginClock {
+    fn new() -> Result<Self, CliError> {
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(value) = std::env::var_os("CK_AUTH_TEST_LOGIN_WALL_MS") {
+            let fixed_wall_ms = value.to_str().and_then(|value| value.parse::<i64>().ok());
+            return fixed_wall_ms
+                .map(|ms| Self {
+                    fixed_wall_ms: Some(ms),
+                })
+                .ok_or_else(|| CliError::Usage("invalid test login clock".into()));
+        }
+        Ok(Self {
+            fixed_wall_ms: None,
+        })
+    }
+
+    fn wall_ms_or(&self, system: impl FnOnce() -> i64) -> i64 {
+        self.fixed_wall_ms.unwrap_or_else(system)
+    }
+}
+
+#[async_trait::async_trait]
+impl DeviceClock for LoginClock {
+    fn now(&self) -> Instant {
+        SystemDeviceClock.now()
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.wall_ms_or(|| SystemDeviceClock.now_ms())
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        SystemDeviceClock.sleep(duration).await;
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        SystemDeviceClock.sleep_until(deadline).await;
+    }
+}
+
+fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    if let Some(path) = std::env::var_os("CK_AUTH_TEST_LOGIN_REPLIES") {
+        return reply_replay::from_path(path.into());
+    }
+    credentials_core::http::ReqwestTransport::new()
+        .map(|http| Box::new(http) as Box<dyn HttpTransport>)
+        .map_err(|e| CliError::Io(e.to_string()))
+}
+
+#[cfg(all(debug_assertions, feature = "test-support"))]
+mod reply_replay {
+    use super::{CliError, HttpTransport};
+    use credentials_core::refresh_adapters::{HttpResponse, RefreshError};
+    use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
+
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        method: String,
+        url: String,
+        status: u16,
+        body: serde_json::Value,
+    }
+
+    struct Replay(Mutex<VecDeque<Reply>>);
+
+    pub(super) fn from_path(path: PathBuf) -> Result<Box<dyn HttpTransport>, CliError> {
+        let bytes = std::fs::read(path)
+            .map_err(|_| CliError::Io("could not read recorded login replies".into()))?;
+        let replies = serde_json::from_slice(&bytes)
+            .map_err(|_| CliError::Usage("invalid recorded login replies".into()))?;
+        Ok(Box::new(Replay(Mutex::new(replies))))
+    }
+
+    impl Replay {
+        fn response(&self, method: &str, url: &str) -> HttpResponse {
+            let reply = self.0.lock().unwrap().pop_front();
+            let reply = reply
+                .filter(|reply| reply.method == method && reply.url == url)
+                .expect("login request has no matching recorded reply");
+            HttpResponse {
+                status: reply.status,
+                body: serde_json::to_vec(&reply.body).expect("encode recorded response body"),
+            }
+        }
+    }
+
+    impl Drop for Replay {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                assert!(
+                    self.0.get_mut().unwrap().is_empty(),
+                    "unused recorded login replies"
+                );
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpTransport for Replay {
+        async fn get(&self, url: &str, _: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+            Ok(self.response("GET", url))
+        }
+
+        async fn post(
+            &self,
+            url: &str,
+            _: &[(&str, &str)],
+            _: &str,
+            _: Vec<u8>,
+        ) -> Result<HttpResponse, RefreshError> {
+            Ok(self.response("POST", url))
+        }
+
+        async fn put(
+            &self,
+            url: &str,
+            _: &[(&str, &str)],
+            _: &str,
+            _: Vec<u8>,
+        ) -> Result<HttpResponse, RefreshError> {
+            Ok(self.response("PUT", url))
+        }
+
+        async fn patch(
+            &self,
+            url: &str,
+            _: &[(&str, &str)],
+            _: &str,
+            _: Vec<u8>,
+        ) -> Result<HttpResponse, RefreshError> {
+            Ok(self.response("PATCH", url))
+        }
+    }
+}
 
 // Vault-native first-party OAuth login uses the shared core catalog so the CLI,
 // creation defaults, reclassification, and scoped listings resolve the same entries.
@@ -278,7 +422,7 @@ fn cmd_device_login(
     replace: bool,
 ) -> Result<(), CliError> {
     use credentials_core::device_flow::{
-        run_device_flow, run_openai_device_flow, DeviceBodyEncoding, DeviceFlowConfig,
+        authorize_device_flow, authorize_openai_device_flow, DeviceBodyEncoding, DeviceFlowConfig,
     };
     use credentials_core::refresh_adapters::{github_copilot, kimi, meta, xai, RefreshAdapter};
 
@@ -289,8 +433,9 @@ fn cmd_device_login(
         format!("'{id}' already holds a credential; use --replace or a labeled id"),
     )?;
 
-    let http =
-        credentials_core::http::ReqwestTransport::new().map_err(|e| CliError::Io(e.to_string()))?;
+    let http = login_transport()?;
+    let http = http.as_ref();
+    let clock = LoginClock::new()?;
     let print_device_instructions = |auth: &credentials_core::DeviceAuthorization| {
         println!("Enter this code: {}", auth.user_code);
         println!("Verification URL: {}", auth.verification_uri);
@@ -298,14 +443,17 @@ fn cmd_device_login(
             println!("Direct verification URL: {complete}");
         }
     };
+    let run_standard = |cfg: &DeviceFlowConfig| {
+        tokio_block_on(async {
+            let auth = authorize_device_flow(http, cfg, &clock, &|| false).await?;
+            print_device_instructions(&auth);
+            auth.poll(http, &clock, &|| false).await
+        })
+        .map_err(device_login_error)
+    };
 
     let tokens = match wire.device {
-        Some(DeviceKind::Meta) => tokio_block_on(run_device_flow(
-            &http,
-            &meta::device_config(),
-            print_device_instructions,
-        ))
-        .map_err(device_login_error)?,
+        Some(DeviceKind::Meta) => run_standard(&meta::device_config())?,
         Some(DeviceKind::GithubCopilot) => {
             let mut cfg = DeviceFlowConfig::new(
                 github_copilot::DEVICE_CODE_URL,
@@ -315,8 +463,7 @@ fn cmd_device_login(
             );
             cfg.scope = Some("read:user".into());
             cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
-            tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(device_login_error)?
+            run_standard(&cfg)?
         }
         Some(DeviceKind::Kimi) => {
             let path = kimi::device_id_path(&global.data_dir);
@@ -334,8 +481,7 @@ fn cmd_device_login(
                 ("X-Msh-Platform".into(), kimi::PLATFORM.into()),
                 ("X-Msh-Device-Id".into(), device_id),
             ];
-            tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(device_login_error)?
+            run_standard(&cfg)?
         }
         Some(DeviceKind::Xai) => {
             let mut cfg = DeviceFlowConfig::new(
@@ -346,14 +492,19 @@ fn cmd_device_login(
             );
             cfg.scope = Some(xai::DEVICE_SCOPE.into());
             cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
-            tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(device_login_error)?
+            run_standard(&cfg)?
         }
-        Some(DeviceKind::OpenAi) => tokio_block_on(run_openai_device_flow(
-            &http,
-            credentials_core::refresh_adapters::openai::CODEX_CLIENT_ID,
-            print_device_instructions,
-        ))
+        Some(DeviceKind::OpenAi) => tokio_block_on(async {
+            let auth = authorize_openai_device_flow(
+                http,
+                credentials_core::refresh_adapters::openai::CODEX_CLIENT_ID,
+                &clock,
+                &|| false,
+            )
+            .await?;
+            print_device_instructions(&auth);
+            auth.poll(http, &clock, &|| false).await
+        })
         .map_err(device_login_error)?,
         None => {
             return Err(CliError::Usage(format!(
@@ -369,7 +520,7 @@ fn cmd_device_login(
             presence(tokens.refresh_token.is_some()),
             presence(tokens.expiry_field_present)
         );
-        let (record, fields) = tokio_block_on(meta::login_record(tokens, &http))
+        let (record, fields) = tokio_block_on(meta::login_record(tokens, http))
             .map_err(|e| CliError::Io(format!("Meta Muse login failed: {e}")))?;
         println!(
             "Meta key response: expiry field {}",
@@ -387,7 +538,7 @@ fn cmd_device_login(
             scopes: vec!["read:user".into()],
         };
         let exchanged = tokio_block_on(
-            github_copilot::GithubCopilotAdapter::new().refresh(&github_credential, &http),
+            github_copilot::GithubCopilotAdapter::new().refresh(&github_credential, http),
         )
         .map_err(|e| CliError::Io(e.to_string()))?;
         let oauth = credentials_core::oauth::OAuthCredential {
@@ -1016,10 +1167,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         ) {
             println!("Validating API key...");
         }
-        let http = credentials_core::http::ReqwestTransport::new()
-            .map_err(|e| CliError::Io(e.to_string()))?;
+        let http = login_transport()?;
         let outcome = tokio_block_on(api_key_login::check_login_key(
-            &http,
+            http.as_ref(),
             p,
             &key,
             account_id.as_deref(),
@@ -1245,12 +1395,12 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // Exchange the code for tokens over the provider's wire. State is validated
     // inside (before any network call), so a forged/stale callback is refused up
     // front.
-    let http =
-        credentials_core::http::ReqwestTransport::new().map_err(|e| CliError::Io(e.to_string()))?;
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let http = login_transport()?;
+    let http = http.as_ref();
+    let now_ms = LoginClock::new()?.wall_ms_or(|| chrono::Utc::now().timestamp_millis());
     let tokens = match wire.exchange {
         ExchangeWire::AnthropicJson => tokio_block_on(exchange_authorization_code(
-            &http,
+            http,
             wire.token_url,
             wire.client_id,
             plan.redirect_uri,
@@ -1271,7 +1421,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
                 &[]
             };
             tokio_block_on(exchange_authorization_code_form(
-                &http,
+                http,
                 wire.token_url,
                 wire.client_id,
                 plan.redirect_uri,
@@ -1313,7 +1463,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         VaultRecord::new_oauth("login", wire.adapter_name, oauth, payload).with_identity(identity);
     if wire.adapter_name == "anthropic"
         && tokio_block_on(credentials_core::plan_detection::detect_login_plan(
-            &http,
+            http,
             &mut record,
         ))
         .is_err()

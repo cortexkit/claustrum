@@ -1,0 +1,144 @@
+{
+  "base_revision": "9026fcedb3eac438a6be782930717df2657210a8",
+  "wall_ms": 1796025600000,
+  "master_key_hex": "4747474747474747474747474747474747474747474747474747474747474747",
+  "audit_key_hex": "3838383838383838383838383838383838383838383838383838383838383838",
+  "cases": [
+    {
+      "name": "browser_oauth",
+      "provider": "openai",
+      "id": "chatgpt:openai",
+      "browser": {
+        "wire": {
+          "authorize_url": "http://127.0.0.1:1/authorize",
+          "redirect_uri": "http://127.0.0.1:1/callback"
+        },
+        "code": "fixture-browser-code"
+      },
+      "replies": [
+        {
+          "method": "POST",
+          "url": "https://auth.openai.com/oauth/token",
+          "status": 200,
+          "body": {
+            "access_token": "eyJhbGciOiJub25lIn0.eyJleHAiOjE5MDAwMDAwMDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJmaXh0dXJlLWJyb3dzZXItYWNjb3VudCIsImNoYXRncHRfcGxhbl90eXBlIjoicGx1cyJ9fQ.fixture",
+            "refresh_token": "fixture-browser-refresh",
+            "id_token": "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImJyb3dzZXJAZXhhbXBsZS5pbnZhbGlkIn0.fixture"
+          }
+        }
+      ]
+    },
+    {
+      "name": "device_oauth",
+      "provider": "xai",
+      "id": "oauth:xai",
+      "device": true,
+      "replies": [
+        {
+          "method": "POST",
+          "url": "https://auth.x.ai/oauth2/device/code",
+          "status": 200,
+          "body": {
+            "user_code": "XAI-FIXTURE",
+            "device_code": "fixture-xai-device",
+            "verification_uri": "https://auth.x.ai/activate"
+          }
+        },
+        {
+          "method": "POST",
+          "url": "https://auth.x.ai/oauth2/token",
+          "status": 200,
+          "body": {
+            "access_token": "eyJhbGciOiJub25lIn0.eyJleHAiOjE5MDAwMDEwMDAsInN1YiI6ImZpeHR1cmUteGFpLWFjY291bnQifQ.fixture",
+            "refresh_token": "fixture-xai-refresh",
+            "id_token": "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImRldmljZUBleGFtcGxlLmludmFsaWQifQ.fixture"
+          }
+        }
+      ]
+    },
+    {
+      "name": "meta_device",
+      "provider": "meta",
+      "id": "oauth:meta",
+      "replies": [
+        {
+          "method": "POST",
+          "url": "https://auth.meta.com/oidc/device/authorization/",
+          "status": 200,
+          "body": {
+            "user_code": "META-FIXTURE",
+            "device_code": "fixture-meta-device",
+            "verification_uri": "https://auth.meta.com/activate"
+          }
+        },
+        {
+          "method": "POST",
+          "url": "https://auth.meta.com/oidc/device/token/",
+          "status": 200,
+          "body": {"access_token": "fixture-meta-session", "refresh_token": "fixture-meta-refresh"}
+        },
+        {
+          "method": "POST",
+          "url": "https://api.meta.ai/muse-code/key",
+          "status": 200,
+          "body": {
+            "api_key": "eyJhbGciOiJub25lIn0.eyJleHAiOjE5MDAwMDIwMDB9.fixture",
+            "user_id": 731,
+            "user_email": "Meta@Example.Invalid"
+          }
+        }
+      ]
+    },
+    {
+      "name": "copilot_device",
+      "provider": "github-copilot",
+      "id": "copilot:github",
+      "replies": [
+        {
+          "method": "POST",
+          "url": "https://github.com/login/device/code",
+          "status": 200,
+          "body": {
+            "user_code": "GH-FIXTURE",
+            "device_code": "fixture-github-device",
+            "verification_uri": "https://github.com/login/device"
+          }
+        },
+        {
+          "method": "POST",
+          "url": "https://github.com/login/oauth/access_token",
+          "status": 200,
+          "body": {"access_token": "fixture-github-access", "scope": "read:user", "token_type": "bearer"}
+        },
+        {
+          "method": "GET",
+          "url": "https://api.github.com/copilot_internal/v2/token",
+          "status": 200,
+          "body": {"token": "fixture-copilot-bearer", "expires_at": 1900003000}
+        }
+      ]
+    },
+    {
+      "name": "api_key",
+      "provider": "cline-pass",
+      "id": "apikey:cline-pass",
+      "key": "fixture-cline-key",
+      "replies": []
+    },
+    {
+      "name": "api_key_with_account",
+      "provider": "cloudflare-workers-ai",
+      "id": "apikey:cloudflare-workers-ai",
+      "key": "fixture-cloudflare-key",
+      "account_id": "0123456789abcdef0123456789abcdef",
+      "replies": [
+        {
+          "method": "GET",
+          "url": "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/models/search?per_page=1",
+          "status": 200,
+          "body": {"success": true, "result": [], "errors": [], "messages": []}
+        }
+      ]
+    }
+  ]
+}

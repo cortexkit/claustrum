@@ -112,7 +112,7 @@ pub async fn execute_operator_op(
         }
         AdminDispatch::Local(Err(AdminApplyError::Store(error))) => Some(store_refusal(&error)),
         AdminDispatch::BindChanged => None,
-        AdminDispatch::Daemon(_) => unreachable!("operator allow-list contains a daemon op"),
+        AdminDispatch::Daemon(_) => Some(refusal("operator_op_not_allowed", "permanent")),
     }
 }
 
@@ -174,8 +174,9 @@ fn store_refusal(error: &StoreOpError) -> Value {
         E::SecretHomeElsewhere { .. } => ("secret_home_elsewhere", "permanent"),
         E::SecretRemoteSetupIncomplete { .. } => ("secret_remote_setup_incomplete", "permanent"),
         E::SecretHomeNotEmpty { .. } => ("secret_home_not_empty", "permanent"),
-        // These variants all define a wire code and class. Listing them here
-        // makes a new variant require an explicit mapping decision.
+        // These variants all define a wire code and class and normally return above.
+        // Refuse safely if that mapping is missing; listing the variants here makes
+        // a new variant require an explicit mapping decision.
         E::ModuleSecret(_)
         | E::InvalidAgentSsh
         | E::SigningKeyNotFound
@@ -214,7 +215,7 @@ fn store_refusal(error: &StoreOpError) -> Value {
         | E::SecretMultiHostDisabled
         | E::SecretBasicAuthDisabled
         | E::SecretLocalProgramsDisabled
-        | E::SecretNameExists => unreachable!("store error is missing its wire code or class"),
+        | E::SecretNameExists => ("store_error", "transient"),
     };
     refusal(code, class)
 }

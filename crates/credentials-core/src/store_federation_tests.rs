@@ -3532,6 +3532,62 @@ fn transfer_key_recovery_rejects_pending_and_abandons_outgoing_in_one_transactio
 }
 
 #[test]
+fn transfer_key_replace_refuses_a_kind_change_without_writing() {
+    use crate::federation::VAULT_TRANSFER_ID;
+
+    let (_root, store) = rig("transfer-key-recovery-kind-mismatch", 237);
+    let key = VaultRecord::new_static(
+        CredentialKind::KemKey,
+        "operator",
+        crate::kem::generate_key().unwrap().into_bytes(),
+        None,
+    );
+    store.create(VAULT_TRANSFER_ID, &key).unwrap();
+    store.replace_envelope_for_test(
+        VAULT_TRANSFER_ID,
+        VaultRecord::new_static(CredentialKind::Opaque, "test", b"old".to_vec(), None),
+    );
+    store
+        .force_vault_transfer_key_state_for_test(RecordState::NeedsReauth)
+        .unwrap();
+    let snapshot = || {
+        let (version, blob, handles): (i64, Vec<u8>, i64) = store.with_raw_conn(|conn| conn.query_row(
+            "SELECT record_version, envelope, (SELECT count(*) FROM handles WHERE credential_id = ?1)
+             FROM credentials WHERE credential_id = ?1",
+            [VAULT_TRANSFER_ID], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )).unwrap();
+        let plain = envelope::open(
+            &store.key,
+            &blob,
+            &RecordBinding {
+                credential_id: VAULT_TRANSFER_ID,
+                record_version: version as u64,
+            },
+        )
+        .unwrap();
+        let record = VaultRecord::decode(&plain).unwrap();
+        (
+            record.kind,
+            version,
+            payload_hash(record.payload.expose()),
+            handles,
+            store.audit_tip().unwrap(),
+        )
+    };
+    let before = snapshot();
+
+    assert!(
+        matches!(store.recover_vault_transfer_key_audited(&key, AuditCtx::admin(AuditOp::Overwrite)),
+        Err(StoreOpError::KindMismatch { credential_id, stored_kind: CredentialKind::Opaque }) if credential_id == VAULT_TRANSFER_ID)
+    );
+    assert_eq!(snapshot(), before);
+    assert_eq!(
+        store.vault_transfer_key_state().unwrap(),
+        Some(RecordState::NeedsReauth)
+    );
+}
+
+#[test]
 fn incarnation_transfer_acceptance_creates_then_preserves_row_identity() {
     let (_root, store) = rig("federation-incarnation", 231);
     store

@@ -2510,30 +2510,23 @@ impl EncryptedStore {
                 None => 1u64,
                 Some(_) if !acceptance.replace => return Ok(Err(StoreOpError::AlreadyExists)),
                 Some((current_version, envelope_bytes)) => {
-                    // Only an eligible record of the same kind may be replaced, so a
-                    // transfer can never turn a login or a vault-held key into a static
-                    // key. An envelope that does not open cannot show its kind.
-                    let current = envelope::open(
+                    let current = match Self::check_replacement_kind(
                         &self.key,
+                        id,
+                        current_version,
                         &envelope_bytes,
-                        &RecordBinding {
-                            credential_id: id,
-                            record_version: current_version as u64,
-                        },
-                    )
-                    .ok()
-                    .and_then(|plaintext| VaultRecord::decode(&plaintext).ok());
-                    match current {
-                        Some(current)
-                            if transferable_record(&current)
-                                && current.kind == record.kind => {}
-                        _ => {
-                            return Ok(Err(StoreOpError::Encode(
-                                "transfer_replace_refused: --replace only replaces an \
-                                 eligible record of the same kind"
-                                    .into(),
-                            )))
-                        }
+                        record.kind,
+                    ) {
+                        Ok(record) => record,
+                        Err(error) => return Ok(Err(error)),
+                    };
+                    // Transfer is not a repair path for unreadable or ineligible records.
+                    if !current.as_ref().is_some_and(transferable_record) {
+                        return Ok(Err(StoreOpError::Encode(
+                            "transfer_replace_refused: --replace only replaces an \
+                             eligible record of the same kind"
+                                .into(),
+                        )));
                     }
                     (current_version as u64).saturating_add(1)
                 }
@@ -2663,11 +2656,11 @@ impl EncryptedStore {
         ));
         let now = now_ms();
         self.fenced_write_or_refuse(|tx| {
-            let Some((current_version, state)) = tx
+            let Some((current_version, state, existing)) = tx
                 .query_row(
-                    "SELECT record_version, state FROM credentials WHERE credential_id = ?1",
+                    "SELECT record_version, state, envelope FROM credentials WHERE credential_id = ?1",
                     [id],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?)),
                 )
                 .optional()?
             else {
@@ -2675,6 +2668,9 @@ impl EncryptedStore {
             };
             if state == RecordState::Active.as_str() {
                 return Ok(Err(StoreOpError::TransferKeyProtected));
+            }
+            if let Err(error) = Self::check_replacement_kind(&self.key, id, current_version, &existing, new_key.kind) {
+                return Ok(Err(error));
             }
             let version = (current_version as u64).saturating_add(1);
             let mut sealed = new_key.clone();

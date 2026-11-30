@@ -340,7 +340,7 @@ mod connectors_contract {
         let expected = routed_json(&surface, &admin, 77, op, settings_params(op, "uncovered", 1)).await;
         let write = Arc::clone(&store);
         surface.set_incarnation_hook("admitted", move || {
-            write.overwrite_unconditional_audited(id, &settings_oauth("stub"), AuditCtx::admin(AuditOp::Overwrite)).unwrap();
+            write.replace_envelope_for_test(id, settings_oauth("stub"));
         });
         let actual = routed_json(&surface, &admin, 77, op, settings_params(op, id, 2)).await;
         let meta = store.meta(id).unwrap();

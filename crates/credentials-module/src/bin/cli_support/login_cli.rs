@@ -551,7 +551,7 @@ fn cmd_other_api_key_login(
         replace,
         format!("{id} already holds a credential."),
     )?;
-    if !put_prompt::provider(global, id)? {
+    if !put_prompt::provider(global, id, replace)? {
         return Ok(());
     }
     println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);
@@ -1178,11 +1178,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     )
     .map_err(|e| CliError::Io(format!("building authorize url: {e}")))?;
 
-    println!("Open this URL in a browser signed into the account to custody:");
-    println!();
-    println!("  {}", plan.authorize_url);
-    println!();
-    browser_login::choose_and_present(args, approve_on, &plan.authorize_url)?;
+    browser_login::choose_and_present(args, approve_on, &plan.authorize_url, None)?;
     let callback = tokio_block_on(browser_login::read_callback(
         listener,
         plan.redirect_uri,

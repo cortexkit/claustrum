@@ -5840,6 +5840,10 @@ mod error_class_tests {
         let store_errors = [
             StoreOpError::InvalidCredentialId,
             StoreOpError::ConditionHomeOwned,
+            StoreOpError::KindMismatch {
+                credential_id: String::new(),
+                stored_kind: credentials_core::record::CredentialKind::ApiKey,
+            },
             StoreOpError::InvalidCategoryName,
             StoreOpError::InvalidServiceName {
                 service: String::new(),

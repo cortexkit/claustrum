@@ -171,6 +171,50 @@ pub(super) fn retain_detected_plan(incoming: &mut VaultRecord, old: Option<&Vaul
 }
 
 impl EncryptedStore {
+    /// Model an out-of-band envelope rewrite while keeping the original row and its identity.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replace_envelope_for_test(&self, id: &str, mut record: VaultRecord) {
+        self.fenced_write(|tx| {
+            let version: i64 = tx.query_row(
+                "SELECT record_version FROM credentials WHERE credential_id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            record.record_version = (version + 1) as u64;
+            let envelope = self.seal_record(id, &record).unwrap();
+            tx.execute(
+                "UPDATE credentials SET record_version = ?2, envelope = ?3 WHERE credential_id = ?1",
+                rusqlite::params![id, version + 1, envelope],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Check the kind in a stored envelope. For a write, use the envelope read inside
+    /// the writer's transaction. If unreadable, let the caller apply its repair policy.
+    pub(super) fn check_replacement_kind(
+        key: &MasterKey,
+        credential_id: &str,
+        version: i64,
+        envelope: &[u8],
+        incoming_kind: CredentialKind,
+    ) -> Result<Option<VaultRecord>, StoreOpError> {
+        let current = open_credential_read_only(key, credential_id, version, envelope)
+            .ok()
+            .and_then(|plaintext| VaultRecord::decode(&plaintext).ok());
+        if let Some(record) = current
+            .as_ref()
+            .filter(|record| record.kind != incoming_kind)
+        {
+            return Err(StoreOpError::KindMismatch {
+                credential_id: credential_id.to_string(),
+                stored_kind: record.kind,
+            });
+        }
+        Ok(current)
+    }
+
     /// Inject an audit-append failure after the deposit data write, without affecting
     /// other store instances or operator writes.
     #[cfg(any(test, feature = "test-support"))]
@@ -221,7 +265,7 @@ impl EncryptedStore {
             &self.audit_key,
             hash.as_bytes(),
         ));
-        let outcome = self.fenced_write(|tx| {
+        self.fenced_write_or_refuse(|tx| {
             let inserted = tx.execute(
                 "INSERT INTO credentials (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) \
                  VALUES (?1, 1, ?2, 'active', ?3, ?4, ?4, ?5) ON CONFLICT(credential_id) DO NOTHING",
@@ -239,11 +283,12 @@ impl EncryptedStore {
                     [credential_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
                 if creator.as_deref() != Some(principal_str) {
-                    return Ok(None);
+                    return Ok(Err(StoreOpError::DepositCookieNotPermitted));
                 }
-                let existing_record = envelope::open(&self.key, &existing, &RecordBinding {
-                    credential_id, record_version: version as u64,
-                }).ok().and_then(|plain| VaultRecord::decode(&plain).ok());
+                let existing_record = match Self::check_replacement_kind(&self.key, credential_id, version, &existing, incoming.kind) {
+                    Ok(record) => record,
+                    Err(error) => return Ok(Err(error)),
+                };
                 let existing_identity = existing_record.as_ref()
                   .map(|record| record.identity.clone()).filter(|identity| identity.validate().is_ok())
                   .map(RecordIdentity::normalized);
@@ -274,9 +319,8 @@ impl EncryptedStore {
                 op, credential_id: Some(credential_id.to_owned()), payload_hash: Some(hash),
                 actor: principal_str.to_owned(), alarm: None,
             })?;
-            Ok(Some(outcome))
-        })?;
-        outcome.ok_or(StoreOpError::DepositCookieNotPermitted)
+            Ok(Ok(outcome))
+        })
     }
 
     /// Create a record (CREATE-ONLY) with an explicit audit context: fails
@@ -677,6 +721,19 @@ impl EncryptedStore {
             {
                 return Ok(Ok(None));
             }
+            let existing: Option<Vec<u8>> = tx.query_row(
+                "SELECT envelope FROM credentials WHERE credential_id = ?1 AND record_version = ?2",
+                rusqlite::params![credential_id, current.record_version as i64],
+                |row| row.get(0),
+            ).optional()?;
+            let Some(existing) = existing else {
+                return Ok(Err(StoreOpError::CasMismatch));
+            };
+            match Self::check_replacement_kind(&self.key, credential_id, current.record_version as i64, &existing, record.kind) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(Err(StoreOpError::CasMismatch)),
+                Err(error) => return Ok(Err(error)),
+            }
             let companion = managed_github_app_companion(tx, credential_id)?;
             let n = tx.execute(
                 "UPDATE credentials \
@@ -745,12 +802,10 @@ impl EncryptedStore {
     /// replaces corrupted material. Passing false makes an empty incoming identity an
     /// explicit clear.
     ///
-    /// Unlike [`overwrite_cas_audited`], this reads the current version via `meta`
-    /// (plaintext columns, NO decrypt) rather than `get`, so it works even when the
-    /// current record is `needs_reauth` or quarantined — which is exactly the
-    /// re-import case: an operator imported a credential from the wrong source (its
-    /// refresh token is dead → `needs_reauth`) and is replacing it with the correct
-    /// one. The handles table is untouched, so existing handles keep resolving to this
+    /// Unlike [`overwrite_cas_audited`], this reads the row without `get`'s state
+    /// gate, so it works even when the current record needs reauthentication or is
+    /// quarantined. An operator can re-import a login whose refresh token is dead.
+    /// The handles table is untouched, so existing handles keep resolving to this
     /// id (no re-mint). The version bump + state reset + intent clear + audit entry all
     /// commit in ONE fenced transaction.
     pub fn overwrite_unconditional_with_identity_policy_audited(
@@ -781,8 +836,8 @@ impl EncryptedStore {
         // move the version between the read and the guarded update, so the "+1" can
         // never alias a concurrent refresh's own +1 (the lost-update bug a
         // read-outside-the-txn version + unguarded update would allow). "State-
-        // unconditional" (works on needs_reauth/quarantined via the plaintext
-        // version read, no decrypt) is preserved; only lost-update tolerance is
+        // unconditional" (works on needs_reauth/quarantined without requiring a
+        // successful decrypt) is preserved; only lost-update tolerance is
         // removed. A CasMismatch here would mean the row vanished mid-txn (a
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
@@ -807,16 +862,12 @@ impl EncryptedStore {
             }
             let next_version = (current_version as u64).saturating_add(1);
 
-            let existing_record = envelope::open(
-                &self.key,
-                &existing_envelope,
-                &RecordBinding {
-                    credential_id,
-                    record_version: current_version as u64,
-                },
-            )
-            .ok()
-            .and_then(|plaintext| VaultRecord::decode(&plaintext).ok());
+            let existing_record = match Self::check_replacement_kind(
+                &self.key, credential_id, current_version, &existing_envelope, incoming.kind,
+            ) {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(error)),
+            };
             let existing_identity = existing_record
                 .as_ref()
                 .map(|existing| existing.identity.clone())

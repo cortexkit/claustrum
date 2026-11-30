@@ -1301,7 +1301,7 @@ fn invalid_snowflake_id_is_a_usage_error_before_login() {
     ]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing ran, nothing changed."));
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("Open this URL"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Use this URL"));
 }
 
 #[test]
@@ -2950,6 +2950,10 @@ fn mint_signing_key_custodies_a_usable_key_and_prints_its_public_half() {
         .get("signing:agent-assertion:7")
         .expect("read minted signing record");
     assert_eq!(record.kind, CredentialKind::SigningKey);
+    assert_eq!(
+        record.record_version, 2,
+        "rotation must advance the version"
+    );
 
     let payload = b"canonical JSON bytes";
     let signature = credentials_core::signing::sign_ed25519(
@@ -4317,9 +4321,9 @@ fn invalidate_reports_the_handles_it_revoked_and_leaves_the_row_needing_reauth()
 ///
 /// Note the property under test belongs to the REPLACE APPLIER, not to `put`.
 ///
-/// `put --replace` and `login --replace` both build an `AdminOpBody::Store` carrying
-/// `StoreMode::ReplaceUnconditional`, which dispatches to
-/// `overwrite_unconditional_audited` — that updates the credential row and never
+/// `put --replace` and `login --replace` both build a `StoreWithIdentityPolicy` admin
+/// op, which dispatches to `overwrite_unconditional_with_identity_policy_audited`.
+/// That updates the credential row and never
 /// touches the handles table. So a consumer's handle surviving an operator's re-login
 /// is this same guarantee, reached through the same code.
 ///
@@ -4459,6 +4463,189 @@ fn put_replace_rotates_a_static_key_bumping_version_and_keeping_the_handle() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReplacementSnapshot {
+    kind: CredentialKind,
+    version: u64,
+    payload_digest: [u8; 32],
+    handle_target: String,
+    audit_tip: Option<(i64, String)>,
+}
+
+fn replacement_snapshot(store: &EncryptedStore, id: &str, handle: &str) -> ReplacementSnapshot {
+    let record = store.get(id).unwrap();
+    ReplacementSnapshot {
+        kind: record.kind,
+        version: record.record_version,
+        payload_digest: credentials_core::store::payload_hash(record.payload.expose()),
+        handle_target: store.resolve_handle(handle).unwrap(),
+        audit_tip: store.audit_tip().unwrap(),
+    }
+}
+
+fn seed_api_key_for_replacement(vault: &GrantCliVault, id: &str) -> (String, ReplacementSnapshot) {
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    let record = credentials_core::record::VaultRecord::new_static(
+        CredentialKind::ApiKey,
+        "test",
+        b"old-key".to_vec(),
+        None,
+    );
+    store.create(id, &record).unwrap();
+    drop(store);
+    let minted = vault.run(&["mint-handle", "--id", id]);
+    assert!(minted.status.success());
+    let handle = String::from_utf8(minted.stdout).unwrap().trim().to_owned();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    let snapshot = replacement_snapshot(&store, id, &handle);
+    (handle, snapshot)
+}
+
+fn api_key_kind_mismatch(id: &str) -> String {
+    format!("'{id}' holds a api_key; remove it first with ck auth remove --id {id} to store a different kind.")
+}
+
+#[test]
+fn put_replace_refuses_a_kind_change_without_writing() {
+    let vault = GrantCliVault::new("put-replace-kind-mismatch");
+    let id = "apikey:vast";
+    let (handle, before) = seed_api_key_for_replacement(&vault, id);
+
+    let attempted = vault.run(&[
+        "put",
+        "--id",
+        id,
+        "--replace",
+        "--kind",
+        "opaque",
+        "--payload-file",
+        &payload_file("replacement"),
+    ]);
+    assert_eq!(
+        attempted.status.code(),
+        Some(1),
+        "put --replace must refuse"
+    );
+    assert!(attempted.stdout.is_empty());
+    assert!(String::from_utf8(attempted.stderr)
+        .unwrap()
+        .contains(&api_key_kind_mismatch(id)));
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert_eq!(replacement_snapshot(&store, id, &handle), before);
+}
+
+#[test]
+fn offline_cas_replace_refuses_a_kind_change_without_writing() {
+    let vault = GrantCliVault::new("offline-cas-kind-mismatch");
+    let id = "apikey:vast";
+    let (handle, before) = seed_api_key_for_replacement(&vault, id);
+    let expected_hash = before
+        .payload_digest
+        .map(|byte| format!("{byte:02x}"))
+        .concat();
+    let attempted = vault.run(&[
+        "put",
+        "--id",
+        id,
+        "--expected-hash",
+        &expected_hash,
+        "--kind",
+        "opaque",
+        "--payload-file",
+        &payload_file("replacement"),
+    ]);
+    assert_eq!(attempted.status.code(), Some(1));
+    assert!(String::from_utf8(attempted.stderr)
+        .unwrap()
+        .contains(&api_key_kind_mismatch(id)));
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert_eq!(replacement_snapshot(&store, id, &handle), before);
+}
+
+#[test]
+fn put_replace_repairs_an_unreadable_envelope() {
+    let vault = GrantCliVault::new("put-replace-unreadable");
+    let id = "apikey:vast";
+    let (handle, before) = seed_api_key_for_replacement(&vault, id);
+    let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE credentials SET envelope = x'00', state = 'corrupt' WHERE credential_id = ?1",
+            [id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    let repaired = vault.run(&[
+        "put",
+        "--id",
+        id,
+        "--replace",
+        "--payload-file",
+        &payload_file("replacement"),
+    ]);
+    assert!(
+        repaired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repaired.stderr)
+    );
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    let after = replacement_snapshot(&store, id, &handle);
+    assert_eq!(after.kind, before.kind);
+    assert_eq!(after.handle_target, id);
+    assert_eq!(after.version, before.version + 1);
+    assert_ne!(after.payload_digest, before.payload_digest);
+    assert_ne!(after.audit_tip, before.audit_tip);
+}
+
+#[test]
+fn import_replace_refuses_a_kind_change_without_writing() {
+    let vault = GrantCliVault::new("import-replace-kind-mismatch");
+    let id = "oauth:anthropic";
+    let (handle, before) = seed_api_key_for_replacement(&vault, id);
+    let source = vault.root.join("auth.json");
+    std::fs::write(
+        &source,
+        r#"{"refresh":"refresh","access":"opaque","expires":4102444800000}"#,
+    )
+    .unwrap();
+    let attempted = vault.run(&[
+        "import",
+        "--source",
+        "opencode",
+        "--id",
+        id,
+        "--json",
+        source.to_str().unwrap(),
+        "--replace",
+    ]);
+    assert_eq!(attempted.status.code(), Some(1));
+    assert!(String::from_utf8(attempted.stderr)
+        .unwrap()
+        .contains(&api_key_kind_mismatch(id)));
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert_eq!(replacement_snapshot(&store, id, &handle), before);
+}
+
+#[test]
+fn oauth_login_replace_refuses_a_kind_change_without_writing() {
+    if !cfg!(debug_assertions) || std::env::var_os(CLI_BIN_ENV).is_some() {
+        eprintln!("SKIPPING oauth_login_replace_refuses_a_kind_change_without_writing: needs the debug-only login wire");
+        return;
+    }
+    let vault = GrantCliVault::new("login-replace-kind-mismatch");
+    let id = "oauth:anthropic";
+    let (handle, before) = seed_api_key_for_replacement(&vault, id);
+    let (ok, output) =
+        drive_anthropic_oauth_login(&vault.data_dir, &vault.key_path, &["--replace"]);
+    assert!(!ok, "login --replace unexpectedly succeeded");
+    assert!(output.contains(&api_key_kind_mismatch(id)), "{output}");
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert_eq!(replacement_snapshot(&store, id, &handle), before);
 }
 
 /// Cookie repair uses the same replacement machinery as static-key rotation, but the
@@ -4986,7 +5173,7 @@ fn login_key_preflight_refuses_before_printing_the_authorize_url() {
     let refused_stdout = String::from_utf8_lossy(&refused.stdout);
     let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        !refused_stdout.contains("Open this URL"),
+        !refused_stdout.contains("Use this URL"),
         "the browser flow must not start before the master key resolves: {refused_stdout}"
     );
     assert!(
@@ -5005,7 +5192,7 @@ fn login_key_preflight_refuses_before_printing_the_authorize_url() {
     );
     let control_stdout = String::from_utf8_lossy(&reached_browser_flow.stdout);
     assert!(
-        control_stdout.contains("Open this URL"),
+        control_stdout.contains("Use this URL"),
         "a valid key must reach the browser flow, or the negative assertion proves nothing: {control_stdout}"
     );
 }
@@ -5047,7 +5234,7 @@ fn login_without_a_listener_sends_anthropic_the_code_display_redirect() {
         .into_owned();
 
     assert!(
-        printed.contains("Open this URL"),
+        printed.contains("Use this URL"),
         "the flow must reach the browser step, or the assertions below prove nothing: {printed}"
     );
     assert!(
@@ -5140,7 +5327,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     let refused_stdout = String::from_utf8_lossy(&refused.stdout);
     let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        !refused_stdout.contains("Open this URL"),
+        !refused_stdout.contains("Use this URL"),
         "the browser flow must not start for a known collision: {refused_stdout}"
     );
     assert!(
@@ -5155,7 +5342,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     );
     let control_stdout = String::from_utf8_lossy(&replacing.stdout);
     assert!(
-        control_stdout.contains("Open this URL"),
+        control_stdout.contains("Use this URL"),
         "replace on an existing id must reach the browser flow: {control_stdout}"
     );
 
@@ -5163,7 +5350,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     // before asking the operator to authorize a credential the store cannot create.
     let missing_replace = run_login(Some("oauth:anthropic:missing"), true);
     assert!(!missing_replace.status.success());
-    assert!(!String::from_utf8_lossy(&missing_replace.stdout).contains("Open this URL"));
+    assert!(!String::from_utf8_lossy(&missing_replace.stdout).contains("Use this URL"));
     assert!(
         String::from_utf8_lossy(&missing_replace.stderr).contains("credential not found"),
         "replace on a nonexistent id must keep the store's established refusal: {}",

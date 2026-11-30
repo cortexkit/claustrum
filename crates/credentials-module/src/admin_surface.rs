@@ -1260,6 +1260,9 @@ fn transfer_refused(refusal: &crate::federation::TransferRefusal) -> AdminOutcom
         refusal.class,
         refusal.remedy_member.as_deref(),
     );
+    if let Some(detail) = &refusal.admin_detail {
+        return outcome.with_detail(detail);
+    }
     match refusal.reason {
         Some(reason) => outcome.with_detail(&format!("reason={reason}")),
         None => outcome,
@@ -1373,7 +1376,12 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         return AdminOutcome::Refused(e.to_string());
     }
     if let (Some(code), Some(class)) = (e.wire_code(), e.wire_class()) {
-        return AdminOutcome::Refused(format!("{code}/{class}"));
+        let outcome = refused(code, class, None);
+        return if matches!(e, StoreOpError::KindMismatch { .. }) {
+            outcome.with_detail(&e.to_string())
+        } else {
+            outcome
+        };
     }
     let reason = match e {
         StoreOpError::NotFound => "credential not found".to_string(),

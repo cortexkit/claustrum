@@ -174,40 +174,61 @@ pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAct
     Ok(action)
 }
 
-pub fn choose_and_present(args: &[String], location: ApproveOn, url: &str) -> Result<(), CliError> {
+pub fn choose_and_present(
+    args: &[String],
+    location: ApproveOn,
+    url: &str,
+    account: Option<&str>,
+) -> Result<(), CliError> {
     let action = browser_action(args, location)?;
-    present(
+    let account = account.unwrap_or("the account to custody");
+    println!("Use this URL in a browser signed into {account}:\n\n  {url}\n");
+    if let Err(error) = try_present(
         action,
         url,
         |url| crate::open_in_browser(action, url),
         copy_link,
-    );
+    ) {
+        report_presentation_failure(action, error, "above");
+    }
     Ok(())
+}
+
+pub fn present(
+    action: BrowserAction,
+    url: &str,
+    open: impl FnMut(&str) -> std::io::Result<()>,
+    copy: impl FnMut(&str) -> std::io::Result<()>,
+) {
+    if let Err(error) = try_present(action, url, open, copy) {
+        report_presentation_failure(action, error, "below");
+        println!("  {url}");
+    }
 }
 
 /// Keep presentation side effects injectable, so showing a link cannot silently
 /// start a browser or clipboard helper.
-pub fn present(
+fn try_present(
     action: BrowserAction,
     url: &str,
     mut open: impl FnMut(&str) -> std::io::Result<()>,
     mut copy: impl FnMut(&str) -> std::io::Result<()>,
-) {
-    let result = match action {
+) -> std::io::Result<()> {
+    match action {
         BrowserAction::Open => open(url),
         BrowserAction::Copy => copy(url),
-        BrowserAction::Show => return,
-    };
-    if let Err(error) = result {
-        println!(
-            "Could not {}: {error}. Use the URL below instead.",
-            match action {
-                BrowserAction::Open => "open the browser",
-                _ => "copy the link to the clipboard",
-            }
-        );
-        println!("  {url}");
+        BrowserAction::Show => Ok(()),
     }
+}
+
+fn report_presentation_failure(action: BrowserAction, error: std::io::Error, position: &str) {
+    println!(
+        "Could not {}: {error}. Use the URL {position} instead.",
+        match action {
+            BrowserAction::Open => "open the browser",
+            _ => "copy the link to the clipboard",
+        }
+    );
 }
 
 fn pipe_url(program: &str, args: &[&str], url: &str) -> std::io::Result<()> {

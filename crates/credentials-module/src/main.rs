@@ -3219,7 +3219,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         "peer-sharing/v1".to_owned(),
         serde_json::Map::from_iter([("shares".to_owned(), json!([{
             "id": "vault",
-            "label": "Use this computer's vault",
+            "label": "Use sign-ins and secrets saved here",
             "operations": [
                 federation::ingress::OP_REMOTE_TOKEN,
                 federation::ingress::OP_REPORT_AUTH_FAILURE,
@@ -4070,7 +4070,7 @@ mod tests {
         assert_eq!(shares.len(), 1);
         let share = &shares[0];
         assert_eq!(share["id"], "vault");
-        assert_eq!(share["label"], "Use this computer's vault");
+        assert_eq!(share["label"], "Use sign-ins and secrets saved here");
         assert_eq!(share["peer_classes"], json!(["computer"]));
         assert_eq!(
             share["operations"],

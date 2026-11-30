@@ -394,6 +394,23 @@ impl AdminSurface {
         self.record_connector_bind(channel, epoch, principal, harness, None, None, None, None);
     }
 
+    /// Simulate the daemon's signed desktop stamp for `claustrum_module_probe` integration
+    /// tests. This is not a request path and is not built into release binaries.
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[allow(dead_code)] // Only called through the test probe library.
+    pub fn record_desktop_bind_for_test(&self, channel: u16, epoch: u32) {
+        self.record_connector_bind(
+            channel,
+            epoch,
+            Principal::Direct,
+            "fixture",
+            Some("alfonso-desktop".into()),
+            None,
+            None,
+            None,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_connector_bind(
         &self,

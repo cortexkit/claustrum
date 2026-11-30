@@ -1,14 +1,14 @@
 use std::future::ready;
 
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
-use credentials_core::audit::{AuditCtx, AuditOp};
-use credentials_core::enrollment::decode_lower_hex_32;
+use credentials_core::audit::{AuditCtx, AuditEntry, AuditOp};
+use credentials_core::enrollment::{decode_lower_hex_32, enrollment_secret_hash, EnrollmentPoll};
 use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
 use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::{
     HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens,
 };
-use credentials_core::store::StoreOpError;
+use credentials_core::store::{AuthEventPrincipal, ConditionReport, GrantOperation, StoreOpError};
 use credentials_core::test_support::TestTempDir;
 use serde_json::Value;
 use subc_protocol::peer::{OperatorApp, RouteBindPeer};
@@ -38,7 +38,35 @@ struct Rig {
 
 impl Rig {
     fn new(adapters: Vec<Arc<dyn RefreshAdapter>>) -> Self {
-        let (surface, store, db_path, root) = tests::tmp_surface_with_store(SEED);
+        let (_, store, db_path, root) = tests::tmp_surface_with_store(SEED);
+        Self::from_store(store, db_path, root, adapters)
+    }
+
+    fn copy_fixture(&self, label: &str) -> Self {
+        let root = TestTempDir::new(format!("operator-op-copy-{}-{label}", std::process::id()));
+        let db_path = root.join("store.db");
+        self.db()
+            .execute("VACUUM INTO ?1", [db_path.to_str().unwrap()])
+            .unwrap();
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: cortexkit_store::Isolation::Module,
+            backend: cortexkit_store::StorageBackend::Sqlite {
+                path: db_path.to_str().unwrap().into(),
+            },
+        };
+        let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
+        let store = EncryptedStore::open(open_sqlite(&descriptor).unwrap(), key).unwrap();
+        Self::from_store(Arc::new(store), db_path, root, vec![])
+    }
+
+    fn from_store(
+        store: Arc<EncryptedStore>,
+        db_path: PathBuf,
+        root: TestTempDir,
+        adapters: Vec<Arc<dyn RefreshAdapter>>,
+    ) -> Self {
         let engine = Arc::new(RefreshEngine::new(
             Arc::clone(&store),
             adapters,
@@ -52,6 +80,10 @@ impl Rig {
             vault_id,
             key.key_id(),
         ));
+        let surface = Arc::new(ReadSurface::new(
+            Arc::clone(&engine),
+            FetchLimiter::new(Caps::default()),
+        ));
         Self {
             admin,
             surface,
@@ -61,6 +93,29 @@ impl Rig {
             db_path,
             _root: root,
         }
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.db_path).unwrap()
+    }
+
+    fn enroll(&self, name: &str) -> String {
+        let secret = "ac".repeat(32);
+        let request = self
+            .store
+            .propose_enrollment(name, &enrollment_secret_hash(&secret).unwrap())
+            .unwrap();
+        self.store
+            .approve_enrollment(&request.request_id, name, "fixture")
+            .unwrap();
+        let EnrollmentPoll::Approved { token, .. } = self
+            .store
+            .poll_enrollment(&request.request_id, &secret)
+            .unwrap()
+        else {
+            panic!("the fixture enrollment must be active");
+        };
+        token
     }
 
     fn put_key(&self) {
@@ -200,10 +255,243 @@ fn assert_refusal(reply: Frame, code: &str, class: &str, message: &str) {
     );
 }
 
+type StoreRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn store_rows(rig: &Rig, normalize_wall_time: bool) -> StoreRows {
+    let db = rig.db();
+    let mut list = db
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name <> 'audit_log'")
+        .unwrap();
+    let tables: Vec<String> = list
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    tables
+        .into_iter()
+        .map(|table| {
+            let quoted = quote(&table);
+            let columns = db
+                .prepare(&format!("SELECT * FROM {quoted} LIMIT 0"))
+                .unwrap();
+            let projected = columns
+                .column_names()
+                .map(|name| {
+                    let column = quote(name);
+                    // The mutators read wall time for these fields. Preserve NULL so
+                    // a missing transition cannot compare equal to a recorded one.
+                    if normalize_wall_time
+                        && matches!(
+                            (table.as_str(), name),
+                            ("credentials", "updated_at_ms")
+                                | ("credential_plan_tiers", "observed_at_ms")
+                                | ("enrolled_consumers", "revoked_at_ms")
+                        )
+                    {
+                        format!("CASE WHEN {column} IS NOT NULL THEN 0 END")
+                    } else {
+                        column
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let width = columns.column_count();
+            let order = (1..=width)
+                .map(|pos| pos.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut rows = db
+                .prepare(&format!(
+                    "SELECT {projected} FROM {quoted} ORDER BY {order}"
+                ))
+                .unwrap();
+            let values = rows
+                .query_map([], |row| (0..width).map(|pos| row.get(pos)).collect())
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (table, values)
+        })
+        .collect()
+}
+
+fn audit_fields(entry: &AuditEntry) -> (&str, Option<&str>, Option<&str>, bool, Option<&str>) {
+    (
+        &entry.op,
+        entry.credential_id.as_deref(),
+        entry.payload_hash.as_deref(),
+        entry.alarm,
+        entry.alarm_reason.as_deref(),
+    )
+}
+
+fn oauth_record(adapter: &str, expires_at_ms: Option<i64>) -> VaultRecord {
+    VaultRecord::new_oauth(
+        "fixture",
+        adapter,
+        credentials_core::oauth::OAuthCredential {
+            access_token: "inert-access".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"inert-access".to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn operator_op_matches_admin_op_for_every_allowed_body() {
+    const CONDITION_ID: &str = "antigravity:operator-fixture";
+    const CONSUMER: &str = "operator-fixture-consumer";
+    let fixture = Rig::new(vec![]);
+    fixture.put_key();
+    fixture
+        .store
+        .create(CONDITION_ID, &oauth_record("antigravity", None))
+        .unwrap();
+    let incarnation = fixture.store.credential_incarnation(CONDITION_ID).unwrap();
+    assert!(fixture
+        .store
+        .report_condition_in_incarnation(
+            CONDITION_ID,
+            1,
+            &incarnation,
+            ConditionReport {
+                reason: "provider_ineligible",
+                provider_status: 403,
+                action_url: None,
+            },
+            AuditCtx::admin(AuditOp::ReportCondition),
+            AuthEventPrincipal::Reserved("fixture"),
+        )
+        .unwrap());
+    let _ = fixture.enroll(CONSUMER);
+    let pending = fixture
+        .store
+        .propose_enrollment(
+            "operator-fixture-pending",
+            &enrollment_secret_hash(&"ad".repeat(32)).unwrap(),
+        )
+        .unwrap();
+    for (kind, principal) in [("reserved", "fixture"), ("enrolled", CONSUMER)] {
+        fixture
+            .store
+            .create_read_grant_audited(
+                kind,
+                principal,
+                SelectorKind::Exact,
+                ID,
+                GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+
+    let operator = fixture.copy_fixture("operator");
+    let admin = fixture.copy_fixture("admin");
+    operator.bind_desktop().await;
+    admin.bind(EPOCH, Principal::Direct, None, None).await;
+    let initial_audit = fixture.store.read_audit(None).unwrap();
+    let mut count = initial_audit.len();
+    for (body, expected_ops) in [
+        (json!({"op":"admin.status","v":1}), [].as_slice()),
+        (
+            json!({"op":"admin.logout","v":1,"id":ID}),
+            &[AuditOp::Invalidate],
+        ),
+        (
+            json!({"op":"admin.reactivate","v":1,"id":ID}),
+            &[AuditOp::Reactivate],
+        ),
+        (
+            json!({"op":"admin.set_plan","v":2,"credential_id":ID,"plan_tier":"pro"}),
+            &[AuditOp::SetPlan],
+        ),
+        (
+            json!({"op":"admin.set_providers","v":2,"credential_id":ID,"mode":"add","provider_ids":["openai"]}),
+            &[AuditOp::SetProviders],
+        ),
+        (
+            json!({"op":"admin.clear_condition","v":1,"credential_id":CONDITION_ID}),
+            &[AuditOp::ClearCondition],
+        ),
+        (
+            json!({"op":"admin.grant_revoke_v2","v":2,"principal_kind":"reserved","principal_id":"fixture","selector_kind":"exact","selector":ID,"operation":"read"}),
+            &[AuditOp::GrantRevoke],
+        ),
+        (
+            json!({"op":"admin.enroll_deny","v":2,"request_id":pending.request_id}),
+            &[AuditOp::EnrollDeny],
+        ),
+        (
+            json!({"op":"admin.enroll_revoke","v":2,"name":CONSUMER}),
+            &[AuditOp::GrantRevoke, AuditOp::EnrollRevoke],
+        ),
+        (remove(ID), &[AuditOp::Remove]),
+    ] {
+        let name = body["op"].as_str().unwrap().to_owned();
+        let params = admin.signed_admin_params(&body).await;
+        let terminal = admin.request(OP_ADMIN_OP, params).await;
+        let desktop = operator.request(OP_OPERATOR_OP, body).await;
+        assert_eq!(
+            terminal.header.ty,
+            FrameType::Response,
+            "{name}: {}",
+            String::from_utf8_lossy(&terminal.body)
+        );
+        assert_eq!(desktop.header.ty, FrameType::Response, "{name}");
+        assert_eq!(desktop.body, terminal.body, "{name}");
+
+        let terminal_rows = store_rows(&admin, true);
+        let desktop_rows = store_rows(&operator, true);
+        assert_eq!(
+            desktop_rows.keys().collect::<Vec<_>>(),
+            terminal_rows.keys().collect::<Vec<_>>(),
+            "{name}"
+        );
+        for (table, rows) in desktop_rows {
+            assert!(rows == terminal_rows[&table], "{name}: {table} differs");
+        }
+
+        let audit = admin.store.read_audit(None).unwrap();
+        let desktop_audit = operator.store.read_audit(None).unwrap();
+        assert_eq!(audit.len(), count + expected_ops.len(), "{name}");
+        assert_eq!(desktop_audit.len(), audit.len(), "{name}");
+        assert_eq!(
+            &audit[..initial_audit.len()],
+            initial_audit.as_slice(),
+            "{name}"
+        );
+        assert_eq!(
+            &desktop_audit[..initial_audit.len()],
+            initial_audit.as_slice(),
+            "{name}"
+        );
+        for ((desktop, terminal), op) in desktop_audit[count..]
+            .iter()
+            .zip(&audit[count..])
+            .zip(expected_ops)
+        {
+            assert_eq!(terminal.op, op.as_str(), "{name}");
+            assert_eq!(terminal.actor, "route-admin", "{name}");
+            assert_eq!(desktop.actor, "operator_app:alfonso-desktop", "{name}");
+            assert_eq!(audit_fields(desktop), audit_fields(terminal), "{name}");
+        }
+        count = audit.len();
+    }
+    assert_eq!(admin.store.verify_audit_chain().unwrap(), None);
+    assert_eq!(operator.store.verify_audit_chain().unwrap(), None);
+}
+
 #[tokio::test]
 async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
     let rig = Rig::new(vec![]);
     rig.put_key();
+    let enrolled_token = rig.enroll("fixture-consumer");
     let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
     let scope = || ScopeStamp::new(reserved("prefrontal-core"), "agent", 1, ScopeKind::Head);
     let bad_binds = [
@@ -235,7 +523,8 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
                 AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
             )
             .unwrap();
-        let audit = rig.store.audit_tip().unwrap();
+        let audit = rig.store.read_audit(None).unwrap();
+        let before = store_rows(&rig, false);
         for (principal, app, scope) in &bad_binds {
             rig.bind(EPOCH, principal.clone(), *app, scope.clone())
                 .await;
@@ -250,13 +539,26 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
             }
         }
         rig.bind_desktop().await;
-        for token in [json!("inert-enrollment-token"), Value::Null] {
-            let mut params = remove(ID);
-            params["enrollment_token"] = token;
-            assert_eq!(rig.request(OP_OPERATOR_OP, params).await.body, refused);
+        for token in [
+            json!(enrolled_token),
+            json!("inert-enrollment-token"),
+            Value::Null,
+        ] {
+            for mut params in [
+                remove(ID),
+                json!({"op":"admin.enroll_reissue", "v":2,"name":"fixture-consumer"}),
+            ] {
+                params["enrollment_token"] = token.clone();
+                let reply = rig.request(OP_OPERATOR_OP, params).await;
+                assert_eq!(reply.header.ty, FrameType::Response);
+                assert_eq!(reply.body, refused);
+            }
         }
-        assert!(rig.store.meta(ID).is_ok());
-        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+        assert!(
+            store_rows(&rig, false) == before,
+            "unadmitted callers changed the store"
+        );
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit);
     }
     let unknown = rig.request("operator.not_a_method", json!({})).await;
     assert_eq!(unknown.header.ty, FrameType::Error);
@@ -306,6 +608,39 @@ async fn operator_op_stamp_never_waives_admin_proof_and_audits_its_own_actor() {
 }
 
 #[tokio::test]
+async fn operator_op_accepts_params_at_the_size_cap_but_not_one_byte_over() {
+    let rig = Rig::new(vec![]);
+    rig.put_key();
+    rig.bind_desktop().await;
+    let tip = rig.store.audit_tip().unwrap();
+    let cap = admin_surface::MAX_OP_BODY_LEN;
+    let padded = |len| {
+        let mut body = remove(ID);
+        body["padding"] = json!("");
+        body["padding"] = json!("x".repeat(len - body.to_string().len()));
+        assert_eq!(body.to_string().len(), len);
+        body
+    };
+
+    assert_refusal(
+        rig.request(OP_OPERATOR_OP, padded(cap + 1)).await,
+        "invalid_params",
+        "permanent",
+        "The operation parameters are invalid.",
+    );
+    assert!(rig.store.meta(ID).is_ok());
+    assert_eq!(rig.store.audit_tip().unwrap(), tip);
+
+    let at_cap = rig.request(OP_OPERATOR_OP, padded(cap)).await;
+    assert_eq!(at_cap.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&at_cap.body).unwrap(),
+        json!({"result":{"removed":true,"handles_deleted":0}})
+    );
+    assert!(matches!(rig.store.meta(ID), Err(StoreOpError::NotFound)));
+}
+
+#[tokio::test]
 async fn operator_op_allow_list_and_typed_failures_precede_writes() {
     let rig = Rig::new(vec![]);
     rig.put_key();
@@ -324,10 +659,16 @@ async fn operator_op_allow_list_and_typed_failures_precede_writes() {
     rig.store
         .record_declared_grants_seen("fixture", Some("fixture"), None, None, &declared, 0)
         .unwrap();
-    let tip = rig.store.audit_tip().unwrap();
+    let audit = rig.store.read_audit(None).unwrap();
+    let before = store_rows(&rig, false);
     for (params, code, message) in [
         (
-            json!({"op":"permissions.revoke","v":1}),
+            json!({"op":"admin.remove","v":"must not echo this value","id":ID}),
+            "invalid_params",
+            "The operation parameters are invalid.",
+        ),
+        (
+            json!({"op":"permissions.revoke","v":1,"id":"grt_01"}),
             "invalid_params",
             "The operation parameters are invalid.",
         ),
@@ -374,7 +715,7 @@ async fn operator_op_allow_list_and_typed_failures_precede_writes() {
             message,
         );
     }
-    rusqlite::Connection::open(&rig.db_path).unwrap().execute_batch(
+    rig.db().execute_batch(
         "CREATE TRIGGER refuse_delete BEFORE DELETE ON credentials BEGIN SELECT RAISE(FAIL, 'test store diagnostic'); END;",
     ).unwrap();
     assert_refusal(
@@ -383,18 +724,22 @@ async fn operator_op_allow_list_and_typed_failures_precede_writes() {
         "transient",
         "The vault could not complete the operation.",
     );
-    assert!(rig.store.meta(ID).is_ok());
-    assert_eq!(rig.store.audit_tip().unwrap(), tip);
+    assert!(
+        store_rows(&rig, false) == before,
+        "refused requests changed the store"
+    );
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
 }
 
 #[tokio::test]
 async fn operator_op_checks_the_closed_allow_list_for_every_admin_body() {
     let rig = Rig::new(vec![]);
     rig.bind_desktop().await;
-    let audit = rig.store.audit_tip().unwrap();
-    for (body, allowed) in bodies::bodies() {
+    let audit = rig.store.read_audit(None).unwrap();
+    let before = store_rows(&rig, false);
+    for (mut body, allowed) in bodies::bodies() {
         let name = body["op"].as_str().unwrap().to_owned();
-        let reply = rig.request(OP_OPERATOR_OP, body).await;
+        let reply = rig.request(OP_OPERATOR_OP, body.clone()).await;
         assert_eq!(reply.header.ty, FrameType::Response, "{name}");
         let reply: Value = serde_json::from_slice(&reply.body).unwrap();
         let (code, message) = if allowed {
@@ -413,12 +758,23 @@ async fn operator_op_checks_the_closed_allow_list_for_every_admin_body() {
             json!({"result":{"error":{"code":code,"class":"permanent","message":message}}}),
             "{name}"
         );
+        if !allowed {
+            let op: credentials_core::admin_ops::AdminOpBody =
+                serde_json::from_value(body.clone()).unwrap();
+            body["v"] = json!(op.required_schema_version());
+            assert_refusal(
+                rig.request(OP_OPERATOR_OP, body).await,
+                code,
+                "permanent",
+                message,
+            );
+        }
     }
-    assert_eq!(rig.store.audit_tip().unwrap(), audit);
-    assert!(matches!(
-        rig.store.meta("apikey:never-written"),
-        Err(StoreOpError::NotFound)
-    ));
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    assert!(
+        store_rows(&rig, false) == before,
+        "refused bodies changed the store"
+    );
 }
 
 #[tokio::test]
@@ -430,45 +786,54 @@ async fn operator_op_rebind_while_waiting_for_the_id_lock_writes_nothing() {
     let tip = rig.store.audit_tip().unwrap();
     let bind = rig.admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
     let (writer, mut replies) = mpsc::channel(1);
-    let mutation = serve_operator_op(
-        RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
-        &writer,
-        &rig.admin,
-        Some(&bind),
-        &rig.routes,
+    let waiting = tokio::sync::Barrier::new(2);
+    tokio::join!(
+        async {
+            let mutation = serve_operator_op(
+                RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
+                &writer,
+                &rig.admin,
+                Some(&bind),
+                &rig.routes,
+            );
+            tokio::pin!(mutation);
+            tokio::select! {
+                biased;
+                _ = &mut mutation => panic!("the op did not wait for the credential lock"),
+                _ = ready(()) => {},
+            }
+            waiting.wait().await;
+            mutation.await.unwrap();
+        },
+        async {
+            waiting.wait().await;
+            rig.bind(EPOCH + 1, Principal::Direct, None, None).await;
+            drop(guard);
+        }
     );
-    tokio::pin!(mutation);
-    tokio::select! {
-        biased;
-        _ = &mut mutation => panic!("the op did not wait for the credential lock"),
-        _ = ready(()) => {},
-    }
-    rig.bind(EPOCH + 1, Principal::Direct, None, None).await;
-    drop(guard);
-    mutation.await.unwrap();
-    assert!(replies.try_recv().is_err());
+    assert!(matches!(
+        replies.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     assert!(rig.store.meta(ID).is_ok());
     assert_eq!(rig.store.audit_tip().unwrap(), tip);
 }
 
 #[test]
 fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
+    single_blocking_worker().block_on(async {
         let rig = Rig::new(vec![]);
         rig.put_key();
         rig.bind_desktop().await;
-        let (entered, holding) = tokio::sync::oneshot::channel();
+        let occupied = Arc::new(tokio::sync::Barrier::new(2));
+        let worker_occupied = Arc::clone(&occupied);
+        let runtime = tokio::runtime::Handle::current();
         let (release, wait) = tokio::sync::oneshot::channel();
         let blocker = tokio::task::spawn_blocking(move || {
-            entered.send(()).unwrap();
+            runtime.block_on(worker_occupied.wait());
             let _ = wait.blocking_recv();
         });
-        holding.await.unwrap();
+        occupied.wait().await;
         let bind = rig.admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
         let (writer, mut replies) = mpsc::channel(1);
         let mutation = serve_operator_op(
@@ -493,12 +858,23 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
         release.send(()).unwrap();
         blocker.await.unwrap();
         mutation.await.unwrap();
-        assert!(replies.try_recv().is_err());
+        assert!(matches!(
+            replies.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
         assert!(matches!(rig.store.meta(ID), Err(StoreOpError::NotFound)));
         let audit = rig.store.read_audit(None).unwrap();
         let row = audit.iter().find(|row| row.op == "remove").unwrap();
         assert_eq!(row.actor, "operator_app:alfonso-desktop");
     });
+}
+
+fn single_blocking_worker() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 struct HeldRefresh {
@@ -528,8 +904,12 @@ impl RefreshAdapter for HeldRefresh {
     }
 }
 
-#[tokio::test]
-async fn operator_op_serializes_remove_behind_an_in_flight_refresh() {
+#[test]
+fn operator_op_serializes_remove_behind_an_in_flight_refresh() {
+    single_blocking_worker().block_on(assert_remove_serializes_behind_refresh());
+}
+
+async fn assert_remove_serializes_behind_refresh() {
     let adapter = Arc::new(HeldRefresh {
         entered: tokio::sync::Barrier::new(2),
         release: tokio::sync::Barrier::new(2),
@@ -537,23 +917,7 @@ async fn operator_op_serializes_remove_behind_an_in_flight_refresh() {
     let rig = Rig::new(vec![adapter.clone()]);
     let id = "oauth:operator-fixture";
     rig.store
-        .create(
-            id,
-            &VaultRecord::new_oauth(
-                "fixture",
-                adapter.name(),
-                credentials_core::oauth::OAuthCredential {
-                    access_token: "inert-access".to_owned().into(),
-                    refresh_token: "inert-refresh".to_owned().into(),
-                    expires_at_ms: Some(0),
-                    token_url: String::new(),
-                    client_id: None,
-                    client_secret: None,
-                    scopes: Vec::new(),
-                },
-                b"inert-access".to_vec(),
-            ),
-        )
+        .create(id, &oauth_record(adapter.name(), Some(0)))
         .unwrap();
     rig.bind_desktop().await;
     let engine = Arc::clone(&rig.engine);
@@ -577,6 +941,9 @@ async fn operator_op_serializes_remove_behind_an_in_flight_refresh() {
         _ = &mut mutation => panic!("the op completed before the refresh released its lock"),
         _ = ready(()) => {},
     }
+    // Drain the single blocking worker while the refresh still holds the id lock.
+    // A remove submitted without waiting for the lock would run before this marker.
+    tokio::task::spawn_blocking(|| ()).await.unwrap();
     assert_eq!(rig.store.meta(id).unwrap().record_version, 1);
     adapter.release.wait().await;
     assert_eq!(refresh.await.unwrap().unwrap().record_version, 2);

@@ -71,6 +71,10 @@ mod manifest_cli;
 #[path = "support/remote_grant_reach_cli.rs"]
 mod remote_grant_reach_cli;
 
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[path = "support/operator_audit.rs"]
+mod operator_audit;
+
 fn cli() -> Command {
     let mut command = cli_binary();
     isolated_cli::isolate(&mut command);

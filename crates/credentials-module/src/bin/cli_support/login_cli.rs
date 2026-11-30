@@ -305,7 +305,7 @@ fn cmd_device_login(
             &meta::device_config(),
             print_device_instructions,
         ))
-        .map_err(|e| CliError::Io(e.to_string()))?,
+        .map_err(device_login_error)?,
         Some(DeviceKind::GithubCopilot) => {
             let mut cfg = DeviceFlowConfig::new(
                 github_copilot::DEVICE_CODE_URL,
@@ -316,7 +316,7 @@ fn cmd_device_login(
             cfg.scope = Some("read:user".into());
             cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
             tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(|e| CliError::Io(e.to_string()))?
+                .map_err(device_login_error)?
         }
         Some(DeviceKind::Kimi) => {
             let path = kimi::device_id_path(&global.data_dir);
@@ -335,7 +335,7 @@ fn cmd_device_login(
                 ("X-Msh-Device-Id".into(), device_id),
             ];
             tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(|e| CliError::Io(e.to_string()))?
+                .map_err(device_login_error)?
         }
         Some(DeviceKind::Xai) => {
             let mut cfg = DeviceFlowConfig::new(
@@ -347,14 +347,14 @@ fn cmd_device_login(
             cfg.scope = Some(xai::DEVICE_SCOPE.into());
             cfg.extra_headers = vec![("Accept".into(), "application/json".into())];
             tokio_block_on(run_device_flow(&http, &cfg, print_device_instructions))
-                .map_err(|e| CliError::Io(e.to_string()))?
+                .map_err(device_login_error)?
         }
         Some(DeviceKind::OpenAi) => tokio_block_on(run_openai_device_flow(
             &http,
             credentials_core::refresh_adapters::openai::CODEX_CLIENT_ID,
             print_device_instructions,
         ))
-        .map_err(|e| CliError::Io(e.to_string()))?,
+        .map_err(device_login_error)?,
         None => {
             return Err(CliError::Usage(format!(
                 "provider '{provider}' does not support device login"
@@ -435,6 +435,62 @@ fn cmd_device_login(
         println!("logged in and stored {id}");
     }
     Ok(())
+}
+
+fn device_login_error(error: credentials_core::device_flow::DeviceFlowError) -> CliError {
+    use credentials_core::device_flow::{DeviceExpiry, DeviceFlowError, DeviceProviderError};
+    use credentials_core::oauth_login::LoginError;
+
+    let legacy = match error {
+        DeviceFlowError::ProviderDenied => "access_denied",
+        DeviceFlowError::Expired(DeviceExpiry::Deadline) => "device authorization expired",
+        DeviceFlowError::Expired(DeviceExpiry::ProviderToken) => "expired_token",
+        DeviceFlowError::Cancelled => "device authorization cancelled",
+        DeviceFlowError::ProviderError(error) => {
+            let login_error = match error {
+                DeviceProviderError::Transport => {
+                    LoginError::Transport("device flow transport failure".into())
+                }
+                DeviceProviderError::Http => {
+                    LoginError::Transport("device flow HTTP failure".into())
+                }
+                DeviceProviderError::AuthorizationStatus(status) => {
+                    LoginError::Status(status, "device authorization request was rejected".into())
+                }
+                DeviceProviderError::AuthorizationDecode => {
+                    LoginError::Decode("device authorization response was not valid JSON".into())
+                }
+                DeviceProviderError::PollTransport => LoginError::Transport(
+                    "device token polling failed three consecutive times".into(),
+                ),
+                DeviceProviderError::PollStatus(status) => LoginError::Status(
+                    status,
+                    "device token polling failed three consecutive times".into(),
+                ),
+                DeviceProviderError::ExchangeTimeout => {
+                    LoginError::Transport("device code exchange timed out".into())
+                }
+                DeviceProviderError::ExchangeStatus(status) => {
+                    LoginError::Status(status, "device code exchange was rejected".into())
+                }
+                DeviceProviderError::ExchangeDecode => {
+                    LoginError::Decode("device code exchange did not return tokens".into())
+                }
+                DeviceProviderError::LifetimeOutOfRange => {
+                    return CliError::Io(
+                        "device login failed: device authorization lifetime is out of range".into(),
+                    );
+                }
+                DeviceProviderError::Unsupported => {
+                    return CliError::Io(
+                        "device login failed: device provider returned an unsupported error".into(),
+                    );
+                }
+            };
+            return CliError::Io(login_error.to_string());
+        }
+    };
+    CliError::Io(format!("device login failed: {legacy}"))
 }
 
 fn device_oauth_record(
@@ -1449,6 +1505,22 @@ fn logout_id(global: &GlobalArgs, id: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod login_regressions {
     use super::*;
+
+    #[test]
+    fn typed_device_outcomes_keep_legacy_cli_diagnostics() {
+        use credentials_core::device_flow::{DeviceExpiry, DeviceFlowError, DeviceProviderError};
+
+        for (error, expected) in [
+            (DeviceFlowError::ProviderDenied, "device login failed: access_denied"),
+            (DeviceFlowError::Expired(DeviceExpiry::ProviderToken), "device login failed: expired_token"),
+            (DeviceFlowError::Expired(DeviceExpiry::Deadline), "device login failed: device authorization expired"),
+            (DeviceProviderError::PollStatus(503).into(), "login token exchange failed (503): device token polling failed three consecutive times"),
+            (DeviceProviderError::AuthorizationDecode.into(), "login response decode error: device authorization response was not valid JSON"),
+            (DeviceProviderError::ExchangeTimeout.into(), "login transport error: device code exchange timed out"),
+        ] {
+            assert!(matches!(device_login_error(error), CliError::Io(message) if message == expected));
+        }
+    }
 
     #[test]
     fn snowflake_new_accounts_defer_id_until_account_is_known() {

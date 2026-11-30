@@ -4,14 +4,100 @@
 //! supply the endpoint, encoding, and headers, so a headless login cannot accidentally
 //! drift from the same pending/slow-down/expiry behavior.
 
+use std::fmt;
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
+use claustrum_model::secret::SecretString;
 use serde::Deserialize;
 
-use crate::oauth_login::LoginError;
 use crate::refresh_adapters::{form_urlencode, HttpResponse, HttpTransport, RefreshError};
+
+/// A terminal device-flow result, without raw provider text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceFlowError {
+    ProviderDenied,
+    Expired(DeviceExpiry),
+    ProviderError(DeviceProviderError),
+    Cancelled,
+}
+
+/// The two expiry sources share an outcome, but have different CLI diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceExpiry {
+    Deadline,
+    ProviderToken,
+}
+
+/// Safe details for the CLI's existing diagnostics. Session callers can map
+/// every variant to the same provider-error outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceProviderError {
+    Transport,
+    Http,
+    AuthorizationStatus(u16),
+    AuthorizationDecode,
+    LifetimeOutOfRange,
+    PollTransport,
+    PollStatus(u16),
+    Unsupported,
+    ExchangeTimeout,
+    ExchangeStatus(u16),
+    ExchangeDecode,
+}
+
+impl From<DeviceProviderError> for DeviceFlowError {
+    fn from(error: DeviceProviderError) -> Self {
+        Self::ProviderError(error)
+    }
+}
+
+/// Time sources for device authorization and polling. `now`, `sleep`, and
+/// `sleep_until` must use the same monotonic timeline; wall time is only for
+/// a token's absolute expiry.
+#[async_trait::async_trait]
+pub trait DeviceClock: Sync {
+    fn now(&self) -> Instant;
+    fn now_ms(&self) -> i64;
+    async fn sleep(&self, duration: Duration);
+    async fn sleep_until(&self, deadline: Instant);
+}
+
+pub struct SystemDeviceClock;
+
+#[async_trait::async_trait]
+impl DeviceClock for SystemDeviceClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn now_ms(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        tokio::time::sleep_until(deadline).await;
+    }
+}
+
+/// Returns true once the caller no longer wants provider work for this flow.
+pub type DeviceAbort<'a> = dyn Fn() -> bool + Sync + 'a;
+
+pub fn check_device_abort(aborted: &DeviceAbort<'_>) -> Result<(), DeviceFlowError> {
+    if aborted() {
+        Err(DeviceFlowError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
 
 /// The body encoding used by a device authorization provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,19 +142,62 @@ impl DeviceFlowConfig {
     }
 }
 
-/// The user-facing part of a device authorization response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A device authorization with the instructions to present to the user and the
+/// private state consumed by polling.
 pub struct DeviceAuthorization {
     pub user_code: String,
-    pub device_code: String,
     pub verification_uri: String,
     pub verification_uri_complete: Option<String>,
     pub expires_in: Option<u64>,
     pub interval: Option<u64>,
+    device_code: SecretString,
+    deadline: Instant,
+    driver: DeviceDriver,
+}
+
+enum DeviceDriver {
+    Standard(DeviceFlowConfig),
+    OpenAi { client_id: String },
+}
+
+impl fmt::Debug for DeviceAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceAuthorization")
+            .field("user_code", &self.user_code)
+            .field("device_code", &self.device_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("verification_uri_complete", &self.verification_uri_complete)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .field("deadline", &self.deadline)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeviceAuthorization {
+    /// The absolute deadline is fixed when the authorization response arrives,
+    /// not when the caller starts polling.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub async fn poll(
+        self,
+        http: &dyn HttpTransport,
+        clock: &dyn DeviceClock,
+        aborted: &DeviceAbort<'_>,
+    ) -> Result<DeviceTokens, DeviceFlowError> {
+        match &self.driver {
+            DeviceDriver::Standard(cfg) => poll_device_flow(http, cfg, &self, clock, aborted).await,
+            DeviceDriver::OpenAi { client_id } => {
+                poll_openai_device_flow(http, client_id, &self, clock, aborted).await
+            }
+        }
+    }
 }
 
 /// Tokens returned by a successful device token poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceTokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -79,10 +208,19 @@ pub struct DeviceTokens {
     pub expiry_field_present: bool,
 }
 
-#[derive(Debug, Deserialize)]
+impl fmt::Debug for DeviceTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceTokens")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expiry_field_present", &self.expiry_field_present)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
 struct DeviceAuthorizationResponse {
     user_code: String,
-    device_code: String,
+    device_code: SecretString,
     #[serde(alias = "verification_url")]
     verification_uri: Option<String>,
     #[serde(default)]
@@ -93,7 +231,7 @@ struct DeviceAuthorizationResponse {
     interval: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DeviceTokenResponse {
     #[serde(default)]
     access_token: Option<String>,
@@ -116,8 +254,8 @@ enum PollDecision<T = DeviceTokens> {
         returned_interval: Option<u64>,
     },
     Success(T),
-    Terminal(LoginError),
-    Failure(Option<u16>),
+    Terminal(DeviceFlowError),
+    Failure(u16),
 }
 
 /// Run a standard RFC 8628 device flow. The sink is called once after device
@@ -126,26 +264,22 @@ pub async fn run_device_flow<F>(
     http: &dyn HttpTransport,
     cfg: &DeviceFlowConfig,
     sink: F,
-) -> Result<DeviceTokens, LoginError>
+) -> Result<DeviceTokens, DeviceFlowError>
 where
     F: Fn(&DeviceAuthorization) + Send + Sync,
 {
-    run_device_flow_with_sleeper(http, cfg, &sink, |duration| async move {
-        tokio::time::sleep(duration).await;
-    })
-    .await
+    let auth = authorize_device_flow(http, cfg, &SystemDeviceClock, &|| false).await?;
+    sink(&auth);
+    auth.poll(http, &SystemDeviceClock, &|| false).await
 }
 
-async fn run_device_flow_with_sleeper<S, Fut>(
+/// Request an RFC 8628 device code without polling for approval.
+pub async fn authorize_device_flow(
     http: &dyn HttpTransport,
     cfg: &DeviceFlowConfig,
-    sink: &dyn Fn(&DeviceAuthorization),
-    mut sleep: S,
-) -> Result<DeviceTokens, LoginError>
-where
-    S: FnMut(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
+) -> Result<DeviceAuthorization, DeviceFlowError> {
     let headers = header_refs(&cfg.extra_headers);
     let (content_type, body) = encode_device_request(
         cfg.body_encoding,
@@ -154,43 +288,40 @@ where
         None,
         &cfg.grant_type,
     );
+    check_device_abort(aborted)?;
     let response = http
         .post(&cfg.device_code_url, &headers, content_type, body)
-        .await
-        .map_err(device_transport_error)?;
-    let authorized_at = Instant::now();
-    if !(200..300).contains(&response.status) {
-        return Err(LoginError::Status(
-            response.status,
-            "device authorization request was rejected".to_string(),
-        ));
-    }
-
-    let auth: DeviceAuthorizationResponse =
-        serde_json::from_slice(&response.body).map_err(|_| {
-            LoginError::Decode("device authorization response was not valid JSON".into())
-        })?;
-    let auth = DeviceAuthorization {
+        .await;
+    let authorized_at = clock.now();
+    let auth: DeviceAuthorizationResponse = decode_authorization(response, aborted)?;
+    Ok(DeviceAuthorization {
         user_code: auth.user_code,
         device_code: auth.device_code,
         verification_uri: auth.verification_uri.unwrap_or_default(),
         verification_uri_complete: auth.verification_uri_complete,
         expires_in: auth.expires_in,
         interval: auth.interval,
-    };
-    let deadline = polling_deadline(authorized_at, auth.expires_in.unwrap_or(900))?;
-    sink(&auth);
+        deadline: polling_deadline(authorized_at, auth.expires_in.unwrap_or(900))?,
+        driver: DeviceDriver::Standard(cfg.clone()),
+    })
+}
 
+async fn poll_device_flow(
+    http: &dyn HttpTransport,
+    cfg: &DeviceFlowConfig,
+    auth: &DeviceAuthorization,
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
+) -> Result<DeviceTokens, DeviceFlowError> {
     let initial_interval = auth.interval.unwrap_or(5);
-    let mut interval = max_duration(Duration::from_secs(initial_interval), cfg.poll_floor);
+    let interval = max_duration(Duration::from_secs(initial_interval), cfg.poll_floor);
     let poll_headers = header_refs(&cfg.extra_headers);
-    let device_code = auth.device_code;
-    let mut request = || async {
+    let request = || async {
         let (_, body) = encode_device_request(
             cfg.body_encoding,
             &cfg.client_id,
             None,
-            Some(&device_code),
+            Some(auth.device_code.expose()),
             &cfg.grant_type,
         );
         http.post(
@@ -202,13 +333,9 @@ where
         .await
     };
 
-    run_poll_loop_typed(
-        &mut request,
-        &mut interval,
-        deadline,
-        &mut sleep,
-        parse_token_response,
-    )
+    run_poll_loop(request, interval, auth.deadline, clock, aborted, |poll| {
+        parse_token_response(poll, clock)
+    })
     .await
 }
 
@@ -219,28 +346,25 @@ pub async fn run_openai_device_flow<F>(
     http: &dyn HttpTransport,
     client_id: &str,
     sink: F,
-) -> Result<DeviceTokens, LoginError>
+) -> Result<DeviceTokens, DeviceFlowError>
 where
     F: Fn(&DeviceAuthorization) + Send + Sync,
 {
-    run_openai_device_flow_with_sleeper(http, client_id, &sink, |duration| async move {
-        tokio::time::sleep(duration).await;
-    })
-    .await
+    let auth = authorize_openai_device_flow(http, client_id, &SystemDeviceClock, &|| false).await?;
+    sink(&auth);
+    auth.poll(http, &SystemDeviceClock, &|| false).await
 }
 
-async fn run_openai_device_flow_with_sleeper<S, Fut>(
+/// Request an OpenAI device code without polling for approval.
+pub async fn authorize_openai_device_flow(
     http: &dyn HttpTransport,
     client_id: &str,
-    sink: &dyn Fn(&DeviceAuthorization),
-    mut sleep: S,
-) -> Result<DeviceTokens, LoginError>
-where
-    S: FnMut(Duration) -> Fut,
-    Fut: Future<Output = ()>,
-{
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
+) -> Result<DeviceAuthorization, DeviceFlowError> {
     let body = serde_json::to_vec(&serde_json::json!({ "client_id": client_id }))
         .expect("serializing a fixed-shape JSON body never fails");
+    check_device_abort(aborted)?;
     let response = http
         .post(
             "https://auth.openai.com/api/accounts/deviceauth/usercode",
@@ -248,37 +372,48 @@ where
             "application/json",
             body,
         )
-        .await
-        .map_err(device_transport_error)?;
-    let authorized_at = Instant::now();
-    if !(200..300).contains(&response.status) {
-        return Err(LoginError::Status(
-            response.status,
-            "device authorization request was rejected".to_string(),
-        ));
-    }
-    let auth: OpenAiDeviceAuthorizationResponse =
-        serde_json::from_slice(&response.body).map_err(|_| {
-            LoginError::Decode("device authorization response was not valid JSON".into())
-        })?;
-    let auth_for_sink = DeviceAuthorization {
-        user_code: auth.user_code.clone(),
-        device_code: auth.device_auth_id.clone(),
+        .await;
+    let authorized_at = clock.now();
+    let auth: OpenAiDeviceAuthorizationResponse = decode_authorization(response, aborted)?;
+    Ok(DeviceAuthorization {
+        user_code: auth.user_code,
+        device_code: auth.device_auth_id,
         verification_uri: "https://auth.openai.com/codex/device".into(),
         verification_uri_complete: None,
         expires_in: auth.expires_in,
         interval: auth.interval,
-    };
-    let deadline = polling_deadline(authorized_at, auth.expires_in.unwrap_or(900))?;
-    sink(&auth_for_sink);
+        deadline: polling_deadline(authorized_at, auth.expires_in.unwrap_or(900))?,
+        driver: DeviceDriver::OpenAi {
+            client_id: client_id.to_owned(),
+        },
+    })
+}
 
-    let mut interval = Duration::from_secs(auth.interval.unwrap_or(5).max(5));
-    let device_auth_id = auth.device_auth_id;
-    let user_code = auth.user_code;
-    let mut request = || async {
+fn decode_authorization<T: serde::de::DeserializeOwned>(
+    response: Result<HttpResponse, RefreshError>,
+    aborted: &DeviceAbort<'_>,
+) -> Result<T, DeviceFlowError> {
+    check_device_abort(aborted)?;
+    let response = response.map_err(device_transport_error)?;
+    if !(200..300).contains(&response.status) {
+        return Err(DeviceProviderError::AuthorizationStatus(response.status).into());
+    }
+    serde_json::from_slice(&response.body)
+        .map_err(|_| DeviceProviderError::AuthorizationDecode.into())
+}
+
+async fn poll_openai_device_flow(
+    http: &dyn HttpTransport,
+    client_id: &str,
+    auth: &DeviceAuthorization,
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
+) -> Result<DeviceTokens, DeviceFlowError> {
+    let interval = Duration::from_secs(auth.interval.unwrap_or(5).max(5));
+    let request = || async {
         let body = serde_json::to_vec(&serde_json::json!({
-            "device_auth_id": device_auth_id,
-            "user_code": user_code,
+            "device_auth_id": auth.device_code.expose(),
+            "user_code": auth.user_code,
         }))
         .expect("serializing a fixed-shape JSON body never fails");
         let poll = http
@@ -299,13 +434,9 @@ where
         }
         Ok(poll)
     };
-    match run_poll_loop_typed(
-        &mut request,
-        &mut interval,
-        deadline,
-        &mut sleep,
-        parse_openai_poll_response,
-    )
+    match run_poll_loop(request, interval, auth.deadline, clock, aborted, |poll| {
+        parse_openai_poll_response(poll, clock)
+    })
     .await?
     {
         OpenAiPollSuccess::Tokens(tokens) => Ok(tokens),
@@ -313,7 +444,15 @@ where
             authorization_code,
             code_verifier,
         } => {
-            exchange_openai_device_code(http, client_id, &authorization_code, &code_verifier).await
+            exchange_openai_device_code(
+                http,
+                client_id,
+                authorization_code.expose(),
+                code_verifier.expose(),
+                clock,
+                aborted,
+            )
+            .await
         }
     }
 }
@@ -321,12 +460,15 @@ where
 enum OpenAiPollSuccess {
     Tokens(DeviceTokens),
     Approved {
-        authorization_code: String,
-        code_verifier: String,
+        authorization_code: SecretString,
+        code_verifier: SecretString,
     },
 }
 
-fn parse_openai_poll_response(poll: HttpResponse) -> PollDecision<OpenAiPollSuccess> {
+fn parse_openai_poll_response(
+    poll: HttpResponse,
+    clock: &dyn DeviceClock,
+) -> PollDecision<OpenAiPollSuccess> {
     let approval = (200..300)
         .contains(&poll.status)
         .then(|| serde_json::from_slice(&poll.body).ok())
@@ -342,7 +484,7 @@ fn parse_openai_poll_response(poll: HttpResponse) -> PollDecision<OpenAiPollSucc
             code_verifier,
         });
     }
-    match parse_token_response(poll) {
+    match parse_token_response(poll, clock) {
         PollDecision::Success(tokens) => PollDecision::Success(OpenAiPollSuccess::Tokens(tokens)),
         PollDecision::Pending {
             slow_down,
@@ -361,7 +503,9 @@ async fn exchange_openai_device_code(
     client_id: &str,
     authorization_code: &str,
     code_verifier: &str,
-) -> Result<DeviceTokens, LoginError> {
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
+) -> Result<DeviceTokens, DeviceFlowError> {
     let fields = [
         ("grant_type", "authorization_code"),
         ("code", authorization_code),
@@ -374,8 +518,11 @@ async fn exchange_openai_device_code(
     ];
     // Approval was received before expiry. Redeeming its one-time code has the
     // same independent request budget as the browser OAuth token exchange.
-    let response = tokio::time::timeout(
-        crate::http::REQUEST_TIMEOUT,
+    let deadline = clock.now() + crate::http::REQUEST_TIMEOUT;
+    check_device_abort(aborted)?;
+    let response = timeout_at(
+        clock,
+        deadline,
         http.post(
             "https://auth.openai.com/oauth/token",
             &[],
@@ -383,42 +530,41 @@ async fn exchange_openai_device_code(
             form_urlencode(&fields).into_bytes(),
         ),
     )
-    .await
-    .map_err(|_| LoginError::Transport("device code exchange timed out".into()))?
-    .map_err(device_transport_error)?;
+    .await;
+    check_device_abort(aborted)?;
+    let response = response
+        .ok_or(DeviceProviderError::ExchangeTimeout)?
+        .map_err(device_transport_error)?;
     let status = response.status;
-    match parse_token_response(response) {
+    match parse_token_response(response, clock) {
         PollDecision::Success(tokens) => Ok(tokens),
         PollDecision::Terminal(error) => Err(error),
-        _ if !(200..300).contains(&status) => Err(LoginError::Status(
-            status,
-            "device code exchange was rejected".into(),
-        )),
-        _ => Err(LoginError::Decode(
-            "device code exchange did not return tokens".into(),
-        )),
+        _ if !(200..300).contains(&status) => {
+            Err(DeviceProviderError::ExchangeStatus(status).into())
+        }
+        _ => Err(DeviceProviderError::ExchangeDecode.into()),
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OpenAiDeviceAuthorizationResponse {
     #[serde(alias = "usercode")]
     user_code: String,
-    device_auth_id: String,
+    device_auth_id: SecretString,
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
     expires_in: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
     interval: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OpenAiDevicePollResponse {
     #[serde(default)]
-    authorization_code: Option<String>,
+    authorization_code: Option<SecretString>,
     #[serde(default)]
-    code_verifier: Option<String>,
+    code_verifier: Option<SecretString>,
     #[serde(default)]
-    access_token: Option<String>,
+    access_token: Option<SecretString>,
 }
 
 fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -440,45 +586,44 @@ where
     }
 }
 
-async fn run_poll_loop_typed<S, SleepFut, R, RequestFut, T>(
-    request: &mut R,
-    interval: &mut Duration,
+async fn run_poll_loop<R, RequestFut, T>(
+    mut request: R,
+    mut interval: Duration,
     deadline: Instant,
-    sleep: &mut S,
+    clock: &dyn DeviceClock,
+    aborted: &DeviceAbort<'_>,
     mut parse: impl FnMut(HttpResponse) -> PollDecision<T>,
-) -> Result<T, LoginError>
+) -> Result<T, DeviceFlowError>
 where
     R: FnMut() -> RequestFut,
     RequestFut: Future<Output = Result<HttpResponse, RefreshError>>,
-    S: FnMut(Duration) -> SleepFut,
-    SleepFut: Future<Output = ()>,
 {
-    let expired = || LoginError::Device("device authorization expired".into());
+    let expired = DeviceFlowError::Expired(DeviceExpiry::Deadline);
     let mut consecutive_failures = 0u8;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        check_device_abort(aborted)?;
+        let remaining = deadline.saturating_duration_since(clock.now());
         if remaining.is_zero() {
-            return Err(expired());
+            return Err(expired);
         }
-        sleep((*interval).min(remaining)).await;
-        if Instant::now() >= deadline {
-            return Err(expired());
+        clock.sleep(interval.min(remaining)).await;
+        if clock.now() >= deadline {
+            return Err(expired);
         }
-        let result = tokio::time::timeout_at(deadline, request())
-            .await
-            .map_err(|_| expired())?;
+        check_device_abort(aborted)?;
+        let result = timeout_at(clock, deadline, request()).await;
+        check_device_abort(aborted)?;
+        let result = result.ok_or(expired)?;
         // A future that becomes ready on the deadline can win over the timer.
-        if Instant::now() >= deadline {
-            return Err(expired());
+        if clock.now() >= deadline {
+            return Err(expired);
         }
         let response = match result {
             Ok(response) => response,
             Err(_) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 if consecutive_failures >= 3 {
-                    return Err(LoginError::Transport(
-                        "device token polling failed three consecutive times".into(),
-                    ));
+                    return Err(DeviceProviderError::PollTransport.into());
                 }
                 continue;
             }
@@ -492,45 +637,48 @@ where
                 consecutive_failures = 0;
                 if slow_down {
                     // RFC 8628 increases the current interval once, independent of response hints.
-                    *interval = interval.saturating_add(Duration::from_secs(5));
+                    interval = interval.saturating_add(Duration::from_secs(5));
                 } else if let Some(seconds) = returned_interval {
-                    *interval = max_duration(*interval, Duration::from_secs(seconds));
+                    interval = max_duration(interval, Duration::from_secs(seconds));
                 }
             }
             PollDecision::Terminal(error) => return Err(error),
             PollDecision::Failure(status) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 if consecutive_failures >= 3 {
-                    return Err(match status {
-                        Some(status) => LoginError::Status(
-                            status,
-                            "device token polling failed three consecutive times".into(),
-                        ),
-                        None => LoginError::Decode(
-                            "device token polling returned three consecutive invalid responses"
-                                .into(),
-                        ),
-                    });
+                    return Err(DeviceProviderError::PollStatus(status).into());
                 }
             }
         }
     }
 }
 
-fn polling_deadline(authorized_at: Instant, seconds: u64) -> Result<Instant, LoginError> {
-    authorized_at
-        .checked_add(Duration::from_secs(seconds.max(1)))
-        .ok_or_else(|| LoginError::Device("device authorization lifetime is out of range".into()))
+async fn timeout_at<F: Future>(
+    clock: &dyn DeviceClock,
+    deadline: Instant,
+    request: F,
+) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        result = request => Some(result),
+        () = clock.sleep_until(deadline) => None,
+    }
 }
 
-fn parse_token_response(response: HttpResponse) -> PollDecision {
+fn polling_deadline(authorized_at: Instant, seconds: u64) -> Result<Instant, DeviceFlowError> {
+    authorized_at
+        .checked_add(Duration::from_secs(seconds.max(1)))
+        .ok_or_else(|| DeviceProviderError::LifetimeOutOfRange.into())
+}
+
+fn parse_token_response(response: HttpResponse, clock: &dyn DeviceClock) -> PollDecision {
     let status = response.status;
     if status == 429 || (500..600).contains(&status) {
-        return PollDecision::Failure(Some(status));
+        return PollDecision::Failure(status);
     }
     let parsed = match serde_json::from_slice::<DeviceTokenResponse>(&response.body) {
         Ok(parsed) => parsed,
-        Err(_) => return PollDecision::Failure(Some(status)),
+        Err(_) => return PollDecision::Failure(status),
     };
     if let Some(error) = parsed.error.as_deref() {
         return match error {
@@ -542,21 +690,20 @@ fn parse_token_response(response: HttpResponse) -> PollDecision {
                 slow_down: true,
                 returned_interval: parsed.interval,
             },
-            "expired_token" | "access_denied" => {
-                PollDecision::Terminal(LoginError::Device(error.to_string()))
+            "expired_token" => {
+                PollDecision::Terminal(DeviceFlowError::Expired(DeviceExpiry::ProviderToken))
             }
-            _ => PollDecision::Terminal(LoginError::Device(
-                "device provider returned an unsupported error".into(),
-            )),
+            "access_denied" => PollDecision::Terminal(DeviceFlowError::ProviderDenied),
+            _ => PollDecision::Terminal(DeviceProviderError::Unsupported.into()),
         };
     }
     if !(200..300).contains(&status) {
-        return PollDecision::Failure(Some(status));
+        return PollDecision::Failure(status);
     }
     let Some(access_token) = parsed.access_token else {
-        return PollDecision::Failure(Some(status));
+        return PollDecision::Failure(status);
     };
-    let expires_at_ms = crate::oauth_login::relative_expiry_ms(now_ms(), parsed.expires_in)
+    let expires_at_ms = crate::oauth_login::relative_expiry_ms(clock.now_ms(), parsed.expires_in)
         .or_else(|| {
             parsed
                 .expires_in
@@ -636,25 +783,264 @@ fn max_duration(left: Duration, right: Duration) -> Duration {
     }
 }
 
-fn device_transport_error(error: RefreshError) -> LoginError {
-    LoginError::Transport(match error {
-        RefreshError::Transport(_) => "device flow transport failure".into(),
-        _ => "device flow HTTP failure".into(),
-    })
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
+fn device_transport_error(error: RefreshError) -> DeviceProviderError {
+    match error {
+        RefreshError::Transport(_) => DeviceProviderError::Transport,
+        _ => DeviceProviderError::Http,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::refresh_adapters::fixture::FixtureTransport;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+
+    const STANDARD_AUTH: &str =
+        r#"{"user_code":"FIXTURE","device_code":"private-device-sentinel"}"#;
+    const OPENAI_AUTH: &str =
+        r#"{"user_code":"FIXTURE","device_auth_id":"private-device-sentinel"}"#;
+
+    fn response(status: u16, body: &str) -> Result<HttpResponse, RefreshError> {
+        Ok(HttpResponse {
+            status,
+            body: body.as_bytes().to_vec(),
+        })
+    }
+
+    async fn authorize_fixture(
+        openai: bool,
+        http: &dyn HttpTransport,
+        clock: &dyn DeviceClock,
+        aborted: &DeviceAbort<'_>,
+    ) -> Result<DeviceAuthorization, DeviceFlowError> {
+        if openai {
+            authorize_openai_device_flow(http, "fixture-client", clock, aborted).await
+        } else {
+            authorize_device_flow(http, &config(), clock, aborted).await
+        }
+    }
+
+    struct Sleeper<S>(S);
+
+    #[async_trait::async_trait]
+    impl<S, F> DeviceClock for Sleeper<S>
+    where
+        S: Fn(Duration) -> F + Sync,
+        F: Future<Output = ()> + Send,
+    {
+        fn now(&self) -> Instant {
+            SystemDeviceClock.now()
+        }
+
+        fn now_ms(&self) -> i64 {
+            1_000_000
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            (self.0)(duration).await;
+        }
+
+        async fn sleep_until(&self, deadline: Instant) {
+            SystemDeviceClock.sleep_until(deadline).await;
+        }
+    }
+
+    async fn run_device_flow_with_sleeper<S, F>(
+        http: &dyn HttpTransport,
+        cfg: &DeviceFlowConfig,
+        sink: &dyn Fn(&DeviceAuthorization),
+        sleep: S,
+    ) -> Result<DeviceTokens, DeviceFlowError>
+    where
+        S: Fn(Duration) -> F + Sync,
+        F: Future<Output = ()> + Send,
+    {
+        let clock = Sleeper(sleep);
+        let auth = authorize_device_flow(http, cfg, &clock, &|| false).await?;
+        sink(&auth);
+        auth.poll(http, &clock, &|| false).await
+    }
+
+    async fn run_openai_device_flow_with_sleeper<S, F>(
+        http: &dyn HttpTransport,
+        client_id: &str,
+        sink: &dyn Fn(&DeviceAuthorization),
+        sleep: S,
+    ) -> Result<DeviceTokens, DeviceFlowError>
+    where
+        S: Fn(Duration) -> F + Sync,
+        F: Future<Output = ()> + Send,
+    {
+        let clock = Sleeper(sleep);
+        let auth = authorize_openai_device_flow(http, client_id, &clock, &|| false).await?;
+        sink(&auth);
+        auth.poll(http, &clock, &|| false).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device_authorization_debug_redacts_private_code_and_preserves_public_url() {
+        for (openai, body, url) in [
+            (false, STANDARD_AUTH, ""),
+            (true, OPENAI_AUTH, "https://auth.openai.com/codex/device"),
+        ] {
+            let http = FixtureTransport::new(vec![response(200, body)]);
+            let auth = authorize_fixture(openai, &http, &SystemDeviceClock, &|| false)
+                .await
+                .unwrap();
+            assert_eq!(
+                http.requests().len(),
+                1,
+                "authorization alone does not poll"
+            );
+            assert_eq!(auth.verification_uri, url);
+            let rendered = format!("{auth:?}");
+            assert!(rendered.contains("FIXTURE"));
+            assert!(
+                !rendered.contains("private-device-sentinel"),
+                "Debug exposed the private device code"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn both_drivers_use_injected_sleep_intervals_and_wall_expiry() {
+        for (openai, auth) in [(false, STANDARD_AUTH), (true, OPENAI_AUTH)] {
+            let mut replies = vec![response(200, auth)];
+            if openai {
+                replies.extend([response(403, ""), response(404, "")]);
+            }
+            replies.extend([
+                response(400, r#"{"error":"authorization_pending","interval":11}"#),
+                response(400, r#"{"error":"slow_down"}"#),
+                response(200, r#"{"access_token":"fixture","expires_in":42}"#),
+            ]);
+            let http = FixtureTransport::new(replies);
+            let waits = Mutex::new(Vec::new());
+            let clock = Sleeper(|duration: Duration| {
+                waits.lock().unwrap().push(duration.as_secs());
+                async {}
+            });
+            let auth = authorize_fixture(openai, &http, &clock, &|| false)
+                .await
+                .unwrap();
+            let tokens = auth.poll(&http, &clock, &|| false).await.unwrap();
+            let expected: &[u64] = if openai {
+                &[5, 5, 5, 11, 16]
+            } else {
+                &[5, 11, 16]
+            };
+            assert_eq!(waits.into_inner().unwrap(), expected);
+            assert_eq!(tokens.expires_at_ms, Some(1_042_000));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn device_failures_are_typed_without_provider_text() {
+        for (status, body, expected) in [
+            (
+                400,
+                r#"{"error":"expired_token"}"#,
+                DeviceFlowError::Expired(DeviceExpiry::ProviderToken),
+            ),
+            (
+                400,
+                r#"{"error":"provider-secret-sentinel"}"#,
+                DeviceProviderError::Unsupported.into(),
+            ),
+        ] {
+            let http =
+                FixtureTransport::new(vec![response(200, STANDARD_AUTH), response(status, body)]);
+            let result =
+                run_device_flow_with_sleeper(&http, &config(), &|_| {}, |_| async {}).await;
+            assert_eq!(result, Err(expected));
+            assert_eq!(http.requests().len(), 2);
+        }
+        for (status, expected) in [
+            (401, DeviceProviderError::AuthorizationStatus(401)),
+            (200, DeviceProviderError::AuthorizationDecode),
+        ] {
+            let http = FixtureTransport::new(vec![response(status, "not-json")]);
+            let err = authorize_device_flow(&http, &config(), &SystemDeviceClock, &|| false)
+                .await
+                .unwrap_err();
+            assert_eq!(err, expected.into());
+            assert_eq!(http.requests().len(), 1);
+        }
+        let http = FixtureTransport::new(vec![
+            response(200, STANDARD_AUTH),
+            Err(RefreshError::Transport("provider-secret-sentinel".into())),
+            Err(RefreshError::Transport("provider-secret-sentinel".into())),
+            Err(RefreshError::Transport("provider-secret-sentinel".into())),
+        ]);
+        let result = run_device_flow_with_sleeper(&http, &config(), &|_| {}, |_| async {}).await;
+        assert_eq!(result, Err(DeviceProviderError::PollTransport.into()));
+        assert_eq!(http.requests().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn abort_during_poll_wait_prevents_the_request_in_both_drivers() {
+        for (openai, body) in [(false, STANDARD_AUTH), (true, OPENAI_AUTH)] {
+            let http = FixtureTransport::new(vec![response(200, body)]);
+            let abort = AtomicBool::new(false);
+            let clock = Sleeper(|_| {
+                abort.store(true, Ordering::SeqCst);
+                async {}
+            });
+            let aborted = || abort.load(Ordering::SeqCst);
+            let auth = authorize_fixture(openai, &http, &clock, &aborted)
+                .await
+                .unwrap();
+            assert_eq!(
+                auth.poll(&http, &clock, &aborted).await,
+                Err(DeviceFlowError::Cancelled)
+            );
+            assert_eq!(http.requests().len(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn abort_while_openai_poll_is_in_flight_discards_approval_without_an_exchange() {
+        struct AbortOnPoll(FixtureTransport, AtomicBool);
+        #[async_trait::async_trait]
+        impl HttpTransport for AbortOnPoll {
+            async fn post(
+                &self,
+                url: &str,
+                headers: &[(&str, &str)],
+                content_type: &str,
+                body: Vec<u8>,
+            ) -> Result<HttpResponse, RefreshError> {
+                let result = self.0.post(url, headers, content_type, body).await;
+                if self.0.requests().len() == 2 {
+                    self.1.store(true, Ordering::SeqCst);
+                }
+                result
+            }
+        }
+
+        let http = AbortOnPoll(
+            FixtureTransport::new(vec![
+                response(200, OPENAI_AUTH),
+                response(
+                    200,
+                    r#"{"authorization_code":"fixture-code","code_verifier":"fixture-verifier"}"#,
+                ),
+            ]),
+            AtomicBool::new(false),
+        );
+        let aborted = || http.1.load(Ordering::SeqCst);
+        let auth =
+            authorize_openai_device_flow(&http, "fixture-client", &SystemDeviceClock, &aborted)
+                .await
+                .unwrap();
+        assert_eq!(
+            auth.poll(&http, &SystemDeviceClock, &aborted).await,
+            Err(DeviceFlowError::Cancelled)
+        );
+        assert_eq!(http.0.requests().len(), 2);
+    }
 
     #[tokio::test]
     async fn meta_device_pending_slow_down_success_reuses_rfc8628_without_scope() {
@@ -794,7 +1180,7 @@ mod tests {
         let shown = Arc::new(Mutex::new(None));
         let shown_sink = Arc::clone(&shown);
         let sink = move |auth: &DeviceAuthorization| {
-            *shown_sink.lock().unwrap() = Some(auth.clone());
+            *shown_sink.lock().unwrap() = Some(auth.user_code.clone());
         };
         let tokens = run_device_flow_with_sleeper(&http, &cfg, &sink, move |duration| {
             seen_waits.lock().unwrap().push(duration);
@@ -805,10 +1191,7 @@ mod tests {
 
         assert_eq!(tokens.access_token, "access-1");
         assert_eq!(tokens.refresh_token, None);
-        assert_eq!(
-            shown.lock().unwrap().as_ref().unwrap().user_code,
-            "ABCD-EFGH"
-        );
+        assert_eq!(shown.lock().unwrap().as_deref(), Some("ABCD-EFGH"));
 
         let requests = http.requests();
         assert_eq!(requests.len(), 4);
@@ -1020,7 +1403,7 @@ mod tests {
             }),
         ]);
         let result = run_device_flow_with_sleeper(&http, &config(), &|_| {}, |_| async {}).await;
-        assert!(matches!(result, Err(LoginError::Device(message)) if message == "access_denied"));
+        assert_eq!(result, Err(DeviceFlowError::ProviderDenied));
         assert_eq!(http.requests().len(), 2);
     }
 
@@ -1040,7 +1423,10 @@ mod tests {
         let err = run_device_flow_with_sleeper(&http, &cfg, &|_| {}, |_| async {})
             .await
             .unwrap_err();
-        assert!(matches!(err, LoginError::Status(500, _)));
+        assert_eq!(
+            err,
+            DeviceFlowError::ProviderError(DeviceProviderError::PollStatus(500))
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1077,9 +1463,7 @@ mod tests {
             if accepted {
                 assert!(result.is_ok(), "approval before expiry may finish after it");
             } else {
-                assert!(
-                    matches!(result, Err(LoginError::Transport(message)) if message == "device code exchange timed out")
-                );
+                assert_eq!(result, Err(DeviceProviderError::ExchangeTimeout.into()));
             }
         }
     }
@@ -1089,10 +1473,87 @@ mod tests {
 mod expiry_rules {
     use super::*;
 
+    // Use a different epoch so direct Tokio reads and timers cannot accidentally
+    // satisfy these tests instead of the injected clock.
+    struct ShiftedClock;
+
+    impl ShiftedClock {
+        const SHIFT: Duration = Duration::from_secs(3600);
+    }
+
+    #[async_trait::async_trait]
+    impl DeviceClock for ShiftedClock {
+        fn now(&self) -> Instant {
+            Instant::now() + Self::SHIFT
+        }
+
+        fn now_ms(&self) -> i64 {
+            2_000_000
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            tokio::time::sleep(duration).await;
+        }
+
+        async fn sleep_until(&self, deadline: Instant) {
+            tokio::time::sleep_until(deadline - Self::SHIFT).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_device_flow_keeps_authorization_deadline_during_a_held_poll() {
+        struct HeldPoll(tokio::sync::Notify);
+        #[async_trait::async_trait]
+        impl HttpTransport for HeldPoll {
+            async fn post(
+                &self,
+                url: &str,
+                _: &[(&str, &str)],
+                _: &str,
+                _: Vec<u8>,
+            ) -> Result<HttpResponse, RefreshError> {
+                if url.ends_with("/device") {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: br#"{"user_code":"FIXTURE","device_code":"private","expires_in":9}"#
+                            .to_vec(),
+                    });
+                }
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+        let http = HeldPoll(tokio::sync::Notify::new());
+        let cfg = DeviceFlowConfig::new(
+            "https://issuer.test/device",
+            "https://issuer.test/token",
+            "fixture-client",
+            DeviceBodyEncoding::Form,
+        );
+        let started = ShiftedClock.now();
+        let auth = authorize_device_flow(&http, &cfg, &ShiftedClock, &|| false)
+            .await
+            .unwrap();
+        assert_eq!(auth.deadline(), started + Duration::from_secs(9));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(auth.poll(&http, &ShiftedClock, &|| false), async {
+                http.0.notified().await;
+                tokio::time::advance(Duration::from_secs(3)).await;
+            })
+        })
+        .await
+        .expect("the held poll must start and then end at the authorization deadline");
+        assert_eq!(
+            result,
+            Err(DeviceFlowError::Expired(DeviceExpiry::Deadline))
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn device_authorization_deadline_cancels_an_in_flight_poll() {
         let mut polls = 0;
-        let mut request = || {
+        let request = || {
             polls += 1;
             async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1105,18 +1566,20 @@ mod expiry_rules {
         let lifetime = Duration::from_secs(7);
         let result = tokio::time::timeout(
             lifetime + Duration::from_millis(1),
-            run_poll_loop_typed(
-                &mut request,
-                &mut Duration::from_secs(5),
+            run_poll_loop(
+                request,
+                Duration::from_secs(5),
                 Instant::now() + lifetime,
-                &mut tokio::time::sleep,
-                parse_token_response,
+                &SystemDeviceClock,
+                &|| false,
+                |poll| parse_token_response(poll, &SystemDeviceClock),
             ),
         )
         .await
         .expect("an in-flight poll must not postpone expiry");
-        assert!(
-            matches!(result, Err(LoginError::Device(message)) if message == "device authorization expired")
+        assert_eq!(
+            result,
+            Err(DeviceFlowError::Expired(DeviceExpiry::Deadline))
         );
         assert_eq!(polls, 1);
     }
@@ -1124,7 +1587,7 @@ mod expiry_rules {
     #[test]
     fn token_poll_keeps_the_account_identity_token() {
         let body = br#"{"access_token":"new","id_token":"identity-jwt"}"#.to_vec();
-        match parse_token_response(HttpResponse { status: 200, body }) {
+        match parse_token_response(HttpResponse { status: 200, body }, &SystemDeviceClock) {
             PollDecision::Success(tokens) => {
                 assert!(tokens.id_token.as_deref() == Some("identity-jwt"))
             }
@@ -1135,7 +1598,7 @@ mod expiry_rules {
     #[tokio::test(start_paused = true)]
     async fn device_poll_wait_is_clamped_after_slow_down() {
         let mut polls = 0;
-        let mut request = || {
+        let request = || {
             polls += 1;
             std::future::ready(Ok(HttpResponse {
                 status: 400,
@@ -1145,18 +1608,20 @@ mod expiry_rules {
         let lifetime = Duration::from_secs(7);
         let result = tokio::time::timeout(
             lifetime + Duration::from_millis(1),
-            run_poll_loop_typed(
-                &mut request,
-                &mut Duration::from_secs(5),
+            run_poll_loop(
+                request,
+                Duration::from_secs(5),
                 Instant::now() + lifetime,
-                &mut tokio::time::sleep,
-                parse_token_response,
+                &SystemDeviceClock,
+                &|| false,
+                |poll| parse_token_response(poll, &SystemDeviceClock),
             ),
         )
         .await
         .expect("device flow must return at expiry even after slow_down");
-        assert!(
-            matches!(result, Err(LoginError::Device(message)) if message == "device authorization expired")
+        assert_eq!(
+            result,
+            Err(DeviceFlowError::Expired(DeviceExpiry::Deadline))
         );
         assert_eq!(polls, 1, "must not poll again after expiry");
     }
@@ -1168,7 +1633,7 @@ mod expiry_rules {
             crate::encoding::base64url(br#"{"exp":2000000000}"#)
         );
         let body = serde_json::to_vec(&serde_json::json!({"access_token":jwt})).unwrap();
-        match parse_token_response(HttpResponse { status: 200, body }) {
+        match parse_token_response(HttpResponse { status: 200, body }, &SystemDeviceClock) {
             PollDecision::Success(tokens) => {
                 assert_eq!(tokens.expires_at_ms, Some(2_000_000_000_000))
             }

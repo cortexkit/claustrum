@@ -154,11 +154,7 @@ pub fn cmd_login(
         (bound_redirect, authorize_url)
     };
 
-    println!("Open this URL in a browser signed into the account to custody:");
-    println!();
-    println!("  {authorize_url}");
-    println!();
-    super::browser_login::choose_and_present(args, approve_on, &authorize_url)?;
+    super::browser_login::choose_and_present(args, approve_on, &authorize_url, None)?;
     let callback = super::tokio_block_on(super::browser_login::read_callback(
         listener,
         redirect_uri,

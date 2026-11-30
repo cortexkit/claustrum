@@ -22,6 +22,8 @@ const HANG_GUARD: Duration = Duration::from_secs(120);
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/terminal_cli.rs"]
+mod terminal_cli;
 
 fn cli() -> Command {
     let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
@@ -654,6 +656,61 @@ fn non_tty_defaults_show_and_headless_defaults_to_another_device() {
 }
 
 #[test]
+fn interactive_browser_choice_precedes_the_link_and_callback_wait() {
+    for (location, question, show) in [
+        (
+            "this",
+            "Open it in your browser, or copy the link?",
+            &b"\x1b[B\x1b[B\r"[..],
+        ),
+        ("other", "Copy the link, or just show it?", &b"\x1b[B\r"[..]),
+    ] {
+        let fixture = Fixture::new();
+        let mut command =
+            fixture.command("anthropic", &["--approve-on", location, "--no-listener"]);
+        command.env("TERM", "xterm-256color");
+        let helpers = fixture.helper_tools(&mut command, false);
+        let paste_prompt = "After approving, the page shows a short code";
+        // A rejected paste proves callback input is being read without another menu.
+        let (status, output) = terminal_cli::run(
+            command,
+            &[
+                ("Just show it", show, false),
+                (paste_prompt, b"not a callback\r", true),
+                ("Could not parse the login callback", b"\x04", true),
+            ],
+        );
+        let url_prefix = format!("  {}/authorize?", fixture.origin);
+        let url = output
+            .lines()
+            .find(|line| line.starts_with(&url_prefix))
+            .expect("expected a fake authorization URL")
+            .trim();
+        let transcript = output.replace(url, "[URL redacted]");
+        println!("Anthropic login (--approve-on {location} --no-listener):\n{transcript}");
+
+        let (before_url, after_url) = transcript.split_once("[URL redacted]").unwrap();
+        let (before_heading, _) = before_url
+            .split_once("in a browser signed into the account to custody:")
+            .unwrap();
+        assert!(
+            before_heading.contains(question),
+            "{location}: the browser question must precede the URL"
+        );
+        let (before_wait, _) = after_url.split_once(paste_prompt).unwrap();
+        assert!(
+            before_wait.trim().is_empty(),
+            "{location}: the paste instructions must immediately follow the URL"
+        );
+        assert_eq!(output.matches(url).count(), 1);
+        assert!(!helpers.exists());
+        assert!(!status.success());
+        assert!(output.contains("Could not parse the login callback"));
+        assert!(output.contains("stdin closed before a valid login callback was received"));
+    }
+}
+
+#[test]
 fn clipboard_gets_the_url_once_on_stdin_and_not_in_argv() {
     let fixture = Fixture::new();
     let server = fixture.exchange(true);
@@ -712,7 +769,8 @@ fn clipboard_failure_shows_the_url_and_still_accepts_a_callback() {
     login.until("Could not copy the link to the clipboard");
     login.paste(&format!("code#{}", param(&url, "state")));
     let output = login.finish(true);
-    assert!(output.matches(&url).count() >= 2, "{output}");
+    assert_eq!(output.matches(&url).count(), 1);
+    assert!(output.contains("Use the URL above instead."));
     server.join().unwrap();
 }
 

@@ -1,0 +1,620 @@
+//! Admission shared by the desktop's operator and login methods.
+//!
+//! Call `AdminSurface::capture_operator_bind(channel: u16, epoch: u32) -> Option<OperatorBind>`
+//! when accepting the frame, before starting its task. Call
+//! `OperatorBind::admits(channel, epoch, params, is_live)` on that same token before
+//! decoding typed params. The caller supplies the live route-epoch check.
+//! A login commit that already holds the id lock uses
+//! `admin_surface::apply_unlocked(&EncryptedStore, AdminOpBody, &str) -> Result<Value, AdminApplyError>`;
+//! the function validates and applies one op without acquiring another lock.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use credentials_core::admin_ops::AdminOpBody;
+use credentials_core::store::StoreOpError;
+use serde_json::{json, Value};
+use subc_protocol::{EnvelopeHeader, Principal};
+
+use crate::admin_surface::{
+    encoded_refusal, AdminApplyError, AdminDispatch, AdminSurface, MAX_OP_BODY_LEN,
+};
+
+const DESKTOP_APP: &str = "alfonso-desktop";
+pub type RouteEpochMap = Mutex<HashMap<u16, u32>>;
+
+/// Keep close or rebind from interleaving between the live check and `action`.
+/// Use only for synchronous hand-offs, never for the work being handed off.
+pub(crate) fn while_live<T>(
+    epochs: &RouteEpochMap,
+    channel: u16,
+    epoch: u32,
+    action: impl FnOnce() -> T,
+) -> Option<T> {
+    let epochs = epochs.lock().unwrap_or_else(|p| p.into_inner());
+    (epochs.get(&channel) == Some(&epoch)).then(action)
+}
+
+/// Authority captured from the daemon-stamped bind, never from request params.
+pub struct OperatorBind {
+    channel: u16,
+    epoch: u32,
+}
+
+impl OperatorBind {
+    pub(crate) fn capture(
+        channel: u16,
+        epoch: u32,
+        principal: &Principal,
+        operator_app: Option<&str>,
+        scope_present: bool,
+        federated_scope: bool,
+    ) -> Option<Self> {
+        (operator_app == Some(DESKTOP_APP)
+            && matches!(principal, Principal::Direct)
+            && !crate::federation::ingress::is_callosum(principal)
+            && !scope_present
+            && !federated_scope)
+            .then_some(Self { channel, epoch })
+    }
+
+    pub fn admits(
+        &self,
+        channel: u16,
+        epoch: u32,
+        params: &Value,
+        is_live: impl FnOnce(u16, u32) -> bool,
+    ) -> bool {
+        channel == self.channel
+            && epoch == self.epoch
+            && params.get("enrollment_token").is_none()
+            && is_live(self.channel, self.epoch)
+    }
+
+    pub fn actor(&self) -> &'static str {
+        "operator_app:alfonso-desktop"
+    }
+
+    pub(crate) fn while_live<T>(
+        &self,
+        epochs: &RouteEpochMap,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        while_live(epochs, self.channel, self.epoch, action)
+    }
+}
+
+/// Check the captured bind before interpreting params as an op. `None` means
+/// the caller was not admitted or the epoch was retired before hand-off.
+pub async fn execute_operator_op(
+    admin: &AdminSurface,
+    bind: Option<&OperatorBind>,
+    epochs: &RouteEpochMap,
+    header: EnvelopeHeader,
+    params: Value,
+) -> Option<Value> {
+    let bind = bind.filter(|bind| {
+        bind.admits(header.channel, header.epoch, &params, |channel, epoch| {
+            while_live(epochs, channel, epoch, || ()).is_some()
+        })
+    })?;
+    let op = match decode_op(params) {
+        Some(op) => op,
+        None => return Some(refusal("invalid_params", "permanent")),
+    };
+    if !allowed_op(&op) {
+        return Some(refusal("operator_op_not_allowed", "permanent"));
+    }
+    match admin.dispatch(op, bind.actor(), Some((bind, epochs))).await {
+        AdminDispatch::Local(Ok(result)) => Some(result),
+        AdminDispatch::Local(Err(AdminApplyError::UnsupportedSchemaVersion { .. })) => {
+            Some(refusal("op_version_unsupported", "permanent"))
+        }
+        AdminDispatch::Local(Err(AdminApplyError::Store(error))) => Some(store_refusal(&error)),
+        AdminDispatch::BindChanged => None,
+        AdminDispatch::Daemon(_) => unreachable!("operator allow-list contains a daemon op"),
+    }
+}
+
+fn decode_op(params: Value) -> Option<AdminOpBody> {
+    // The route envelope has decoded params as JSON, but not as an operation.
+    // Limit the body before interpreting any of its fields as typed data.
+    if serde_json::to_vec(&params).ok()?.len() > MAX_OP_BODY_LEN {
+        return None;
+    }
+    serde_json::from_value(params).ok()
+}
+
+fn allowed_op(op: &AdminOpBody) -> bool {
+    // The admin CLI revokes exact/category grants with V2. The legacy prefix-grant
+    // revoke is not an allowed desktop operation.
+    matches!(
+        op,
+        AdminOpBody::Status { .. }
+            | AdminOpBody::Remove { .. }
+            | AdminOpBody::Logout { .. }
+            | AdminOpBody::Reactivate { .. }
+            | AdminOpBody::SetPlan { .. }
+            | AdminOpBody::SetProviders { .. }
+            | AdminOpBody::ClearCondition { .. }
+            | AdminOpBody::GrantRevokeV2 { .. }
+            | AdminOpBody::EnrollDeny { .. }
+            | AdminOpBody::EnrollRevoke { .. }
+    )
+}
+
+fn store_refusal(error: &StoreOpError) -> Value {
+    use StoreOpError as E;
+
+    if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {
+        return refusal(code, class);
+    }
+    let (code, class) = match error {
+        E::Encode(message) => match encoded_refusal(message) {
+            Some((code, _)) => (code, "permanent"),
+            None => ("store_error", "transient"),
+        },
+        E::Store(_) | E::CorruptVault(_) => ("store_error", "transient"),
+        E::NotFound => ("not_found", "permanent"),
+        E::AlreadyExists => ("exists", "permanent"),
+        E::CasMismatch => ("conflict", "transient"),
+        E::Fenced { .. } => ("fenced", "transient"),
+        E::Quarantined | E::Decrypt(_) | E::Corrupt(_) => ("corrupt", "permanent"),
+        E::NeedsReauth => ("needs_reauth", "auth_required"),
+        E::ConditionNotAdmitted => ("condition_not_admitted", "permanent"),
+        E::ConditionStatusRefused => ("condition_status_refused", "permanent"),
+        E::ConditionLinkRefused => ("condition_link_refused", "permanent"),
+        E::InvalidDepositGrant => ("invalid_deposit_grant", "permanent"),
+        E::DepositCookieNotPermitted => ("deposit_cookie_not_permitted", "permanent"),
+        E::AccountIdentityMismatch { .. } => ("account_identity_mismatch", "permanent"),
+        E::SuppliedIdentityContradictsClaim { .. } => {
+            ("supplied_identity_contradicts_claim", "permanent")
+        }
+        E::ShortTermBedrockKey { .. } => ("short_term_bedrock_key", "permanent"),
+        E::SecretHomeElsewhere { .. } => ("secret_home_elsewhere", "permanent"),
+        E::SecretRemoteSetupIncomplete { .. } => ("secret_remote_setup_incomplete", "permanent"),
+        E::SecretHomeNotEmpty { .. } => ("secret_home_not_empty", "permanent"),
+        // These variants all define a wire code and class. Listing them here
+        // makes a new variant require an explicit mapping decision.
+        E::ModuleSecret(_)
+        | E::InvalidAgentSsh
+        | E::SigningKeyNotFound
+        | E::NotSigningKey
+        | E::ConditionHomeOwned
+        | E::KindMismatch { .. }
+        | E::InvalidCredentialId
+        | E::InvalidCategoryName
+        | E::InvalidServiceName { .. }
+        | E::ServiceInProviderCatalog { .. }
+        | E::InvalidPlanTier
+        | E::InvalidDisplayName
+        | E::InvalidProviderId { .. }
+        | E::InvalidGatewaySettings { .. }
+        | E::GatewayFixed { .. }
+        | E::InvalidPrincipal
+        | E::DeclaredGrant { .. }
+        | E::SettingsGrant { .. }
+        | E::EnrollmentNameHasGrants { .. }
+        | E::CredentialIdIsRemote
+        | E::CredentialIdIsLocal
+        | E::InvalidMemberId
+        | E::MemberGrantSharingSwitch { .. }
+        | E::RemoteRecordHomeWatch { .. }
+        | E::TransferKeyReserved
+        | E::FleetKeyReserved
+        | E::BusKeyReserved
+        | E::HubAudienceReserved
+        | E::TransferKeyProtected
+        | E::PolicyRootProtected
+        | E::GitHubAppCompanionProtected
+        | E::PolicyRootExists
+        | E::PolicyRootEstablished
+        | E::PolicyRootAbsent
+        | E::SecretSetupIncomplete
+        | E::SecretMultiHostDisabled
+        | E::SecretBasicAuthDisabled
+        | E::SecretLocalProgramsDisabled
+        | E::SecretNameExists => unreachable!("store error is missing its wire code or class"),
+    };
+    refusal(code, class)
+}
+
+fn refusal(code: &str, class: &str) -> Value {
+    let message = match code {
+        "operator_op_not_allowed" => "This operation is not available from the desktop app.",
+        "op_version_unsupported" => "This vault does not support that operation version.",
+        "invalid_params" => "The operation parameters are invalid.",
+        "not_found" => "The requested item was not found.",
+        "exists" => "The requested item already exists.",
+        "conflict" => "The item changed before the operation could complete.",
+        "fenced" => "Another process took over the vault.",
+        "corrupt" => "The vault could not read the credential.",
+        "needs_reauth" => "Sign in again to use this credential.",
+        "store_error" => "The vault could not complete the operation.",
+        "invalid_plan_tier" => "The plan tier is invalid.",
+        "invalid_provider_id" => "A provider ID is invalid.",
+        "declared_grant" => "This grant is managed by its module.",
+        "member_grant_sharing_switch" => "This grant is managed by the sharing switch.",
+        "policy_root_protected" => "The policy root cannot be changed by this operation.",
+        "github_app_companion_protected" => {
+            "The GitHub App companion cannot be changed by this operation."
+        }
+        "gateway_fixed" => "This gateway setting cannot be changed after creation.",
+        "invalid_category_name" => "The category name is invalid.",
+        "invalid_principal" => "The grant principal is invalid.",
+        "transfer_key_reserved" | "transfer_key_protected" => {
+            "This operation is not permitted on the transfer key."
+        }
+        "condition_home_owned" | "remote_record_home_watch" => {
+            "This item is managed by its home vault."
+        }
+        "credential_id_is_remote" => "This credential belongs to another vault.",
+        _ => "The vault refused the operation.",
+    };
+    json!({"error": {"code": code, "class": class, "message": message}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use credentials_core::gateway::{GatewayFixedRule, GatewaySettingsRule};
+    use credentials_core::provider_ids::ProviderIdRule;
+    use credentials_core::record::CredentialKind;
+    use credentials_core::store::module_secrets::ModuleSecretError as M;
+    use credentials_core::EnvelopeError;
+
+    #[test]
+    fn operator_op_store_error_mapping_is_typed_and_drops_diagnostics() {
+        use StoreOpError as E;
+        const P: &str = "permanent";
+        const T: &str = "transient";
+        const GENERIC: &str = "The vault refused the operation.";
+        const STORE: &str = "The vault could not complete the operation.";
+        const NOT_FOUND: &str = "The requested item was not found.";
+        const INVALID: &str = "The operation parameters are invalid.";
+        const CORRUPT: &str = "The vault could not read the credential.";
+        const DECLARED: &str = "This grant is managed by its module.";
+        const HOME: &str = "This item is managed by its home vault.";
+        const TRANSFER: &str = "This operation is not permitted on the transfer key.";
+        let detail = || "fixture-diagnostic".to_owned();
+        let cases = [
+            (
+                E::ModuleSecret(M::Protected),
+                "module_secret_protected",
+                P,
+                GENERIC,
+            ),
+            (
+                E::ModuleSecret(M::VersionConflict),
+                "module_secret_version_conflict",
+                P,
+                GENERIC,
+            ),
+            (E::ModuleSecret(M::Limit), "module_secret_limit", P, GENERIC),
+            (
+                E::ModuleSecret(M::InvalidParams),
+                "invalid_params",
+                P,
+                INVALID,
+            ),
+            (E::ModuleSecret(M::NotFound), "not_found", P, NOT_FOUND),
+            (E::ModuleSecret(M::Corrupt), "corrupt", P, CORRUPT),
+            (E::ModuleSecret(M::VaultLocked), "vault_locked", T, GENERIC),
+            (E::ModuleSecret(M::Store), "store_error", T, STORE),
+            (E::InvalidAgentSsh, "invalid_params", P, INVALID),
+            (E::NotFound, "not_found", P, NOT_FOUND),
+            (E::SigningKeyNotFound, "signing_key_not_found", P, GENERIC),
+            (E::NotSigningKey, "not_signing_key", P, GENERIC),
+            (
+                E::ConditionNotAdmitted,
+                "condition_not_admitted",
+                P,
+                GENERIC,
+            ),
+            (
+                E::ConditionStatusRefused,
+                "condition_status_refused",
+                P,
+                GENERIC,
+            ),
+            (
+                E::ConditionLinkRefused,
+                "condition_link_refused",
+                P,
+                GENERIC,
+            ),
+            (E::ConditionHomeOwned, "condition_home_owned", P, HOME),
+            (
+                E::AlreadyExists,
+                "exists",
+                P,
+                "The requested item already exists.",
+            ),
+            (
+                E::CasMismatch,
+                "conflict",
+                T,
+                "The item changed before the operation could complete.",
+            ),
+            (
+                E::KindMismatch {
+                    credential_id: detail(),
+                    stored_kind: CredentialKind::ApiKey,
+                },
+                "kind_mismatch",
+                P,
+                GENERIC,
+            ),
+            (E::InvalidCredentialId, "invalid_credential_id", P, GENERIC),
+            (
+                E::InvalidCategoryName,
+                "invalid_category_name",
+                P,
+                "The category name is invalid.",
+            ),
+            (
+                E::InvalidServiceName { service: detail() },
+                "invalid_service_name",
+                P,
+                GENERIC,
+            ),
+            (
+                E::ServiceInProviderCatalog { service: detail() },
+                "service_in_provider_catalog",
+                P,
+                GENERIC,
+            ),
+            (
+                E::InvalidPlanTier,
+                "invalid_plan_tier",
+                P,
+                "The plan tier is invalid.",
+            ),
+            (E::InvalidDisplayName, "invalid_params", P, INVALID),
+            (
+                E::InvalidProviderId {
+                    rule: ProviderIdRule::Charset,
+                    value: detail(),
+                },
+                "invalid_provider_id",
+                P,
+                "A provider ID is invalid.",
+            ),
+            (
+                E::InvalidGatewaySettings {
+                    rule: GatewaySettingsRule::Kind,
+                },
+                "invalid_gateway_settings",
+                P,
+                GENERIC,
+            ),
+            (
+                E::GatewayFixed {
+                    rule: GatewayFixedRule::Kind,
+                },
+                "gateway_fixed",
+                P,
+                "This gateway setting cannot be changed after creation.",
+            ),
+            (
+                E::InvalidPrincipal,
+                "invalid_principal",
+                P,
+                "The grant principal is invalid.",
+            ),
+            (
+                E::DeclaredGrant {
+                    module_id: detail(),
+                },
+                "declared_grant",
+                P,
+                DECLARED,
+            ),
+            (
+                E::SettingsGrant {
+                    module_id: detail(),
+                },
+                "declared_grant",
+                P,
+                DECLARED,
+            ),
+            (
+                E::EnrollmentNameHasGrants { name: detail() },
+                "enrollment_name_has_grants",
+                P,
+                GENERIC,
+            ),
+            (E::InvalidDepositGrant, "invalid_deposit_grant", P, GENERIC),
+            (
+                E::DepositCookieNotPermitted,
+                "deposit_cookie_not_permitted",
+                P,
+                GENERIC,
+            ),
+            (
+                E::AccountIdentityMismatch {
+                    credential_id: detail(),
+                    retained_account_id: detail(),
+                    incoming_account_id: detail(),
+                },
+                "account_identity_mismatch",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SuppliedIdentityContradictsClaim {
+                    credential_id: detail(),
+                    supplied_account_id: detail(),
+                    derived_account_id: detail(),
+                },
+                "supplied_identity_contradicts_claim",
+                P,
+                GENERIC,
+            ),
+            (
+                E::ShortTermBedrockKey {
+                    expires_at_ms: None,
+                },
+                "short_term_bedrock_key",
+                P,
+                GENERIC,
+            ),
+            (E::Quarantined, "corrupt", P, CORRUPT),
+            (
+                E::NeedsReauth,
+                "needs_reauth",
+                "auth_required",
+                "Sign in again to use this credential.",
+            ),
+            (
+                E::CredentialIdIsRemote,
+                "credential_id_is_remote",
+                P,
+                "This credential belongs to another vault.",
+            ),
+            (E::CredentialIdIsLocal, "credential_id_is_local", P, GENERIC),
+            (E::InvalidMemberId, "invalid_member_id", P, GENERIC),
+            (
+                E::MemberGrantSharingSwitch {
+                    member_id: detail(),
+                },
+                "member_grant_sharing_switch",
+                P,
+                "This grant is managed by the sharing switch.",
+            ),
+            (
+                E::RemoteRecordHomeWatch {
+                    credential_id: detail(),
+                    home_member: detail(),
+                },
+                "remote_record_home_watch",
+                P,
+                HOME,
+            ),
+            (E::TransferKeyReserved, "transfer_key_reserved", P, TRANSFER),
+            (E::FleetKeyReserved, "fleet_key_reserved", P, GENERIC),
+            (E::BusKeyReserved, "bus_key_reserved", P, GENERIC),
+            (E::HubAudienceReserved, "hub_audience_reserved", P, GENERIC),
+            (
+                E::TransferKeyProtected,
+                "transfer_key_protected",
+                P,
+                TRANSFER,
+            ),
+            (
+                E::PolicyRootProtected,
+                "policy_root_protected",
+                P,
+                "The policy root cannot be changed by this operation.",
+            ),
+            (
+                E::GitHubAppCompanionProtected,
+                "github_app_companion_protected",
+                P,
+                "The GitHub App companion cannot be changed by this operation.",
+            ),
+            (E::PolicyRootExists, "policy_root_exists", P, GENERIC),
+            (
+                E::PolicyRootEstablished,
+                "policy_root_established",
+                P,
+                GENERIC,
+            ),
+            (E::PolicyRootAbsent, "policy_root_absent", P, GENERIC),
+            (
+                E::SecretSetupIncomplete,
+                "secret_setup_incomplete",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretMultiHostDisabled,
+                "secret_multi_host_disabled",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretBasicAuthDisabled,
+                "secret_basic_auth_disabled",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretLocalProgramsDisabled,
+                "secret_local_programs_disabled",
+                P,
+                GENERIC,
+            ),
+            (E::SecretNameExists, "name_exists", P, GENERIC),
+            (
+                E::SecretHomeElsewhere {
+                    home_member: detail(),
+                },
+                "secret_home_elsewhere",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretRemoteSetupIncomplete {
+                    remedy_member: Some(detail()),
+                },
+                "secret_remote_setup_incomplete",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretHomeNotEmpty {
+                    agent_secrets: 1,
+                    grants: 2,
+                    flow_grants: 3,
+                    pending_requests: 4,
+                },
+                "secret_home_not_empty",
+                P,
+                GENERIC,
+            ),
+            (E::Decrypt(EnvelopeError::Decrypt), "corrupt", P, CORRUPT),
+            (E::Corrupt(detail()), "corrupt", P, CORRUPT),
+            (
+                E::Fenced {
+                    holder_epoch: 1,
+                    db_epoch: 2,
+                },
+                "fenced",
+                T,
+                "Another process took over the vault.",
+            ),
+            (E::Encode(detail()), "store_error", T, STORE),
+            (E::CorruptVault(detail()), "store_error", T, STORE),
+            (E::Store(detail()), "store_error", T, STORE),
+        ];
+        for (error, code, class, message) in cases {
+            assert_eq!(
+                store_refusal(&error),
+                json!({"error":{"code":code,"class":class,"message":message}}),
+                "{code}"
+            );
+        }
+        for (code, message) in [
+            ("federation_requires_daemon", GENERIC),
+            ("remote_record", GENERIC),
+            ("invalid_params", INVALID),
+            ("agent_invalid", GENERIC),
+            ("github_app_agent_exists", GENERIC),
+            ("policy_identity_agent_mismatch", GENERIC),
+            ("policy_identity_not_active_github_app", GENERIC),
+            ("policy_binding_conflict", GENERIC),
+            ("rules_release_unknown", GENERIC),
+            ("not_found", NOT_FOUND),
+            ("stale_base", GENERIC),
+            ("policy_unavailable", GENERIC),
+        ] {
+            let error = E::Encode(format!("{code}: {}", detail()));
+            assert_eq!(
+                store_refusal(&error),
+                json!({"error":{"code":code,"class":P,"message":message}}),
+                "{code}"
+            );
+        }
+    }
+}

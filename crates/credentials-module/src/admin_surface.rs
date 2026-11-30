@@ -42,6 +42,8 @@ use credentials_core::store::{
 };
 use subc_protocol::Principal;
 
+use crate::operator_admission::{OperatorBind, RouteEpochMap};
+
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
 
@@ -56,8 +58,8 @@ const NONCE_TTL: Duration = Duration::from_secs(30);
 /// admin flow). Small: admin is a human-driven, low-rate operation.
 const MAX_OUTSTANDING_NONCES: usize = 128;
 
-/// Max authenticated op-body size. Bounds MAC work and decode cost per op.
-const MAX_OP_BODY_LEN: usize = 1 << 20; // 1 MiB
+/// Max op-body size. Bounds MAC work and typed decode cost per op.
+pub(crate) const MAX_OP_BODY_LEN: usize = 1 << 20; // 1 MiB
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
 /// non-secret reason string; the wire maps it to a route error.
@@ -72,6 +74,81 @@ pub enum AdminOutcome {
     Ok(serde_json::Value),
     /// A refused op (gate failure, bad MAC, expired/used nonce, oversize, decode).
     Refused(String),
+}
+
+pub enum AdminApplyError {
+    UnsupportedSchemaVersion { version: u32, policy_derive: bool },
+    Store(StoreOpError),
+}
+
+impl std::fmt::Debug for AdminApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedSchemaVersion {
+                version,
+                policy_derive,
+            } => f
+                .debug_struct("UnsupportedSchemaVersion")
+                .field("version", version)
+                .field("policy_derive", policy_derive)
+                .finish(),
+            Self::Store(_) => f.write_str("Store(..)"),
+        }
+    }
+}
+
+fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
+    if !op.has_valid_schema_version() {
+        return Err(AdminApplyError::UnsupportedSchemaVersion {
+            version: op.schema_version(),
+            policy_derive: matches!(op, AdminOpBody::AgentPolicyDerive { .. }),
+        });
+    }
+    op.check_github_app_companion()
+        .map_err(AdminApplyError::Store)
+}
+
+/// Apply one local op. The caller must already hold the admin lock if the op has
+/// a `lock_id`; this function never waits for a lock or performs outbound work.
+pub fn apply_unlocked(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+) -> Result<serde_json::Value, AdminApplyError> {
+    validate_op(&op)?;
+    credentials_core::admin_ops::apply(store, op, actor).map_err(AdminApplyError::Store)
+}
+
+pub(crate) enum AdminDispatch {
+    Daemon(AdminOutcome),
+    Local(Result<serde_json::Value, AdminApplyError>),
+    BindChanged,
+}
+
+impl AdminDispatch {
+    fn into_admin_outcome(self) -> AdminOutcome {
+        match self {
+            Self::Daemon(outcome) => outcome,
+            Self::Local(Ok(result)) => AdminOutcome::Ok(result),
+            Self::Local(Err(AdminApplyError::Store(error))) => store_err(error),
+            Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion {
+                version,
+                policy_derive,
+            })) => {
+                let supported = if policy_derive {
+                    "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release"
+                } else {
+                    "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3"
+                };
+                AdminOutcome::Refused(format!(
+                    "unsupported admin op schema version/variant pairing {version} ({supported})"
+                ))
+            }
+            Self::BindChanged => {
+                AdminOutcome::Refused("admin ops require the same direct bind".into())
+            }
+        }
+    }
 }
 
 pub enum ConnectorAdmission {
@@ -507,9 +584,23 @@ impl AdminSurface {
         }
     }
 
+    /// Capture operator authority from the bind that accepted this frame.
+    pub fn capture_operator_bind(&self, channel: u16, epoch: u32) -> Option<OperatorBind> {
+        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let bound = binds.get(&channel).filter(|bound| bound.epoch == epoch)?;
+        OperatorBind::capture(
+            channel,
+            epoch,
+            &bound.principal,
+            bound.operator_app.as_deref(),
+            bound.scope_present,
+            bound.federated_scope,
+        )
+    }
+
     /// Snapshot who a route bind speaks for, through the federation ingress mapping
-    /// (`federation::map_route_caller`). This is the one place the request path reads a
-    /// channel's principal and harness, so the mapping covers every operation. With the
+    /// (`federation::map_route_caller`). This is where the request path reads a channel's
+    /// principal and harness for federation mapping. With the
     /// member-mapping gate off, callosum relaying another computer's call (a `fed-`
     /// harness) gets no principal. The gate is read
     /// from the store's committed snapshot, and only for callosum's routes, so the
@@ -781,31 +872,25 @@ impl AdminSurface {
             Ok(op) => op,
             Err(e) => return AdminOutcome::Refused(format!("admin op body not decodable: {e}")),
         };
-        self.dispatch(op).await
+        self.dispatch(op, ROUTE_ADMIN_ACTOR, None)
+            .await
+            .into_admin_outcome()
     }
 
-    async fn dispatch(&self, op: AdminOpBody) -> AdminOutcome {
-        // Every op carries a schema version `v` paired with its variant. An
-        // unknown version is refused (never best-effort-parsed) so a future field
-        // addition can't be silently dropped by an old module — the caller learns
-        // the module is too old rather than getting a partial write.
-        if !op.has_valid_schema_version() {
-            let supported = if matches!(op, AdminOpBody::AgentPolicyDerive { .. }) {
-                "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release"
-            } else {
-                "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3"
-            };
-            return AdminOutcome::Refused(format!(
-                "unsupported admin op schema version/variant pairing {} ({supported})",
-                op.schema_version()
-            ));
-        }
-        if let Err(error) = op.check_github_app_companion() {
-            return store_err(error);
+    pub(crate) async fn dispatch(
+        &self,
+        op: AdminOpBody,
+        actor: &'static str,
+        operator_bind: Option<(&OperatorBind, &RouteEpochMap)>,
+    ) -> AdminDispatch {
+        // Validate even the ops that take the asynchronous daemon path: a version
+        // this build does not understand must never reach an outbound call.
+        if let Err(error) = validate_op(&op) {
+            return AdminDispatch::Local(Err(error));
         }
         // Ops that await outbound calls never reach the synchronous `apply` path.
         if op.requires_daemon() {
-            return match op {
+            return AdminDispatch::Daemon(match op {
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
@@ -823,7 +908,7 @@ impl AdminSurface {
                     self.github_apps.webhook_rotate(&self.engine, &slug).await
                 }
                 other => self.dispatch_federation(other).await,
-            };
+            });
         }
         // Apply through the SHARED core applier so the online and offline admin paths
         // can never diverge in what an op does. A credential-scoped op runs under the
@@ -835,26 +920,35 @@ impl AdminSurface {
             None => None,
         };
         let store = Arc::clone(self.engine.store());
-        let result = tokio::task::spawn_blocking(move || {
+        let apply = move || {
             // The worker owns the admission guard: a dropped reply cannot unlock
             // the credential before this mutation commits.
             let _guard = guard;
-            credentials_core::admin_ops::apply(&store, op, ROUTE_ADMIN_ACTOR)
-        })
-        .await
-        .unwrap_or_else(|_| Err(StoreOpError::Store("admin store task failed".into())));
-        match result {
-            Ok(v) => {
-                if v.get("declared_grants_incomplete")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
-                {
-                    tracing::warn!("declared grants could not be read completely");
-                }
-                AdminOutcome::Ok(v)
+            apply_unlocked(&store, op, actor)
+        };
+        let spawn = || tokio::task::spawn_blocking(apply);
+        let worker = match operator_bind {
+            Some((bind, epochs)) => match bind.while_live(epochs, spawn) {
+                Some(worker) => worker,
+                None => return AdminDispatch::BindChanged,
+            },
+            None => spawn(),
+        };
+        let result = worker.await.unwrap_or_else(|_| {
+            Err(AdminApplyError::Store(StoreOpError::Store(
+                "admin store task failed".into(),
+            )))
+        });
+        if let Ok(value) = &result {
+            if value
+                .get("declared_grants_incomplete")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                tracing::warn!("declared grants could not be read completely");
             }
-            Err(e) => store_err(e),
         }
+        AdminDispatch::Local(result)
     }
 }
 
@@ -1314,6 +1408,25 @@ fn remote_add_reply(record: RemoteRecord, categories: Vec<String>) -> AdminOutco
     }))
 }
 
+pub(crate) fn encoded_refusal(message: &str) -> Option<(&'static str, &str)> {
+    [
+        credentials_core::admin_ops::FEDERATION_REQUIRES_DAEMON,
+        credentials_core::admin_ops::REMOTE_RECORD_CODE,
+        "invalid_params",
+        "agent_invalid",
+        "github_app_agent_exists",
+        "policy_identity_agent_mismatch",
+        "policy_identity_not_active_github_app",
+        "policy_binding_conflict",
+        "rules_release_unknown",
+        "not_found",
+        "stale_base",
+        "policy_unavailable",
+    ]
+    .into_iter()
+    .find_map(|code| Some((code, message.strip_prefix(code)?.strip_prefix(':')?)))
+}
+
 /// Map a store error to a non-secret refusal. Admin ops are authenticated, so a bit
 /// more detail than the anonymous read surface is acceptable (the caller holds the
 /// master key), but never secret material.
@@ -1327,23 +1440,8 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     // Refusals `apply` names with their own code (`<code>: <why>`) keep it in front,
     // as `<code>/permanent: <why>`, instead of reading as an encoding failure.
     if let StoreOpError::Encode(message) = &e {
-        for code in [
-            credentials_core::admin_ops::FEDERATION_REQUIRES_DAEMON,
-            credentials_core::admin_ops::REMOTE_RECORD_CODE,
-            "invalid_params",
-            "agent_invalid",
-            "github_app_agent_exists",
-            "policy_identity_agent_mismatch",
-            "policy_identity_not_active_github_app",
-            "policy_binding_conflict",
-            "rules_release_unknown",
-            "not_found",
-            "stale_base",
-            "policy_unavailable",
-        ] {
-            if let Some(why) = message.strip_prefix(code).and_then(|m| m.strip_prefix(':')) {
-                return AdminOutcome::Refused(format!("{code}/permanent:{why}"));
-            }
+        if let Some((code, why)) = encoded_refusal(message) {
+            return AdminOutcome::Refused(format!("{code}/permanent:{why}"));
         }
     }
     // Keep rule tokens and enrollment grant guidance instead of reducing them to a

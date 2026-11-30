@@ -8,8 +8,9 @@
 //! (closing the vault-impersonation hole). It serves the capability-handle read
 //! surface plus principal-scoped `credential.get_scoped`, `credential.status`,
 //! `credential.sign`, and `credential.public_key` route operations.
-//! There is deliberately NO unauthenticated write op on this channel — writes live in
-//! the admin surface, gated by master-key possession + the single-writer lease.
+//! Admin writes require master-key possession. The desktop operator route instead
+//! requires the daemon's signed-app stamp and limits which operations it can run.
+//! Both write under the same single-writer lease.
 //!
 //! The subc registration handshake is a `HELLO` frame the module sends (carrying
 //! its manifest and, only on the legacy connection, the launch nonce) and a `HELLO_ACK` the daemon returns
@@ -37,6 +38,10 @@ mod manifest_active_report;
 mod manifest_identity;
 mod manifest_propose;
 mod module_secret;
+mod operator_admission;
+#[cfg(test)]
+#[path = "../tests/support/operator_op.rs"]
+mod operator_op_tests;
 mod org_learner;
 mod plan_warnings;
 mod policy_token;
@@ -143,6 +148,7 @@ const OP_ENROLL_ROTATE: &str = "auth.enroll_rotate";
 /// authenticated op body + tag.
 const OP_ADMIN_CHALLENGE: &str = "admin.challenge";
 const OP_ADMIN_OP: &str = "admin.op";
+const OP_OPERATOR_OP: &str = "operator.op";
 
 pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
     json!({ "result": value })
@@ -292,7 +298,7 @@ struct Egress {
 /// would inject into the slot's NEW binding's corr space.
 #[derive(Default)]
 struct RouteEpochs(
-    std::sync::Mutex<std::collections::HashMap<u16, u32>>,
+    operator_admission::RouteEpochMap,
     /// `(channel, epoch)` pairs already reported as dropped, so a repeat is bounded by
     /// its absence from the log rather than adding another line.
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
@@ -1390,13 +1396,27 @@ async fn handle_frame(
             // so a slow refresh/commit never head-of-line-blocks another route. Its
             // response egresses on the route lane, never the control lane.
             let route = egress.route.clone();
-            let surface = Arc::clone(surface);
             let admin = Arc::clone(admin);
+            let request = RouteRequest::decode(frame);
+            if request
+                .body
+                .as_ref()
+                .is_ok_and(|r| r.method == OP_OPERATOR_OP)
+            {
+                let bind =
+                    admin.capture_operator_bind(request.header.channel, request.header.epoch);
+                let routes = Arc::clone(routes);
+                tokio::spawn(async move {
+                    let _ =
+                        serve_operator_op(request, &route, &admin, bind.as_ref(), &routes).await;
+                });
+                return Ok(true);
+            }
+            let surface = Arc::clone(surface);
             // The epoch check above accepted this frame under the current bind. Snapshot
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
-            let caller = admin.route_caller(frame.header.channel);
-            let request = RouteRequest::decode(frame);
+            let caller = admin.route_caller(request.header.channel);
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
                     .body
@@ -1954,7 +1974,8 @@ impl std::fmt::Debug for ReadRequest {
         request.field("method", &self.method);
         if matches!(
             self.method.as_str(),
-            OP_REPORT_CONDITION
+            OP_OPERATOR_OP
+                | OP_REPORT_CONDITION
                 | OP_CLEAR_CONDITION
                 | federation::ingress::OP_REPORT_CONDITION
                 | federation::ingress::OP_CLEAR_CONDITION
@@ -2283,8 +2304,15 @@ async fn send_route_result(
     header: subc_protocol::EnvelopeHeader,
     body: serde_json::Value,
 ) -> Result<(), ModuleError> {
+    send(writer, route_result_frame(header, body)?).await
+}
+
+fn route_result_frame(
+    header: subc_protocol::EnvelopeHeader,
+    body: serde_json::Value,
+) -> Result<Frame, ModuleError> {
     let body = serde_json::to_vec(&body).map_err(ModuleError::Json)?;
-    let response = Frame::build_with_version(
+    Frame::build_with_version(
         header.ver,
         FrameType::Response,
         Flags::new(false, Priority::Interactive, false),
@@ -2293,8 +2321,35 @@ async fn send_route_result(
         header.corr,
         body,
     )
-    .map_err(|e| ModuleError::Message(e.to_string()))?;
-    send(writer, response).await
+    .map_err(|e| ModuleError::Message(e.to_string()))
+}
+
+async fn serve_operator_op(
+    request: RouteRequest,
+    writer: &mpsc::Sender<Frame>,
+    admin: &admin_surface::AdminSurface,
+    bind: Option<&operator_admission::OperatorBind>,
+    routes: &RouteEpochs,
+) -> Result<(), ModuleError> {
+    let header = request.header;
+    let params = request.body.map_err(ModuleError::Json)?.params;
+    let result =
+        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await;
+    if !routes.matches(header.channel, header.epoch) {
+        return Ok(());
+    }
+    let reply = result.map(wrap_result).unwrap_or_else(uniform_not_found);
+    let frame = route_result_frame(header, reply)?;
+    let permit = writer
+        .reserve()
+        .await
+        .map_err(|_| ModuleError::Message("egress channel closed".into()))?;
+    // Queue backpressure can span a route close. Check again with the queue slot
+    // reserved, so the epoch cannot change between the check and the enqueue.
+    let _ = operator_admission::while_live(&routes.0, header.channel, header.epoch, || {
+        permit.send(frame)
+    });
+    Ok(())
 }
 
 /// Each binding has separate counters even when a late task outlives Goodbye.
@@ -3448,6 +3503,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
+                name: OP_OPERATOR_OP.to_string(),
+                description: Some("Execute an allowed vault operation from the trusted desktop app.".to_string()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Deposit a consent-attested browser cookie under a reserved principal's deposit grant.".to_string()),
                 kind: ManagementOperationKind::Mutate,
@@ -3887,6 +3947,7 @@ mod tests {
             "secret.revoke_flow_grants",
             "permissions.list",
             "permissions.revoke",
+            OP_OPERATOR_OP,
         ]) {
             let matches = operations
                 .iter()

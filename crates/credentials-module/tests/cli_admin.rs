@@ -1301,7 +1301,7 @@ fn invalid_snowflake_id_is_a_usage_error_before_login() {
     ]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing ran, nothing changed."));
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("Open this URL"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Use this URL"));
 }
 
 #[test]
@@ -5173,7 +5173,7 @@ fn login_key_preflight_refuses_before_printing_the_authorize_url() {
     let refused_stdout = String::from_utf8_lossy(&refused.stdout);
     let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        !refused_stdout.contains("Open this URL"),
+        !refused_stdout.contains("Use this URL"),
         "the browser flow must not start before the master key resolves: {refused_stdout}"
     );
     assert!(
@@ -5192,7 +5192,7 @@ fn login_key_preflight_refuses_before_printing_the_authorize_url() {
     );
     let control_stdout = String::from_utf8_lossy(&reached_browser_flow.stdout);
     assert!(
-        control_stdout.contains("Open this URL"),
+        control_stdout.contains("Use this URL"),
         "a valid key must reach the browser flow, or the negative assertion proves nothing: {control_stdout}"
     );
 }
@@ -5234,7 +5234,7 @@ fn login_without_a_listener_sends_anthropic_the_code_display_redirect() {
         .into_owned();
 
     assert!(
-        printed.contains("Open this URL"),
+        printed.contains("Use this URL"),
         "the flow must reach the browser step, or the assertions below prove nothing: {printed}"
     );
     assert!(
@@ -5327,7 +5327,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     let refused_stdout = String::from_utf8_lossy(&refused.stdout);
     let refused_stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        !refused_stdout.contains("Open this URL"),
+        !refused_stdout.contains("Use this URL"),
         "the browser flow must not start for a known collision: {refused_stdout}"
     );
     assert!(
@@ -5342,7 +5342,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     );
     let control_stdout = String::from_utf8_lossy(&replacing.stdout);
     assert!(
-        control_stdout.contains("Open this URL"),
+        control_stdout.contains("Use this URL"),
         "replace on an existing id must reach the browser flow: {control_stdout}"
     );
 
@@ -5350,7 +5350,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
     // before asking the operator to authorize a credential the store cannot create.
     let missing_replace = run_login(Some("oauth:anthropic:missing"), true);
     assert!(!missing_replace.status.success());
-    assert!(!String::from_utf8_lossy(&missing_replace.stdout).contains("Open this URL"));
+    assert!(!String::from_utf8_lossy(&missing_replace.stdout).contains("Use this URL"));
     assert!(
         String::from_utf8_lossy(&missing_replace.stderr).contains("credential not found"),
         "replace on a nonexistent id must keep the store's established refusal: {}",

@@ -1458,7 +1458,7 @@ fn login_picker_cannot_replace_a_different_explicit_id() {
         )),
         "{screen}"
     );
-    assert!(!screen.contains("Open this URL"), "{screen}");
+    assert!(!screen.contains("Use this URL"), "{screen}");
     let store = fixture.store();
     assert_eq!(store.get(chosen).unwrap().payload.expose(), b"original-a");
     assert_eq!(store.get(explicit).unwrap().payload.expose(), b"original-b");

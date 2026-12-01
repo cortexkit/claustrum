@@ -304,14 +304,27 @@ impl PendingRemovals {
         if pairs.is_empty() {
             return Ok(());
         }
-        if pairs.iter().any(|pair| items[pair].is_none()) {
-            let current = store.fleet_current_id()?;
-            for pair in pairs {
-                items
-                    .get_mut(pair)
-                    .expect("queued removal pair")
-                    .get_or_insert_with(|| current.clone());
-            }
+        // A pair keeps the fleet it was first captured under. One read of the
+        // current fleet serves every pair queued without one; if that read
+        // fails, nothing is captured and the whole batch stays queued.
+        let mut current = None;
+        let mut captured = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let fleet = match items.get(pair) {
+                Some(Some(fleet)) => fleet.clone(),
+                _ => match &current {
+                    Some(id) => String::clone(id),
+                    None => {
+                        let id = store.fleet_current_id()?;
+                        current = Some(id.clone());
+                        id
+                    }
+                },
+            };
+            captured.push(fleet);
+        }
+        for (pair, fleet) in pairs.iter().zip(&captured) {
+            items.insert(pair.clone(), Some(fleet.clone()));
         }
         let removals: Vec<_> = pairs
             .iter()
@@ -320,11 +333,7 @@ impl PendingRemovals {
                 removal_id: removal_id.clone(),
             })
             .collect();
-        let batch: Vec<_> = pairs
-            .iter()
-            .zip(&removals)
-            .map(|(pair, item)| (items[pair].as_deref().expect("captured fleet"), item))
-            .collect();
+        let batch: Vec<_> = captured.iter().map(String::as_str).zip(&removals).collect();
         store.fleet_record_removals_captured(&batch, super::transfer::wall_now_ms())?;
         for pair in pairs {
             items.remove(pair);

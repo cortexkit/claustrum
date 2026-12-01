@@ -30,7 +30,7 @@ cargo test --locked -p credentials-module --features credentials-core/test-suppo
 The test compares the generated JSON and checksums to the committed files. To
 regenerate intentionally, set `CK_EMIT_FLEET_SCOPE_VECTORS=1` on that command
 and return `cases.json` and `SHA256SUMS` from the build-server job. The producer
-re-encapsulates the real join wrap with fixed synthetic HPKE input for a stable
+re-encapsulates the real join wrap with fixed synthetic HPKE (hybrid public-key encryption) input for a stable
 import request. It replays the committed batch's two production-sealed records;
 only an emission without `cases.json` draws new seal nonces. The other fleet
 sample sets are not inputs and are not rewritten.

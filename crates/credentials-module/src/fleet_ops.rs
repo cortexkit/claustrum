@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::fleet::{
-    validate_batch, FleetError, FleetOpenInput, FleetPeer, FleetSealInput, FleetSealer, FleetWrap,
-    MAX_BATCH_ITEMS, MAX_BYTES, MAX_HOLDERS,
+    valid_fleet_id, validate_batch, FleetError, FleetOpenInput, FleetPeer, FleetSealInput,
+    FleetSealer, FleetWrap, MAX_BATCH_ITEMS, MAX_BYTES, MAX_HOLDERS,
 };
 use credentials_core::secret::Secret;
 use credentials_core::EncryptedStore;
@@ -18,7 +18,7 @@ use subc_protocol::Principal;
 use crate::federation::ingress::callosum_lookup;
 use crate::federation::outbound::{OutboundClient, ADMIN_OP_BUDGET};
 
-pub const OPS: [&str; 10] = [
+pub const OPS: [&str; 14] = [
     "fleet.epoch_seal",
     "fleet.epoch_open",
     "fleet.epoch_seal_batch",
@@ -29,6 +29,10 @@ pub const OPS: [&str; 10] = [
     "fleet.epoch_discard",
     "fleet.epoch_import",
     "fleet.epoch_wrap_for",
+    "fleet.name_current",
+    "fleet.list",
+    "fleet.adopt",
+    "fleet.drop",
 ];
 
 pub fn is_op(method: &str) -> bool {
@@ -145,6 +149,11 @@ fn open_item(p: Open) -> Result<OpenItem, FleetError> {
 struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Target {
+    fleet: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Mint {
     members: Vec<String>,
     #[serde(default)]
@@ -178,6 +187,37 @@ fn parse_owned<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, FleetE
         return Err(FleetError::InvalidParams);
     }
     serde_json::from_value(value).map_err(|_| FleetError::InvalidParams)
+}
+
+fn checked_fleet(fleet: String) -> Result<String, FleetError> {
+    if valid_fleet_id(&fleet) {
+        Ok(fleet)
+    } else {
+        Err(FleetError::InvalidParams)
+    }
+}
+
+fn target(params: &Value) -> Result<String, FleetError> {
+    checked_fleet(parse::<Target>(params)?.fleet)
+}
+
+fn parse_scoped<T: serde::de::DeserializeOwned>(
+    params: &Value,
+    allow_fleet: bool,
+) -> Result<(T, Option<String>), FleetError> {
+    let mut params = params.clone();
+    // Extract the selector only where admitted. The remaining object and any
+    // batch items still use the closed grammar; a present null is not omission.
+    let fleet = if allow_fleet {
+        match params.as_object_mut().and_then(|p| p.remove("fleet")) {
+            None => None,
+            Some(Value::String(fleet)) => Some(checked_fleet(fleet)?),
+            Some(_) => return Err(FleetError::InvalidParams),
+        }
+    } else {
+        None
+    };
+    Ok((parse_owned(params)?, fleet))
 }
 
 fn decode(value: &str, max: usize) -> Result<Secret<Vec<u8>>, FleetError> {
@@ -262,21 +302,29 @@ async fn peers(client: Option<&OutboundClient>) -> Result<Vec<FleetPeer>, FleetE
 // No Debug implementation: requests contain plaintext, ciphertext or wraps.
 enum Command {
     Seal(SealItem),
-    Open(OpenItem),
+    Open(OpenItem, Option<String>),
     SealBatch(Vec<SealItem>),
-    OpenBatch(Vec<OpenItem>),
-    Status,
+    OpenBatch(Vec<OpenItem>, Option<String>),
+    Status(Option<String>),
     Mint(Mint),
     Commit(Transition),
     Discard(Transition),
-    Import(FleetWrap),
+    Import(FleetWrap, Option<String>),
     WrapFor(String),
+    NameCurrent(String),
+    List,
+    Adopt(String),
+    Drop(String),
 }
 
-fn command(method: &str, params: &Value) -> Result<Command, FleetError> {
+fn command(method: &str, params: &Value, sealer: FleetSealer) -> Result<Command, FleetError> {
+    let can_scope_open = matches!(sealer, FleetSealer::Entorhinal);
     Ok(match method {
         "fleet.epoch_seal" => Command::Seal(seal_item(parse(params)?)?),
-        "fleet.epoch_open" => Command::Open(open_item(parse(params)?)?),
+        "fleet.epoch_open" => {
+            let (p, fleet) = parse_scoped(params, can_scope_open)?;
+            Command::Open(open_item(p)?, fleet)
+        }
         "fleet.epoch_seal_batch" => {
             let p: Batch = parse(params)?;
             if !(1..=MAX_BATCH_ITEMS).contains(&p.items.len()) {
@@ -294,7 +342,7 @@ fn command(method: &str, params: &Value) -> Result<Command, FleetError> {
             Command::SealBatch(items)
         }
         "fleet.epoch_open_batch" => {
-            let p: Batch = parse(params)?;
+            let (p, fleet): (Batch, _) = parse_scoped(params, can_scope_open)?;
             if !(1..=MAX_BATCH_ITEMS).contains(&p.items.len()) {
                 return Err(FleetError::InvalidParams);
             }
@@ -307,11 +355,11 @@ fn command(method: &str, params: &Value) -> Result<Command, FleetError> {
                 items.len(),
                 items.iter().map(|item| item.input().validate()),
             )?;
-            Command::OpenBatch(items)
+            Command::OpenBatch(items, fleet)
         }
         "fleet.epoch_status" => {
-            let _: Empty = parse(params)?;
-            Command::Status
+            let (_p, fleet): (Empty, _) = parse_scoped(params, true)?;
+            Command::Status(fleet)
         }
         "fleet.epoch_mint" => {
             let p: Mint = parse(params)?;
@@ -341,13 +389,13 @@ fn command(method: &str, params: &Value) -> Result<Command, FleetError> {
             }
         }
         "fleet.epoch_import" => {
-            let p: Import = parse(params)?;
+            let (p, fleet): (Import, _) = parse_scoped(params, true)?;
             let wrap: FleetWrap = parse_owned(p.wrap)?;
             if decode(&wrap.enc, 32)?.expose().len() != 32 {
                 return Err(FleetError::InvalidParams);
             }
             decode(&wrap.ct, MAX_BYTES + 16)?;
-            Command::Import(wrap)
+            Command::Import(wrap, fleet)
         }
         "fleet.epoch_wrap_for" => {
             let p: WrapFor = parse(params)?;
@@ -356,6 +404,13 @@ fn command(method: &str, params: &Value) -> Result<Command, FleetError> {
             }
             Command::WrapFor(p.member_id)
         }
+        "fleet.name_current" => Command::NameCurrent(target(params)?),
+        "fleet.list" => {
+            let _: Empty = parse(params)?;
+            Command::List
+        }
+        "fleet.adopt" => Command::Adopt(target(params)?),
+        "fleet.drop" => Command::Drop(target(params)?),
         _ => return Err(FleetError::NotFound),
     })
 }
@@ -373,10 +428,10 @@ pub async fn serve(
         return Answer::Reply(body(FleetError::NotFound));
     };
     let result = async {
-        let command = command(method, params)?;
+        let command = command(method, params, sealer)?;
         let peers = if matches!(
             &command,
-            Command::Mint(_) | Command::Import(_) | Command::WrapFor(_)
+            Command::Mint(_) | Command::Import(..) | Command::WrapFor(_)
         ) {
             peers(client).await?
         } else {
@@ -408,8 +463,9 @@ fn execute(
         Command::Seal(item) => {
             wire(store.fleet_epoch_seal(sealer, item.aad.expose(), item.plaintext.expose())?)
         }
-        Command::Open(item) => {
-            let plaintext = store.fleet_epoch_open(
+        Command::Open(item, fleet) => {
+            let plaintext = store.fleet_epoch_open_in(
+                fleet.as_deref(),
                 sealer,
                 item.epoch,
                 item.nonce.expose(),
@@ -422,10 +478,10 @@ fn execute(
             let inputs: Vec<_> = items.iter().map(SealItem::input).collect();
             Ok(json!({"items":store.fleet_epoch_seal_batch(sealer, &inputs)?}))
         }
-        Command::OpenBatch(items) => {
+        Command::OpenBatch(items, fleet) => {
             let inputs: Vec<_> = items.iter().map(OpenItem::input).collect();
             let replies: Vec<_> = store
-                .fleet_epoch_open_batch(sealer, &inputs)?
+                .fleet_epoch_open_batch_in(fleet.as_deref(), sealer, &inputs)?
                 .into_iter()
                 .map(|result| match result {
                     Ok(plaintext) => {
@@ -436,15 +492,21 @@ fn execute(
                 .collect();
             Ok(json!({"items":replies}))
         }
-        Command::Status => wire(store.fleet_epoch_status()?),
+        Command::Status(fleet) => wire(store.fleet_epoch_status_in(fleet.as_deref())?),
         Command::Mint(p) => {
             wire(store.fleet_epoch_mint_with_exclusions(&p.members, &p.excluded, peers)?)
         }
         Command::Commit(p) => wire(store.fleet_epoch_commit(p.epoch, &p.mint_id)?),
         Command::Discard(p) => wire(store.fleet_epoch_discard(p.epoch, &p.mint_id)?),
-        Command::Import(wrap) => wire(store.fleet_epoch_import(&wrap, peers)?),
+        Command::Import(wrap, fleet) => {
+            wire(store.fleet_epoch_import_in(fleet.as_deref(), &wrap, peers)?)
+        }
         Command::WrapFor(member) => {
             Ok(json!({"wrap": store.fleet_epoch_wrap_for(&member, peers)?}))
         }
+        Command::NameCurrent(fleet) => wire(store.fleet_name_current(&fleet)?),
+        Command::List => wire(store.fleet_list()?),
+        Command::Adopt(fleet) => wire(store.fleet_adopt(&fleet)?),
+        Command::Drop(fleet) => wire(store.fleet_drop(&fleet)?),
     }
 }

@@ -3625,6 +3625,26 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
+                name: "fleet.name_current".into(),
+                description: Some("Name the current fleet; Entorhinal only.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: "fleet.list".into(),
+                description: Some("List the current and held fleets; Entorhinal only.".into()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: "fleet.adopt".into(),
+                description: Some("Make a held fleet current; Entorhinal only.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: "fleet.drop".into(),
+                description: Some("Drop a held fleet; Entorhinal only.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
                 name: OP_GET_SCOPED.to_string(),
                 description: Some("Serve a credential's secret bytes by id to a reserved principal holding a read grant. Refuses signing keys.".to_string()),
                 kind: ManagementOperationKind::Query,

@@ -6500,12 +6500,12 @@ derive never write a policy or an audit row.
 
 ## 18. Fleet epoch operations
 
-These ten management operations use the attested caller identity, never a caller
-name from parameters or a credential grant:
+These fourteen management operations use the attested caller identity, never a
+caller name from parameters or a credential grant:
 
 | Caller | Admitted operations |
 |---|---|
-| `reserved:entorhinal` | All ten operations below |
+| `reserved:entorhinal` | All operations below |
 | `reserved:prefrontal` | `fleet.epoch_seal`, `fleet.epoch_open`, `fleet.epoch_seal_batch`, `fleet.epoch_open_batch` only |
 | `reserved:magic-context` | `fleet.epoch_seal`, `fleet.epoch_open`, `fleet.epoch_seal_batch`, `fleet.epoch_open_batch` only |
 | Every other caller, including `reserved:prefrontal-core` | None |
@@ -6513,8 +6513,9 @@ name from parameters or a credential grant:
 An unadmitted caller receives exactly
 `{"error":{"code":"not_found","class":"permanent"}}`, even for malformed
 parameters. Admission is method-specific and precedes parameter decoding.
-The four seal/open operations and `fleet.epoch_status` are queries; the other
-five operations mutate state. Epoch secrets never leave the vault in plaintext.
+The four seal/open operations, `fleet.epoch_status` and `fleet.list` are queries;
+the other eight operations mutate state. Epoch secrets never leave the vault in
+plaintext.
 Self below means the vault's local fleet-member identity.
 
 All objects below reject unknown fields. Epochs are JSON integers in
@@ -6527,15 +6528,60 @@ refusal stated below, not `invalid_params`.
 | Operation | Parameters | Successful body |
 |---|---|---|
 | `fleet.epoch_seal` | `{aad, plaintext}` | `{epoch, nonce, ciphertext}` |
-| `fleet.epoch_open` | `{epoch, nonce, ciphertext, aad}` | `{plaintext}` |
+| `fleet.epoch_open` | `{epoch, nonce, ciphertext, aad, fleet?}` | `{plaintext}` |
 | `fleet.epoch_seal_batch` | `{items:[{aad, plaintext},...]}` | `{items:[{epoch, nonce, ciphertext},...]}` |
-| `fleet.epoch_open_batch` | `{items:[{epoch, nonce, ciphertext, aad},...]}` | `{items:[{plaintext}\|{error:{code,class}},...]}` |
-| `fleet.epoch_status` | `{}` | `{current, held, pending, sealing_blocked_by}` |
+| `fleet.epoch_open_batch` | `{items:[{epoch, nonce, ciphertext, aad},...], fleet?}` | `{items:[{plaintext}\|{error:{code,class}},...]}` |
+| `fleet.epoch_status` | `{fleet?}` | `{current, held, pending, sealing_blocked_by}` |
 | `fleet.epoch_mint` | `{members:[member_id,...], excluded?:[member_id,...]}` | `{epoch, mint_id, wraps:[{member_id, wrap},...]}` |
 | `fleet.epoch_commit` | `{epoch, mint_id}` | `{epoch, state:"current"}` |
 | `fleet.epoch_discard` | `{epoch, mint_id}` | `{epoch, state:"discarded"}` |
-| `fleet.epoch_import` | `{wrap}` | `{epochs:[epoch,...], already_held}` |
+| `fleet.epoch_import` | `{wrap, fleet?}` | `{epochs:[epoch,...], already_held}` |
 | `fleet.epoch_wrap_for` | `{member_id}` | `{wrap}` |
+| `fleet.name_current` | `{fleet}` | `{fleet, named}` |
+| `fleet.list` | `{}` | `{current, fleets:[{fleet, current_epoch, epochs:[epoch,...]},...]}` |
+| `fleet.adopt` | `{fleet}` | `{fleet, adopted}` |
+| `fleet.drop` | `{fleet}` | `{fleet, dropped}` |
+
+A fleet id is opaque text matching `^[0-9a-f]{32,64}$`. A malformed id, an
+explicit `fleet: null`, or a missing required `fleet` is `invalid_params`.
+Only Entorhinal may pass `fleet` on open or open batch; it is `invalid_params`
+for Prefrontal and Magic Context. A batch takes one top-level selector for all
+items; an item-level `fleet` is `invalid_params` for the whole call. Seal, seal
+batch, mint, commit, discard and wrap-for always use the current fleet and
+refuse a `fleet` member with `invalid_params`.
+
+The current fleet always exists, even when unnamed or empty. A held fleet is a
+non-current fleet with at least one epoch or removal row. The vault holds at
+most two fleets: the current fleet plus one held fleet. The 256-epoch cap applies
+per fleet. For status, open and open batch, an omitted `fleet` or the current id
+selects the current fleet. A valid held id selects the held fleet. An unknown
+id is `fleet_not_held` for the whole call, not a batch item result. A default
+open never tries the held fleet's keys.
+
+`name_current` names the unnamed fleet, moving its epochs and removals to that
+id, with `named: true`. Repeating the current name returns `named: false`
+without a write. Trying to rename a named fleet or use a held fleet's id
+refuses `fleet_name_conflict`.
+
+`list` returns the current fleet first, even if it is empty, then the held fleet
+if any. All reply fields are required; only `current`, `fleet` and
+`current_epoch` may be null. `current` and `fleet` are null for the unnamed
+fleet. `epochs` lists non-pending epochs in ascending order, so an empty
+fleet has `current_epoch: null` and `epochs: []`.
+
+`adopt` checks, in order, that the current fleet is named (`fleet_unnamed`),
+that the target is not already current (otherwise `adopted: false`, no write),
+that the target is held (`fleet_not_held`), and that the current fleet has no
+pending mint (`fleet_epoch_pending`). The held fleet must have a current epoch
+that lists Self and none of that fleet's removed members; otherwise, including
+when Self is unset, it refuses `fleet_members_mismatch`. On success
+`adopted: true` makes the target current. The old fleet remains held only if it
+has epoch or removal rows.
+
+`drop` deletes all epoch and removal rows for the held fleet, but keeps removal
+receipts, and replies `dropped: true`. It refuses the current fleet with
+`fleet_is_current`. An unknown id returns `dropped: false` without a write.
+Naming, adopting and dropping each commit the change and one audit row together.
 
 `seal` uses XChaCha20-Poly1305 under the current epoch with a random 24-byte nonce.
 `aad` is required but may be empty; it and `plaintext` each decode to at most 1 MiB.
@@ -6551,16 +6597,17 @@ chooses the domain solely from the attested caller:
 
 There is no domain parameter. Under the same epoch key, nonce, ciphertext and
 caller aad, opening in a different caller's domain refuses `fleet_epoch_open_failed`.
-`open` accepts any held epoch (current or retired), a 24-byte nonce, ciphertext
-of 16 through 1 MiB + 16 bytes, and at most 1 MiB of aad. If the vault has no row
-for the requested epoch or holds it only as pending, opening refuses
+`open` accepts any retained epoch (current or retired) in the selected fleet,
+a 24-byte nonce, ciphertext of 16 through 1 MiB + 16 bytes, and at most 1 MiB of
+aad. If the selected fleet has no row for the requested epoch or holds it only
+as pending, opening refuses
 `fleet_epoch_unavailable` (transient). For a held epoch, a bad tag, wrong aad or
 different caller's domain refuses `fleet_epoch_open_failed` (permanent).
 Pending epochs are never used to seal, open or export history.
 
 Both batch operations require 1 through 256 items. Each item obeys the single
-operation's closed grammar and decoded field caps. In addition, the sum of decoded
-aad plus plaintext bytes (seal batch), or aad plus ciphertext bytes (open batch,
+operation's closed grammar (without `fleet`) and decoded field caps. The sum of
+decoded aad plus plaintext bytes (seal batch), or aad plus ciphertext bytes (open batch,
 including authentication tags but excluding nonces), must be at most 8 MiB.
 Any malformed item, unknown field or limit violation refuses the whole call with
 the existing `invalid_params` error frame before any store access. Results preserve
@@ -6570,7 +6617,7 @@ input order. The same caller-domain rule applies to every item in a batch.
 with a separate fresh random 24-byte nonce per item. A missing usable epoch, pending
 removal or store failure refuses the whole call with the same body as single seal;
 no items are returned. `open_batch` returns a plaintext or the single open's exact
-error code and class for each item. If the vault has no epoch rows at all, each
+error code and class for each item. If the selected fleet has no epoch rows, each
 item returns `fleet_epoch_unavailable`. An unset self member ID still refuses the
 whole call with `fleet_epoch_unavailable`. A failed store read or a store error
 after processing has begun also refuses the whole call, never a partial list.
@@ -6606,9 +6653,10 @@ is an idempotent success. Other commit/discard mismatches refuse
 `fleet_epoch_not_pending`. Delayed retries cannot act on a later mint of the same
 number.
 
-`wrap_for` exports every held epoch in a join wrap to a currently paired fleet
-peer other than Self, not removed; an invalid recipient refuses
-`fleet_members_mismatch`. It adds the recipient to each exported holder set and
+`wrap_for` exports every retained non-pending epoch of the current fleet in a
+join wrap to a currently paired fleet peer other than Self that has not been
+removed. An invalid recipient refuses `fleet_members_mismatch`. The operation
+adds the recipient to each exported holder set and
 always writes one audit row, including retries. Holder sets never shrink. Adding
 a 65th holder to any retained epoch refuses `fleet_epoch_capacity` without writes.
 
@@ -6624,9 +6672,16 @@ It has 1–256 strictly increasing epochs and 1–64 sorted unique holders per k
 A rotation has one key, with minter equal to from and named among the holders.
 A join carries all sender-held epochs with their stored holders plus to.
 
-`import` refuses `fleet_epoch_pending` while a local mint is pending. Otherwise
-all failed wrap conditions are the uniform `fleet_wrap_refused`: the recipient
-must be Self; the authenticated sender must be a nonremoved fleet peer; all keys
+`import` with no selector or the current id imports into the current fleet.
+The vault first checks the wire parameters and reads the peer view. For another
+id it then checks that the current fleet is named (`fleet_unnamed`) and that
+the target is held or can be created without exceeding the two-fleet cap
+(`fleet_epoch_capacity` for a third fleet). These checks precede Self and
+wrap authentication. The selector is not part of the wrap bytes.
+
+`import` refuses `fleet_epoch_pending` while a mint is pending in the target
+fleet. Otherwise all failed wrap conditions are the uniform `fleet_wrap_refused`:
+the recipient must be Self; the authenticated sender must be a nonremoved fleet peer; all keys
 must name Self; the highest key must name no removed member; rotation must be
 newer than every held epoch or already held byte-identically; any already-held
 join key must be byte-identical; and the resulting store must fit 256 held epochs
@@ -6636,10 +6691,14 @@ join keys may name removed members. Newly stored epochs are returned ascending;
 becomes current only when newer than every held epoch. An import with no new key
 or holder writes nothing; ciphertext randomization does not change key identity.
 
-Every operation except status refuses `fleet_epoch_unavailable` while Self is
-unset. Seal and wrap-for also refuse it without a current epoch, while its
-holders lack Self, or while any current holder is removed. Opening history is
-unaffected by removals or a changed Self. Self may change without rewriting
+List, name_current, drop and status never read Self. An operation that checks Self
+refuses `fleet_epoch_unavailable` if it reaches that check and Self is unset;
+adopt instead refuses `fleet_members_mismatch`. Earlier refusals and no-ops take
+precedence: an unknown selector on status or on either open operation, an unnamed
+current fleet or a third fleet on foreign import, and the first four adopt checks
+above. Seal and wrap-for also refuse `fleet_epoch_unavailable` without a current
+epoch, while its holders lack Self, or while any current holder is removed.
+Opening history is unaffected by removals or a changed Self. Self may change without rewriting
 holder sets: recover by discarding a stale pending mint, then mint and commit for
 the new Self. Retired history is exported with its stored holders plus recipient,
 not with Self silently added.
@@ -6649,18 +6708,21 @@ Removal follows account tombstones on the existing Callosum
 Callosum versions; when present they contain unique lowercase fingerprints and
 nonempty opaque removal ids. Invalid snapshots record nothing. New
 `(member_id, removal_id)` observations are durable and audited; replays write
-nothing, and later absence never deletes a removal. A holder not yet aware of a
+nothing, and later absence never deletes a removal. Removals apply only within
+their fleet. `fleet.drop` deletes the held fleet's removals but retains receipts,
+so replay cannot restore those removals. A holder not yet aware of a
 join can keep sealing until it imports the enlarged holder set or learns a
 relevant removal. A computer exporting before observing a tombstone can export
-the then-held keys. With no history-dropping operation, 256 retained epochs
-prevent rotation and a retained 64-holder epoch prevents further joins.
+the then-held keys. Within a fleet, 256 retained epochs prevent rotation and a
+retained 64-holder epoch prevents further joins. `fleet.drop` drops a whole
+held fleet, never individual epochs.
 
 Domain refusals are bodies `{"error":{"code":code,"class":class}}`:
 
 | Class | Codes |
 |---|---|
 | `transient` | `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_peer_keys_unavailable`, `store_error` |
-| `permanent` | `not_found`, `fleet_members_mismatch`, `fleet_epoch_not_pending`, `fleet_epoch_open_failed`, `fleet_wrap_refused`, `fleet_epoch_capacity`, `corrupt` |
+| `permanent` | `not_found`, `fleet_members_mismatch`, `fleet_epoch_not_pending`, `fleet_epoch_open_failed`, `fleet_wrap_refused`, `fleet_epoch_capacity`, `fleet_name_conflict`, `fleet_unnamed`, `fleet_not_held`, `fleet_is_current`, `corrupt` |
 
 A refused, malformed or duplicate-fingerprint peer read refuses
 `fleet_peer_keys_unavailable` and writes nothing. Only computer entries with a

@@ -6748,7 +6748,9 @@ against `ModuleSecretError` in both directions.
 `operator.op` and the four `login.*` methods require a live bind stamped by the
 daemon as `alfonso-desktop`, with a `Direct` principal, no scope (federated or
 otherwise), no Callosum identity and no `enrollment_token` in the request. The
-stamp cannot be supplied by the app. A failed gate returns the existing uniform
+stamp cannot be supplied by the app. The daemon stamps the desktop only on
+macOS today; on Linux and Windows every call to these methods gets the refusal
+below until the daemon stamps the app there. A failed gate returns the existing uniform
 `Response` body `{"result":{"error":{"code":"not_found","class":"permanent"}}}`
 before decoding params or touching the vault, sessions or ports. An unknown
 method still gets the transport `Error` `unknown_method`.

@@ -1,6 +1,42 @@
 use super::*;
 use credentials_core::fleet::{BUS_KEY_ID, RECORD_KEY_ID, WRAP_KEY_ID};
 
+fn valid_fleet_open_params() -> serde_json::Value {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    json!({"epoch":1,"nonce":URL_SAFE_NO_PAD.encode([0;24]),
+        "ciphertext":URL_SAFE_NO_PAD.encode([0;16]),"aad":""})
+}
+
+async fn assert_invalid_fleet_params(
+    surface: &Arc<ReadSurface>,
+    admin: &Arc<admin_surface::AdminSurface>,
+    channel: u16,
+    op: &str,
+    params: serde_json::Value,
+) {
+    let (ty, bytes) = routed_reply(surface, admin, channel, op, params).await;
+    assert_eq!(ty, FrameType::Error, "{op}");
+    let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["code"], "invalid_params", "{op}");
+    assert_eq!(reply["message"], "params not decodable: invalid fleet parameters", "{op}");
+}
+
+async fn assert_fleet_open_requires_entorhinal(
+    surface: &Arc<ReadSurface>,
+    admin: &Arc<admin_surface::AdminSurface>,
+    channel: u16,
+) {
+    for (op, mut params) in [
+        ("fleet.epoch_open", valid_fleet_open_params()),
+        ("fleet.epoch_open_batch", json!({"items":[valid_fleet_open_params()]})),
+    ] {
+        let reply = routed_json(surface, admin, channel, op, params.clone()).await;
+        assert_eq!(reply["result"]["error"]["code"], "fleet_epoch_unavailable", "{op}");
+        params["fleet"] = json!("a".repeat(32));
+        assert_invalid_fleet_params(surface, admin, channel, op, params).await;
+    }
+}
+
 #[tokio::test]
 async fn fleet_magic_context_routes_admit_only_single_and_batch_crypto() {
     let (surface, admin, _) = scoped_rig(227);
@@ -9,6 +45,7 @@ async fn fleet_magic_context_routes_admit_only_single_and_batch_crypto() {
     for op in [
         "fleet.epoch_status", "fleet.epoch_mint", "fleet.epoch_commit",
         "fleet.epoch_discard", "fleet.epoch_import", "fleet.epoch_wrap_for",
+        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop",
     ] {
         let unknown = routed_reply(&surface, &admin, 122, op, json!(null)).await;
         assert_eq!(unknown.0, FrameType::Response);
@@ -22,6 +59,7 @@ async fn fleet_magic_context_routes_admit_only_single_and_batch_crypto() {
         let actual = routed_reply(&surface, &admin, 120, op, json!(null)).await;
         assert_eq!(actual.0, FrameType::Error, "admitted malformed {op}");
     }
+    assert_fleet_open_requires_entorhinal(&surface, &admin, 120).await;
 }
 
 #[tokio::test]
@@ -37,6 +75,7 @@ async fn fleet_prefrontal_routes_admit_only_single_and_batch_crypto() {
     for op in crypto.into_iter().chain([
         "fleet.epoch_status", "fleet.epoch_mint", "fleet.epoch_commit",
         "fleet.epoch_discard", "fleet.epoch_import", "fleet.epoch_wrap_for",
+        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop",
     ]) {
         let unknown = routed_reply(&surface, &admin, 122, op, json!(null)).await;
         assert_eq!(unknown.0, FrameType::Response);
@@ -50,26 +89,41 @@ async fn fleet_prefrontal_routes_admit_only_single_and_batch_crypto() {
             assert_eq!(actual, unknown, "prefrontal {op}");
         }
     }
+    assert_fleet_open_requires_entorhinal(&surface, &admin, 120).await;
 }
 
 #[test]
-fn fleet_manifest_pins_all_ten_kinds_and_contract_names() {
+fn fleet_manifest_pins_all_kinds_and_contract_names() {
     let manifest = manifest(credentials_core::MODULE_ID, None);
     let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
         panic!("management surface")
     };
     let contract = include_str!("../../../docs/wire-contract-v1.md");
-    for (index, op) in fleet_ops::OPS.into_iter().enumerate() {
+    let queries = [
+        "fleet.epoch_seal",
+        "fleet.epoch_open",
+        "fleet.epoch_seal_batch",
+        "fleet.epoch_open_batch",
+        "fleet.epoch_status",
+        "fleet.list",
+    ];
+    let mutations = [
+        "fleet.epoch_mint",
+        "fleet.epoch_commit",
+        "fleet.epoch_discard",
+        "fleet.epoch_import",
+        "fleet.epoch_wrap_for",
+        "fleet.name_current",
+        "fleet.adopt",
+        "fleet.drop",
+    ];
+    assert_eq!(fleet_ops::OPS.len(), queries.len() + mutations.len());
+    for (op, kind) in queries.into_iter().map(|op| (op, ManagementOperationKind::Query))
+        .chain(mutations.into_iter().map(|op| (op, ManagementOperationKind::Mutate))) {
+        assert!(fleet_ops::is_op(op), "unrouted {op}");
         let declarations: Vec<_> = operations.iter().filter(|entry| entry.name == op).collect();
         assert_eq!(declarations.len(), 1, "{op}");
-        assert_eq!(
-            declarations[0].kind,
-            if index < 5 {
-                ManagementOperationKind::Query
-            } else {
-                ManagementOperationKind::Mutate
-            }
-        );
+        assert_eq!(declarations[0].kind, kind, "{op}");
         assert!(contract.contains(&format!("`{op}`")), "undocumented {op}");
     }
 }
@@ -317,8 +371,7 @@ async fn fleet_wire_grammar_checks_canonical_bytes_and_epoch_width_before_store_
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     let (surface, admin, _) = scoped_rig(225);
     admin.record_bind_at(120, 1, reserved("entorhinal"), "");
-    let valid_open = json!({"epoch":1,"nonce":URL_SAFE_NO_PAD.encode([0;24]),
-        "ciphertext":URL_SAFE_NO_PAD.encode([0;16]),"aad":""});
+    let valid_open = valid_fleet_open_params();
     let mut cases = vec![
         ("fleet.epoch_seal", json!({"aad":"","plaintext":"Zg=="})),
         ("fleet.epoch_seal", json!({"aad":"+w","plaintext":""})),
@@ -367,14 +420,7 @@ async fn fleet_wire_grammar_checks_canonical_bytes_and_epoch_width_before_store_
         cases.push(("fleet.epoch_open", p));
     }
     for (op, params) in cases {
-        let (ty, bytes) = routed_reply(&surface, &admin, 120, op, params).await;
-        assert_eq!(ty, FrameType::Error, "{op}");
-        let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(reply["code"], "invalid_params");
-        assert_eq!(
-            reply["message"],
-            "params not decodable: invalid fleet parameters"
-        );
+        assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
     }
     let accepted = routed_json(
         &surface,
@@ -391,6 +437,108 @@ async fn fleet_wire_grammar_checks_canonical_bytes_and_epoch_width_before_store_
         accepted["result"]["error"]["code"],
         "fleet_epoch_unavailable"
     );
+}
+
+#[tokio::test]
+async fn fleet_wire_scope_keeps_targets_and_selectors_closed() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let (surface, admin, _) = scoped_rig(228);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    let targets = ["fleet.name_current", "fleet.adopt", "fleet.drop"];
+    for op in targets {
+        assert_invalid_fleet_params(&surface, &admin, 120, op, json!({})).await;
+    }
+    let valid_open = valid_fleet_open_params();
+    let selectors = [
+        ("fleet.epoch_open", valid_open.clone()),
+        ("fleet.epoch_open_batch", json!({"items":[valid_open]})),
+        ("fleet.epoch_status", json!({})),
+        ("fleet.epoch_import", well_formed_fleet_import_params()),
+    ];
+    for (op, params) in targets.into_iter().map(|op| (op, json!({}))).chain(selectors) {
+        for fleet in [json!(null), json!(42), json!("a".repeat(31)), json!("a".repeat(65)),
+            json!("A".repeat(32)), json!("g".repeat(32))] {
+            let mut params = params.clone();
+            params["fleet"] = fleet;
+            assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
+        }
+    }
+    let fleet = "a".repeat(32);
+    let mint_id = URL_SAFE_NO_PAD.encode([0; 16]);
+    let member_id = format!("fed-computer:{}", "a".repeat(32));
+    let mut scoped_item = valid_open.clone();
+    scoped_item["fleet"] = json!(fleet);
+    for (op, params) in [
+        ("fleet.epoch_open_batch", json!({"fleet":fleet,"items":[valid_open,scoped_item]})),
+        ("fleet.epoch_seal", json!({"fleet":fleet,"aad":"","plaintext":""})),
+        ("fleet.epoch_seal_batch", json!({"fleet":fleet,"items":[{"aad":"","plaintext":""}]})),
+        ("fleet.epoch_seal_batch", json!({"items":[{"fleet":fleet,"aad":"","plaintext":""}]})),
+        ("fleet.epoch_mint", json!({"fleet":fleet,"members":[member_id]})),
+        ("fleet.epoch_commit", json!({"fleet":fleet,"epoch":1,"mint_id":mint_id})),
+        ("fleet.epoch_discard", json!({"fleet":fleet,"epoch":1,"mint_id":mint_id})),
+        ("fleet.epoch_wrap_for", json!({"fleet":fleet,"member_id":member_id})),
+    ] {
+        assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
+    }
+}
+
+fn well_formed_fleet_import_params() -> serde_json::Value {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    json!({"wrap":{"enc":URL_SAFE_NO_PAD.encode([0;32]),"ct":URL_SAFE_NO_PAD.encode([0;16]),
+        "from":format!("fed-computer:{}", "a".repeat(32)),
+        "to":format!("fed-computer:{}", "b".repeat(32)),"v":"ck-fleet-epoch-wrap/v1"}})
+}
+
+#[tokio::test]
+async fn fleet_scoped_import_checks_wire_then_peer_view_before_store() {
+    let (surface, admin, _) = scoped_rig(231);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    let mut params = well_formed_fleet_import_params();
+    params["fleet"] = json!("a".repeat(32));
+    let mut malformed = params.clone();
+    malformed["wrap"]["enc"] = json!("");
+    let op = "fleet.epoch_import";
+    assert_invalid_fleet_params(&surface, &admin, 120, op, malformed).await;
+
+    // This vault is unnamed and has no Callosum client. A well-formed request
+    // reaches the peer read before the store can refuse the foreign selector.
+    assert_eq!(routed_json(&surface, &admin, 120, op, params).await,
+        json!({"result":{"error":{"code":"fleet_peer_keys_unavailable","class":"transient"}}}));
+}
+
+#[tokio::test]
+async fn fleet_scope_routes_dispatch_management_on_an_empty_vault() {
+    let (surface, admin, _) = scoped_rig(229);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    let current = "a".repeat(32);
+    let unknown = "b".repeat(64);
+    for (op, params, result) in [
+        ("fleet.list", json!({}), json!({"current":null,"fleets":[{"fleet":null,"current_epoch":null,"epochs":[]}]})),
+        ("fleet.name_current", json!({"fleet":current}), json!({"fleet":current,"named":true})),
+        ("fleet.list", json!({}), json!({"current":current,"fleets":[{"fleet":current,"current_epoch":null,"epochs":[]}]})),
+        ("fleet.epoch_status", json!({"fleet":current}), json!({"current":null,"held":[],"pending":null,"sealing_blocked_by":[]})),
+        ("fleet.adopt", json!({"fleet":current}), json!({"fleet":current,"adopted":false})),
+        ("fleet.drop", json!({"fleet":unknown}), json!({"fleet":unknown,"dropped":false})),
+        ("fleet.drop", json!({"fleet":current}), json!({"error":{"code":"fleet_is_current","class":"permanent"}})),
+    ] {
+        let reply = routed_json(&surface, &admin, 120, op, params).await;
+        assert_eq!(reply, json!({"result":result}), "{op}");
+    }
+}
+
+#[tokio::test]
+async fn fleet_scope_routes_resolve_unknown_selectors_before_self() {
+    let (surface, admin, _) = scoped_rig(230);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    for (op, mut params) in [
+        ("fleet.epoch_status", json!({})),
+        ("fleet.epoch_open", valid_fleet_open_params()),
+        ("fleet.epoch_open_batch", json!({"items":[valid_fleet_open_params()]})),
+    ] {
+        params["fleet"] = json!("a".repeat(32));
+        let reply = routed_json(&surface, &admin, 120, op, params).await;
+        assert_eq!(reply, json!({"result":{"error":{"code":"fleet_not_held","class":"permanent"}}}), "{op}");
+    }
 }
 
 #[tokio::test]

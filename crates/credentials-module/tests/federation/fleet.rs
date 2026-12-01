@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use subc_protocol::Principal;
 
+#[path = "fleet_scope.rs"]
+mod scope;
+
 mod hex {
     pub fn encode(bytes: impl AsRef<[u8]>) -> String {
         bytes
@@ -68,7 +71,13 @@ impl Vault {
         self.call_as("entorhinal", method, params).await
     }
     async fn call_as(&self, module: &str, method: &str, params: Value) -> Value {
-        match fleet_ops::serve(
+        match self.answer_as(module, method, params).await {
+            Answer::Reply(reply) => reply,
+            Answer::InvalidParams => panic!("unexpected invalid parameters for {method}"),
+        }
+    }
+    async fn answer_as(&self, module: &str, method: &str, params: Value) -> Answer {
+        fleet_ops::serve(
             Arc::clone(&self.store),
             Some(&self.fixture.outbound),
             Some(&Principal::Reserved {
@@ -78,10 +87,6 @@ impl Vault {
             &params,
         )
         .await
-        {
-            Answer::Reply(reply) => reply,
-            Answer::InvalidParams => panic!("unexpected invalid parameters for {method}"),
-        }
     }
     async fn ok(&self, method: &str, params: Value) -> Value {
         let reply = self.call(method, params).await;

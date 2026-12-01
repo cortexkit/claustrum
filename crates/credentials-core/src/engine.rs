@@ -224,7 +224,7 @@ pub struct RefreshEngine {
     adapters: Arc<HashMap<String, Arc<dyn RefreshAdapter>>>,
     http: Arc<dyn HttpTransport>,
     skew_ms: i64,
-    // The wall clock the report cooldown is measured against. Real time in
+    // The wall clock used for report cooldown and outage diagnostics. Real time in
     // production; replaceable through `with_clock` so a test can stand at an exact
     // offset from a record's write time. Only the cooldown reads it: expiry checks
     // keep the real clock, so a test pinning the cooldown cannot move expiry.
@@ -378,7 +378,7 @@ impl RefreshEngine {
         self
     }
 
-    /// Replace the clock the report cooldown is measured against (for tests). It
+    /// Replace the clock for report cooldown and outage diagnostics (for tests). It
     /// returns Unix milliseconds, the unit of the store's `updated_at_ms`.
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.clock = clock;
@@ -779,6 +779,33 @@ impl RefreshEngine {
         now_ms().saturating_add(min_ttl) >= expires_at_ms
     }
 
+    /// Record a retryable failure without letting diagnostics mask the provider error.
+    async fn record_transient_refresh_failure(
+        &self,
+        credential_id: &str,
+        incarnation: &str,
+        version: u64,
+        error: &RefreshError,
+    ) -> Result<(), EngineError> {
+        let id = credential_id.to_owned();
+        let admitted = incarnation.to_owned();
+        let error_kind = error.variant_name();
+        let status = error.provider_status();
+        let now = (self.clock)();
+        let onset = self
+            .blocking_store(move |store| {
+                store.clear_intent(&id)?;
+                Ok(store
+                    .record_transient_refresh_failure(
+                        &id, &admitted, version, error_kind, status, now,
+                    )
+                    .unwrap_or(false))
+            })
+            .await?;
+        log_refresh_failure_onset(credential_id, error_kind, onset);
+        Ok(())
+    }
+
     /// Run ONE refresh (the leader path): txn1 intent → adapter call → txn2 commit.
     /// The caller holds the single-flight lock.
     async fn do_refresh(
@@ -816,12 +843,10 @@ impl RefreshEngine {
                 // A successful provider response with no access token is not a valid
                 // rotation. Clear the intent while preserving the old record and version; otherwise
                 // the sealed record would later decrypt to a successful zero-byte read.
-                let id = credential_id.to_owned();
-                self.blocking_store(move |store| store.clear_intent(&id))
+                let error = RefreshError::Decode("provider returned an empty access token".into());
+                self.record_transient_refresh_failure(credential_id, incarnation, version, &error)
                     .await?;
-                Err(EngineError::RefreshFailed(RefreshError::Decode(
-                    "provider returned an empty access token".into(),
-                )))
+                Err(EngineError::RefreshFailed(error))
             }
             Ok((tokens, github_app)) => {
                 // Only GitHub App mints return this vendor-specific diagnostic. Keep the
@@ -838,7 +863,7 @@ impl RefreshEngine {
                 let previous = record.clone();
                 #[cfg(feature = "kill9-test-seam")]
                 let pre_commit = Arc::clone(&self.pre_commit);
-                let (new_record, digest) = self
+                let (new_record, digest, recovered) = self
                     .blocking_store(move |store| {
                         let mut new_record = new_record;
                         if is_anthropic {
@@ -879,6 +904,17 @@ impl RefreshEngine {
                         )
                     })
                     .await?;
+                if let Some(outage) = recovered {
+                    let credential_id: String = credential_id.escape_debug().take(128).collect();
+                    let duration_ms = (self.clock)().saturating_sub(outage.started_at_ms).max(0);
+                    tracing::info!(
+                        target: "claustrum.refresh",
+                        credential_id = %credential_id,
+                        duration_ms,
+                        attempts = outage.attempts,
+                        "credential refresh recovered"
+                    );
+                }
                 let record_version = new_record.record_version;
                 if let ("anthropic", Some(new_oauth)) = (adapter_name, new_record.oauth.as_ref()) {
                     let http = self.http.clone();
@@ -929,23 +965,16 @@ impl RefreshEngine {
             Err(e @ (RefreshError::InvalidGrant(_) | RefreshError::SubscriptionRequired)) => {
                 let id = credential_id.to_owned();
                 let admitted = incarnation.to_owned();
-                let detail = e.variant_name();
-                self.blocking_store(move |store| {
-                    store.invalidate_in_incarnation(
-                        &id,
-                        version,
-                        &admitted,
-                        AuditCtx::vault(AuditOp::Invalidate),
-                        Some(AuthObservation {
-                            kind: AuthEventKind::RefreshFailed.as_str(),
-                            provider_status: None,
-                            detail: Some(detail),
-                            reporter_source: None,
-                            principal: None,
-                        }),
-                    )
-                })
-                .await?;
+                let error_kind = e.variant_name();
+                let now = (self.clock)();
+                let onset = self
+                    .blocking_store(move |store| {
+                        store.invalidate_after_refresh_failure(
+                            &id, version, &admitted, error_kind, now,
+                        )
+                    })
+                    .await?;
+                log_refresh_failure_onset(credential_id, error_kind, onset);
                 Err(EngineError::RefreshFailed(e))
             }
             // A transient/ambiguous failure (transport, decode, unexpected status):
@@ -955,30 +984,8 @@ impl RefreshEngine {
             // Even if reuse revokes the whole token family, its only live member is
             // the new refresh token the vault never received.
             Err(other) => {
-                let id = credential_id.to_owned();
-                let provider_status = other.provider_status();
-                let detail = other.variant_name();
-                self.blocking_store(move |store| {
-                    store.clear_intent(&id)?;
-                    // Record that the provider WAS called and refused, which nothing else
-                    // does on this arm: the intent is cleared and the record left active,
-                    // so a credential failing every refresh looked untouched from outside.
-                    // Best-effort by construction -- a diagnostics write must never mask
-                    // the provider failure being returned.
-                    let _ = store.record_auth_event(
-                        &id,
-                        AuthObservation {
-                            kind: AuthEventKind::RefreshFailed.as_str(),
-                            provider_status,
-                            detail: Some(detail),
-                            reporter_source: None,
-                            principal: None,
-                        },
-                        Some(version),
-                    );
-                    Ok(())
-                })
-                .await?;
+                self.record_transient_refresh_failure(credential_id, incarnation, version, &other)
+                    .await?;
                 Err(EngineError::RefreshFailed(other))
             }
         }
@@ -1231,6 +1238,18 @@ fn apply_refreshed(
     new_record.payload = payload;
     new_record.oauth = Some(new_oauth);
     new_record
+}
+
+fn log_refresh_failure_onset(credential_id: &str, error_kind: &'static str, onset: bool) {
+    if onset {
+        let credential_id: String = credential_id.escape_debug().take(128).collect();
+        tracing::warn!(
+            target: "claustrum.refresh",
+            credential_id = %credential_id,
+            error_kind,
+            "credential refresh started failing"
+        );
+    }
 }
 
 fn now_ms() -> i64 {

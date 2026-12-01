@@ -205,6 +205,7 @@ pub const POLICY_ROOT_SCHEMA_VERSION: u32 = 52;
 const BROKER_ACTION_SCHEMA_VERSION: u32 = 53;
 const CREDENTIAL_ORG_SCHEMA_VERSION: u32 = 54;
 const SETTINGS_REFS_SCHEMA_VERSION: u32 = 55;
+const REPEATED_AUTH_EVENTS_SCHEMA_VERSION: u32 = 56;
 
 /// Operator defaults for API-key services absent from the fixed catalog.
 pub const REGISTERED_PROVIDERS_SCHEMA_VERSION: u32 = 37;
@@ -1538,7 +1539,11 @@ impl InvalidateOutcome {
 /// One recorded authentication observation, as read back for diagnostics.
 #[derive(Debug, Clone)]
 pub struct AuthEvent {
+    /// Time of the first observation represented by this row.
     pub ts_ms: i64,
+    /// Time of the last observation; equal to `ts_ms` on an unmerged row.
+    pub last_seen_ms: i64,
+    pub repeat_count: u64,
     pub credential_id: String,
     pub kind: String,
     pub provider_status: Option<u16>,
@@ -1580,7 +1585,8 @@ impl ScopedReadRefusal {
     }
 }
 
-/// How many `auth_events` rows are kept per credential.
+/// How many ordinary `auth_events` rows are kept per credential. The first use of
+/// each principal and operation is retained separately.
 ///
 /// Sized for reading a single incident rather than a history: enough to show a
 /// sequence of failures and what preceded them, small enough that a consumer stuck in
@@ -1588,12 +1594,10 @@ impl ScopedReadRefusal {
 /// are dropped as newer ones arrive.
 ///
 /// SO THIS TABLE CANNOT ANSWER "HOW OFTEN DOES THIS CREDENTIAL FAIL", and that is a
-/// consequence rather than a decision. The cap bounds ROWS, not TIME, so the window
-/// it covers is a function of the failure rate itself: a credential that fails twice
-/// a month retains a year, while one in a retry loop retains minutes. Any rate
-/// computed from these rows is therefore biased toward whatever was failing most, and
-/// a credential whose rows all survive is indistinguishable from one whose earlier
-/// rows were evicted.
+/// consequence rather than a decision. The cap bounds ROWS, not TIME or observations.
+/// Identical consecutive observations share a row, and changes in the observations
+/// can fill the window at any rate. A credential whose rows all survive is
+/// indistinguishable from one whose older rows were evicted.
 ///
 /// The audit chain is the place to ask about frequency: it is append-only, never
 /// trimmed, and records every invalidation that actually changed a credential. This

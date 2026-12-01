@@ -3,6 +3,64 @@
 use super::*;
 use crate::refresh_adapters::github_app::GithubAppIdentity;
 
+pub(crate) struct RefreshOutage {
+    pub(crate) started_at_ms: i64,
+    pub(crate) attempts: u64,
+}
+
+/// Record one attempt and return whether it opened an outage. The caller has
+/// already checked that this refresh was for the current credential incarnation.
+pub(super) fn record_refresh_outage_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    incarnation: &str,
+    now: i64,
+    error_kind: &'static str,
+) -> rusqlite::Result<bool> {
+    tx.execute(
+        "DELETE FROM refresh_outages WHERE credential_id = ?1 AND incarnation != ?2",
+        rusqlite::params![credential_id, incarnation],
+    )?;
+    let updated = tx.execute(
+        "UPDATE refresh_outages SET attempts = attempts + 1 WHERE credential_id = ?1",
+        [credential_id],
+    )?;
+    if updated != 0 {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO refresh_outages (credential_id, incarnation, started_at_ms, attempts, first_error_kind) \
+         VALUES (?1, ?2, ?3, 1, ?4)",
+        rusqlite::params![credential_id, incarnation, now, error_kind],
+    )?;
+    Ok(true)
+}
+
+fn take_refresh_outage_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    incarnation: &str,
+) -> rusqlite::Result<Option<RefreshOutage>> {
+    // Discard a stale incarnation without reporting it as a recovery.
+    tx.query_row(
+        "DELETE FROM refresh_outages WHERE credential_id = ?1 \
+         RETURNING incarnation = ?2, started_at_ms, attempts",
+        rusqlite::params![credential_id, incarnation],
+        |r| {
+            if r.get::<_, bool>(0)? {
+                Ok(Some(RefreshOutage {
+                    started_at_ms: r.get(1)?,
+                    attempts: get_sql_uint(r, 2)?,
+                }))
+            } else {
+                Ok(None)
+            }
+        },
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
 /// Delete a credential's refresh intent within an open transaction. Returns the
 /// number of rows removed (0 if there was no intent). Used both standalone and as
 /// the intent-clearing step folded into admin writes and the refresh commit.
@@ -180,11 +238,11 @@ impl EncryptedStore {
             new_record.clone(),
             github_app,
         )
-        .map(|(record, _)| record.record_version)
+        .map(|(record, _, _)| record.record_version)
     }
 
     /// Commit using the opened record the engine actually exchanged. Return the
-    /// committed record and the digest of the exact envelope written, without a reread.
+    /// committed record, its envelope digest and any outage that this commit ended.
     pub(crate) fn commit_refresh_with_previous(
         &self,
         credential_id: &str,
@@ -193,7 +251,7 @@ impl EncryptedStore {
         previous: Option<&VaultRecord>,
         mut new_record: VaultRecord,
         github_app: Option<&GithubAppIdentity>,
-    ) -> Result<(VaultRecord, String), StoreOpError> {
+    ) -> Result<(VaultRecord, String, Option<RefreshOutage>), StoreOpError> {
         let next_version = expected_version.saturating_add(1);
         retain_detected_plan(&mut new_record, previous);
         new_record.record_version = next_version;
@@ -209,7 +267,7 @@ impl EncryptedStore {
         let (app_id, app_slug) = github_app.map_or((None, None), |app| {
             (Some(app.app_id.as_str()), Some(app.slug.as_str()))
         });
-        let changed = self.fenced_write(|tx| {
+        let (changed, recovered) = self.fenced_write(|tx| {
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
@@ -235,7 +293,7 @@ impl EncryptedStore {
             // The new tokens, the intent-clear, and the audit entry commit together
             // or not at all — so the refresh's version bump is accounted for in the
             // chain (a vault-owned RefreshCommit).
-            if n > 0 {
+            let recovered = if n > 0 {
                 clear_intent_tx(tx, credential_id)?;
                 append_audit_tx(
                     tx,
@@ -248,13 +306,55 @@ impl EncryptedStore {
                         alarm: None,
                     },
                 )?;
-            }
-            Ok(n)
+                take_refresh_outage_tx(tx, credential_id, expected_incarnation)?
+            } else {
+                None
+            };
+            Ok((n, recovered))
         })?;
         if changed == 0 {
             return Err(StoreOpError::CasMismatch);
         }
-        Ok((new_record, sha256_hex_of_bytes(&blob)))
+        Ok((new_record, sha256_hex_of_bytes(&blob), recovered))
+    }
+
+    /// Persist the diagnostic and the outage transition together, without
+    /// touching an outage belonging to a replaced credential.
+    pub(crate) fn record_transient_refresh_failure(
+        &self,
+        credential_id: &str,
+        incarnation: &str,
+        version: u64,
+        error_kind: &'static str,
+        provider_status: Option<u16>,
+        now: i64,
+    ) -> Result<bool, StoreOpError> {
+        self.fenced_write(|tx| {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND incarnation = ?2 \
+                 AND record_version = ?3 AND state = 'active')",
+                rusqlite::params![credential_id, incarnation, version as i64],
+                |r| r.get(0),
+            )?;
+            if !current {
+                return Ok(false);
+            }
+            append_auth_event_tx(
+                tx,
+                credential_id,
+                &AuthObservation {
+                    kind: AuthEventKind::RefreshFailed.as_str(),
+                    provider_status,
+                    detail: Some(error_kind),
+                    reporter_source: None,
+                    principal: None,
+                },
+                Some(version),
+                false,
+            )?;
+            record_refresh_outage_tx(tx, credential_id, incarnation, now, error_kind)
+        })
+        .map_err(StoreOpError::from)
     }
 
     /// Hold a Claude profile until the next refresh, without writing the sealed record.

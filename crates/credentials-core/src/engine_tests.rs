@@ -89,6 +89,7 @@ impl RefreshAdapter for StubAdapter {
         if let Some(reason) = self.fail {
             return match reason {
                 "invalid_grant" => Err(RefreshError::InvalidGrant("dead".into())),
+                "decode" => Err(RefreshError::Decode("bad reply".into())),
                 _ => Err(RefreshError::Transport("boom".into())),
             };
         }
@@ -1090,6 +1091,127 @@ fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
     );
 }
 
+#[derive(Clone, Default)]
+struct RefreshLogs(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+impl tracing::Subscriber for RefreshLogs {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "claustrum.refresh"
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields(BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().into(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().into(), value.into());
+            }
+        }
+        let mut fields = Fields(BTreeMap::new());
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+#[tokio::test]
+async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
+    let (_root, descriptor) = tmp_descriptor();
+    let id = "oauth:stub";
+    let logs = RefreshLogs::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let now = Arc::new(AtomicI64::new(10_000));
+
+    let store = open_store(&descriptor, 2);
+    store.create(id, &stale_oauth_record()).unwrap();
+    let mut adapter = StubAdapter::new("stub");
+    adapter.fail = Some("transport");
+    let (first, _) = engine(store, adapter);
+    let first = first.with_clock(pinned_clock(&now));
+    for _ in 0..100 {
+        assert_transport_failure(first.get(id, None, false).await);
+    }
+    assert_eq!(logs.0.lock().unwrap().len(), 1);
+    drop(first);
+
+    let mut adapter = StubAdapter::new("stub");
+    adapter.fail = Some("decode");
+    let (restarted, _) = engine(open_store(&descriptor, 2), adapter);
+    let restarted = restarted.with_clock(pinned_clock(&now));
+    now.store(30_000, Ordering::SeqCst);
+    for _ in 0..100 {
+        assert!(matches!(
+            restarted.get(id, None, false).await,
+            Err(EngineError::RefreshFailed(RefreshError::Decode(_)))
+        ));
+    }
+    assert_eq!(logs.0.lock().unwrap().len(), 1);
+    let recorded: (i64, i64, String) = restarted.store().with_raw_conn(|conn| conn.query_row(
+        "SELECT started_at_ms, attempts, first_error_kind FROM refresh_outages WHERE credential_id = ?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )).unwrap();
+    assert_eq!(recorded, (10_000, 200, "transport".into()));
+    // Evict the diagnostic history. The recovery must not depend on its retention.
+    for n in 0..crate::store::AUTH_EVENTS_PER_CREDENTIAL {
+        restarted
+            .store()
+            .record_auth_event(
+                id,
+                AuthObservation {
+                    kind: "scoped_read_refusal",
+                    provider_status: None,
+                    detail: Some(if n % 2 == 0 { "no_grant" } else { "wrong_kind" }),
+                    reporter_source: None,
+                    principal: None,
+                },
+                None,
+            )
+            .unwrap();
+    }
+    assert!(restarted
+        .store()
+        .recent_auth_events(1_000)
+        .unwrap()
+        .iter()
+        .all(|e| e.kind != "refresh_failed"));
+    drop(restarted);
+
+    now.store(85_000, Ordering::SeqCst);
+    for _ in 0..2 {
+        let (restarted, _) = engine(open_store(&descriptor, 2), StubAdapter::new("stub"));
+        let restarted = restarted.with_clock(pinned_clock(&now));
+        assert_eq!(
+            restarted
+                .get(id, None, true)
+                .await
+                .unwrap()
+                .payload
+                .expose(),
+            b"refreshed-access"
+        );
+    }
+    let lines = logs.0.lock().unwrap();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected one onset and one recovery: {lines:?}"
+    );
+    assert_eq!(lines[0]["error_kind"], "transport");
+    assert_eq!(lines[0]["credential_id"], id);
+    assert_eq!(lines[1]["credential_id"], id);
+    assert_eq!(lines[1]["attempts"], "200");
+    assert_eq!(lines[1]["duration_ms"], "75000");
+}
+
 #[tokio::test]
 async fn queued_gets_share_one_failed_refresh_but_a_later_get_retries() {
     let (_root, descriptor) = tmp_descriptor();
@@ -1529,7 +1651,8 @@ async fn repeated_reports_inside_the_cooldown_record_at_most_one_deferral() {
         .expect("events")
         .into_iter()
         .filter(|event| event.kind == "consumer_report_stale")
-        .count();
+        .map(|event| event.repeat_count)
+        .sum::<u64>();
     assert_eq!(reports, 6, "every report is still recorded");
     let _ = std::fs::remove_dir_all(&root);
 }

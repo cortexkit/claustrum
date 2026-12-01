@@ -253,8 +253,9 @@ sequence to an old value, and only the MAC at that sequence differs
 
 The chain takes transitions only. Observations (provider refusals, consumer reports,
 scoped refusals, first use of a grant) go to `auth_events`, a separate table that is not
-tamper-evident and keeps the newest 64 rows per credential. The vocabularies of both
-tables are listed in [the operator runbook](operator-runbook.md#the-four-diagnostic-string-vocabularies).
+tamper-evident. Identical consecutive observations share a row with a count and time range;
+each credential keeps its newest 64 ordinary rows plus its first-use markers. Both tables'
+vocabularies are listed in [the operator runbook](operator-runbook.md#the-four-diagnostic-string-vocabularies).
 
 ## 6. Health
 

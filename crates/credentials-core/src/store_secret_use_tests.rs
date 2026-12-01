@@ -729,6 +729,12 @@ fn secret_refusal_partitions_are_bounded_and_credential_writers_cannot_trim_them
     for i in 0..AUTH_EVENTS_PER_CREDENTIAL + 1 {
         let mut c = call();
         c.name = format!("unknown{i}");
+        // Different senders must occupy different rows of this shared subject.
+        c.sender = if i % 2 == 0 {
+            SecretSender::Aft
+        } else {
+            SecretSender::Cerebellum
+        };
         assert_eq!(use_reply(&store, &c, NOW), SecretError::NotFound.body());
     }
     assert_eq!(
@@ -779,7 +785,8 @@ fn secret_refusal_partitions_are_bounded_and_credential_writers_cannot_trim_them
             &store,
             "SELECT COUNT(*) FROM auth_events WHERE credential_id='credential.invalid_id'"
         ),
-        AUTH_EVENTS_PER_CREDENTIAL as i64
+        AUTH_EVENTS_PER_CREDENTIAL as i64 + 1,
+        "the first-use marker is outside the ordinary cap"
     );
     store
         .record_auth_event("secret:use", observation(), None)

@@ -5924,7 +5924,7 @@ mod tests {
             let before: i64 = store
                 .with_raw_conn(|c| {
                     c.query_row(
-                        "SELECT count(*) FROM auth_events WHERE kind='scoped_read_refusal'",
+                        "SELECT COALESCE(SUM(repeat_count), 0) FROM auth_events WHERE kind='scoped_read_refusal'",
                         [],
                         |r| r.get(0),
                     )
@@ -5954,7 +5954,7 @@ mod tests {
             let after: i64 = store
                 .with_raw_conn(|c| {
                     c.query_row(
-                        "SELECT count(*) FROM auth_events WHERE kind='scoped_read_refusal'",
+                        "SELECT COALESCE(SUM(repeat_count), 0) FROM auth_events WHERE kind='scoped_read_refusal'",
                         [],
                         |r| r.get(0),
                     )
@@ -8711,16 +8711,19 @@ mod tests {
         }
         assert_eq!(asker.call(92, "secret.use", &api).await, seal_invalid);
         let outcomes: Vec<_> = asker
-            .forward_rows()
+            .store
+            .recent_auth_events(1_000)
+            .unwrap()
             .into_iter()
-            .map(|(_, outcome, _)| outcome)
+            .rev()
+            .filter(|row| row.kind == "secret_forward")
+            .map(|row| (row.detail.unwrap_or_default(), row.repeat_count))
             .collect();
         assert_eq!(
             outcomes,
             [
-                "approval_required",
-                "remote_seal_invalid",
-                "remote_seal_invalid"
+                ("approval_required".into(), 1),
+                ("remote_seal_invalid".into(), 2),
             ]
         );
     }
@@ -21708,6 +21711,8 @@ mod tests {
     ///             never manifest bytes, hashes or the caller's reason
     ///   warn!     unmapped subscription plan: bounded escaped credential id and raw
     ///             provider plan, plus the fixed provider family; never token fields
+    ///   warn/info! OAuth refresh failure and recovery in the core engine: bounded escaped
+    ///             credential id, fixed error kind or duration and attempt count only
     ///   warn!     login-sharing config: path and resolver-redacted location/reason,
     ///             or fixed apply-failure text; never config bytes or parser messages
     ///   warn!     organization probe failure: bounded escaped credential id, optional
@@ -21911,6 +21916,43 @@ mod tests {
             ("warn".into(), "target: \"federation\", path = %self.path.display(), %reason, \"invalid login sharing configuration; applied value retained or off at startup\"".into()),
             ("warn".into(), "target: \"federation\", path = %self.path.display(), \"login sharing configuration apply failed; retrying\"".into()),
         ]);
+
+        // The core engine also runs inside the daemon. Pin its tracing sites without
+        // counting its existing stderr output as daemon tracing output.
+        let engine = include_str!("../../credentials-core/src/engine.rs");
+        let refresh_sites = |source| {
+            output_site_arguments(source, &["trace", "debug", "info", "warn", "error"])
+                .into_iter()
+                .map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" ")))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![
+            ("info".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, duration_ms, attempts = outage.attempts, \"credential refresh recovered\"".into()),
+            ("warn".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, error_kind, \"credential refresh started failing\"".into()),
+        ];
+        let secret_read = format!("{}{}", ".expose", "(");
+        let sites = refresh_sites(engine);
+        assert!(
+            sites.iter().all(|(_, args)| !args.contains(&secret_read)),
+            "refresh logs read a secret"
+        );
+        assert_eq!(sites, expected);
+        let with_token = engine.replacen(
+            "attempts = outage.attempts,",
+            &format!("attempts = outage.attempts, token = ?new_record.payload{secret_read}),"),
+            1,
+        );
+        let planted_sites = refresh_sites(&with_token);
+        assert!(
+            planted_sites
+                .iter()
+                .any(|(_, args)| args.contains(&secret_read)),
+            "control: a token field planted in the recovery log was not detected"
+        );
+        assert_ne!(
+            planted_sites, expected,
+            "control: the recovery log no longer pins its fields"
+        );
         // Pin every argument, not just secret reads: a token field must fail even
         // when its value was prepared outside the logging macro.
         let plan_sites: Vec<_> = output_site_arguments(sources[12], &shapes)

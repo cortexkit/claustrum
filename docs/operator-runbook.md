@@ -1257,7 +1257,7 @@ ck auth events --limit 100
 WHEN                 CREDENTIAL      KIND                   PRINCIPAL DETAIL     VER  APPLIED
 2026-01-01 07:58:09  apikey:openai   consumer_report_latch  -         401        v3   applied=yes
 2026-01-01 07:57:50  chatgpt:openai  consumer_report_stale  -         401        v5   applied=no
-2026-01-01 06:12:03  oauth:xai       refresh_failed         -         503 status v2   applied=no
+2026-01-01 06:12:03  oauth:xai       refresh_failed         -         503 status v2   applied=no (62 times, 2026-01-01 06:12:03 to 2026-01-01 07:25:00)
 ```
 
 Column widths are measured from the rows, so the header is the only stable way to read a
@@ -1274,12 +1274,13 @@ column. `PRINCIPAL` is `-` on consumer reports because the read surface does not
   version it named had already been replaced, so the report was correctly ignored; a run of
   those is a consumer working from stale state.
 
-Unlike `audit`, these rows are not evidence: they are not tamper-evident, and only the newest
-64 events per credential are kept, so a flood against one credential cannot evict another's
-history. A credential showing exactly 64 events has had at least that many. For what
+Unlike `audit`, these rows are not evidence: they are not tamper-evident. Each credential
+keeps its 64 newest ordinary rows plus its first-use markers, so a flood against one
+credential cannot evict another's history. A merged row can represent many events; use
+its count and UTC time range rather than counting it as one occurrence. For what
 authoritatively happened, read the chain. Two empty results mean different things:
-`no authentication events recorded` (nothing has failed) versus `no authentication-event table
-yet` (the store predates the migration; the daemon creates it on its next start).
+`no authentication events recorded` (nothing was recorded) versus `no authentication-event
+table yet` (the store predates the migration; the daemon creates it on its next start).
 
 ### The four diagnostic string vocabularies
 
@@ -1431,6 +1432,21 @@ come from the closed `AlarmReason` enum. Do not combine this list with the `op` 
 These values come from the `AuthEventKind` enum. This table is a separate, prunable
 diagnostics table, not the tamper-evident audit chain:
 
+Consecutive observations for the same credential or diagnostic subject share a row when
+their kind, detail, provider status, reporter source, version, applied flag and principal all
+match. The row keeps the first observation's time and tracks the last time and number of
+occurrences. `ck auth events` lists rows newest-first by first observation, and shows the
+count and time range for merged rows. A single row can represent many attempts.
+
+The vault keeps the newest 64 ordinary rows per credential or subject. `scoped_first_use`
+markers do not count toward that cap: one row per credential, principal and operation
+is retained until the credential is removed. Reaching the ordinary cap is a warning that
+older rows may have been discarded, not proof of when the window began.
+
+The daemon logs a refresh outage once at onset (with the first error kind) and again on
+the first successful refresh commit (with the duration and number of failed attempts).
+The active outage survives daemon restarts and does not depend on diagnostic retention.
+
 | Value | Meaning |
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
@@ -1479,13 +1495,14 @@ CAN THE PATH THAT WOULD HAVE WRITTEN THIS ROW COMPLETE WITHOUT WRITING IT?
   yes  -> absence is a SILENCE
 ```
 
-`auth_events` is written unconditionally on a consumer report, so a missing row there is a
-statement: the report did not arrive. The attributed `audit_log` row is written only when the
+`auth_events` records a consumer report whether or not its version matches. Check the
+row's count and retained window before inferring which reports arrived. The attributed
+`audit_log` row is written only when the
 version gate passes, so its absence is a silence: it is missing for every `applied=no`
 report, which are exactly the reports worth tracing. Local consumer reports record the
 observed principal when present (`direct`, `reserved`, `unverified` or `enrolled`), or NULL
-when none is observed; home-side forwarded reports identify their member. A write-on-success path makes absence meaningful; a
-write-on-transition path does not, and no row count tells you which you are looking at.
+when none is observed; home-side forwarded reports identify their member. An absent
+audit row does not rule out a report that left the credential unchanged.
 
 **Member principal.** Federation diagnostics use principal kind `member` and the canonical
 `fed-computer:<32 lowercase hex>` id for member refusals and forwarded reports.
@@ -1579,9 +1596,10 @@ Rules that keep these reads honest:
 - **A lane's silence is only anomalous against its own fetch rate.** `credential.get` is
   demand-driven, so token lifetime says when a token expires, not when a consumer asks.
   Compare a credential's quiet period with its own history of mint intervals, not with the
-  token lifetime or with busier credentials. The direct evidence needs no timing: a provider
-  call that was made and refused writes an `auth_events` row on both failure arms, so zero
-  rows means no call was refused, provided the store was writable in that window.
+  token lifetime or with busier credentials. `refresh_failed` observations in `auth_events`
+  describe provider calls that failed. Check the first and last times of merged rows, not
+  just rows that began in the window, and account for retention or write failures before
+  treating silence as proof that no call failed.
 - **A refresh rate far above the token lifetime** is the signature of a consumer whose
   `min_ttl_ms` demand is close to that lifetime. The vault records refreshes but not reads,
   so the ratio that names this (refreshes per read) is not computable here. Ask the consumer

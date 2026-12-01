@@ -67,20 +67,20 @@ fn append_enrollment_event_tx(
         subject,
         ENROLL_PROPOSE_SUBJECT | ENROLL_POLL_SUBJECT | ENROLL_EXPIRE_SUBJECT
     ));
-    tx.execute(
-        "INSERT INTO auth_events \
-         (ts_ms, credential_id, kind, provider_status, detail, record_version, applied, principal_kind, principal_id) \
-         VALUES (?1, ?2, ?3, NULL, ?4, NULL, 0, ?5, ?6)",
-        rusqlite::params![
-            now,
-            subject,
-            AuthEventKind::Enrollment.as_str(),
-            detail,
-            principal.map(AuthEventPrincipal::kind),
-            principal.and_then(AuthEventPrincipal::id),
-        ],
-    )?;
-    trim_auth_events_tx(tx, subject)
+    audit_store::append_secret_auth_event_at_tx(
+        tx,
+        subject,
+        &AuthObservation {
+            kind: AuthEventKind::Enrollment.as_str(),
+            provider_status: None,
+            detail: Some(detail),
+            reporter_source: None,
+            principal,
+        },
+        None,
+        false,
+        now,
+    )
 }
 
 fn sweep_pending_enrollments_tx(

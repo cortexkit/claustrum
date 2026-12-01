@@ -187,6 +187,8 @@ fn connector_auth_reason(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> rusqlite::Result<Option<String>> {
+    // This is a reason label, not a count of events. A merged row has the same
+    // detail for every observation it represents.
     conn.query_row("SELECT detail FROM auth_events WHERE credential_id=?1 AND detail IS NOT NULL ORDER BY seq DESC LIMIT 1", [id], |row| row.get(0)).optional()
 }
 

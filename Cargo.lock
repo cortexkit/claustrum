@@ -679,6 +679,7 @@ dependencies = [
  "subc-os",
  "subtle",
  "tokio",
+ "tracing",
  "url",
  "zbus",
  "zeroize",

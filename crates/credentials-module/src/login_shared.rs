@@ -110,7 +110,9 @@ pub(crate) async fn probe_api_key(
                 "messages": [{"role": "user", "content": "hi"}],
                 "max_tokens": 1
             });
-            let body_bytes = serde_json::to_vec(&body).unwrap();
+            let Ok(body_bytes) = serde_json::to_vec(&body) else {
+                return ValidationOutcome::Warning("could not encode the check request".into());
+            };
             match transport
                 .post(&url, &headers, "application/json", body_bytes)
                 .await
@@ -135,7 +137,9 @@ pub(crate) async fn probe_api_key(
                 "messages": [{"role": "user", "content": "hi"}],
                 "max_tokens": 1
             });
-            let body_bytes = serde_json::to_vec(&body).unwrap();
+            let Ok(body_bytes) = serde_json::to_vec(&body) else {
+                return ValidationOutcome::Warning("could not encode the check request".into());
+            };
             match transport
                 .post(&url, &headers, "application/json", body_bytes)
                 .await

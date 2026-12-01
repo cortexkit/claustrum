@@ -364,10 +364,11 @@ fi
 #                              staged artifact
 #   1  admin_surface.rs        a desktop-stamped bind for the operator audit test,
 #                              which runs in-process, never against the artifact
-#   9  login_daemon.rs         the vault's login sessions: injected clock, entropy,
-#                              transport, listener port, commit outcome, and the
-#                              test module; its tests run in-process, never against
-#                              the artifact
+#  17  login_daemon.rs         the vault's login sessions: injected clock, entropy,
+#                              transport, listener port, key-row and browser-wire
+#                              overrides, commit and lock observers, and the test
+#                              module; its tests run in-process, never against the
+#                              artifact
 #  13  import_picker.rs        scripted prompts and injected commits; release builds
 #                              never compile them, even with import-prompt-seam on
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
@@ -377,7 +378,7 @@ fi
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the
 # seam -- rather than discovering the narrowing at some later deploy.
-KNOWN_DEBUG_SEAMS=42
+KNOWN_DEBUG_SEAMS=50
 seams="$(grep -rcE 'cfg\(.*debug_assertions' crates/*/src --include='*.rs' 2>/dev/null \
   | awk -F: '{n += $2} END {print n + 0}')"
 if [ "$seams" -ne "$KNOWN_DEBUG_SEAMS" ]; then

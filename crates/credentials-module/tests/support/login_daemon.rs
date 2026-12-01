@@ -17,6 +17,9 @@ use crate::{handle_frame, Egress, ReadRequest, PROTOCOL_VERSION};
 #[path = "login_daemon_commit.rs"]
 mod commit_tests;
 
+#[path = "desktop_login_samples.rs"]
+mod desktop_samples;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -189,6 +192,10 @@ struct DeviceRig {
 
 impl DeviceRig {
     async fn new() -> Self {
+        Self::with_hooks(TestHooks::default()).await
+    }
+
+    async fn with_hooks(hooks: TestHooks) -> Self {
         let (clock, sleeps) = Clock::new();
         let (send, requests) = mpsc::unbounded_channel();
         let count = Arc::new(AtomicUsize::new(0));
@@ -198,7 +205,7 @@ impl DeviceRig {
                 count: count.clone(),
                 requests: send,
             })),
-            ..TestHooks::default()
+            ..hooks
         });
         bind_desktop(&rig).await;
         Self {

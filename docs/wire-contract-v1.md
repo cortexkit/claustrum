@@ -123,6 +123,10 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
+`operator.op` and `login.*` are also exceptions: after admission, typed-param decode
+failures are `Response` refusals with `result.error.{code, class, message}` and
+`invalid_params`/`permanent` (§ 20 and § 21). Before admission they get the uniform
+`not_found` response with no `message`, even when the params could not be decoded.
 Purpose-bound ck-bus signing input refusals use the classless transport `Error`
 shape with `invalid_params`, after authorizing the caller; ordinary request decoding
 is unchanged.
@@ -6738,6 +6742,296 @@ against `ModuleSecretError` in both directions.
 | `corrupt` | `permanent` | The stored item is quarantined or failed to open. |
 | `vault_locked` | `transient` | The master key cannot be resolved or does not match the envelope. |
 | `store_error` | `transient` | A store transaction, audit append or quarantine failed. |
+
+## 20. `operator.op` — desktop vault operations
+
+`operator.op` and the four `login.*` methods require a live bind stamped by the
+daemon as `alfonso-desktop`, with a `Direct` principal, no scope (federated or
+otherwise), no Callosum identity and no `enrollment_token` in the request. The
+stamp cannot be supplied by the app. A failed gate returns the existing uniform
+`Response` body `{"result":{"error":{"code":"not_found","class":"permanent"}}}`
+before decoding params or touching the vault, sessions or ports. An unknown
+method still gets the transport `Error` `unknown_method`.
+
+Send one `AdminOpBody` object as `params`, with no outer op envelope or
+master-key proof. For example: `{"op":"admin.status","v":1}`. The usual admin
+serialized body cap (1 MiB) applies. The complete allow-list is:
+
+| `op` | `v` | Other params |
+|---|---|---|
+| `admin.status` | 1 | — |
+| `admin.remove` | 1 | `id` |
+| `admin.logout` | 1 | `id` |
+| `admin.reactivate` | 1 | `id` |
+| `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
+| `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids` |
+| `admin.clear_condition` | 1 | `credential_id` |
+| `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
+| `admin.enroll_deny` | 2 | `request_id` |
+| `admin.enroll_revoke` | 2 | `name` |
+
+All other decoded bodies are refused before dispatch, including enrollment
+approval, grant creation and the legacy grant revoke. This method does not
+dispatch raw `permissions.list` or `permissions.revoke` bodies. It neither
+changes `admin.op` nor waives that method's master-key proof.
+
+Allowed bodies operate vault-wide as on `admin.op`, without an ownership or
+credential-kind filter. `admin.status` returns the full inventory. Success is
+the corresponding `admin.op` result, under `Response.result`. Mutations use the
+existing audit chain and the actor `operator_app:alfonso-desktop`. An epoch
+change before the store-worker hand-off prevents a write. After the hand-off
+the mutation can commit, but no reply is delivered to the new epoch.
+
+### `operator.op` failure mapping
+
+For decoded, allowed bodies, the following store-error rules apply in order.
+The operator `Errors` table below defines the message independently of the
+class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
+
+1. Use `StoreOpError::wire_code()` and `wire_class()` if both are defined. These
+   codes are `permanent`, except that `ModuleSecret` carries the class defined
+   in § 19. The other typed mappings are:
+
+   | `StoreOpError` variant | Code |
+   |---|---|
+   | `InvalidAgentSsh`, `InvalidDisplayName` | `invalid_params` |
+   | `SecretNameExists` | `name_exists` |
+   | `DeclaredGrant`, `SettingsGrant` | `declared_grant` |
+   | `ConditionHomeOwned`, `SecretSetupIncomplete`, `SecretMultiHostDisabled`, `SecretBasicAuthDisabled`, `SecretLocalProgramsDisabled`, `InvalidCredentialId`, `InvalidCategoryName`, `InvalidServiceName`, `ServiceInProviderCatalog`, `InvalidPlanTier`, `InvalidProviderId`, `InvalidGatewaySettings`, `GatewayFixed`, `KindMismatch`, `InvalidPrincipal`, `EnrollmentNameHasGrants`, `CredentialIdIsRemote`, `CredentialIdIsLocal`, `InvalidMemberId`, `MemberGrantSharingSwitch`, `RemoteRecordHomeWatch`, `TransferKeyReserved`, `FleetKeyReserved`, `BusKeyReserved`, `HubAudienceReserved`, `TransferKeyProtected`, `PolicyRootProtected`, `GitHubAppCompanionProtected`, `PolicyRootExists`, `PolicyRootEstablished`, `PolicyRootAbsent`, `SigningKeyNotFound`, `NotSigningKey` | The variant's snake_case name (including `github_app_companion_protected`). |
+
+2. `Encode` beginning with a recognized `code:` prefix keeps that code and is
+   `permanent`. The full prefix list is `federation_requires_daemon`,
+   `remote_record`, `invalid_params`, `agent_invalid`, `github_app_agent_exists`,
+   `policy_identity_agent_mismatch`, `policy_identity_not_active_github_app`,
+   `policy_binding_conflict`, `rules_release_unknown`, `not_found`, `stale_base`
+   and `policy_unavailable`.
+
+3. Use these direct mappings:
+
+   | `StoreOpError` variant | Code | Class |
+   |---|---|---|
+   | `NotFound` | `not_found` | `permanent` |
+   | `AlreadyExists` | `exists` | `permanent` |
+   | `CasMismatch` | `conflict` | `transient` |
+   | `Fenced` | `fenced` | `transient` |
+   | `Quarantined`, `Decrypt`, `Corrupt` | `corrupt` | `permanent` |
+   | `NeedsReauth` | `needs_reauth` | `auth_required` |
+   | `ConditionNotAdmitted`, `ConditionStatusRefused`, `ConditionLinkRefused` | The variant's snake_case name. | `permanent` |
+
+4. `Store`, `CorruptVault`, `Encode` without a recognized prefix and a failed
+   worker task return `store_error`/`transient`. Other variants not handled
+   above (`InvalidDepositGrant`, `DepositCookieNotPermitted`,
+   `AccountIdentityMismatch`, `SuppliedIdentityContradictsClaim`,
+   `ShortTermBedrockKey`, `SecretHomeElsewhere`, `SecretRemoteSetupIncomplete`,
+   `SecretHomeNotEmpty`) use their snake_case names and `permanent`.
+
+#### Errors
+
+After admission, `operator.op` refusals are `Response` frames with
+`result.error.{code, class, message}`. The message is fixed plain text. The
+class for a store code comes from the mapping above, not from its message.
+Codes in the mapper are not necessarily reachable by these ten bodies.
+
+| Code | Fixed message |
+|---|---|
+| `operator_op_not_allowed` (`permanent`) | This operation is not available from the desktop app. |
+| `op_version_unsupported` (`permanent`) | This vault does not support that operation version. |
+| `invalid_params` (`permanent` for decoding) | The operation parameters are invalid. |
+| `not_found` | The requested item was not found. |
+| `exists` | The requested item already exists. |
+| `conflict` | The item changed before the operation could complete. |
+| `fenced` | Another process took over the vault. |
+| `corrupt` | The vault could not read the credential. |
+| `needs_reauth` | Sign in again to use this credential. |
+| `store_error` | The vault could not complete the operation. |
+| `invalid_plan_tier` | The plan tier is invalid. |
+| `invalid_provider_id` | A provider ID is invalid. |
+| `declared_grant` | This grant is managed by its module. |
+| `member_grant_sharing_switch` | This grant is managed by the sharing switch. |
+| `policy_root_protected` | The policy root cannot be changed by this operation. |
+| `github_app_companion_protected` | The GitHub App companion cannot be changed by this operation. |
+| `gateway_fixed` | This gateway setting cannot be changed after creation. |
+| `invalid_category_name` | The category name is invalid. |
+| `invalid_principal` | The grant principal is invalid. |
+| `transfer_key_reserved`, `transfer_key_protected` | This operation is not permitted on the transfer key. |
+| `condition_home_owned`, `remote_record_home_watch` | This item is managed by its home vault. |
+| `credential_id_is_remote` | This credential belongs to another vault. |
+| All other mapped codes | The vault refused the operation. |
+
+## 21. `login.start`, `login.complete`, `login.cancel`, `login.watch`
+
+These methods use the desktop admission gate in § 20. The vault performs the
+provider exchange and deposit. The app opens the public login URL or supplies
+the required user input; it does not receive tokens, private device codes or
+the PKCE verifier. The store and audit operations are those of
+`ck auth login --provider`, with the actor `operator_app:alfonso-desktop`.
+
+### `login.start`
+
+Params: `{provider, id?, replace, device?, account_id?}`. `provider` and `id`
+are strings; `replace` is a required boolean and `device` an optional boolean.
+The provider names are those of `ck auth login --provider`. With no `id`, the
+vault resolves the provider's default, preferring OAuth, then Google OAuth,
+then an API-key row. A mismatched or invalid id is refused before provider I/O.
+`replace: false` refuses an existing resolved id at start; the check at commit
+is authoritative. `replace: true` may replace only a credential of the same kind.
+
+The success result is `{session, mode, url?, url_complete?, user_code?}`. `session`
+is an opaque 32-character lowercase hex string bound to the starting channel
+and epoch. The modes and their public fields are:
+
+| Mode | Selection | Public fields besides `session` and `mode` |
+|---|---|---|
+| `key` | The provider has an API-key row and has no OAuth login, or the id selects that row with `apikey:`. | None. |
+| `device` | The OAuth wire uses device login, either by default or on `device: true`. | `url` (the driver's verification URI), `user_code`, and `url_complete` only when supplied by the provider. |
+| `loopback` | A browser OAuth wire with a bound loopback listener. | `url` (authorization URL). |
+| `paste` | A browser OAuth wire with no available listener but a code-display redirect. | `url` (authorization URL). |
+
+`account_id` is a string required only for a key row that prompts for one; it
+is invalid elsewhere. `device: true` on a key session or on a wire that does
+not serve device login is also invalid. Google OAuth and proprietary drivers
+(Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
+Google OAuth and is refused, while `apikey:google` can start in `key` mode.
+The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+There are at most four starting, live or committing sessions per vault. A
+refused start leaves no session or held slot. A device start waits for the
+provider's authorization reply for at most five minutes. It refuses failure
+or a missing usable verification URI after driver normalization; the OpenAI
+driver supplies its fixed URI even when the provider omits that field. If a
+browser listener cannot be set up and there is no code-display redirect,
+start refuses with `login_port_busy`.
+
+### `login.complete`
+
+Params: `{session, callback?, key?}`. For `loopback` and `paste`, pass only the
+callback string (a loopback session also accepts paste). For `key`, pass only
+the key string. A device session does not take input through this method.
+
+A callback must carry the session state. A nonempty code with matching state
+is accepted, including the short pasted `code#state` form. An `error` with
+matching state and no code is accepted and ends the session as `provider_denied`;
+an error alongside a valid code does not override the code. An invalid paste
+returns `callback_invalid`, leaving the session live. Invalid listener input
+is ignored and does not end the session.
+
+Acceptance returns `{}` under `result`, not the outcome. The listener and
+`login.complete` share one input claim; only one can trigger an exchange. After
+that claim, `login.complete` returns `login_session_closed`. Watch for the outcome.
+
+### `login.cancel`
+
+Params: `{session}`. The success result is `{}`. On a retained terminal session,
+cancel succeeds and does not change the outcome. A live session ends as
+`cancelled`; cancel, expiry or route close before the commit claim prevents
+the deposit. After the claim the commit finishes; route close then prevents
+delivery and retention of its outcome, not the write.
+
+Live sessions other than device expire after five minutes. A device session
+uses the provider's `expires_in` (900 seconds when absent). Terminal entries
+keep only the outcome, not the port, slot or secrets. At most four are retained
+per route, oldest evicted first. Route close or rebind drops that route's
+entries. An evicted, never-issued or other-route id is `login_session_unknown`.
+
+### `login.watch`
+
+Params: `{session}`. The stream uses the request's correlation id. For a live
+or committing session, the vault sends `waiting` and then the terminal event.
+A retained ended session sends only the terminal event. Data frames are
+`StreamData` with one of these bodies (not wrapped in `result`):
+
+- `{"event":"waiting"}`
+- `{"event":"done","id":…, "identity":{account_id?,email?,org_name?},"notes":[…]}`
+- `{"event":"failed","reason":<code>}`
+
+The terminal event is followed by an empty `StreamEnd`. A second watch on the
+same session ends the first with `StreamEnd`. These watches do not use the
+route's manifest or scoped-watch slot. `done` always includes `identity` and
+`notes` (possibly `{}` and `[]`); absent identity fields are omitted. Identity
+comes from the deposited record. The closed list of notes is ordered as follows:
+
+1. At most one key-check note: `key_unvalidated` for an unvalidated provider
+   row, otherwise `key_check_incomplete` for a validation warning or
+   `key_unchecked` for an unchecked outcome.
+2. `plan_unavailable` if Anthropic plan detection failed.
+3. `provider_ids_failed` if adding default provider ids failed after deposit;
+   otherwise `no_provider_ids` if no ids were resolved to add and the deposited
+   `llm-provider` record has no ids. A failed metadata read omits that note.
+
+A failure to add ids after deposit does not undo the deposit. Failure reasons
+carry no diagnostic text or class:
+
+| Reason | Meaning |
+|---|---|
+| `cancelled` | The session was cancelled. |
+| `expired` | The session deadline or a device `expired_token`. |
+| `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
+| `callback_invalid` | The token endpoint rejected the accepted code. |
+| `key_rejected` | The API-key validator rejected the key. |
+| `exists` | A credential appeared before a create-only deposit. |
+| `kind_mismatch` | A replacement would change the credential kind. |
+| `provider_error` | The provider request, reply or post-token step failed; this includes three consecutive failed device polls. |
+| `store_error` | Provider-id resolution or the deposit failed. |
+
+#### Errors
+
+An admitted refusal is a `Response` with `result.error.{code, class, message}`.
+These fixed messages belong to the login methods; the `operator.op` messages
+are listed separately in § 20. A refused `login.watch` does not open a stream.
+
+| Code | Class | Fixed message |
+|---|---|---|
+| `invalid_params` | `permanent` | The login parameters are invalid. |
+| `exists` | `permanent` | A credential already exists for this id. |
+| `login_provider_unknown` | `permanent` | The login provider is unknown. |
+| `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
+| `login_session_unknown` | `permanent` | The login session is unknown. |
+| `login_session_closed` | `permanent` | The login session no longer accepts input. |
+| `login_session_limit` | `transient` | Too many login sessions are active. |
+| `login_port_busy` | `transient` | The local login port is unavailable. |
+| `provider_error` | `transient` | The provider could not start device login. |
+| `login_start_failed` | `transient` | The vault could not start login. |
+| `callback_invalid` | `permanent` | The login callback is invalid. |
+
+The typed `provider_error` refusal is specific to device authorization in
+`login.start`; later provider failures arrive as watch events. A start-time
+vault read, entropy or transport setup failure is `login_start_failed`.
+
+### Producer-generated desktop samples
+
+`crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/` contains
+`desktop-vault-actions.json` and its `SHA256SUMS`. The JSON names each sample's
+method or outcome; each captured frame has a `frame` type and a `body`. A
+`null` body for `StreamEnd` represents zero bytes, not a JSON `null` on the
+wire. The sample container is not itself a wire response.
+
+The corpus includes each allowed operator success, one refused body and one
+unadmitted response. The operator refusal captures cover `invalid_params`,
+`op_version_unsupported`, `not_found`, `invalid_plan_tier`, `invalid_provider_id`,
+`declared_grant`, `policy_root_protected`, `github_app_companion_protected`,
+`gateway_fixed`, `condition_home_owned`, `transfer_key_protected`,
+`invalid_category_name`, `invalid_principal`, `transfer_key_reserved`,
+`fleet_key_reserved`, `bus_key_reserved`, `fenced` and `store_error`, in
+addition to `operator_op_not_allowed`. Other mapper codes, including
+`member_grant_sharing_switch` from member-grant revocation, have no capture:
+no allowed body reaches them on a fixture vault.
+
+The login captures include all start modes (both forms of device reply), each
+typed login refusal, and live watch streams ending in `done` (with and without
+notes) or one of the nine failed reasons. The vault uses synthetic inputs and
+provider replies, and session ids come from injected test entropy. Captures
+replace the public random OAuth query values and one wall-clock grant
+timestamp with fixed sample values; no secret inputs are included.
+
+Regenerate both files from the handlers; do not edit the JSON or hashes by
+hand:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum login_daemon::tests::desktop_samples::desktop_vault_actions_samples_are_producer_generated_and_pinned -- --exact --nocapture
+```
+
+Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
+are on master and CI is green. The tag is immutable once created.
 
 ## Development desktop approvals
 

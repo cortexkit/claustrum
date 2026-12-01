@@ -1,4 +1,5 @@
 use std::future::ready;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
 use credentials_core::audit::{AuditCtx, AuditEntry, AuditOp};
@@ -19,6 +20,10 @@ use super::*;
 
 #[path = "operator_op_bodies.rs"]
 mod bodies;
+
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[path = "desktop_operator_samples.rs"]
+pub(crate) mod desktop_samples;
 
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
@@ -43,7 +48,12 @@ impl Rig {
     }
 
     fn copy_fixture(&self, label: &str) -> Self {
-        let root = TestTempDir::new(format!("operator-op-copy-{}-{label}", std::process::id()));
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = TestTempDir::new(format!(
+            "operator-op-copy-{}-{label}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let db_path = root.join("store.db");
         self.db()
             .execute("VACUUM INTO ?1", [db_path.to_str().unwrap()])
@@ -345,6 +355,10 @@ fn oauth_record(adapter: &str, expires_at_ms: Option<i64>) -> VaultRecord {
 
 #[tokio::test]
 async fn operator_op_matches_admin_op_for_every_allowed_body() {
+    check_operator_parity(|_, _| {}).await;
+}
+
+async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     const CONDITION_ID: &str = "antigravity:operator-fixture";
     const CONSUMER: &str = "operator-fixture-consumer";
     let fixture = Rig::new(vec![]);
@@ -445,6 +459,7 @@ async fn operator_op_matches_admin_op_for_every_allowed_body() {
         );
         assert_eq!(desktop.header.ty, FrameType::Response, "{name}");
         assert_eq!(desktop.body, terminal.body, "{name}");
+        capture(&name, desktop);
 
         let terminal_rows = store_rows(&admin, true);
         let desktop_rows = store_rows(&operator, true);
@@ -642,6 +657,10 @@ async fn operator_op_accepts_params_at_the_size_cap_but_not_one_byte_over() {
 
 #[tokio::test]
 async fn operator_op_allow_list_and_typed_failures_precede_writes() {
+    check_operator_failures(|_, _| {}).await;
+}
+
+async fn check_operator_failures(mut capture: impl FnMut(&'static str, &Frame)) {
     let rig = Rig::new(vec![]);
     rig.put_key();
     rig.bind_desktop().await;
@@ -708,18 +727,17 @@ async fn operator_op_allow_list_and_typed_failures_precede_writes() {
             "The GitHub App companion cannot be changed by this operation.",
         ),
     ] {
-        assert_refusal(
-            rig.request(OP_OPERATOR_OP, params).await,
-            code,
-            "permanent",
-            message,
-        );
+        let frame = rig.request(OP_OPERATOR_OP, params).await;
+        capture(code, &frame);
+        assert_refusal(frame, code, "permanent", message);
     }
     rig.db().execute_batch(
         "CREATE TRIGGER refuse_delete BEFORE DELETE ON credentials BEGIN SELECT RAISE(FAIL, 'test store diagnostic'); END;",
     ).unwrap();
+    let frame = rig.request(OP_OPERATOR_OP, remove(ID)).await;
+    capture("store_error", &frame);
     assert_refusal(
-        rig.request(OP_OPERATOR_OP, remove(ID)).await,
+        frame,
         "store_error",
         "transient",
         "The vault could not complete the operation.",

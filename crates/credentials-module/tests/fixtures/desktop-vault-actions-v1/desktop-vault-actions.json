@@ -1,0 +1,802 @@
+{
+  "login.cancel": {
+    "body": {
+      "result": {}
+    },
+    "frame": "Response"
+  },
+  "login.complete": {
+    "body": {
+      "result": {}
+    },
+    "frame": "Response"
+  },
+  "login.start": {
+    "device": {
+      "body": {
+        "result": {
+          "mode": "device",
+          "session": "01010101010101010101010101010101",
+          "url": "urn:fixture:verification",
+          "user_code": "TEST-LOGIN"
+        }
+      },
+      "frame": "Response"
+    },
+    "device_with_url_complete": {
+      "body": {
+        "result": {
+          "mode": "device",
+          "session": "02020202020202020202020202020202",
+          "url": "urn:fixture:verification",
+          "url_complete": "urn:fixture:verification:TEST-LOGIN",
+          "user_code": "TEST-LOGIN"
+        }
+      },
+      "frame": "Response"
+    },
+    "key": {
+      "body": {
+        "result": {
+          "mode": "key",
+          "session": "00000000000000000000000000000000"
+        }
+      },
+      "frame": "Response"
+    },
+    "loopback": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "00000000000000000000000000000000",
+          "url": "urn:fixture:oauth-authorize?client_id=fixture-public-client&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=fixture.profile&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+        }
+      },
+      "frame": "Response"
+    },
+    "paste": {
+      "body": {
+        "result": {
+          "mode": "paste",
+          "session": "00000000000000000000000000000000",
+          "url": "urn:fixture:oauth-authorize?client_id=fixture-public-client&response_type=code&redirect_uri=urn%3Afixture%3Ashow-code&scope=fixture.profile&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "login.watch": {
+    "callback_invalid": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "callback_invalid"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "cancelled": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "cancelled"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "done_with_notes": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "apikey:cloudflare-workers-ai",
+          "identity": {
+            "account_id": "0123456789abcdef0123456789abcdef"
+          },
+          "notes": [
+            "key_check_incomplete"
+          ]
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "done_without_notes": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "chatgpt:openai",
+          "identity": {},
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "exists": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "exists"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "expired": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "expired"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "key_rejected": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "key_rejected"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "kind_mismatch": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "kind_mismatch"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "provider_denied": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "provider_denied"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "provider_error": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "provider_error"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ],
+    "store_error": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "failed",
+          "reason": "store_error"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "login_refusals": {
+    "callback_invalid": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "callback_invalid",
+            "message": "The login callback is invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "A credential already exists for this id."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_params": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_port_busy": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "login_port_busy",
+            "message": "The local login port is unavailable."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_provider_unknown": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "login_provider_unknown",
+            "message": "The login provider is unknown."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_provider_unsupported": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "login_provider_unsupported",
+            "message": "The provider does not support desktop login."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_session_closed": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "login_session_closed",
+            "message": "The login session no longer accepts input."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_session_limit": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "login_session_limit",
+            "message": "Too many login sessions are active."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_session_unknown": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "login_session_unknown",
+            "message": "The login session is unknown."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "login_start_failed": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "login_start_failed",
+            "message": "The vault could not start login."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "provider_error": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "provider_error",
+            "message": "The provider could not start device login."
+          }
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "operator.op": {
+    "refusals": {
+      "bus_key_reserved": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "bus_key_reserved",
+              "message": "The vault refused the operation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "condition_home_owned": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "condition_home_owned",
+              "message": "This item is managed by its home vault."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "declared_grant": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "declared_grant",
+              "message": "This grant is managed by its module."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "fenced": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "fenced",
+              "message": "Another process took over the vault."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "fleet_key_reserved": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "fleet_key_reserved",
+              "message": "The vault refused the operation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "gateway_fixed": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "gateway_fixed",
+              "message": "This gateway setting cannot be changed after creation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "github_app_companion_protected": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "github_app_companion_protected",
+              "message": "The GitHub App companion cannot be changed by this operation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "invalid_category_name": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_category_name",
+              "message": "The category name is invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "invalid_params": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The operation parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "invalid_plan_tier": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_plan_tier",
+              "message": "The plan tier is invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "invalid_principal": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_principal",
+              "message": "The grant principal is invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "invalid_provider_id": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_provider_id",
+              "message": "A provider ID is invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "not_found": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found",
+              "message": "The requested item was not found."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "op_version_unsupported": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "op_version_unsupported",
+              "message": "This vault does not support that operation version."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "operator_op_not_allowed": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "operator_op_not_allowed",
+              "message": "This operation is not available from the desktop app."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "policy_root_protected": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "policy_root_protected",
+              "message": "The policy root cannot be changed by this operation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "store_error": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "store_error",
+              "message": "The vault could not complete the operation."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "transfer_key_protected": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "transfer_key_protected",
+              "message": "This operation is not permitted on the transfer key."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "transfer_key_reserved": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "transfer_key_reserved",
+              "message": "This operation is not permitted on the transfer key."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "unadmitted": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "successes": {
+      "admin.clear_condition": {
+        "body": {
+          "result": {
+            "cleared": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.enroll_deny": {
+        "body": {
+          "result": {
+            "denied": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.enroll_revoke": {
+        "body": {
+          "result": {
+            "removed_grants": [
+              {
+                "created_at_ms": 1700000000000,
+                "credential_prefix": "apikey:operator-fixture",
+                "operation": "read",
+                "principal_id": "operator-fixture-consumer",
+                "principal_kind": "enrolled",
+                "selector_kind": "exact"
+              }
+            ],
+            "revoked": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.grant_revoke_v2": {
+        "body": {
+          "result": {
+            "grant_revoked": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.logout": {
+        "body": {
+          "result": {
+            "handles_revoked": 0,
+            "intent_cleared": false,
+            "state_changed": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.reactivate": {
+        "body": {
+          "result": {
+            "state_changed": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.remove": {
+        "body": {
+          "result": {
+            "handles_deleted": 0,
+            "removed": true
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.set_plan": {
+        "body": {
+          "result": {
+            "plan_tier": "pro"
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.set_providers": {
+        "body": {
+          "result": {
+            "provider_ids": [
+              "openai"
+            ]
+          }
+        },
+        "frame": "Response"
+      },
+      "admin.status": {
+        "body": {
+          "result": {
+            "active": 1,
+            "corrupt": 0,
+            "corrupt_ids": [],
+            "credentials": [
+              {
+                "categories": [],
+                "id": "apikey:active",
+                "incarnation": "11111111111111111111111111111111",
+                "plan_tier": null,
+                "plan_tier_observed_at_ms": null,
+                "plan_tier_since_ms": null,
+                "provider": null,
+                "provider_ids": [],
+                "record_version": 1,
+                "state": "active"
+              },
+              {
+                "categories": [],
+                "id": "apikey:dead",
+                "incarnation": "22222222222222222222222222222222",
+                "plan_tier": null,
+                "plan_tier_observed_at_ms": null,
+                "plan_tier_since_ms": null,
+                "provider": null,
+                "provider_ids": [],
+                "record_version": 1,
+                "state": "needs_reauth"
+              }
+            ],
+            "credentials_total": 2,
+            "fenced_out": false,
+            "needs_reauth": 1,
+            "needs_reauth_ids": [
+              "apikey:dead"
+            ],
+            "open_intents": 0,
+            "read_grants": [],
+            "remote_credentials": [],
+            "retired": 0,
+            "retired_ids": [],
+            "status": "degraded"
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "v": "ck-desktop-vault-actions-samples/v1"
+}

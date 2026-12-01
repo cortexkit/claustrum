@@ -596,7 +596,9 @@ mod tests {
         EncryptedStore::migrate(&sqlite).unwrap();
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([24; 32])).unwrap();
         store.fleet_name_current(FLEET_BEFORE).unwrap();
-        // Keep the original fleet held after the simulated adopt.
+        // A fleet with no rows ceases to exist once it is no longer current. Give
+        // the original fleet one removal row so it is still held after the
+        // simulated adopt, and captured pairs can be recorded under it.
         store
             .fleet_record_removals(
                 &[FleetRemoval {

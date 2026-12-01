@@ -1062,6 +1062,34 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                          DELETE FROM refresh_outages WHERE credential_id = OLD.credential_id; \
                      END;",
     },
+    Migration {
+        version: FLEET_SCOPE_SCHEMA_VERSION,
+        statements: "CREATE TABLE fleet_epochs_new (\
+            fleet TEXT NOT NULL, epoch INTEGER NOT NULL, key BLOB NOT NULL, minter TEXT NOT NULL, \
+            members_json TEXT NOT NULL, mint_id TEXT, \
+            state TEXT NOT NULL CHECK (state IN ('pending','current','retired')), \
+            created_at_ms INTEGER NOT NULL, PRIMARY KEY (fleet, epoch)\
+        ); \
+        INSERT INTO fleet_epochs_new (fleet, epoch, key, minter, members_json, mint_id, state, created_at_ms) \
+            SELECT '', epoch, key, minter, members_json, mint_id, state, created_at_ms FROM fleet_epochs; \
+        DROP TABLE fleet_epochs; \
+        ALTER TABLE fleet_epochs_new RENAME TO fleet_epochs; \
+        CREATE UNIQUE INDEX fleet_one_current ON fleet_epochs(fleet) WHERE state = 'current'; \
+        CREATE UNIQUE INDEX fleet_one_pending ON fleet_epochs(fleet) WHERE state = 'pending'; \
+        CREATE TABLE fleet_removals_new (\
+            fleet TEXT NOT NULL, member_id TEXT NOT NULL, removal_id TEXT NOT NULL, \
+            observed_at_ms INTEGER NOT NULL, PRIMARY KEY (fleet, member_id, removal_id)\
+        ); \
+        INSERT INTO fleet_removals_new (fleet, member_id, removal_id, observed_at_ms) \
+            SELECT '', member_id, removal_id, observed_at_ms FROM fleet_removals; \
+        DROP TABLE fleet_removals; \
+        ALTER TABLE fleet_removals_new RENAME TO fleet_removals; \
+        CREATE TABLE fleet_removal_receipts (\
+            member_id TEXT NOT NULL, removal_id TEXT NOT NULL, PRIMARY KEY (member_id, removal_id)\
+        ); \
+        INSERT INTO fleet_removal_receipts (member_id, removal_id) \
+            SELECT member_id, removal_id FROM fleet_removals;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

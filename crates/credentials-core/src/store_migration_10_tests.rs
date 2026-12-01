@@ -1003,7 +1003,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 56);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 57);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
@@ -1014,6 +1014,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         "credential_orgs",
         "fleet_discards",
         "fleet_epochs",
+        "fleet_removal_receipts",
         "fleet_removals",
         "hub_login_homes",
         "hub_login_targets",
@@ -1174,10 +1175,11 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 56);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 57);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
+        assert_eq!(after.remove("fleet_removal_receipts"), Some(vec![]));
         assert_eq!(after.remove("refresh_outages"), Some(vec![]));
         assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
         let settings = after.get_mut("settings").unwrap();
@@ -1351,6 +1353,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
         "credential_orgs",
         "fleet_discards",
         "fleet_epochs",
+        "fleet_removal_receipts",
         "fleet_removals",
         "hub_login_homes",
         "hub_login_targets",
@@ -2354,7 +2357,8 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         (
             "fleet_epochs",
             vec![
-                column("epoch", "INTEGER", false, None, true),
+                column("fleet", "TEXT", true, None, true),
+                column("epoch", "INTEGER", true, None, true),
                 column("key", "BLOB", true, None, false),
                 column("minter", "TEXT", true, None, false),
                 column("members_json", "TEXT", true, None, false),
@@ -2366,9 +2370,17 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         (
             "fleet_removals",
             vec![
+                column("fleet", "TEXT", true, None, true),
                 column("member_id", "TEXT", true, None, true),
                 column("removal_id", "TEXT", true, None, true),
                 column("observed_at_ms", "INTEGER", true, None, false),
+            ],
+        ),
+        (
+            "fleet_removal_receipts",
+            vec![
+                column("member_id", "TEXT", true, None, true),
+                column("removal_id", "TEXT", true, None, true),
             ],
         ),
         (

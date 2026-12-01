@@ -17,18 +17,35 @@ struct EpochRow {
 }
 redacted_debug!(EpochRow);
 
-fn rows(conn: &rusqlite::Connection) -> Result<Vec<EpochRow>, FleetError> {
-    rows_where(conn, "", [])
+const CURRENT_FLEET_SETTING: &str = "fleet.current";
+
+fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [CURRENT_FLEET_SETTING],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn rows(conn: &rusqlite::Connection, fleet: &str) -> Result<Vec<EpochRow>, FleetError> {
+    rows_where(conn, "", [fleet])
 }
 
 /// Hot reads (seal and open) select only the row they use, so their cost does
 /// not grow with the retained epoch history.
-fn epoch_row(conn: &rusqlite::Connection, epoch: u32) -> Result<Option<EpochRow>, FleetError> {
-    Ok(rows_where(conn, "WHERE epoch = ?1", [epoch])?.pop())
+fn epoch_row(
+    conn: &rusqlite::Connection,
+    fleet: &str,
+    epoch: u32,
+) -> Result<Option<EpochRow>, FleetError> {
+    Ok(rows_where(conn, "AND epoch = ?2", rusqlite::params![fleet, epoch])?.pop())
 }
 
-fn current_row(conn: &rusqlite::Connection) -> Result<Option<EpochRow>, FleetError> {
-    Ok(rows_where(conn, "WHERE state = 'current'", [])?.pop())
+fn current_row(conn: &rusqlite::Connection, fleet: &str) -> Result<Option<EpochRow>, FleetError> {
+    Ok(rows_where(conn, "AND state = 'current'", [fleet])?.pop())
 }
 
 fn rows_where<P: rusqlite::Params>(
@@ -37,7 +54,7 @@ fn rows_where<P: rusqlite::Params>(
     params: P,
 ) -> Result<Vec<EpochRow>, FleetError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT epoch, key, minter, members_json, mint_id, state FROM fleet_epochs {filter} ORDER BY epoch"
+        "SELECT epoch, key, minter, members_json, mint_id, state FROM fleet_epochs WHERE fleet = ?1 {filter} ORDER BY epoch"
     ))?;
     let raw = stmt
         .query_map(params, |r| {
@@ -86,11 +103,12 @@ fn self_member(conn: &rusqlite::Connection) -> Result<String, FleetError> {
     .ok_or(FleetError::EpochUnavailable)
 }
 
-fn removals(conn: &rusqlite::Connection) -> Result<BTreeSet<String>, FleetError> {
-    let mut stmt =
-        conn.prepare("SELECT DISTINCT member_id FROM fleet_removals ORDER BY member_id")?;
+fn removals(conn: &rusqlite::Connection, fleet: &str) -> Result<BTreeSet<String>, FleetError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT member_id FROM fleet_removals WHERE fleet = ?1 ORDER BY member_id",
+    )?;
     let result: BTreeSet<String> = stmt
-        .query_map([], |r| r.get(0))?
+        .query_map([fleet], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     #[cfg(test)]
     REMOVAL_SCANS.with(|count| count.set(count.get() + 1));
@@ -99,11 +117,16 @@ fn removals(conn: &rusqlite::Connection) -> Result<BTreeSet<String>, FleetError>
 
 /// Whether any of `members` has a recorded removal, probed per member so the
 /// cost follows the holder list rather than the append-only removal history.
-fn any_removed(conn: &rusqlite::Connection, members: &[String]) -> Result<bool, FleetError> {
-    let mut stmt =
-        conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM fleet_removals WHERE member_id = ?1)")?;
+fn any_removed(
+    conn: &rusqlite::Connection,
+    fleet: &str,
+    members: &[String],
+) -> Result<bool, FleetError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM fleet_removals WHERE fleet = ?1 AND member_id = ?2)",
+    )?;
     for member in members {
-        if stmt.query_row([member], |r| r.get::<_, bool>(0))? {
+        if stmt.query_row([fleet, member], |r| r.get::<_, bool>(0))? {
             return Ok(true);
         }
     }
@@ -120,28 +143,41 @@ fn peers_map(peers: &[FleetPeer]) -> Result<BTreeMap<&str, &[u8; 32]>, FleetErro
     Ok(result)
 }
 
-fn binding_id(epoch: u32) -> String {
-    format!("{STORE_DOMAIN}:{epoch}")
+fn binding_id(fleet: &str, epoch: u32) -> String {
+    if fleet.is_empty() {
+        format!("{STORE_DOMAIN}:{epoch}")
+    } else {
+        format!("{STORE_DOMAIN}:{fleet}:{epoch}")
+    }
 }
-fn seal_epoch(key: &MasterKey, epoch: u32, secret: &[u8]) -> Result<Vec<u8>, FleetError> {
+fn seal_epoch(
+    key: &MasterKey,
+    fleet: &str,
+    epoch: u32,
+    secret: &[u8],
+) -> Result<Vec<u8>, FleetError> {
     envelope::seal(
         key,
         secret,
         &RecordBinding {
-            credential_id: &binding_id(epoch),
+            credential_id: &binding_id(fleet, epoch),
             record_version: u64::from(epoch),
         },
     )
     .map_err(|_| FleetError::StoreError)
 }
-fn open_epoch(key: &MasterKey, row: &EpochRow) -> Result<Zeroizing<Vec<u8>>, FleetError> {
+fn open_epoch(
+    key: &MasterKey,
+    fleet: &str,
+    row: &EpochRow,
+) -> Result<Zeroizing<Vec<u8>>, FleetError> {
     #[cfg(test)]
     EPOCH_OPENS.with(|count| count.set(count.get() + 1));
     let bytes = envelope::open(
         key,
         &row.blob,
         &RecordBinding {
-            credential_id: &binding_id(row.epoch),
+            credential_id: &binding_id(fleet, row.epoch),
             record_version: u64::from(row.epoch),
         },
     )
@@ -162,12 +198,13 @@ thread_local! {
 fn open_record_key(
     master_key: &MasterKey,
     conn: &rusqlite::Connection,
+    fleet: &str,
     epoch: u32,
 ) -> Result<Zeroizing<Vec<u8>>, FleetError> {
-    let row = epoch_row(conn, epoch)?
+    let row = epoch_row(conn, fleet, epoch)?
         .filter(|r| r.state != "pending")
         .ok_or(FleetError::EpochUnavailable)?;
-    open_epoch(master_key, &row)
+    open_epoch(master_key, fleet, &row)
 }
 
 fn open_record(key: &[u8], sealer: FleetSealer, item: &FleetOpenInput<'_>) -> FleetOpenResult {
@@ -301,8 +338,9 @@ impl EncryptedStore {
 
     pub fn fleet_epoch_status(&self) -> Result<FleetStatus, FleetError> {
         self.fleet_read(|conn| {
-            let rows = rows(conn)?;
-            let removed = removals(conn)?;
+            let fleet = current_fleet(conn)?;
+            let rows = rows(conn, &fleet)?;
+            let removed = removals(conn, &fleet)?;
             let current = rows.iter().find(|r| r.state == "current");
             Ok(FleetStatus {
                 current: current.map(|r| r.epoch),
@@ -342,7 +380,7 @@ impl EncryptedStore {
             .ok_or(FleetError::StoreError)
     }
 
-    /// One read snapshot fixes the current epoch and removal state for every item.
+    /// One read snapshot fixes the fleet, current epoch and removals for every item.
     /// No result escapes if any encryption or store operation refuses the batch.
     pub fn fleet_epoch_seal_batch(
         &self,
@@ -351,14 +389,15 @@ impl EncryptedStore {
     ) -> Result<Vec<FleetSealed>, FleetError> {
         validate_batch(items.len(), items.iter().map(FleetSealInput::validate))?;
         self.fleet_read(|conn| {
+            let fleet = current_fleet(conn)?;
             let myself = self_member(conn)?;
-            let row = current_row(conn)?
+            let row = current_row(conn, &fleet)?
                 .filter(|r| r.members.contains(&myself))
                 .ok_or(FleetError::EpochUnavailable)?;
-            if any_removed(conn, &row.members)? {
+            if any_removed(conn, &fleet, &row.members)? {
                 return Err(FleetError::EpochUnavailable);
             }
-            let key = open_epoch(&self.key, &row)?;
+            let key = open_epoch(&self.key, &fleet, &row)?;
             let cipher =
                 XChaCha20Poly1305::new_from_slice(&key).map_err(|_| FleetError::StoreError)?;
             items
@@ -401,8 +440,9 @@ impl EncryptedStore {
         };
         item.validate()?;
         self.fleet_read(|conn| {
+            let fleet = current_fleet(conn)?;
             self_member(conn)?;
-            let key = open_record_key(&self.key, conn, item.epoch)?;
+            let key = open_record_key(&self.key, conn, &fleet, item.epoch)?;
             open_record(&key, sealer, &item)
         })
     }
@@ -414,6 +454,7 @@ impl EncryptedStore {
     ) -> Result<Vec<FleetOpenResult>, FleetError> {
         validate_batch(items.len(), items.iter().map(FleetOpenInput::validate))?;
         self.fleet_read(|conn| {
+            let fleet = current_fleet(conn)?;
             self_member(conn)?;
             let mut keys = BTreeMap::new();
             items
@@ -421,7 +462,7 @@ impl EncryptedStore {
                 .map(|item| {
                     let result = keys
                         .entry(item.epoch)
-                        .or_insert_with(|| open_record_key(&self.key, conn, item.epoch))
+                        .or_insert_with(|| open_record_key(&self.key, conn, &fleet, item.epoch))
                         .as_ref()
                         .map_err(|error| *error)
                         .and_then(|key| open_record(key, sealer, item));
@@ -466,9 +507,10 @@ impl EncryptedStore {
             return Err(FleetError::EpochCapacity);
         }
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             let myself = self_member(tx)?;
-            let removed = removals(tx)?;
-            let rows = rows(tx)?;
+            let removed = removals(tx, &fleet)?;
+            let rows = rows(tx, &fleet)?;
             if rows.iter().any(|r| r.state == "pending") { return Err(FleetError::EpochPending); }
             let mut live: BTreeSet<String> = peers.keys().copied().chain(std::iter::once(myself.as_str()))
                 .filter(|id| !removed.contains(*id)).map(str::to_owned).collect();
@@ -494,9 +536,9 @@ impl EncryptedStore {
                 wraps.push(FleetMemberWrap { member_id: member_id.clone(),
                     wrap: make_wrap(&record, &myself, member_id, public.as_slice(), &plaintext)? });
             }
-            let blob = seal_epoch(&self.key, epoch, key.as_ref())?;
-            tx.execute("INSERT INTO fleet_epochs (epoch, key, minter, members_json, mint_id, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-                rusqlite::params![epoch, blob, myself, serde_json::to_string(&members).map_err(|_| FleetError::StoreError)?, mint_id, now_ms()])?;
+            let blob = seal_epoch(&self.key, &fleet, epoch, key.as_ref())?;
+            tx.execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, mint_id, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+                rusqlite::params![fleet, epoch, blob, myself, serde_json::to_string(&members).map_err(|_| FleetError::StoreError)?, mint_id, now_ms()])?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetEpochMint)?;
             Ok(FleetMint { epoch, mint_id, wraps })
         })
@@ -509,9 +551,10 @@ impl EncryptedStore {
     ) -> Result<FleetTransition, FleetError> {
         check_mint_id(epoch, mint_id)?;
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             let myself = self_member(tx)?;
-            let removed = removals(tx)?;
-            let rows = rows(tx)?;
+            let removed = removals(tx, &fleet)?;
+            let rows = rows(tx, &fleet)?;
             let row = rows
                 .iter()
                 .find(|r| r.epoch == epoch && r.mint_id.as_deref() == Some(mint_id))
@@ -527,14 +570,14 @@ impl EncryptedStore {
             if !row.members.contains(&myself) || row.members.iter().any(|id| removed.contains(id)) {
                 return Err(FleetError::MembersMismatch);
             }
-            open_epoch(&self.key, row)?;
+            open_epoch(&self.key, &fleet, row)?;
             tx.execute(
-                "UPDATE fleet_epochs SET state = 'retired' WHERE state = 'current'",
-                [],
+                "UPDATE fleet_epochs SET state = 'retired' WHERE fleet = ?1 AND state = 'current'",
+                [&fleet],
             )?;
             tx.execute(
-                "UPDATE fleet_epochs SET state = 'current' WHERE epoch = ?1",
-                [epoch],
+                "UPDATE fleet_epochs SET state = 'current' WHERE fleet = ?1 AND epoch = ?2",
+                rusqlite::params![fleet, epoch],
             )?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetEpochCommit)?;
             Ok(result)
@@ -548,8 +591,9 @@ impl EncryptedStore {
     ) -> Result<FleetTransition, FleetError> {
         check_mint_id(epoch, mint_id)?;
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             self_member(tx)?;
-            removals(tx)?;
+            removals(tx, &fleet)?;
             let result = FleetTransition {
                 epoch,
                 state: "discarded",
@@ -565,8 +609,8 @@ impl EncryptedStore {
                 return Ok(result);
             }
             let changed = tx.execute(
-                "DELETE FROM fleet_epochs WHERE epoch = ?1 AND mint_id = ?2 AND state = 'pending'",
-                rusqlite::params![epoch, mint_id],
+                "DELETE FROM fleet_epochs WHERE fleet = ?1 AND epoch = ?2 AND mint_id = ?3 AND state = 'pending'",
+                rusqlite::params![fleet, epoch, mint_id],
             )?;
             if changed == 0 {
                 return Err(FleetError::EpochNotPending);
@@ -580,8 +624,8 @@ impl EncryptedStore {
         })
     }
 
-    /// Removal observations are append-only. Each newly observed pair is one
-    /// durable state change with its own audit row; an exact replay writes nothing.
+    /// Each newly observed pair gets a global receipt and a removal in the
+    /// current fleet, with one audit row. A replay writes nothing.
     pub fn fleet_record_removals(
         &self,
         observations: &[FleetRemoval],
@@ -592,11 +636,11 @@ impl EncryptedStore {
         }) {
             return Err(FleetError::InvalidParams);
         }
-        // An exact replay is answered from a read: a commit, even an empty one,
-        // would wake every store write subscriber.
+        // A replay can skip taking the write lock. The receipt insert below
+        // rechecks for pairs recorded between this read and the write.
         let all_recorded = self.fleet_read(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM fleet_removals WHERE member_id = ?1 AND removal_id = ?2)",
+                "SELECT EXISTS(SELECT 1 FROM fleet_removal_receipts WHERE member_id = ?1 AND removal_id = ?2)",
             )?;
             for item in observations {
                 if !stmt.query_row([&item.member_id, &item.removal_id], |r| r.get::<_, bool>(0))? {
@@ -609,10 +653,12 @@ impl EncryptedStore {
             return Ok(0);
         }
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             let mut count = 0;
             for item in observations {
-                let changed = tx.execute("INSERT OR IGNORE INTO fleet_removals (member_id, removal_id, observed_at_ms) VALUES (?1, ?2, ?3)", rusqlite::params![item.member_id, item.removal_id, observed_at_ms])?;
+                let changed = tx.execute("INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)", rusqlite::params![item.member_id, item.removal_id])?;
                 if changed != 0 {
+                    tx.execute("INSERT OR IGNORE INTO fleet_removals (fleet, member_id, removal_id, observed_at_ms) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![fleet, item.member_id, item.removal_id, observed_at_ms])?;
                     append_audit_tx(tx, &self.audit_key, &AuditRecord { op: AuditOp::FleetRemoval,
                         credential_id: None, payload_hash: None, actor: "vault".into(), alarm: None })?;
                     count += 1;
@@ -629,13 +675,14 @@ impl EncryptedStore {
     ) -> Result<FleetWrap, FleetError> {
         let peers = peers_map(peers)?;
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             let myself = self_member(tx)?;
-            let removed = removals(tx)?;
+            let removed = removals(tx, &fleet)?;
             if member_id == myself || removed.contains(member_id) {
                 return Err(FleetError::MembersMismatch);
             }
             let public = peers.get(member_id).ok_or(FleetError::MembersMismatch)?;
-            let rows = rows(tx)?;
+            let rows = rows(tx, &fleet)?;
             usable_current(&rows, &myself, &removed)?;
             let held: Vec<_> = rows.iter().filter(|r| r.state != "pending").collect();
             let mut keys = Vec::new();
@@ -647,7 +694,7 @@ impl EncryptedStore {
                 }
                 keys.push(WrapKey {
                     epoch: row.epoch,
-                    key: encode(&open_epoch(&self.key, row)?),
+                    key: encode(&open_epoch(&self.key, &fleet, row)?),
                     members: members.into_iter().collect(),
                     minter: row.minter.clone(),
                 });
@@ -661,8 +708,9 @@ impl EncryptedStore {
             let wrap = make_wrap(&record, &myself, member_id, public.as_slice(), &plaintext)?;
             for key in &plaintext.keys {
                 tx.execute(
-                    "UPDATE fleet_epochs SET members_json = ?2 WHERE epoch = ?1",
+                    "UPDATE fleet_epochs SET members_json = ?3 WHERE fleet = ?1 AND epoch = ?2",
                     rusqlite::params![
+                        fleet,
                         key.epoch,
                         serde_json::to_string(&key.members).map_err(|_| FleetError::StoreError)?
                     ],
@@ -685,9 +733,10 @@ impl EncryptedStore {
             return Err(FleetError::InvalidParams);
         }
         self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             let myself = self_member(tx)?;
-            let removed = removals(tx)?;
-            let rows = rows(tx)?;
+            let removed = removals(tx, &fleet)?;
+            let rows = rows(tx, &fleet)?;
             if rows.iter().any(|r| r.state == "pending") { return Err(FleetError::EpochPending); }
             if wrap.to != myself || removed.contains(&wrap.from) || wrap.v != WRAP_DOMAIN
                 || !crate::federation::valid_member_id(&wrap.from) {
@@ -715,7 +764,7 @@ impl EncryptedStore {
                 let secret = decode(&key.key, 32).map_err(|_| FleetError::WrapRefused)?;
                 if let Some(row) = rows.iter().find(|r| r.epoch == key.epoch) {
                     use subtle::ConstantTimeEq;
-                    if !bool::from(open_epoch(&self.key, row)?.as_slice().ct_eq(secret.as_slice())) {
+                    if !bool::from(open_epoch(&self.key, &fleet, row)?.as_slice().ct_eq(secret.as_slice())) {
                         return Err(FleetError::WrapRefused);
                     }
                     let members: BTreeSet<_> = row.members.iter().chain(key.members.iter()).cloned().collect();
@@ -733,18 +782,18 @@ impl EncryptedStore {
             for key in &body.keys {
                 if new_epochs.contains(&key.epoch) {
                     let secret = decode(&key.key, 32).map_err(|_| FleetError::WrapRefused)?;
-                    let blob = seal_epoch(&self.key, key.epoch, &secret)?;
-                    tx.execute("INSERT INTO fleet_epochs (epoch, key, minter, members_json, mint_id, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, NULL, 'retired', ?5)",
-                        rusqlite::params![key.epoch, blob, key.minter, serde_json::to_string(&key.members).map_err(|_| FleetError::StoreError)?, now_ms()])?;
+                    let blob = seal_epoch(&self.key, &fleet, key.epoch, &secret)?;
+                    tx.execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, mint_id, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'retired', ?6)",
+                        rusqlite::params![fleet, key.epoch, blob, key.minter, serde_json::to_string(&key.members).map_err(|_| FleetError::StoreError)?, now_ms()])?;
                 }
             }
             for (epoch, members) in updates {
-                tx.execute("UPDATE fleet_epochs SET members_json = ?2 WHERE epoch = ?1", rusqlite::params![epoch,
+                tx.execute("UPDATE fleet_epochs SET members_json = ?3 WHERE fleet = ?1 AND epoch = ?2", rusqlite::params![fleet, epoch,
                     serde_json::to_string(&members).map_err(|_| FleetError::StoreError)?])?;
             }
             if highest > previous_highest {
-                tx.execute("UPDATE fleet_epochs SET state = 'retired' WHERE state = 'current'", [])?;
-                tx.execute("UPDATE fleet_epochs SET state = 'current' WHERE epoch = ?1", [highest])?;
+                tx.execute("UPDATE fleet_epochs SET state = 'retired' WHERE fleet = ?1 AND state = 'current'", [&fleet])?;
+                tx.execute("UPDATE fleet_epochs SET state = 'current' WHERE fleet = ?1 AND epoch = ?2", rusqlite::params![fleet, highest])?;
             }
             audit_fleet(tx, &self.audit_key, AuditOp::FleetEpochImport)?;
             Ok(FleetImport { already_held: new_epochs.is_empty(), epochs: new_epochs })
@@ -830,15 +879,23 @@ pub(super) fn rotate_fleet_epochs_tx(
 ) -> rusqlite::Result<()> {
     // Holders are historical facts. Re-sealing neither checks nor adds the vault's
     // current member id.
-    for row in rows(tx).map_err(|e| rusqlite_err(&format!("fleet row metadata: {e:?}")))? {
-        let secret = open_epoch(old_key, &row)
-            .map_err(|_| rusqlite_err(&format!("corrupt fleet epoch {}", row.epoch)))?;
-        let blob = seal_epoch(new_key, row.epoch, &secret)
-            .map_err(|_| rusqlite_err("fleet re-seal failed"))?;
-        tx.execute(
-            "UPDATE fleet_epochs SET key = ?2 WHERE epoch = ?1",
-            rusqlite::params![row.epoch, blob],
-        )?;
+    let fleets = tx
+        .prepare("SELECT DISTINCT fleet FROM fleet_epochs ORDER BY fleet")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for fleet in fleets {
+        for row in
+            rows(tx, &fleet).map_err(|e| rusqlite_err(&format!("fleet row metadata: {e:?}")))?
+        {
+            let secret = open_epoch(old_key, &fleet, &row)
+                .map_err(|_| rusqlite_err(&format!("corrupt fleet epoch {}", row.epoch)))?;
+            let blob = seal_epoch(new_key, &fleet, row.epoch, &secret)
+                .map_err(|_| rusqlite_err("fleet re-seal failed"))?;
+            tx.execute(
+                "UPDATE fleet_epochs SET key = ?3 WHERE fleet = ?1 AND epoch = ?2",
+                rusqlite::params![fleet, row.epoch, blob],
+            )?;
+        }
     }
     Ok(())
 }
@@ -851,6 +908,16 @@ mod tests {
     fn id(n: usize) -> String {
         format!("fed-computer:{n:032x}")
     }
+
+    const FLEET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn select_fleet(store: &EncryptedStore, fleet: &str) {
+        store
+            .fenced_write(|tx| federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet))
+            .unwrap();
+    }
+
     fn set_self(store: &EncryptedStore, n: usize) {
         store
             .set_federation_self_member_audited(&id(n), AuditCtx::admin(AuditOp::FederationSelfSet))
@@ -893,7 +960,7 @@ mod tests {
     fn blobs(store: &EncryptedStore) -> Vec<(u32, Vec<u8>, Vec<String>)> {
         store
             .fleet_read(|conn| {
-                Ok(rows(conn)?
+                Ok(rows(conn, &current_fleet(conn)?)?
                     .into_iter()
                     .map(|r| (r.epoch, r.blob, r.members))
                     .collect())
@@ -902,9 +969,10 @@ mod tests {
     }
     fn seed(store: &EncryptedStore, epochs: usize, members: &[String]) {
         store.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
             for epoch in 1..=epochs as u32 {
-                tx.execute("INSERT INTO fleet_epochs (epoch, key, minter, members_json, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-                    rusqlite::params![epoch, seal_epoch(&store.key, epoch, &[42; 32])?, id(1),
+                tx.execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                    rusqlite::params![fleet, epoch, seal_epoch(&store.key, &fleet, epoch, &[42; 32])?, id(1),
                         serde_json::to_string(members).unwrap(), if epoch == epochs as u32 { "current" } else { "retired" }])?;
             }
             Ok(())
@@ -1005,9 +1073,9 @@ mod tests {
     #[test]
     fn fleet_epoch_binding_and_partial_indexes_refuse_copied_rows() {
         let (_root, store) = rig("fleet-binding", 1);
-        let mint = commit(&store, &[id(1)], &[]);
+        commit(&store, &[id(1)], &[]);
         store.fleet_write(|tx| {
-            tx.execute("INSERT INTO fleet_epochs SELECT 2, key, minter, members_json, NULL, 'retired', created_at_ms FROM fleet_epochs WHERE epoch = 1", [])?;
+            tx.execute("INSERT INTO fleet_epochs SELECT fleet, 2, key, minter, members_json, NULL, 'retired', created_at_ms FROM fleet_epochs WHERE fleet = '' AND epoch = 1", [])?;
             Ok(())
         }).unwrap();
         assert_eq!(
@@ -1018,15 +1086,185 @@ mod tests {
         );
         assert!(store
             .fenced_write(|tx| tx.execute(
-                "UPDATE fleet_epochs SET state = 'current' WHERE epoch = 2",
+                "UPDATE fleet_epochs SET state = 'current' WHERE fleet = '' AND epoch = 2",
                 []
             ))
             .is_err());
         store.fleet_epoch_mint(&[id(1)], &[]).unwrap();
-        assert!(store.fenced_write(|tx| tx.execute("INSERT INTO fleet_epochs SELECT 4, key, minter, members_json, mint_id, 'pending', created_at_ms FROM fleet_epochs WHERE epoch = ?1", [mint.epoch])).is_err());
+        assert!(store.fenced_write(|tx| tx.execute("INSERT INTO fleet_epochs SELECT fleet, 4, key, minter, members_json, mint_id, 'pending', created_at_ms FROM fleet_epochs WHERE fleet = '' AND epoch = 1", [])).is_err());
         assert!(store
             .fenced_write(|tx| tx.execute("UPDATE fleet_epochs SET state = 'held'", []))
             .is_err());
+
+        select_fleet(&store, FLEET_A);
+        commit(&store, &[id(1)], &[]);
+        let sealed = store
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"fleet A")
+            .unwrap();
+        assert_eq!(opened(&store, &sealed).unwrap().expose(), b"fleet A");
+        store.fleet_epoch_mint(&[id(1)], &[]).unwrap();
+        store.fleet_write(|tx| {
+            // Both current and pending may coexist with the same epochs in another fleet.
+            assert_eq!(tx.execute("INSERT INTO fleet_epochs SELECT ?1, epoch, key, minter, members_json, mint_id, state, created_at_ms FROM fleet_epochs WHERE fleet = ?2", [FLEET_B, FLEET_A])?, 2);
+            for sql in [
+                "INSERT INTO fleet_epochs (epoch, key, minter, members_json, state, created_at_ms) VALUES (9, x'00', '', '[]', 'retired', 1)",
+                "INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms) VALUES ('', NULL, x'00', '', '[]', 'retired', 1)",
+            ] {
+                let err = tx.execute(sql, []).unwrap_err();
+                assert!(matches!(err, rusqlite::Error::SqliteFailure(code, _) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL), "{err}");
+            }
+            Ok(())
+        }).unwrap();
+        select_fleet(&store, FLEET_B);
+        assert_eq!(
+            opened(&store, &sealed).unwrap_err(),
+            FleetError::Corrupt { epoch: 1 }
+        );
+        select_fleet(&store, "");
+        assert_eq!(store.fleet_epoch_status().unwrap().current, Some(1));
+    }
+
+    #[test]
+    fn fleet_scope_migration_preserves_legacy_rows_keys_and_removal_receipts() {
+        let (_root, sqlite) = taxonomy_tests::sqlite("fleet-scope-migrate", 1);
+        migrate_through_for_test(&sqlite, REPEATED_AUTH_EVENTS_SCHEMA_VERSION).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([1; 32])).unwrap();
+        set_self(&store, 1);
+        let legacy_key = [42; 32];
+        let long_removal = "legacy".repeat(200);
+        store.fenced_write(|tx| {
+            for epoch in 1..=3u32 {
+                let blob = envelope::seal(&store.key, &legacy_key, &RecordBinding {
+                    credential_id: &format!("{STORE_DOMAIN}:{epoch}"),
+                    record_version: u64::from(epoch),
+                }).unwrap();
+                tx.execute("INSERT INTO fleet_epochs (epoch, key, minter, members_json, mint_id, state, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![epoch, blob, id(1), format!("[ \"{}\" ]", id(1)),
+                        (epoch == 1).then_some("old-mint"), if epoch == 3 { "current" } else { "retired" }, 100 + epoch])?;
+            }
+            tx.execute("INSERT INTO fleet_removals VALUES (?1, ?2, 61), (?1, 'short', 62), (?3, 'short', 63)",
+                rusqlite::params![id(2), long_removal, id(3)])?;
+            tx.execute("INSERT INTO fleet_discards VALUES ('discarded-mint', 4)", [])?;
+            Ok(())
+        }).unwrap();
+
+        let snapshot = |sql: &str| {
+            store
+                .store
+                .with_conn(|conn| {
+                    let mut stmt = conn.prepare(sql)?;
+                    let count = stmt.column_count();
+                    let rows = stmt
+                        .query_map([], |row| {
+                            (0..count)
+                                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(rows)
+                })
+                .unwrap()
+        };
+        let epochs = "SELECT epoch, key, minter, members_json, mint_id, state, created_at_ms FROM fleet_epochs ORDER BY epoch";
+        let removals = "SELECT member_id, removal_id, observed_at_ms FROM fleet_removals ORDER BY member_id, removal_id";
+        let discards = "SELECT * FROM fleet_discards";
+        let before = (snapshot(epochs), snapshot(removals), snapshot(discards));
+        let legacy_records: Vec<_> = (1..=3)
+            .map(|epoch| {
+                let nonce = [epoch as u8; 24];
+                let ciphertext = XChaCha20Poly1305::new_from_slice(&legacy_key)
+                    .unwrap()
+                    .encrypt(
+                        XNonce::from_slice(&nonce),
+                        Payload {
+                            msg: b"legacy record",
+                            aad: &record_aad(FleetSealer::Entorhinal, epoch, b"context"),
+                        },
+                    )
+                    .unwrap();
+                FleetSealed {
+                    epoch,
+                    nonce: encode(&nonce),
+                    ciphertext: encode(&ciphertext),
+                }
+            })
+            .collect();
+
+        EncryptedStore::migrate(&store.store).unwrap();
+        assert!(
+            before == (snapshot(epochs), snapshot(removals), snapshot(discards)),
+            "migration changed legacy columns"
+        );
+        let receipts = snapshot("SELECT member_id, removal_id FROM fleet_removal_receipts ORDER BY member_id, removal_id");
+        assert_eq!(
+            receipts,
+            before
+                .1
+                .iter()
+                .map(|row| row[..2].to_vec())
+                .collect::<Vec<_>>()
+        );
+        assert!(snapshot("SELECT fleet FROM fleet_epochs WHERE fleet != '' UNION ALL SELECT fleet FROM fleet_removals WHERE fleet != ''").is_empty());
+        let status = store.fleet_epoch_status().unwrap();
+        assert_eq!(status.current, Some(3));
+        assert_eq!(status.held, [1, 2, 3]);
+        for record in legacy_records {
+            assert_eq!(opened(&store, &record).unwrap().expose(), b"legacy record");
+        }
+        let sealed = store
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"new record")
+            .unwrap();
+        assert_eq!(sealed.epoch, 3);
+        let ciphertext = decode(&sealed.ciphertext, MAX_BYTES + 16).unwrap();
+        let nonce = decode(&sealed.nonce, 24).unwrap();
+        let plaintext = XChaCha20Poly1305::new_from_slice(&legacy_key)
+            .unwrap()
+            .decrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &ciphertext,
+                    aad: &record_aad(FleetSealer::Entorhinal, 3, b"context"),
+                },
+            )
+            .unwrap();
+        assert_eq!(plaintext, b"new record");
+    }
+
+    #[test]
+    fn fleet_receipt_replay_does_not_remove_a_member_from_the_new_current_fleet() {
+        let (_root, store) = rig("fleet-receipt-scope", 1);
+        select_fleet(&store, FLEET_A);
+        commit(&store, &[id(1)], &[]);
+        let removal = FleetRemoval {
+            member_id: id(1),
+            removal_id: "old-removal".into(),
+        };
+        assert_eq!(
+            store
+                .fleet_record_removals(&[removal.clone(), removal.clone()], 1)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store.fleet_epoch_status().unwrap().sealing_blocked_by,
+            [id(1)]
+        );
+        select_fleet(&store, FLEET_B);
+        commit(&store, &[id(1)], &[]);
+        let mut writes = store.subscribe_writes();
+        writes.borrow_and_update();
+        let before = audit_len(&store);
+        assert_eq!(store.fleet_record_removals(&[removal], 2).unwrap(), 0);
+        assert!(!writes.has_changed().unwrap());
+        assert_eq!(audit_len(&store), before);
+        assert!(store
+            .fleet_epoch_status()
+            .unwrap()
+            .sealing_blocked_by
+            .is_empty());
+        assert!(store
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"record")
+            .is_ok());
     }
 
     #[test]
@@ -1510,6 +1748,7 @@ mod tests {
     #[test]
     fn fleet_master_rotation_reseals_all_states_without_growing_holders() {
         let (_root, mut store) = rig("fleet-rotation", 1);
+        assert_eq!(store.fleet_read(current_fleet).unwrap(), "");
         commit(&store, &[id(1)], &[]);
         let old = store
             .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"retired history")
@@ -1524,7 +1763,9 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(audit_len(&store), count + 1);
-        for (old, new) in before.iter().zip(blobs(&store)) {
+        let after = blobs(&store);
+        assert_eq!(after.len(), 3);
+        for (old, new) in before.iter().zip(after) {
             assert_eq!(old.0, new.0);
             assert_ne!(old.1, new.1);
             assert_eq!(old.2, new.2);
@@ -2111,6 +2352,9 @@ mod tests {
                         conn.query_row("SELECT count(*) FROM fleet_removals", [], |r| {
                             r.get::<_, i64>(0)
                         })?,
+                        conn.query_row("SELECT count(*) FROM fleet_removal_receipts", [], |r| {
+                            r.get::<_, i64>(0)
+                        })?,
                     ))
                 })
                 .unwrap()
@@ -2174,7 +2418,7 @@ mod tests {
             [1]
         );
         assert_eq!(b.fleet_epoch_status().unwrap().current, Some(3));
-        let bad = seal_epoch(&b.key, 1, &[99; 32]).unwrap();
+        let bad = seal_epoch(&b.key, "", 1, &[99; 32]).unwrap();
         b.fenced_write(|tx| tx.execute("UPDATE fleet_epochs SET key = ?1 WHERE epoch = 1", [&bad]))
             .unwrap();
         let before = blobs(&b);

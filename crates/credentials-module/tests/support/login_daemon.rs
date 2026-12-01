@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +16,30 @@ use crate::{handle_frame, Egress, ReadRequest, PROTOCOL_VERSION};
 
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
+
+// Test progress guard only: assertions about session time use the injected clock.
+async fn wait_for_event<T>(event: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {event}"))
+}
+
+async fn bind_desktop(rig: &Rig) {
+    wait_for_event("desktop route bind", rig.bind_desktop()).await;
+}
+
+async fn next_reply(receiver: &mut mpsc::Receiver<Frame>, event: &str) -> Frame {
+    wait_for_event(event, receiver.recv())
+        .await
+        .unwrap_or_else(|| panic!("route sender closed without {event}"))
+}
+
+async fn expect_closed(receiver: &mut mpsc::Receiver<Frame>, event: &str) {
+    assert!(
+        wait_for_event(event, receiver.recv()).await.is_none(),
+        "received a frame instead of {event}"
+    );
+}
 
 struct Clock {
     origin: Instant,
@@ -138,7 +163,7 @@ impl DeviceRig {
             })),
             ..TestHooks::default()
         });
-        rig.bind_desktop().await;
+        bind_desktop(&rig).await;
         Self {
             rig,
             clock,
@@ -156,14 +181,27 @@ impl DeviceRig {
             json!({"provider": provider, "replace": false, "device": true}),
         )
         .await;
-        respond(self.requests.recv().await.unwrap(), 200, authorization);
-        frame_result(reply.recv().await.unwrap())
+        respond(
+            self.next_outbound("device authorization request").await,
+            200,
+            authorization,
+        );
+        frame_result(next_reply(&mut reply, "device start reply").await)
+    }
+
+    async fn next_outbound(&mut self, event: &str) -> oneshot::Sender<HttpResponse> {
+        wait_for_event(event, self.requests.recv())
+            .await
+            .unwrap_or_else(|| panic!("provider request channel closed without {event}"))
     }
 
     async fn poll(&mut self, delay: Duration) -> oneshot::Sender<HttpResponse> {
-        assert_eq!(self.sleeps.recv().await.unwrap(), delay);
+        assert_eq!(
+            wait_for_event("device poll sleep", self.sleeps.recv()).await,
+            Some(delay)
+        );
         self.clock.step(delay);
-        self.requests.recv().await.unwrap()
+        self.next_outbound("device token poll").await
     }
 }
 
@@ -206,12 +244,15 @@ async fn request_on(
 ) -> mpsc::Receiver<Frame> {
     let (control, _) = mpsc::channel(1);
     let (route, receiver) = mpsc::channel(4);
-    handle_frame(
-        request_frame(binding, corr, method, params),
-        &Egress { control, route },
-        &rig.surface,
-        &rig.admin,
-        &rig.routes,
+    wait_for_event(
+        method,
+        handle_frame(
+            request_frame(binding, corr, method, params),
+            &Egress { control, route },
+            &rig.surface,
+            &rig.admin,
+            &rig.routes,
+        ),
     )
     .await
     .unwrap();
@@ -231,12 +272,15 @@ async fn goodbye(rig: &Rig) {
         vec![],
     )
     .unwrap();
-    handle_frame(
-        goodbye,
-        &Egress { control, route },
-        &rig.surface,
-        &rig.admin,
-        &rig.routes,
+    wait_for_event(
+        "route Goodbye",
+        handle_frame(
+            goodbye,
+            &Egress { control, route },
+            &rig.surface,
+            &rig.admin,
+            &rig.routes,
+        ),
     )
     .await
     .unwrap();
@@ -248,7 +292,11 @@ fn frame_result(frame: Frame) -> Value {
 }
 
 async fn call(rig: &Rig, method: &str, params: Value) -> Value {
-    frame_result(rig.request(method, params).await)
+    frame_result(raw_reply(rig, method, params).await)
+}
+
+async fn raw_reply(rig: &Rig, method: &str, params: Value) -> Frame {
+    wait_for_event(method, rig.request(method, params)).await
 }
 
 async fn start_key(rig: &Rig) -> Value {
@@ -284,7 +332,7 @@ fn error(result: &Value, code: &str, class: &str) {
 }
 
 async fn watch_event(receiver: &mut mpsc::Receiver<Frame>, corr: u64, event: Value) {
-    let frame = receiver.recv().await.unwrap();
+    let frame = next_reply(receiver, &format!("watch {corr} event {event}")).await;
     assert_eq!(
         (frame.header.ty, frame.header.corr, frame.header.epoch),
         (FrameType::StreamData, corr, EPOCH)
@@ -293,13 +341,13 @@ async fn watch_event(receiver: &mut mpsc::Receiver<Frame>, corr: u64, event: Val
 }
 
 async fn watch_end(receiver: &mut mpsc::Receiver<Frame>, corr: u64) {
-    let frame = receiver.recv().await.unwrap();
+    let frame = next_reply(receiver, &format!("watch {corr} StreamEnd")).await;
     assert_eq!(
         (frame.header.ty, frame.header.corr, frame.header.epoch),
         (FrameType::StreamEnd, corr, EPOCH)
     );
     assert!(frame.body.is_empty());
-    assert!(receiver.recv().await.is_none());
+    expect_closed(receiver, "watch sender to close after StreamEnd").await;
 }
 
 async fn watch_waiting(rig: &Rig, session: &str, corr: u64) -> mpsc::Receiver<Frame> {
@@ -370,10 +418,14 @@ async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
             (Principal::Unverified, Some("alfonso-desktop"), None),
             (reserved("callosum"), Some("alfonso-desktop"), None),
         ] {
-            rig.bind(EPOCH, principal, app, scope).await;
+            wait_for_event(
+                "unadmitted route bind",
+                rig.bind(EPOCH, principal, app, scope),
+            )
+            .await;
             for (method, valid, refused) in &cases {
                 for params in [valid.clone(), refused.clone(), json!(false)] {
-                    let reply = rig.request(method, params).await;
+                    let reply = raw_reply(&rig, method, params).await;
                     assert_eq!(
                         (reply.header.ty, reply.body.as_slice()),
                         (FrameType::Response, refusal.as_slice())
@@ -381,11 +433,11 @@ async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
                 }
             }
         }
-        rig.bind_desktop().await;
+        bind_desktop(&rig).await;
         for (method, valid, refused) in &cases {
             for mut params in [valid.clone(), refused.clone()] {
                 params["enrollment_token"] = json!(token);
-                let reply = rig.request(method, params).await;
+                let reply = raw_reply(&rig, method, params).await;
                 assert_eq!(
                     (reply.header.ty, reply.body.as_slice()),
                     (FrameType::Response, refusal.as_slice())
@@ -396,7 +448,7 @@ async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
         assert_eq!(rig.store.list_meta().unwrap().len(), rows);
         assert_no_session(&rig);
     }
-    let unknown = rig.request("login.not_a_method", json!({})).await;
+    let unknown = raw_reply(&rig, "login.not_a_method", json!({})).await;
     assert_eq!(unknown.header.ty, FrameType::Error);
     assert_eq!(
         serde_json::from_slice::<Value>(&unknown.body).unwrap()["code"],
@@ -410,7 +462,7 @@ async fn modes_and_start_validation_match_the_catalog_without_provider_io() {
         transport: Some(Arc::new(NoOutbound)),
         ..TestHooks::default()
     });
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let good = start_browser(&rig).await;
     assert_eq!(good["mode"], "loopback");
     assert!(good["url"].is_string());
@@ -515,7 +567,7 @@ async fn modes_and_start_validation_match_the_catalog_without_provider_io() {
 #[tokio::test]
 async fn preflight_reads_the_resolved_id_and_releases_a_failed_reservation() {
     let ok = rig(TestHooks::default());
-    ok.bind_desktop().await;
+    bind_desktop(&ok).await;
     ok.store
         .create(
             "chatgpt:openai",
@@ -533,7 +585,7 @@ async fn preflight_reads_the_resolved_id_and_releases_a_failed_reservation() {
         assert_no_session(&ok);
     }
     let failed = rig(TestHooks::default());
-    failed.bind_desktop().await;
+    bind_desktop(&failed).await;
     failed
         .db()
         .execute(
@@ -548,7 +600,7 @@ async fn preflight_reads_the_resolved_id_and_releases_a_failed_reservation() {
         entropy: Some(Arc::new(|| None)),
         ..TestHooks::default()
     });
-    entropy.bind_desktop().await;
+    bind_desktop(&entropy).await;
     error(
         &start_key(&entropy).await,
         "login_start_failed",
@@ -569,25 +621,45 @@ async fn four_starting_logins_reserve_all_slots_before_provider_io() {
             json!({"provider":"xai", "replace":false, "device":true}),
         )
         .await;
-        held.push((reply, device.requests.recv().await.unwrap()));
+        held.push((
+            reply,
+            device
+                .next_outbound("one of the four held authorizations")
+                .await,
+        ));
     }
     assert_eq!(device.rig.routes.3.registry().active, 4);
-    let refused = call(
+    let mut fifth = request(
         &device.rig,
+        5,
         "login.start",
         json!({"provider":"xai", "replace":false, "device":true}),
     )
     .await;
+    let refused = wait_for_event("fifth login.start refusal or unexpected provider I/O", async {
+        tokio::select! {
+            biased;
+            outbound = device.requests.recv() => {
+                assert!(outbound.is_some(), "provider request channel closed before the fifth start replied");
+                panic!("fifth login.start reached provider I/O instead of being refused at four active sessions");
+            }
+            reply = fifth.recv() => frame_result(reply.expect("route sender closed without the fifth start refusal")),
+        }
+    }).await;
     error(&refused, "login_session_limit", "transient");
     assert_eq!(device.count.load(Ordering::SeqCst), 4);
     goodbye(&device.rig).await;
     assert_no_session(&device.rig);
     for (mut reply, mut outbound) in held {
-        outbound.closed().await;
-        assert!(reply.recv().await.is_none());
+        wait_for_event(
+            "held authorization to be dropped on Goodbye",
+            outbound.closed(),
+        )
+        .await;
+        expect_closed(&mut reply, "start reply sender to close on Goodbye").await;
     }
     assert_eq!(device.count.load(Ordering::SeqCst), 4);
-    device.rig.bind_desktop().await;
+    bind_desktop(&device.rig).await;
     assert_eq!(start_key(&device.rig).await["mode"], "key");
 }
 
@@ -596,20 +668,25 @@ async fn a_held_start_is_abandoned_at_five_minutes() {
     let mut device = DeviceRig::new().await;
     let params = json!({"provider":"xai", "replace":false, "device":true});
     let mut just_before = request(&device.rig, 1, "login.start", params.clone()).await;
-    let before = device.requests.recv().await.unwrap();
+    let before = device.next_outbound("first held authorization").await;
     let mut reply = request(&device.rig, 2, "login.start", params).await;
-    let mut outbound = device.requests.recv().await.unwrap();
+    let mut outbound = device.next_outbound("second held authorization").await;
     device.clock.step(Duration::from_secs(299));
     respond(before, 200, auth(900));
-    let started = frame_result(just_before.recv().await.unwrap());
+    let started =
+        frame_result(next_reply(&mut just_before, "successful start before the deadline").await);
     assert_eq!(started["mode"], "device");
     device.clock.step(Duration::from_secs(1));
     error(
-        &frame_result(reply.recv().await.unwrap()),
+        &frame_result(next_reply(&mut reply, "device start refusal at the deadline").await),
         "provider_error",
         "transient",
     );
-    outbound.closed().await;
+    wait_for_event(
+        "held authorization to be dropped at the deadline",
+        outbound.closed(),
+    )
+    .await;
     assert_eq!(device.rig.routes.3.registry().active, 1);
     goodbye(&device.rig).await;
     assert_no_session(&device.rig);
@@ -627,11 +704,13 @@ async fn device_start_returns_only_public_instructions_and_drops_failed_starts()
     )
     .await;
     respond(
-        device.requests.recv().await.unwrap(),
+        device
+            .next_outbound("authorization request for provider refusal")
+            .await,
         503,
         json!({"error":"inert-secret"}),
     );
-    let refused = frame_result(reply.recv().await.unwrap());
+    let refused = frame_result(next_reply(&mut reply, "provider failure reply").await);
     error(&refused, "provider_error", "transient");
     assert!(!refused.to_string().contains("inert-secret"));
     assert_no_session(&device.rig);
@@ -726,9 +805,13 @@ async fn cancel_deadline_and_route_close_drop_a_poll_in_flight() {
                 json!({})
             ),
         }
-        poll.closed().await;
+        wait_for_event(
+            &format!("device poll to be dropped after {end}"),
+            poll.closed(),
+        )
+        .await;
         if end == "close" {
-            assert!(stream.recv().await.is_none());
+            expect_closed(&mut stream, "watch sender to close on Goodbye").await;
             assert_no_session(&device.rig);
         } else {
             watch_event(&mut stream, 3, failure(end)).await;
@@ -743,7 +826,7 @@ async fn cancel_deadline_and_route_close_drop_a_poll_in_flight() {
 #[tokio::test]
 async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
     let rig = rig(TestHooks::default());
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let other = (CHANNEL + 1, EPOCH);
     rig.admin.record_connector_bind(
         other.0,
@@ -764,7 +847,8 @@ async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
         json!({"provider":"google", "id":"apikey:google", "replace":false}),
     )
     .await;
-    let other_started = frame_result(other_started.recv().await.unwrap());
+    let other_started =
+        frame_result(next_reply(&mut other_started, "start reply on the other route").await);
     let other_id = id(&other_started);
     error(
         &call(&rig, "login.cancel", json!({"session": other_id})).await,
@@ -774,7 +858,7 @@ async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
     let mut other_cancelled =
         request_on(&rig, other, 2, "login.cancel", json!({"session": other_id})).await;
     assert_eq!(
-        frame_result(other_cancelled.recv().await.unwrap()),
+        frame_result(next_reply(&mut other_cancelled, "cancel reply on the other route").await),
         json!({})
     );
     let mut ids = Vec::new();
@@ -823,7 +907,7 @@ async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
 #[tokio::test]
 async fn second_watch_ends_the_first_and_cancel_ends_the_replacement() {
     let rig = rig(TestHooks::default());
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let started = start_key(&rig).await;
     let mut first = watch_waiting(&rig, id(&started), 23).await;
     let mut replacement = watch_waiting(&rig, id(&started), 27).await;
@@ -884,7 +968,7 @@ async fn listener_setup_falls_back_only_for_a_code_display_wire() {
             listener_port: Some(port),
             ..TestHooks::default()
         });
-        rig.bind_desktop().await;
+        bind_desktop(&rig).await;
         error(&start_browser(&rig).await, "login_port_busy", "transient");
         assert_no_session(&rig);
         let paste = call(
@@ -910,7 +994,7 @@ async fn listener_setup_falls_back_only_for_a_code_display_wire() {
         listener_port: Some(port),
         ..TestHooks::default()
     });
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let first = start_browser(&rig).await;
     assert_eq!(browser_port(&rig, id(&first)), port);
     error(&start_browser(&rig).await, "login_port_busy", "transient");
@@ -926,7 +1010,7 @@ async fn loopback_port_is_released_on_every_session_exit() {
             commit: Some(Arc::new(|| Box::pin(async { done() }))),
             ..TestHooks::default()
         });
-        rig.bind_desktop().await;
+        bind_desktop(&rig).await;
         let started = start_browser(&rig).await;
         let session = id(&started);
         let port = browser_port(&rig, session);
@@ -940,7 +1024,7 @@ async fn loopback_port_is_released_on_every_session_exit() {
             _ => goodbye(&rig).await,
         }
         if reason == "close" {
-            assert!(watched.recv().await.is_none());
+            expect_closed(&mut watched, "loopback watch sender to close on Goodbye").await;
         } else {
             watch_event(
                 &mut watched,
@@ -983,7 +1067,7 @@ async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() 
         })),
         ..TestHooks::default()
     });
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let retained = start_key(&rig).await;
     assert_eq!(id(&retained), "01".repeat(16));
     call(&rig, "login.cancel", json!({"session": id(&retained)})).await;
@@ -1000,7 +1084,11 @@ async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() 
         .await,
         json!({})
     );
-    entered.notified().await;
+    wait_for_event(
+        "browser login to reach the commit barrier",
+        entered.notified(),
+    )
+    .await;
     drop(outside(port));
     error(
         &call(
@@ -1052,7 +1140,7 @@ async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() 
         })),
         ..TestHooks::default()
     });
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let started = start_key(&rig).await;
     let mut waiting = watch_waiting(&rig, id(&started), 23).await;
     assert_eq!(
@@ -1064,7 +1152,7 @@ async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() 
         .await,
         json!({})
     );
-    entered.notified().await;
+    wait_for_event("key login to reach the commit barrier", entered.notified()).await;
     clock.step(Duration::from_secs(300));
     assert!(matches!(
         rig.routes.3.registry().entries[id(&started)].phase,
@@ -1072,15 +1160,22 @@ async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() 
             route_closed: false
         }
     ));
-    rig.bind(EPOCH + 1, Principal::Direct, Some("alfonso-desktop"), None)
-        .await;
-    assert!(waiting.recv().await.is_none());
+    wait_for_event(
+        "desktop route rebind",
+        rig.bind(EPOCH + 1, Principal::Direct, Some("alfonso-desktop"), None),
+    )
+    .await;
+    expect_closed(&mut waiting, "old watch sender to close on rebind").await;
     assert!(matches!(
         rig.routes.3.registry().entries[id(&started)].phase,
         Phase::Committing { route_closed: true }
     ));
     finish.notify_one();
-    finishing.notified().await;
+    wait_for_event(
+        "claimed commit to finish after rebind",
+        finishing.notified(),
+    )
+    .await;
     assert_no_session(&rig);
     let mut watch = request_on(
         &rig,
@@ -1091,22 +1186,38 @@ async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() 
     )
     .await;
     error(
-        &frame_result(watch.recv().await.unwrap()),
+        &frame_result(
+            next_reply(
+                &mut watch,
+                "unretained session refusal on the rebound route",
+            )
+            .await,
+        ),
         "login_session_unknown",
         "permanent",
     );
 }
 
 async fn browser_callback(port: u16, path: &str, query: &str) -> String {
-    let mut stream = TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap();
-    stream
-        .write_all(format!("GET {path}?{query} HTTP/1.1\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
+    let mut stream = wait_for_event(
+        "browser connection to the loopback listener",
+        TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
+    )
+    .await
+    .unwrap();
+    wait_for_event(
+        "browser callback to be sent",
+        stream.write_all(format!("GET {path}?{query} HTTP/1.1\r\n\r\n").as_bytes()),
+    )
+    .await
+    .unwrap();
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).await.unwrap();
+    wait_for_event(
+        "browser callback response and socket close",
+        stream.read_to_string(&mut reply),
+    )
+    .await
+    .unwrap();
     reply
 }
 
@@ -1116,7 +1227,7 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
         commit: Some(Arc::new(|| Box::pin(async { done() }))),
         ..TestHooks::default()
     });
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let started = start_browser(&rig).await;
     let session = id(&started);
     let port = browser_port(&rig, session);
@@ -1162,7 +1273,7 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
 #[tokio::test]
 async fn login_params_are_never_in_request_debug_or_decode_refusals() {
     let rig = rig(TestHooks::default());
-    rig.bind_desktop().await;
+    bind_desktop(&rig).await;
     let marker = "never-print-inert-input";
     for method in [
         "login.complete",

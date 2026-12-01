@@ -25,6 +25,8 @@ pub const MAX_BATCH_ITEMS: usize = 256;
 pub const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HOLDERS: usize = 64;
 pub const MAX_EPOCHS: usize = 256;
+const MIN_FLEET_ID_BYTES: usize = 32;
+const MAX_FLEET_ID_BYTES: usize = 64;
 
 /// The vault selects the authenticated-data domain from the attested caller.
 /// This is not a wire value and cannot be supplied in fleet request parameters.
@@ -108,6 +110,10 @@ pub enum FleetError {
     EpochOpenFailed,
     WrapRefused,
     EpochCapacity,
+    NameConflict,
+    Unnamed,
+    NotHeld,
+    IsCurrent,
     Corrupt { epoch: u32 },
     StoreError,
 }
@@ -125,6 +131,10 @@ impl FleetError {
             Self::EpochOpenFailed => "fleet_epoch_open_failed",
             Self::WrapRefused => "fleet_wrap_refused",
             Self::EpochCapacity => "fleet_epoch_capacity",
+            Self::NameConflict => "fleet_name_conflict",
+            Self::Unnamed => "fleet_unnamed",
+            Self::NotHeld => "fleet_not_held",
+            Self::IsCurrent => "fleet_is_current",
             Self::Corrupt { .. } => "corrupt",
             Self::StoreError => "store_error",
         }
@@ -221,6 +231,42 @@ pub struct FleetStatus {
     pub held: Vec<u32>,
     pub pending: Option<FleetPending>,
     pub sealing_blocked_by: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetNameCurrent {
+    pub fleet: String,
+    pub named: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetList {
+    pub current: Option<String>,
+    pub fleets: Vec<FleetListEntry>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetListEntry {
+    pub fleet: Option<String>,
+    pub current_epoch: Option<u32>,
+    pub epochs: Vec<u32>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetAdopt {
+    pub fleet: String,
+    pub adopted: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetDrop {
+    pub fleet: String,
+    pub dropped: bool,
+}
+
+pub fn valid_fleet_id(id: &str) -> bool {
+    (MIN_FLEET_ID_BYTES..=MAX_FLEET_ID_BYTES).contains(&id.len())
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -329,6 +375,32 @@ pub(crate) fn record_aad(sealer: FleetSealer, epoch: u32, aad: &[u8]) -> Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fleet_id_accepts_32_through_64_lowercase_hex_bytes() {
+        for size in [32, 33, 63, 64] {
+            assert!(valid_fleet_id(&"1a".repeat(32)[..size]));
+        }
+        for size in [0, 31, 65] {
+            assert!(!valid_fleet_id(&"f".repeat(size)));
+        }
+        for bad in ["A", "g", "-", "\n", "é"] {
+            assert!(!valid_fleet_id(&format!("{}{bad}", "a".repeat(31))));
+        }
+    }
+
+    #[test]
+    fn fleet_lifecycle_errors_have_permanent_codes() {
+        for (error, code) in [
+            (FleetError::NameConflict, "fleet_name_conflict"),
+            (FleetError::Unnamed, "fleet_unnamed"),
+            (FleetError::NotHeld, "fleet_not_held"),
+            (FleetError::IsCurrent, "fleet_is_current"),
+        ] {
+            assert_eq!(error.code(), code);
+            assert_eq!(error.class(), "permanent");
+        }
+    }
 
     #[test]
     fn fleet_caller_aad_bytes_keep_legacy_and_prefrontal_domains() {

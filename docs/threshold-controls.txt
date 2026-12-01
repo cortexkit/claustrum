@@ -16,6 +16,8 @@ MAX_BATCH_ITEMS crates/credentials-core/src/fleet.rs fleet_batch_item_count_acce
 MAX_BATCH_BYTES crates/credentials-core/src/fleet.rs fleet_batch_bytes_accept_eight_mib_refuse_one_byte_more_before_store_access
 MAX_HOLDERS crates/credentials-core/src/fleet.rs fleet_holder_cap_checks_unions_and_wraps_before_writing
 MAX_EPOCHS crates/credentials-core/src/fleet.rs fleet_history_cap_and_full_join_round_trip
+MIN_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
+MAX_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
 #
 # Hand-maintained, and checked by scripts/threshold-controls.py. Unlike the
 # endpoint and domain-separator manifests this one is NOT derived: the mapping

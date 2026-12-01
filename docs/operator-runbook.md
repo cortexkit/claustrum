@@ -1354,6 +1354,9 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `fleet_epoch_import` | Import authenticated epoch keys or grow their stored holder sets; no target or payload. |
 | `fleet_epoch_wrap_for` | Export held epochs in a join wrap, including successful retries; no target or payload. |
 | `fleet_removal` | Append one previously unseen member/removal-id pair; no target or payload. |
+| `fleet_name_current` | Give the unnamed fleet its id and move its epoch and removal rows; no target or payload. |
+| `fleet_adopt` | Make the held fleet current; no target or payload. |
+| `fleet_drop` | Delete the held fleet's epoch and removal rows, keeping removal receipts; no target or payload. |
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
 | `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Missing means off; repeating the current setting writes no audit row. Keep it off until the phone can display Basic sign-in cards. |

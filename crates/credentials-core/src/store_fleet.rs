@@ -18,6 +18,7 @@ struct EpochRow {
 redacted_debug!(EpochRow);
 
 const CURRENT_FLEET_SETTING: &str = "fleet.current";
+const UNNAMED_NAMED_SETTING: &str = "fleet.unnamed_named";
 
 fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
     Ok(conn
@@ -28,6 +29,60 @@ fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
         )
         .optional()?
         .unwrap_or_default())
+}
+
+fn fleet_has_rows(conn: &rusqlite::Connection, fleet: &str) -> Result<bool, FleetError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1)
+             OR EXISTS(SELECT 1 FROM fleet_removals WHERE fleet = ?1)",
+        [fleet],
+        |r| r.get(0),
+    )?)
+}
+
+fn held_fleet(conn: &rusqlite::Connection, current: &str) -> Result<Option<String>, FleetError> {
+    Ok(conn
+        .query_row(
+            "SELECT fleet FROM fleet_epochs WHERE fleet < ?1 OR fleet > ?1
+             UNION ALL
+             SELECT fleet FROM fleet_removals WHERE fleet < ?1 OR fleet > ?1
+             LIMIT 1",
+            [current],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn fleet_list_entry(
+    conn: &rusqlite::Connection,
+    fleet: String,
+) -> Result<FleetListEntry, FleetError> {
+    let mut stmt = conn.prepare(
+        "SELECT epoch, state = 'current' FROM fleet_epochs
+         WHERE fleet = ?1 AND state != 'pending' ORDER BY epoch",
+    )?;
+    let mut current_epoch = None;
+    let mut epochs = Vec::new();
+    for row in stmt.query_map([&fleet], |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)))? {
+        let (epoch, is_current) = row?;
+        if is_current {
+            current_epoch = Some(epoch);
+        }
+        epochs.push(epoch);
+    }
+    Ok(FleetListEntry {
+        fleet: (!fleet.is_empty()).then_some(fleet),
+        current_epoch,
+        epochs,
+    })
+}
+
+fn check_fleet_id(fleet: &str) -> Result<(), FleetError> {
+    if valid_fleet_id(fleet) {
+        Ok(())
+    } else {
+        Err(FleetError::InvalidParams)
+    }
 }
 
 fn rows(conn: &rusqlite::Connection, fleet: &str) -> Result<Vec<EpochRow>, FleetError> {
@@ -283,6 +338,121 @@ impl EncryptedStore {
                 Ok(result)
             })
             .map_err(|_| FleetError::StoreError)?
+    }
+
+    pub fn fleet_name_current(&self, fleet: &str) -> Result<FleetNameCurrent, FleetError> {
+        check_fleet_id(fleet)?;
+        let named = self.fleet_write(|tx| {
+            let current = current_fleet(tx)?;
+            if current == fleet {
+                return Ok(false);
+            }
+            if !current.is_empty() || fleet_has_rows(tx, fleet)? {
+                return Err(FleetError::NameConflict);
+            }
+
+            // Re-encrypt the same epoch key for the new fleet id so old records still open.
+            for row in rows(tx, &current)? {
+                let key = open_epoch(&self.key, &current, &row)?;
+                let blob = seal_epoch(&self.key, fleet, row.epoch, &key)?;
+                tx.execute(
+                    "UPDATE fleet_epochs SET fleet = ?1, key = ?2 WHERE fleet = '' AND epoch = ?3",
+                    rusqlite::params![fleet, blob, row.epoch],
+                )?;
+            }
+            tx.execute(
+                "UPDATE fleet_removals SET fleet = ?1 WHERE fleet = ''",
+                [fleet],
+            )?;
+            federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
+            tx.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3)",
+                rusqlite::params![UNNAMED_NAMED_SETTING, fleet, now_ms()],
+            )?;
+            audit_fleet(tx, &self.audit_key, AuditOp::FleetNameCurrent)?;
+            Ok(true)
+        })?;
+        Ok(FleetNameCurrent {
+            fleet: fleet.into(),
+            named,
+        })
+    }
+
+    pub fn fleet_list(&self) -> Result<FleetList, FleetError> {
+        self.fleet_read(|conn| {
+            let current = current_fleet(conn)?;
+            let held = held_fleet(conn, &current)?;
+            let mut fleets = vec![fleet_list_entry(conn, current)?];
+            let current = fleets[0].fleet.clone();
+            if let Some(held) = held {
+                fleets.push(fleet_list_entry(conn, held)?);
+            }
+            Ok(FleetList { current, fleets })
+        })
+    }
+
+    pub fn fleet_adopt(&self, fleet: &str) -> Result<FleetAdopt, FleetError> {
+        check_fleet_id(fleet)?;
+        let adopted = self.fleet_write(|tx| {
+            let current = current_fleet(tx)?;
+            if current.is_empty() {
+                return Err(FleetError::Unnamed);
+            }
+            if current == fleet {
+                return Ok(false);
+            }
+            if !fleet_has_rows(tx, fleet)? {
+                return Err(FleetError::NotHeld);
+            }
+            let pending = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1 AND state = 'pending')",
+                [&current],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if pending {
+                return Err(FleetError::EpochPending);
+            }
+
+            let myself = self_member(tx).map_err(|error| match error {
+                FleetError::EpochUnavailable => FleetError::MembersMismatch,
+                _ => error,
+            })?;
+            let row = current_row(tx, fleet)?
+                .filter(|row| row.members.contains(&myself))
+                .ok_or(FleetError::MembersMismatch)?;
+            if any_removed(tx, fleet, &row.members)? {
+                return Err(FleetError::MembersMismatch);
+            }
+
+            federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
+            audit_fleet(tx, &self.audit_key, AuditOp::FleetAdopt)?;
+            Ok(true)
+        })?;
+        Ok(FleetAdopt {
+            fleet: fleet.into(),
+            adopted,
+        })
+    }
+
+    pub fn fleet_drop(&self, fleet: &str) -> Result<FleetDrop, FleetError> {
+        check_fleet_id(fleet)?;
+        let dropped = self.fleet_write(|tx| {
+            if current_fleet(tx)? == fleet {
+                return Err(FleetError::IsCurrent);
+            }
+            if !fleet_has_rows(tx, fleet)? {
+                return Ok(false);
+            }
+
+            tx.execute("DELETE FROM fleet_epochs WHERE fleet = ?1", [fleet])?;
+            tx.execute("DELETE FROM fleet_removals WHERE fleet = ?1", [fleet])?;
+            audit_fleet(tx, &self.audit_key, AuditOp::FleetDrop)?;
+            Ok(true)
+        })?;
+        Ok(FleetDrop {
+            fleet: fleet.into(),
+            dropped,
+        })
     }
 
     /// Create missing purpose keys only; damaged or operator-rotated keys are never
@@ -911,6 +1081,7 @@ mod tests {
 
     const FLEET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const FLEET_C: &str = "cccccccccccccccccccccccccccccccc";
 
     fn select_fleet(store: &EncryptedStore, fleet: &str) {
         store
@@ -977,6 +1148,428 @@ mod tests {
             }
             Ok(())
         }).unwrap();
+    }
+
+    fn seed_held(store: &EncryptedStore, fleet: &str, epochs: usize, members: &[String]) {
+        let current = store.fleet_read(current_fleet).unwrap();
+        assert_ne!(fleet, current);
+        select_fleet(store, fleet);
+        seed(store, epochs, members);
+        select_fleet(store, &current);
+    }
+
+    fn fleet_setting(store: &EncryptedStore, name: &str) -> Option<(String, i64)> {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT value, updated_at_ms FROM settings WHERE name = ?1",
+                    [name],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+            })
+            .unwrap()
+    }
+
+    fn assert_no_fleet_write<T: std::fmt::Debug + PartialEq>(
+        store: &EncryptedStore,
+        expected: Result<T, FleetError>,
+        action: impl FnOnce() -> Result<T, FleetError>,
+    ) {
+        let writes = store.subscribe_writes();
+        let changes = || {
+            store
+                .with_raw_writer_mut(|conn| Ok(conn.total_changes()))
+                .unwrap()
+        };
+        let before = changes();
+        let audit = audit_len(store);
+        assert_eq!(action(), expected);
+        assert_eq!(changes(), before);
+        assert_eq!(audit_len(store), audit);
+        assert!(!writes.has_changed().unwrap());
+    }
+
+    fn assert_fleet_audit(store: &EncryptedStore, before: usize, op: &str) {
+        let audit = store.read_audit(None).unwrap();
+        assert_eq!(audit.len(), before + 1);
+        let entry = &audit[before];
+        assert_eq!(entry.op, op);
+        assert_eq!(entry.actor, "reserved:entorhinal");
+        assert!(entry.credential_id.is_none());
+        assert!(entry.payload_hash.is_none());
+        assert_eq!(store.verify_audit_chain().unwrap(), None);
+    }
+
+    #[test]
+    fn fleet_lifecycle_naming_preserves_history_and_pending_mints() {
+        let (_root, store) = rig("fleet-name-history", 1);
+        let members = [id(1)];
+        commit(&store, &members, &[]);
+        let sealed = store
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"pre-name")
+            .unwrap();
+        commit(&store, &members, &[]);
+        let pending = store.fleet_epoch_mint(&members, &[]).unwrap();
+        let list = store.fleet_list().unwrap();
+        assert_eq!(list.current, None);
+        assert_eq!(
+            list.fleets,
+            [FleetListEntry {
+                fleet: None,
+                current_epoch: Some(2),
+                epochs: vec![1, 2]
+            }]
+        );
+
+        let before = audit_len(&store);
+        let writes = store.subscribe_writes();
+        assert_eq!(
+            store.fleet_name_current(FLEET_B),
+            Ok(FleetNameCurrent {
+                fleet: FLEET_B.into(),
+                named: true
+            })
+        );
+        assert!(writes.has_changed().unwrap());
+        assert_fleet_audit(&store, before, "fleet_name_current");
+        assert_eq!(opened(&store, &sealed).unwrap().expose(), b"pre-name");
+
+        let named = fleet_setting(&store, UNNAMED_NAMED_SETTING);
+        assert_eq!(
+            named.as_ref().map(|(value, _)| value.as_str()),
+            Some(FLEET_B)
+        );
+        assert_no_fleet_write(
+            &store,
+            Ok(FleetNameCurrent {
+                fleet: FLEET_B.into(),
+                named: false,
+            }),
+            || store.fleet_name_current(FLEET_B),
+        );
+        assert_eq!(fleet_setting(&store, UNNAMED_NAMED_SETTING), named);
+        assert_no_fleet_write(&store, Err(FleetError::NameConflict), || {
+            store.fleet_name_current(FLEET_A)
+        });
+        assert_eq!(fleet_setting(&store, UNNAMED_NAMED_SETTING), named);
+
+        store
+            .fleet_epoch_commit(pending.epoch, &pending.mint_id)
+            .unwrap();
+        let discarded = store.fleet_epoch_mint(&members, &[]).unwrap();
+        store
+            .fleet_epoch_discard(discarded.epoch, &discarded.mint_id)
+            .unwrap();
+        assert_eq!(
+            store.fleet_list().unwrap(),
+            FleetList {
+                current: Some(FLEET_B.into()),
+                fleets: vec![FleetListEntry {
+                    fleet: Some(FLEET_B.into()),
+                    current_epoch: Some(3),
+                    epochs: vec![1, 2, 3]
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn fleet_lifecycle_names_an_empty_or_removal_only_vault_without_self() {
+        let (_root, store) = taxonomy_tests::rig("fleet-name-empty", 1);
+        let empty = |fleet| serde_json::json!({"current": fleet, "fleets": [{"fleet": fleet, "current_epoch": null, "epochs": []}]});
+        assert_eq!(
+            serde_json::to_value(store.fleet_list().unwrap()).unwrap(),
+            empty(None)
+        );
+        assert!(store.fleet_name_current(FLEET_A).unwrap().named);
+        assert_eq!(
+            serde_json::to_value(store.fleet_list().unwrap()).unwrap(),
+            empty(Some(FLEET_A))
+        );
+
+        let (_root, store) = taxonomy_tests::rig("fleet-name-removals", 1);
+        let removals = [FleetRemoval {
+            member_id: id(2),
+            removal_id: "old-removal".into(),
+        }];
+        assert_eq!(store.fleet_record_removals(&removals, 42).unwrap(), 1);
+        assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+        assert_eq!(
+            serde_json::to_value(store.fleet_list().unwrap()).unwrap(),
+            empty(Some(FLEET_B))
+        );
+        assert_no_fleet_write(&store, Ok(0), || store.fleet_record_removals(&removals, 43));
+        let (fleet, observed_at) = store.with_raw_conn(|conn| conn.query_row(
+            "SELECT fleet, observed_at_ms FROM fleet_removals WHERE member_id = ?1 AND removal_id = ?2",
+            [&removals[0].member_id, &removals[0].removal_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )).unwrap();
+        assert_eq!((fleet.as_str(), observed_at), (FLEET_B, 42));
+    }
+
+    #[test]
+    fn fleet_lifecycle_ignored_receipt_insert_replay_changes_no_rows() {
+        let (_root, store) = rig("fleet-ignored-receipt", 1);
+        let removal = FleetRemoval {
+            member_id: id(2),
+            removal_id: "receipt".into(),
+        };
+        assert_eq!(
+            store
+                .fleet_record_removals(std::slice::from_ref(&removal), 1)
+                .unwrap(),
+            1
+        );
+        // Exercise the write path as if a receipt appeared after the replay's read check.
+        assert_no_fleet_write(&store, Ok(0), || {
+            store.fleet_write(|tx| {
+                Ok(tx.execute(
+            "INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)",
+            [&removal.member_id, &removal.removal_id],
+        )?)
+            })
+        });
+    }
+
+    #[test]
+    fn fleet_lifecycle_adopt_guards_are_ordered_before_self_and_membership() {
+        let (_root, store) = rig("fleet-adopt-guards", 1);
+        seed_held(&store, FLEET_A, 1, &[id(2)]);
+        assert_no_fleet_write(&store, Err(FleetError::Unnamed), || {
+            store.fleet_adopt(FLEET_A)
+        });
+        assert_no_fleet_write(&store, Err(FleetError::NameConflict), || {
+            store.fleet_name_current(FLEET_A)
+        });
+        assert_eq!(fleet_setting(&store, UNNAMED_NAMED_SETTING), None);
+
+        assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+        let pending = store.fleet_epoch_mint(&[id(1)], &[]).unwrap();
+        assert_no_fleet_write(&store, Err(FleetError::NotHeld), || {
+            store.fleet_adopt(FLEET_C)
+        });
+        assert_no_fleet_write(&store, Err(FleetError::EpochPending), || {
+            store.fleet_adopt(FLEET_A)
+        });
+        store
+            .fleet_epoch_discard(pending.epoch, &pending.mint_id)
+            .unwrap();
+
+        assert_no_fleet_write(&store, Err(FleetError::MembersMismatch), || {
+            store.fleet_adopt(FLEET_A)
+        });
+        let members = serde_json::to_string(&[id(1), id(2)]).unwrap();
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE fleet_epochs SET members_json = ?1 WHERE fleet = ?2",
+                    [&members, FLEET_A],
+                )
+            })
+            .unwrap();
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "DELETE FROM settings WHERE name = ?1",
+                    [crate::federation::SELF_MEMBER_SETTING],
+                )
+            })
+            .unwrap();
+        assert_no_fleet_write(&store, Err(FleetError::MembersMismatch), || {
+            store.fleet_adopt(FLEET_A)
+        });
+        assert_no_fleet_write(
+            &store,
+            Ok(FleetAdopt {
+                fleet: FLEET_B.into(),
+                adopted: false,
+            }),
+            || store.fleet_adopt(FLEET_B),
+        );
+
+        set_self(&store, 1);
+        select_fleet(&store, FLEET_A);
+        store
+            .fleet_record_removals(
+                &[FleetRemoval {
+                    member_id: id(2),
+                    removal_id: "target-removed".into(),
+                }],
+                1,
+            )
+            .unwrap();
+        select_fleet(&store, FLEET_B);
+        assert_no_fleet_write(&store, Err(FleetError::MembersMismatch), || {
+            store.fleet_adopt(FLEET_A)
+        });
+    }
+
+    #[test]
+    fn fleet_lifecycle_seal_batches_follow_adopt_and_retry_ignores_pending_mint() {
+        let (_root, store) = rig("fleet-adopt-seal", 1);
+        assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+        commit(&store, &[id(1)], &[]);
+        seed_held(&store, FLEET_A, 2, &[id(1)]);
+        let removals = [FleetRemoval {
+            member_id: id(2),
+            removal_id: "old-fleet-removal".into(),
+        }];
+        store.fleet_record_removals(&removals, 1).unwrap();
+        let list = store.fleet_list().unwrap();
+        assert_eq!(list.current.as_deref(), Some(FLEET_B));
+        assert_eq!(
+            list.fleets,
+            [
+                FleetListEntry {
+                    fleet: Some(FLEET_B.into()),
+                    current_epoch: Some(1),
+                    epochs: vec![1]
+                },
+                FleetListEntry {
+                    fleet: Some(FLEET_A.into()),
+                    current_epoch: Some(2),
+                    epochs: vec![1, 2]
+                },
+            ]
+        );
+
+        let batch = |epoch: u32| {
+            let items =
+                [b"first".as_slice(), b"second".as_slice()].map(|plaintext| FleetSealInput {
+                    aad: b"context",
+                    plaintext,
+                });
+            let sealed = store
+                .fleet_epoch_seal_batch(FleetSealer::Entorhinal, &items)
+                .unwrap();
+            assert_eq!(sealed.len(), items.len());
+            for (record, input) in sealed.iter().zip(items) {
+                assert_eq!(record.epoch, epoch);
+                assert_eq!(opened(&store, record).unwrap().expose(), input.plaintext);
+            }
+        };
+        batch(1);
+        let before = audit_len(&store);
+        let named = fleet_setting(&store, UNNAMED_NAMED_SETTING);
+        assert_eq!(
+            store.fleet_adopt(FLEET_A),
+            Ok(FleetAdopt {
+                fleet: FLEET_A.into(),
+                adopted: true
+            })
+        );
+        assert_fleet_audit(&store, before, "fleet_adopt");
+        assert_eq!(fleet_setting(&store, UNNAMED_NAMED_SETTING), named);
+        batch(2);
+
+        let pending = store.fleet_epoch_mint(&[id(1)], &[]).unwrap();
+        assert_no_fleet_write(
+            &store,
+            Ok(FleetAdopt {
+                fleet: FLEET_A.into(),
+                adopted: false,
+            }),
+            || store.fleet_adopt(FLEET_A),
+        );
+        assert_eq!(
+            store.fleet_epoch_status().unwrap().pending.unwrap().mint_id,
+            pending.mint_id
+        );
+        assert_no_fleet_write(&store, Err(FleetError::IsCurrent), || {
+            store.fleet_drop(FLEET_A)
+        });
+        let before = audit_len(&store);
+        assert_eq!(
+            store.fleet_drop(FLEET_B),
+            Ok(FleetDrop {
+                fleet: FLEET_B.into(),
+                dropped: true
+            })
+        );
+        assert_fleet_audit(&store, before, "fleet_drop");
+        assert_eq!(
+            store.fleet_list().unwrap().fleets,
+            [FleetListEntry {
+                fleet: Some(FLEET_A.into()),
+                current_epoch: Some(2),
+                epochs: vec![1, 2]
+            },]
+        );
+        assert_no_fleet_write(&store, Ok(0), || store.fleet_record_removals(&removals, 2));
+    }
+
+    #[test]
+    fn fleet_lifecycle_drop_distinguishes_empty_and_removal_only_former_fleets() {
+        for has_removal in [false, true] {
+            let (_root, store) = rig("fleet-drop-former", 1);
+            assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+            if has_removal {
+                store
+                    .fleet_record_removals(
+                        &[FleetRemoval {
+                            member_id: id(2),
+                            removal_id: "only-row".into(),
+                        }],
+                        1,
+                    )
+                    .unwrap();
+            }
+            seed_held(&store, FLEET_A, 1, &[id(1)]);
+            assert!(store.fleet_adopt(FLEET_A).unwrap().adopted);
+            let refusal = if has_removal {
+                FleetError::MembersMismatch
+            } else {
+                FleetError::NotHeld
+            };
+            assert_no_fleet_write(&store, Err(refusal), || store.fleet_adopt(FLEET_B));
+            store
+                .fenced_write(|tx| {
+                    tx.execute(
+                        "DELETE FROM settings WHERE name = ?1",
+                        [crate::federation::SELF_MEMBER_SETTING],
+                    )
+                })
+                .unwrap();
+            let list = store.fleet_list().unwrap();
+            assert_eq!(list.current.as_deref(), Some(FLEET_A));
+            assert_eq!(list.fleets.len(), if has_removal { 2 } else { 1 });
+            if has_removal {
+                assert_eq!(
+                    list.fleets[1],
+                    FleetListEntry {
+                        fleet: Some(FLEET_B.into()),
+                        current_epoch: None,
+                        epochs: vec![]
+                    }
+                );
+                let before = audit_len(&store);
+                assert!(store.fleet_drop(FLEET_B).unwrap().dropped);
+                assert_fleet_audit(&store, before, "fleet_drop");
+            }
+            assert_no_fleet_write(
+                &store,
+                Ok(FleetDrop {
+                    fleet: FLEET_B.into(),
+                    dropped: false,
+                }),
+                || store.fleet_drop(FLEET_B),
+            );
+            assert_eq!(store.fleet_list().unwrap().fleets.len(), 1);
+        }
+    }
+
+    #[test]
+    fn fleet_lifecycle_retained_epoch_capacity_is_per_fleet() {
+        let (_root, store) = rig("fleet-lifecycle-capacity", 1);
+        assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+        seed_held(&store, FLEET_A, MAX_EPOCHS, &[id(1)]);
+        assert_eq!(commit(&store, &[id(1)], &[]).epoch, 1);
+        assert!(store.fleet_adopt(FLEET_A).unwrap().adopted);
+        assert_no_fleet_write(&store, Err(FleetError::EpochCapacity), || {
+            store.fleet_epoch_mint(&[id(1)], &[]).map(|_| ())
+        });
+        assert_eq!(store.fleet_list().unwrap().fleets.len(), 2);
     }
 
     #[test]
@@ -2340,6 +2933,11 @@ mod tests {
     ) {
         let before = blobs(store);
         let status = store.fleet_epoch_status().unwrap();
+        let fleets = store.fleet_list().unwrap();
+        let settings = || {
+            [CURRENT_FLEET_SETTING, UNNAMED_NAMED_SETTING].map(|name| fleet_setting(store, name))
+        };
+        let before_settings = settings();
         let audit = store.read_audit(None).unwrap();
         let counters = || {
             store
@@ -2365,6 +2963,8 @@ mod tests {
         audit_fault(store, false);
         assert_eq!(blobs(store), before);
         assert_eq!(store.fleet_epoch_status().unwrap(), status);
+        assert_eq!(store.fleet_list().unwrap(), fleets);
+        assert_eq!(settings(), before_settings);
         assert_eq!(store.read_audit(None).unwrap(), audit);
         assert_eq!(counters(), counts);
     }
@@ -2401,6 +3001,13 @@ mod tests {
         a.fleet_epoch_discard(pending.epoch, &pending.mint_id)
             .unwrap();
         assert_eq!(audit_len(&a), before + 3);
+
+        fails_atomically(&a, || a.fleet_name_current(FLEET_B));
+        assert!(a.fleet_name_current(FLEET_B).unwrap().named);
+        seed_held(&a, FLEET_A, 2, &[id(1)]);
+        fails_atomically(&a, || a.fleet_adopt(FLEET_A));
+        assert!(a.fleet_adopt(FLEET_A).unwrap().adopted);
+        fails_atomically(&a, || a.fleet_drop(FLEET_B));
         assert_eq!(a.verify_audit_chain().unwrap(), None);
     }
 

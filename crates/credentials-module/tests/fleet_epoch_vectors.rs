@@ -1,6 +1,8 @@
 //! Producer-pinned fleet samples, using synthetic keys and the real store and adapter.
 #![forbid(unsafe_code)]
 
+#[path = "fleet_epoch_vectors/scope.rs"]
+mod scope;
 #[path = "federation/support.rs"]
 mod support;
 

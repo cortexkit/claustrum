@@ -1,0 +1,477 @@
+{
+  "cases": [
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "list_unnamed",
+      "params": {},
+      "response": {
+        "current": null,
+        "fleets": [
+          {
+            "current_epoch": null,
+            "epochs": [],
+            "fleet": null
+          }
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_import",
+      "name": "import_while_unnamed",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": {
+          "ct": "9wYBZwnoMtd2d-1ELYNAyRpP7UnMU_lvBLVrQOGl3V0bAQO7UY3OTtJaEXMfZ8bfzOcf4CD1X1dPTwb9gl2fd6ufI2zztng7fdac3RofXdjdX8pHA74Ipjy4-jUklF-8UjuK4wmHRzC4whm9EOHjPy7lSI9KaSy_zA_MkfkD-xnHLqvOLj6gnYH6GnM2xA_gU8cUQPqJitXvVG2LtkW6jcy26Ies-mggLQOhCTGUF4a8lFyMknj2Y1p4fYWlCtcZ66xJpDB5DJNNx9O-Hdg_ErQZm8wTtPDlGBkny8xULPMDqxOCjlMeM_Xkt2OZeKFsar2C740gAEFmOonwR1zsxYs9MSDO97jP50BGe-jagE_xeR-DWZoe2jUxleg4sSIIRcc5qckRfSmmIPA3WnaeIvt-db9xwpE7S9EKaTgB-8UevU190tx18G8hlx8hDfm9XJnfH2GfRDtmwXaRLDEtaZ_WYK8SmB_XVYxKJ5kpBYE6tT_-PaGMO16F3izVnX8-NN8iaJfizdcVLQDuFMbzJmP2hu-F3X8bTYoTL7Trjv1evuukFo8R_Y9ra9c1OU8V_M9jVprksfYI5xzWc__6WR0HY3xB3eGRO27nicIKz-Ozh38MmKQmOSfN56vyc_V_hPXA9DDZMaKqg48CgV435qC48d-w3418UPKVPmLqFhhw9oQxTRR6cIPHt3IIrmg",
+          "enc": "_SxN0cimuI_h_FnORBOY9eqDqSluIQmXrGO-2XC4YCg",
+          "from": "fed-computer:00000000000000000000000000000001",
+          "to": "fed-computer:00000000000000000000000000000002",
+          "v": "ck-fleet-epoch-wrap/v1"
+        }
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_unnamed"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.name_current",
+      "name": "name_current",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "named": true
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.name_current",
+      "name": "name_retry",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "named": false
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.name_current",
+      "name": "name_conflict",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_name_conflict"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_import",
+      "name": "import_held",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": {
+          "ct": "9wYBZwnoMtd2d-1ELYNAyRpP7UnMU_lvBLVrQOGl3V0bAQO7UY3OTtJaEXMfZ8bfzOcf4CD1X1dPTwb9gl2fd6ufI2zztng7fdac3RofXdjdX8pHA74Ipjy4-jUklF-8UjuK4wmHRzC4whm9EOHjPy7lSI9KaSy_zA_MkfkD-xnHLqvOLj6gnYH6GnM2xA_gU8cUQPqJitXvVG2LtkW6jcy26Ies-mggLQOhCTGUF4a8lFyMknj2Y1p4fYWlCtcZ66xJpDB5DJNNx9O-Hdg_ErQZm8wTtPDlGBkny8xULPMDqxOCjlMeM_Xkt2OZeKFsar2C740gAEFmOonwR1zsxYs9MSDO97jP50BGe-jagE_xeR-DWZoe2jUxleg4sSIIRcc5qckRfSmmIPA3WnaeIvt-db9xwpE7S9EKaTgB-8UevU190tx18G8hlx8hDfm9XJnfH2GfRDtmwXaRLDEtaZ_WYK8SmB_XVYxKJ5kpBYE6tT_-PaGMO16F3izVnX8-NN8iaJfizdcVLQDuFMbzJmP2hu-F3X8bTYoTL7Trjv1evuukFo8R_Y9ra9c1OU8V_M9jVprksfYI5xzWc__6WR0HY3xB3eGRO27nicIKz-Ozh38MmKQmOSfN56vyc_V_hPXA9DDZMaKqg48CgV435qC48d-w3418UPKVPmLqFhhw9oQxTRR6cIPHt3IIrmg",
+          "enc": "_SxN0cimuI_h_FnORBOY9eqDqSluIQmXrGO-2XC4YCg",
+          "from": "fed-computer:00000000000000000000000000000001",
+          "to": "fed-computer:00000000000000000000000000000002",
+          "v": "ck-fleet-epoch-wrap/v1"
+        }
+      },
+      "response": {
+        "already_held": false,
+        "epochs": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "list_current_and_held",
+      "params": {},
+      "response": {
+        "current": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "fleets": [
+          {
+            "current_epoch": 1,
+            "epochs": [
+              1
+            ],
+            "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "current_epoch": 2,
+            "epochs": [
+              1,
+              2
+            ],
+            "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_status",
+      "name": "status_held",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "current": 2,
+        "held": [
+          1,
+          2
+        ],
+        "pending": null,
+        "sealing_blocked_by": []
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_status",
+      "name": "status_unknown",
+      "params": {
+        "fleet": "cccccccccccccccccccccccccccccccc"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_not_held"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_open",
+      "name": "open_held",
+      "params": {
+        "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+        "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+        "epoch": 1,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+      },
+      "response": {
+        "plaintext": "ZmxlZXQgQSByZWNvcmQgYXQgZXBvY2ggMQ"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_open_batch",
+      "name": "open_held_batch",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "items": [
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+            "epoch": 1,
+            "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+          },
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "5aGG2kxMzdZEeEpDICVDWl1b01hzXFsCZYOw1fMAa8D_2iF6o6ssZNM",
+            "epoch": 2,
+            "nonce": "3tCU_GabcoVI40IKl5gC5s6544paIt4g"
+          }
+        ]
+      },
+      "response": {
+        "items": [
+          {
+            "plaintext": "ZmxlZXQgQSByZWNvcmQgYXQgZXBvY2ggMQ"
+          },
+          {
+            "plaintext": "ZmxlZXQgQSByZWNvcmQgYXQgZXBvY2ggMg"
+          }
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_open_batch",
+      "name": "open_batch_unknown",
+      "params": {
+        "fleet": "cccccccccccccccccccccccccccccccc",
+        "items": [
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+            "epoch": 1,
+            "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+          },
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "5aGG2kxMzdZEeEpDICVDWl1b01hzXFsCZYOw1fMAa8D_2iF6o6ssZNM",
+            "epoch": 2,
+            "nonce": "3tCU_GabcoVI40IKl5gC5s6544paIt4g"
+          }
+        ]
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_not_held"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_seal",
+      "name": "seal_rejects_selector",
+      "params": {
+        "aad": "",
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "plaintext": ""
+      },
+      "response": {
+        "transport_error": {
+          "code": "invalid_params",
+          "message": "params not decodable: invalid fleet parameters"
+        }
+      }
+    },
+    {
+      "caller": "reserved:prefrontal",
+      "method": "fleet.list",
+      "name": "prefrontal_list_refused",
+      "params": {},
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "caller": "reserved:prefrontal",
+      "method": "fleet.epoch_open",
+      "name": "prefrontal_open_rejects_selector",
+      "params": {
+        "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+        "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+        "epoch": 1,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+      },
+      "response": {
+        "transport_error": {
+          "code": "invalid_params",
+          "message": "params not decodable: invalid fleet parameters"
+        }
+      }
+    },
+    {
+      "caller": "reserved:prefrontal",
+      "method": "fleet.epoch_open_batch",
+      "name": "prefrontal_batch_rejects_selector",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "items": [
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+            "epoch": 1,
+            "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+          },
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "5aGG2kxMzdZEeEpDICVDWl1b01hzXFsCZYOw1fMAa8D_2iF6o6ssZNM",
+            "epoch": 2,
+            "nonce": "3tCU_GabcoVI40IKl5gC5s6544paIt4g"
+          }
+        ]
+      },
+      "response": {
+        "transport_error": {
+          "code": "invalid_params",
+          "message": "params not decodable: invalid fleet parameters"
+        }
+      }
+    },
+    {
+      "caller": "reserved:magic-context",
+      "method": "fleet.list",
+      "name": "magic-context_list_refused",
+      "params": {},
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "caller": "reserved:magic-context",
+      "method": "fleet.epoch_open",
+      "name": "magic-context_open_rejects_selector",
+      "params": {
+        "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+        "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+        "epoch": 1,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+      },
+      "response": {
+        "transport_error": {
+          "code": "invalid_params",
+          "message": "params not decodable: invalid fleet parameters"
+        }
+      }
+    },
+    {
+      "caller": "reserved:magic-context",
+      "method": "fleet.epoch_open_batch",
+      "name": "magic-context_batch_rejects_selector",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "items": [
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "rSSmJshcudAeeJrR3h-M5q8SAN0_fuiSQulIeyVg7gKxDufCBMuYlEE",
+            "epoch": 1,
+            "nonce": "7P-QJJwg6qEkl_6RB_GGPBaxIhq7rFgO"
+          },
+          {
+            "aad": "ZmxlZXQgc2NvcGUgc2FtcGxl",
+            "ciphertext": "5aGG2kxMzdZEeEpDICVDWl1b01hzXFsCZYOw1fMAa8D_2iF6o6ssZNM",
+            "epoch": 2,
+            "nonce": "3tCU_GabcoVI40IKl5gC5s6544paIt4g"
+          }
+        ]
+      },
+      "response": {
+        "transport_error": {
+          "code": "invalid_params",
+          "message": "params not decodable: invalid fleet parameters"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.epoch_import",
+      "name": "import_third_fleet",
+      "params": {
+        "fleet": "cccccccccccccccccccccccccccccccc",
+        "wrap": {
+          "ct": "9gYBZwnoMtd2d-1ELYNAyRpP7UnMU_lvBLVrQOGl3V0bAQO7UY3OTtJaEXMfZ8bfzOcf4CD1X1dPTwb9gl2fd6ufI2zztng7fdac3RofXdjdX8pHA74Ipjy4-jUklF-8UjuK4wmHRzC4whm9EOHjPy7lSI9KaSy_zA_MkfkD-xnHLqvOLj6gnYH6GnM2xA_gU8cUQPqJitXvVG2LtkW6jcy26Ies-mggLQOhCTGUF4a8lFyMknj2Y1p4fYWlCtcZ66xJpDB5DJNNx9O-Hdg_ErQZm8wTtPDlGBkny8xULPMDqxOCjlMeM_Xkt2OZeKFsar2C740gAEFmOonwR1zsxYs9MSDO97jP50BGe-jagE_xeR-DWZoe2jUxleg4sSIIRcc5qckRfSmmIPA3WnaeIvt-db9xwpE7S9EKaTgB-8UevU190tx18G8hlx8hDfm9XJnfH2GfRDtmwXaRLDEtaZ_WYK8SmB_XVYxKJ5kpBYE6tT_-PaGMO16F3izVnX8-NN8iaJfizdcVLQDuFMbzJmP2hu-F3X8bTYoTL7Trjv1evuukFo8R_Y9ra9c1OU8V_M9jVprksfYI5xzWc__6WR0HY3xB3eGRO27nicIKz-Ozh38MmKQmOSfN56vyc_V_hPXA9DDZMaKqg48CgV435qC48d-w3418UPKVPmLqFhhw9oQxTRR6cIPHt3IIrmg",
+          "enc": "_SxN0cimuI_h_FnORBOY9eqDqSluIQmXrGO-2XC4YCg",
+          "from": "fed-computer:00000000000000000000000000000001",
+          "to": "fed-computer:00000000000000000000000000000002",
+          "v": "ck-fleet-epoch-wrap/v1"
+        }
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_epoch_capacity"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "adopt_while_pending",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "error": {
+          "class": "transient",
+          "code": "fleet_epoch_pending"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "adopt_nonmember",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_members_mismatch"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "adopt_held",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "adopted": true,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "adopt_retry",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "adopted": false,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.drop",
+      "name": "drop_current",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_is_current"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.drop",
+      "name": "drop_held",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "dropped": true,
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.drop",
+      "name": "drop_retry",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "dropped": false,
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  ],
+  "version": "fleet-scope-v1"
+}

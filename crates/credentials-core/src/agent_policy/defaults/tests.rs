@@ -33,7 +33,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.11.3");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -41,7 +41,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 3);
+    assert_eq!(rules.revision, 4);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
@@ -98,6 +98,46 @@ fn github_default_numbered_issue_requests_cover_pull_requests() {
     assert!(
         mismatches.is_empty(),
         "numbered issue kinds must grant the same level for issues and pull_requests: {mismatches:?}"
+    );
+}
+
+#[test]
+fn github_default_pull_request_ref_writes_grant_contents_read() {
+    let rules = github_default_rule_set().unwrap();
+    let mut matched = 0;
+    let mut mismatches = Vec::new();
+    for kind in &rules.kinds {
+        // GitHub checks whether the app token can read the refs on private repos.
+        if !kind.requests.iter().any(|request| {
+            let Request::Rest(rest) = request else {
+                return false;
+            };
+            matches!(
+                (rest.method.as_str(), rest.path.as_str()),
+                ("POST", "/repos/{owner}/{repo}/pulls")
+                    | ("PATCH", "/repos/{owner}/{repo}/pulls/{number}")
+                    | ("POST", "/repos/{owner}/{repo}/stacks")
+                    | ("POST", "/repos/{owner}/{repo}/stacks/{number}/add")
+            )
+        }) {
+            continue;
+        }
+        matched += 1;
+        let contents = kind
+            .credential
+            .as_ref()
+            .and_then(|credential| credential.github_permissions.get("contents"));
+        if contents.map(String::as_str) != Some("read") {
+            mismatches.push((&kind.kind, contents));
+        }
+    }
+    assert_eq!(
+        matched, 4,
+        "expected four kinds that write pull request refs"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "pull request ref writes must grant contents: read: {mismatches:?}"
     );
 }
 

@@ -60,8 +60,19 @@ fn signer_accepts_the_named_release_unchanged() {
     assert_eq!((revision_two.revision, revision_two.kinds.len()), (2, 45));
     assert_eq!(validate_policy_with_rules(revision_two), Ok(()));
 
+    let revision_three = github_rule_set_for_release(
+        "cortexkit-defaults-2026.11.3",
+        "e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f",
+    )
+    .unwrap();
+    assert_eq!(
+        (revision_three.revision, revision_three.kinds.len()),
+        (3, 45)
+    );
+    assert_eq!(validate_policy_with_rules(revision_three), Ok(()));
+
     let current = github_default_rule_set().unwrap();
-    assert_eq!((current.revision, current.kinds.len()), (3, 45));
+    assert_eq!((current.revision, current.kinds.len()), (4, 45));
     assert_eq!(validate_policy_with_rules(current), Ok(()));
 }
 

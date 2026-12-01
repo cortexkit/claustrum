@@ -15,9 +15,11 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // six specific reads below it: issue timelines, commit check runs and status,
 // matching Git refs, Actions runs and their jobs. Release 2026.11.3 also grants
 // pull_requests to reactions and issue reads, which can target pull requests.
-const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.11.3";
+// Release 2026.12 grants contents: read for PR creation, base edits, and stack
+// writes because GitHub checks whether the app token can read private repo refs.
+const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12";
 const GITHUB_DEFAULT_SHA256: &str =
-    "e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f";
+    "291a831d53979fc1f30956618d922753d197f4c7be2367ab8ab53ed1b1eb9162";
 
 struct Release {
     release: &'static str,
@@ -39,9 +41,14 @@ const GITHUB_RELEASES: &[Release] = &[
         bytes: include_bytes!("../../policy-defaults/github-2026.11.2.json"),
     },
     Release {
+        release: "cortexkit-defaults-2026.11.3",
+        sha256: "e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f",
+        bytes: include_bytes!("../../policy-defaults/github-2026.11.3.json"),
+    },
+    Release {
         release: GITHUB_DEFAULT_RELEASE,
         sha256: GITHUB_DEFAULT_SHA256,
-        bytes: include_bytes!("../../policy-defaults/github-2026.11.3.json"),
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.json"),
     },
 ];
 

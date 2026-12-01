@@ -88,6 +88,10 @@ impl<'a> Observer<'a> {
             events,
         ));
         wait_until(|| p.callosum.saw_method(WATCH)).await;
+        // Set up the vaults and the watch on a running clock. Once paused,
+        // wait on each signal separately so socket I/O cannot advance retries
+        // and the whole scenario does not share one wall-clock hang guard.
+        tokio::time::pause();
         Self {
             callosum: &p.callosum,
             vault: &p.b,
@@ -245,154 +249,150 @@ async fn joined(label: &str) -> Pair {
     p
 }
 
-#[tokio::test(start_paused = true)]
+async fn join_a_while_paused(p: &Pair) {
+    let wrap = wait_for_signal(p.wrap(&p.a, &p.b)).await;
+    wait_for_signal(p.b.ok("fleet.epoch_import", import(&wrap, F_A))).await;
+}
+
+#[tokio::test]
 async fn removals_block_only_the_fleet_that_observed_them_even_after_drop_and_replay() {
-    wait_for_signal(async {
-        let p = Pair::new("fleet-route-removal-scope").await;
-        let c = Vault::new(p.root.path(), 3, &p.callosum);
-        let d = Vault::new(p.root.path(), 4, &p.callosum);
-        p.start_b(true, &[&c]).await;
-        commit_epoch(&p.a, &p.callosum, &[&c, &d]).await;
-        p.join_a().await;
-        let mut observer = Observer::start(&p).await;
-        observer.deliver(false, &[3]).await;
-        wait_until(|| observer.audit_removals() == 1).await;
-        observer.assert_events(&[(F_B, 3)], &[3]);
-        assert_eq!(
-            p.b.ok("fleet.epoch_status", json!({})).await["sealing_blocked_by"],
-            json!([member(3)])
-        );
-        adopt(&p.b).await;
-        p.wrap(&p.b, &c).await;
-        peers(&p.callosum, &[&p.a, &c, &d]);
-        let pending = p.b.mint(&[1, 2, 3, 4]).await;
-        discard(&p.b, &pending).await;
+    let p = Pair::new("fleet-route-removal-scope").await;
+    let c = Vault::new(p.root.path(), 3, &p.callosum);
+    let d = Vault::new(p.root.path(), 4, &p.callosum);
+    p.start_b(true, &[&c]).await;
+    commit_epoch(&p.a, &p.callosum, &[&c, &d]).await;
+    p.join_a().await;
+    let mut observer = Observer::start(&p).await;
+    observer.deliver(false, &[3]).await;
+    wait_until(|| observer.audit_removals() == 1).await;
+    observer.assert_events(&[(F_B, 3)], &[3]);
+    assert_eq!(
+        wait_for_signal(p.b.ok("fleet.epoch_status", json!({}))).await["sealing_blocked_by"],
+        json!([member(3)])
+    );
+    wait_for_signal(adopt(&p.b)).await;
+    wait_for_signal(p.wrap(&p.b, &c)).await;
+    peers(&p.callosum, &[&p.a, &c, &d]);
+    let pending = wait_for_signal(p.b.mint(&[1, 2, 3, 4])).await;
+    wait_for_signal(discard(&p.b, &pending)).await;
 
-        drop_fleet(&p.b, F_B, true).await;
-        observer.replay_then_end(&[3]).await;
-        observer.assert_events(&[], &[3]);
-        p.a.open(&p.b.seal().await).await;
-        observer.reopen().await;
-        let audit = audit_count(&p.b);
-        observer.deliver(false, &[3, 4]).await;
-        wait_until(|| observer.audit_removals() == 2).await;
-        observer.assert_events(&[(F_A, 4)], &[3, 4]);
-        assert_eq!(audit_count(&p.b), audit + 1);
-        assert_eq!(
-            p.b.ok("fleet.epoch_status", json!({})).await["sealing_blocked_by"],
-            json!([member(4)])
-        );
-        refused(
-            p.b.call("fleet.epoch_seal", json!({"aad":"","plaintext":""}))
-                .await,
-            "fleet_epoch_unavailable",
-            "transient",
-        );
-        observer.replay_then_end(&[3, 4]).await;
-    })
-    .await;
+    wait_for_signal(drop_fleet(&p.b, F_B, true)).await;
+    observer.replay_then_end(&[3]).await;
+    observer.assert_events(&[], &[3]);
+    let sealed = wait_for_signal(p.b.seal()).await;
+    wait_for_signal(p.a.open(&sealed)).await;
+    observer.reopen().await;
+    let audit = audit_count(&p.b);
+    observer.deliver(false, &[3, 4]).await;
+    wait_until(|| observer.audit_removals() == 2).await;
+    observer.assert_events(&[(F_A, 4)], &[3, 4]);
+    assert_eq!(audit_count(&p.b), audit + 1);
+    assert_eq!(
+        wait_for_signal(p.b.ok("fleet.epoch_status", json!({}))).await["sealing_blocked_by"],
+        json!([member(4)])
+    );
+    refused(
+        wait_for_signal(p.b.call("fleet.epoch_seal", json!({"aad":"","plaintext":""}))).await,
+        "fleet_epoch_unavailable",
+        "transient",
+    );
+    observer.replay_then_end(&[3, 4]).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn peer_view_after_adopt_requires_excluding_only_live_extra_members() {
-    wait_for_signal(async {
-        let p = Pair::new("fleet-route-adopt-exclusions").await;
-        let c = Vault::new(p.root.path(), 3, &p.callosum);
-        p.start_b(true, &[&c]).await;
-        commit_epoch(&p.a, &p.callosum, &[]).await;
-        p.join_a().await;
-        adopt(&p.b).await;
-        peers(&p.callosum, &[&p.a, &c]);
-        let included = json!({"members":[member(1),member(2)]});
-        let excluded = json!({"members":[member(1),member(2)],"excluded":[member(3)]});
-        refused(
-            p.b.call("fleet.epoch_mint", included.clone()).await,
-            "fleet_members_mismatch",
-            "permanent",
-        );
-        let pending = p.b.ok("fleet.epoch_mint", excluded.clone()).await;
-        assert_eq!(pending["epoch"], 2);
-        discard(&p.b, &pending).await;
+    let p = Pair::new("fleet-route-adopt-exclusions").await;
+    let c = Vault::new(p.root.path(), 3, &p.callosum);
+    p.start_b(true, &[&c]).await;
+    commit_epoch(&p.a, &p.callosum, &[]).await;
+    p.join_a().await;
+    adopt(&p.b).await;
+    peers(&p.callosum, &[&p.a, &c]);
+    let included = json!({"members":[member(1),member(2)]});
+    let excluded = json!({"members":[member(1),member(2)],"excluded":[member(3)]});
+    refused(
+        p.b.call("fleet.epoch_mint", included.clone()).await,
+        "fleet_members_mismatch",
+        "permanent",
+    );
+    let pending = p.b.ok("fleet.epoch_mint", excluded.clone()).await;
+    assert_eq!(pending["epoch"], 2);
+    discard(&p.b, &pending).await;
 
-        let observer = Observer::start(&p).await;
-        observer.deliver(false, &[3]).await;
-        wait_until(|| observer.audit_removals() == 1).await;
-        observer.assert_events(&[(F_A, 3)], &[3]);
-        refused(
-            p.b.call("fleet.epoch_mint", excluded).await,
-            "fleet_members_mismatch",
-            "permanent",
-        );
-        assert_eq!(p.b.ok("fleet.epoch_mint", included).await["epoch"], 2);
-    })
-    .await;
+    let observer = Observer::start(&p).await;
+    observer.deliver(false, &[3]).await;
+    wait_until(|| observer.audit_removals() == 1).await;
+    observer.assert_events(&[(F_A, 3)], &[3]);
+    refused(
+        wait_for_signal(p.b.call("fleet.epoch_mint", excluded)).await,
+        "fleet_members_mismatch",
+        "permanent",
+    );
+    assert_eq!(
+        wait_for_signal(p.b.ok("fleet.epoch_mint", included)).await["epoch"],
+        2
+    );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn naming_removal_only_vault_is_replay_safe_and_adopt_keeps_the_old_scope() {
-    wait_for_signal(async {
-        let p = Pair::new("fleet-route-removal-only").await;
-        commit_epoch(&p.a, &p.callosum, &[]).await;
-        let wrap = p.wrap(&p.a, &p.b).await;
-        let mut observer = Observer::start(&p).await;
-        observer.deliver(false, &[3]).await;
-        wait_until(|| observer.audit_removals() == 1).await;
-        observer.assert_events(&[("", 3)], &[3]);
-        let before = rows(&observer.db);
-        name(&p.b, F_B).await;
-        observer.assert_events(&[(F_B, 3)], &[3]);
-        assert_eq!(rows(&observer.db)[0].3, before[0].3);
-        observer.replay_then_end(&[3]).await;
+    let p = Pair::new("fleet-route-removal-only").await;
+    commit_epoch(&p.a, &p.callosum, &[]).await;
+    let wrap = p.wrap(&p.a, &p.b).await;
+    let mut observer = Observer::start(&p).await;
+    observer.deliver(false, &[3]).await;
+    wait_until(|| observer.audit_removals() == 1).await;
+    observer.assert_events(&[("", 3)], &[3]);
+    let before = rows(&observer.db);
+    wait_for_signal(name(&p.b, F_B)).await;
+    observer.assert_events(&[(F_B, 3)], &[3]);
+    assert_eq!(rows(&observer.db)[0].3, before[0].3);
+    observer.replay_then_end(&[3]).await;
 
-        p.b.ok("fleet.epoch_import", import(&wrap, F_A)).await;
-        adopt(&p.b).await;
-        listed(
-            &p.b,
-            Some(F_A),
-            &[entry(Some(F_A), Some(1), &[1]), entry(Some(F_B), None, &[])],
-        )
-        .await;
-        refused(
-            p.b.call("fleet.epoch_import", import(&wrap, OTHER)).await,
-            "fleet_epoch_capacity",
-            "permanent",
-        );
-        drop_fleet(&p.b, F_B, true).await;
-        observer.assert_events(&[], &[3]);
-        listed(&p.b, Some(F_A), &[entry(Some(F_A), Some(1), &[1])]).await;
-    })
+    wait_for_signal(p.b.ok("fleet.epoch_import", import(&wrap, F_A))).await;
+    wait_for_signal(adopt(&p.b)).await;
+    wait_for_signal(listed(
+        &p.b,
+        Some(F_A),
+        &[entry(Some(F_A), Some(1), &[1]), entry(Some(F_B), None, &[])],
+    ))
     .await;
+    refused(
+        wait_for_signal(p.b.call("fleet.epoch_import", import(&wrap, OTHER))).await,
+        "fleet_epoch_capacity",
+        "permanent",
+    );
+    wait_for_signal(drop_fleet(&p.b, F_B, true)).await;
+    observer.assert_events(&[], &[3]);
+    wait_for_signal(listed(&p.b, Some(F_A), &[entry(Some(F_A), Some(1), &[1])])).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn declining_the_join_leaves_b_rows_removals_and_records_unchanged() {
-    wait_for_signal(async {
-        let p = Pair::new("fleet-route-decline").await;
-        let original = p.start_b(true, &[]).await;
-        commit_epoch(&p.a, &p.callosum, &[]).await;
-        let a_record = p.a.seal().await;
-        let observer = Observer::start(&p).await;
-        observer.deliver(false, &[3]).await;
-        wait_until(|| observer.audit_removals() == 1).await;
-        let before = epoch_rows(&observer.db, F_B);
-        let removals = rows(&observer.db);
-        p.join_a().await;
-        open_in(&p.b, &a_record, F_A).await;
-        drop_fleet(&p.b, F_A, true).await;
-        assert!(epoch_rows(&observer.db, F_A).is_empty());
-        assert!(
-            epoch_rows(&observer.db, F_B) == before,
-            "decline changed B's epochs"
-        );
-        assert_eq!(rows(&observer.db), removals);
-        observer.assert_events(&[(F_B, 3)], &[3]);
-        listed(&p.b, Some(F_B), &[entry(Some(F_B), Some(1), &[1])]).await;
-        p.b.open(&original).await;
-        let sealed = p.b.seal().await;
-        assert_eq!(sealed["epoch"], original["epoch"]);
-        open_in(&p.b, &sealed, F_B).await;
-    })
-    .await;
+    let p = Pair::new("fleet-route-decline").await;
+    let original = p.start_b(true, &[]).await;
+    commit_epoch(&p.a, &p.callosum, &[]).await;
+    let a_record = p.a.seal().await;
+    let observer = Observer::start(&p).await;
+    observer.deliver(false, &[3]).await;
+    wait_until(|| observer.audit_removals() == 1).await;
+    let before = epoch_rows(&observer.db, F_B);
+    let removals = rows(&observer.db);
+    join_a_while_paused(&p).await;
+    wait_for_signal(open_in(&p.b, &a_record, F_A)).await;
+    wait_for_signal(drop_fleet(&p.b, F_A, true)).await;
+    assert!(epoch_rows(&observer.db, F_A).is_empty());
+    assert!(
+        epoch_rows(&observer.db, F_B) == before,
+        "decline changed B's epochs"
+    );
+    assert_eq!(rows(&observer.db), removals);
+    observer.assert_events(&[(F_B, 3)], &[3]);
+    wait_for_signal(listed(&p.b, Some(F_B), &[entry(Some(F_B), Some(1), &[1])])).await;
+    wait_for_signal(p.b.open(&original)).await;
+    let sealed = wait_for_signal(p.b.seal()).await;
+    assert_eq!(sealed["epoch"], original["epoch"]);
+    wait_for_signal(open_in(&p.b, &sealed, F_B)).await;
 }
 
 async fn retry_after_adopt(drop_old: bool) {
@@ -404,54 +404,51 @@ async fn retry_after_adopt(drop_old: bool) {
     .await;
     let observer = Observer::start(&p).await;
     observer.capture_failed_c().await;
-    adopt(&p.b).await;
+    wait_for_signal(adopt(&p.b)).await;
     if drop_old {
-        drop_fleet(&p.b, F_B, true).await;
+        wait_for_signal(drop_fleet(&p.b, F_B, true)).await;
     }
     observer.recover();
     observer.retry_without_delivery().await;
     if drop_old {
         observer.assert_events(&[], &[3]);
-        listed(&p.b, Some(F_A), &[entry(Some(F_A), Some(1), &[1])]).await;
+        wait_for_signal(listed(&p.b, Some(F_A), &[entry(Some(F_A), Some(1), &[1])])).await;
         assert!(epoch_rows(&observer.db, F_B).is_empty());
     } else {
         observer.assert_events(&[(F_B, 3)], &[3]);
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn queued_retry_after_adopt_records_under_the_held_fleet() {
-    wait_for_signal(retry_after_adopt(false)).await;
+    retry_after_adopt(false).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn queued_retry_after_drop_records_only_a_receipt() {
-    wait_for_signal(retry_after_adopt(true)).await;
+    retry_after_adopt(true).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_fresh_delivery_before_the_timer_keeps_the_original_capture() {
-    wait_for_signal(async {
-        let p = joined("fleet-route-fresh-retry").await;
-        let mut observer = Observer::start(&p).await;
-        observer.capture_failed_c().await;
-        adopt(&p.b).await;
-        observer.recover();
-        observer.deliver_and_mark(false, &[3]).await;
-        observer.assert_events(&[(F_B, 3)], &[3]);
-        observer.replay_then_end(&[3]).await;
-    })
-    .await;
+    let p = joined("fleet-route-fresh-retry").await;
+    let mut observer = Observer::start(&p).await;
+    observer.capture_failed_c().await;
+    wait_for_signal(adopt(&p.b)).await;
+    observer.recover();
+    observer.deliver_and_mark(false, &[3]).await;
+    observer.assert_events(&[(F_B, 3)], &[3]);
+    observer.replay_then_end(&[3]).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn fresh_mixed_delivery_is_atomic_across_the_original_and_new_capture() {
-    wait_for_signal(mixed_delivery(false)).await;
+    mixed_delivery(false).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn failing_the_second_mixed_removal_audit_rolls_back_both_rows_and_receipts() {
-    wait_for_signal(mixed_delivery(true)).await;
+    mixed_delivery(true).await;
 }
 
 async fn mixed_delivery(fail_d: bool) {
@@ -463,7 +460,7 @@ async fn mixed_delivery(fail_d: bool) {
     .await;
     let mut observer = Observer::start(&p).await;
     observer.capture_failed_c().await;
-    adopt(&p.b).await;
+    wait_for_signal(adopt(&p.b)).await;
     observer.recover();
     if fail_d {
         // The watch sorts by member id, so member 3 is processed before member 4.
@@ -494,48 +491,45 @@ async fn retry_after_naming(adopt_before_retry: bool) {
     commit_epoch(&p.a, &p.callosum, &[]).await;
     let observer = Observer::start(&p).await;
     observer.capture_failed_c().await;
-    name(&p.b, F_B).await;
+    wait_for_signal(name(&p.b, F_B)).await;
     if adopt_before_retry {
-        p.join_a().await;
-        adopt(&p.b).await;
+        join_a_while_paused(&p).await;
+        wait_for_signal(adopt(&p.b)).await;
     }
     observer.recover();
     observer.retry_without_delivery().await;
     observer.assert_events(&[(F_B, 3)], &[3]);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn queued_unnamed_capture_follows_naming() {
-    wait_for_signal(retry_after_naming(false)).await;
+    retry_after_naming(false).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn queued_unnamed_capture_follows_naming_even_after_adopt() {
-    wait_for_signal(retry_after_naming(true)).await;
+    retry_after_naming(true).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_dropped_then_reimported_fleet_does_not_restore_removals_on_replay() {
-    wait_for_signal(async {
-        let p = Pair::new("fleet-route-reimport").await;
-        let c = Vault::new(p.root.path(), 3, &p.callosum);
-        let d = Vault::new(p.root.path(), 4, &p.callosum);
-        let b_record = p.start_b(true, &[&c]).await;
-        let wrap = p.wrap(&p.b, &d).await;
-        d.ok("fleet.epoch_import", wrap).await;
-        commit_epoch(&p.a, &p.callosum, &[]).await;
-        p.join_a().await;
-        let mut observer = Observer::start(&p).await;
-        observer.deliver(false, &[3]).await;
-        wait_until(|| observer.audit_removals() == 1).await;
-        observer.assert_events(&[(F_B, 3)], &[3]);
-        adopt(&p.b).await;
-        drop_fleet(&p.b, F_B, true).await;
-        let restore = p.wrap(&d, &p.b).await;
-        p.b.ok("fleet.epoch_import", import(&restore, F_B)).await;
-        open_in(&p.b, &b_record, F_B).await;
-        observer.replay_then_end(&[3]).await;
-        observer.assert_events(&[], &[3]);
-    })
-    .await;
+    let p = Pair::new("fleet-route-reimport").await;
+    let c = Vault::new(p.root.path(), 3, &p.callosum);
+    let d = Vault::new(p.root.path(), 4, &p.callosum);
+    let b_record = p.start_b(true, &[&c]).await;
+    let wrap = p.wrap(&p.b, &d).await;
+    d.ok("fleet.epoch_import", wrap).await;
+    commit_epoch(&p.a, &p.callosum, &[]).await;
+    p.join_a().await;
+    let mut observer = Observer::start(&p).await;
+    observer.deliver(false, &[3]).await;
+    wait_until(|| observer.audit_removals() == 1).await;
+    observer.assert_events(&[(F_B, 3)], &[3]);
+    wait_for_signal(adopt(&p.b)).await;
+    wait_for_signal(drop_fleet(&p.b, F_B, true)).await;
+    let restore = wait_for_signal(p.wrap(&d, &p.b)).await;
+    wait_for_signal(p.b.ok("fleet.epoch_import", import(&restore, F_B))).await;
+    wait_for_signal(open_in(&p.b, &b_record, F_B)).await;
+    observer.replay_then_end(&[3]).await;
+    observer.assert_events(&[], &[3]);
 }

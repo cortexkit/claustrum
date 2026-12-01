@@ -364,11 +364,13 @@ fi
 #                              staged artifact
 #   1  admin_surface.rs        a desktop-stamped bind for the operator audit test,
 #                              which runs in-process, never against the artifact
-#  17  login_daemon.rs         the vault's login sessions: injected clock, entropy,
-#                              transport, listener port, key-row and browser-wire
-#                              overrides, commit and lock observers, and the test
-#                              module; its tests run in-process, never against the
-#                              artifact
+#  17  login_daemon.rs         the vault's login sessions: an injected clock, session
+#                              id randomness, HTTP replies and listener port; test
+#                              replacements for a provider's API-key check and OAuth
+#                              endpoints; hooks that let a test see when a save waits
+#                              for the credential's lock and when the record is
+#                              written; and the test module. Its tests run
+#                              in-process, never against the artifact
 #  13  import_picker.rs        scripted prompts and injected commits; release builds
 #                              never compile them, even with import-prompt-seam on
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and

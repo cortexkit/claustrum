@@ -21761,6 +21761,8 @@ mod tests {
         let request_action = include_str!("broker_action.rs");
         let policy_token = include_str!("policy_token.rs");
         let hub_tasks = include_str!("federation/hub_tasks.rs");
+        let login_daemon = include_str!("login_daemon.rs");
+        let login_shared = include_str!("login_shared.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -21819,6 +21821,8 @@ mod tests {
             policy_token,
             hub_tasks,
             include_str!("org_learner.rs"),
+            login_daemon,
+            login_shared,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -21853,6 +21857,21 @@ mod tests {
         let shapes = [
             "println", "eprintln", "trace", "debug", "info", "warn", "error",
         ];
+        for (source, marker) in [
+            (login_daemon, "fn complete_claimed("),
+            (login_shared, "fn probe_api_key("),
+        ] {
+            assert!(
+                source.contains(marker),
+                "the login output pin must scan {marker}"
+            );
+            assert!(output_site_arguments(source, &shapes).is_empty());
+            let planted = format!(
+                "{source}\n{}{}",
+                "tracing::warn", "!(diagnostic = SENTINEL);"
+            );
+            assert!(!output_site_arguments(&planted, &shapes).is_empty());
+        }
         let account_sites = output_site_arguments(sources[5], &shapes);
         assert_eq!(
             output_site_arguments(hub_tasks, &shapes),

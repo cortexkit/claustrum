@@ -1824,6 +1824,27 @@ pub fn apply(
     op: AdminOpBody,
     actor: &str,
 ) -> Result<serde_json::Value, StoreOpError> {
+    apply_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+}
+
+/// Apply an op and return the identity sealed by a create or unconditional
+/// replacement separately from the wire result. Other ops return no identity.
+pub fn apply_with_deposit_identity(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
+    let mut identity = None;
+    let result = apply_inner(store, op, actor, &mut identity)?;
+    Ok((result, identity))
+}
+
+fn apply_inner(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    deposit_identity: &mut Option<crate::record::RecordIdentity>,
+) -> Result<serde_json::Value, StoreOpError> {
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
             "unsupported admin op schema version/variant pairing {}",
@@ -2154,9 +2175,13 @@ pub fn apply(
             crate::store::validate_deposit_credential_id(&id)?;
             let ctx = AuditCtx::route_admin(audit_op.to_audit_op(), actor);
             match mode {
-                StoreMode::Create => store.create_audited(&id, &record, ctx)?,
+                StoreMode::Create => {
+                    *deposit_identity =
+                        Some(store.create_audited_with_identity(&id, &record, ctx)?);
+                }
                 StoreMode::ReplaceUnconditional => {
-                    store.overwrite_unconditional_audited(&id, &record, ctx)?
+                    *deposit_identity =
+                        Some(store.overwrite_audited_with_identity(&id, &record, true, ctx)?);
                 }
                 StoreMode::ReplaceCas { expected_hash_hex } => {
                     let expected = decode_hash32(&expected_hash_hex)
@@ -2183,12 +2208,12 @@ pub fn apply(
             ..
         } => {
             crate::store::validate_deposit_credential_id(&id)?;
-            store.overwrite_unconditional_with_identity_policy_audited(
+            *deposit_identity = Some(store.overwrite_audited_with_identity(
                 &id,
                 &record,
                 !clear_identity,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
-            )?;
+            )?);
             Ok(serde_json::json!({ "stored": true }))
         }
         AdminOpBody::SetIdentity { id, identity, .. } => {

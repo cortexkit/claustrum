@@ -1,0 +1,896 @@
+use std::sync::{atomic::AtomicBool, OnceLock};
+
+use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2};
+use credentials_core::record::RecordIdentity;
+use credentials_core::store::SetProvidersMode;
+use tokio::sync::Barrier;
+
+use super::*;
+
+#[path = "login_oracle_fixture.rs"]
+mod oracle;
+
+const BROWSER_ID: &str = "chatgpt:openai";
+const KEY_PROVIDER: &str = "cline-pass";
+const KEY_ID: &str = "apikey:cline-pass";
+const REGISTERED_SERVICE: &str = "fixture-login-provider";
+const REGISTERED_ID: &str = "apikey:fixture-login-provider";
+const ACCESS: &str = "inert-login-access-sentinel";
+const REFRESH: &str = "inert-login-refresh-sentinel";
+const CODE: &str = "inert-login-code-sentinel";
+const KEY: &str = "inert-login-key-sentinel";
+
+async fn start_unchecked(rig: &Rig, replace: bool) -> Value {
+    call(
+        rig,
+        "login.start",
+        json!({"provider": KEY_PROVIDER, "replace":replace}),
+    )
+    .await
+}
+
+async fn complete_key(rig: &Rig, started: &Value) -> Value {
+    call(
+        rig,
+        "login.complete",
+        json!({"session": id(started), "key":KEY}),
+    )
+    .await
+}
+
+fn browser_tokens() -> Value {
+    json!({"access_token": ACCESS, "refresh_token": REFRESH})
+}
+
+fn audit_count(rig: &Rig) -> usize {
+    rig.store.read_audit(None).unwrap().len()
+}
+
+#[tokio::test]
+async fn concurrent_completes_exchange_at_most_once() {
+    let mut device = DeviceRig::new().await;
+    let before = audit_count(&device.rig);
+    let started = start_browser(&device.rig).await;
+    let session = id(&started);
+    let mut watched = watch_waiting(&device.rig, session, 41).await;
+    let callback = format!("{CODE}#{}", browser_state(&started));
+    let gate = Barrier::new(2);
+    let complete = || async {
+        gate.wait().await;
+        call(
+            &device.rig,
+            "login.complete",
+            json!({"session":session,"callback":callback}),
+        )
+        .await
+    };
+    let (a, b) = tokio::join!(complete(), complete());
+    let refused = if a == json!({}) {
+        b
+    } else {
+        assert_eq!(b, json!({}));
+        a
+    };
+    error(&refused, "login_session_closed", "permanent");
+    respond(
+        device.next_outbound("only code exchange").await,
+        200,
+        browser_tokens(),
+    );
+    watch_event(&mut watched, 41, done()).await;
+    watch_end(&mut watched, 41).await;
+    assert_eq!(device.count.load(Ordering::SeqCst), 1);
+    assert_eq!(device.rig.store.meta(BROWSER_ID).unwrap().record_version, 1);
+    assert_eq!(audit_count(&device.rig), before + 2);
+}
+
+#[tokio::test]
+async fn listener_denial_and_a_paste_share_one_winner() {
+    let mut device = DeviceRig::new().await;
+    let before = audit_count(&device.rig);
+    let started = start_browser(&device.rig).await;
+    let session = id(&started);
+    let state = browser_state(&started);
+    let port = browser_port(&device.rig, session);
+    let path = login_shared::redirect_path(login_provider("openai").unwrap().redirect_uri);
+    let mut watched = watch_waiting(&device.rig, session, 42).await;
+    let gate = Barrier::new(2);
+    let denial = async {
+        gate.wait().await;
+        browser_callback(port, path, &format!("error=access_denied&state={state}")).await
+    };
+    let paste = async {
+        gate.wait().await;
+        call(
+            &device.rig,
+            "login.complete",
+            json!({"session":session,"callback":format!("{CODE}#{state}")}),
+        )
+        .await
+    };
+    let (reply, result) = tokio::join!(denial, paste);
+    if result == json!({}) {
+        assert!(reply.starts_with("HTTP/1.1 400"));
+        respond(
+            device.next_outbound("paste exchange").await,
+            200,
+            browser_tokens(),
+        );
+        watch_event(&mut watched, 42, done()).await;
+        assert_eq!(device.count.load(Ordering::SeqCst), 1);
+    } else {
+        error(&result, "login_session_closed", "permanent");
+        assert!(reply.starts_with("HTTP/1.1 200"));
+        watch_event(&mut watched, 42, failure("provider_denied")).await;
+        assert_eq!(device.count.load(Ordering::SeqCst), 0);
+        assert_eq!(audit_count(&device.rig), before);
+    }
+    watch_end(&mut watched, 42).await;
+}
+
+#[tokio::test]
+async fn a_matching_listener_denial_ends_without_an_exchange() {
+    let device = DeviceRig::new().await;
+    let started = start_browser(&device.rig).await;
+    let session = id(&started);
+    let port = browser_port(&device.rig, session);
+    let state = browser_state(&started);
+    let path = login_shared::redirect_path(login_provider("openai").unwrap().redirect_uri);
+    let mut watch = watch_waiting(&device.rig, session, 54).await;
+    assert!(
+        browser_callback(port, path, &format!("error=access_denied&state={state}"))
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    watch_event(&mut watch, 54, failure("provider_denied")).await;
+    watch_end(&mut watch, 54).await;
+    assert_eq!(device.count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn abandoned_before_claim_never_deposits_even_with_a_token_request_in_flight() {
+    for reason in ["cancelled", "expired", "closed"] {
+        let mut device = DeviceRig::new().await;
+        let before = audit_count(&device.rig);
+        let started = start_browser(&device.rig).await;
+        let session = id(&started);
+        let port = browser_port(&device.rig, session);
+        let mut watched = watch_waiting(&device.rig, session, 43).await;
+        let callback = format!("{CODE}#{}", browser_state(&started));
+        assert_eq!(
+            call(
+                &device.rig,
+                "login.complete",
+                json!({"session":session,"callback":callback})
+            )
+            .await,
+            json!({})
+        );
+        let mut exchange = device.next_outbound("held browser token request").await;
+        match reason {
+            "expired" => device.clock.step(Duration::from_secs(300)),
+            "closed" => goodbye(&device.rig).await,
+            _ => assert_eq!(
+                call(&device.rig, "login.cancel", json!({"session":session})).await,
+                json!({})
+            ),
+        }
+        if reason == "closed" {
+            expect_closed(&mut watched, "old route's watcher to close").await;
+        } else {
+            watch_event(&mut watched, 43, failure(reason)).await;
+            watch_end(&mut watched, 43).await;
+        }
+        wait_for_event("held provider request to be dropped", exchange.closed()).await;
+        assert!(exchange
+            .send(HttpResponse {
+                status: 200,
+                body: serde_json::to_vec(&browser_tokens()).unwrap()
+            })
+            .is_err());
+        assert!(matches!(
+            device.rig.store.meta(BROWSER_ID),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(audit_count(&device.rig), before);
+        drop(outside(port));
+    }
+}
+
+#[tokio::test]
+async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
+    let reached = Arc::new(Notify::new());
+    let (release, proceed) = oneshot::channel();
+    let proceed = Mutex::new(Some(proceed));
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(BrowserReply)),
+        deposited: Some(Arc::new({
+            let reached = reached.clone();
+            move |store| {
+                assert!(store.meta(BROWSER_ID).unwrap().provider_ids.is_empty());
+                reached.notify_one();
+                proceed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .blocking_recv()
+                    .unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let before = audit_count(&rig);
+    let started = start_browser(&rig).await;
+    let session = id(&started);
+    let mut watched = watch_waiting(&rig, session, 44).await;
+    let callback = format!("{CODE}#{}", browser_state(&started));
+    assert_eq!(
+        call(
+            &rig,
+            "login.complete",
+            json!({"session":session,"callback":callback})
+        )
+        .await,
+        json!({})
+    );
+    wait_for_event("the deposit before SetProviders", reached.notified()).await;
+
+    let inspect = rig.admin.login_engine().acquire_admin_lock(BROWSER_ID);
+    let mut inspect = std::pin::pin!(inspect);
+    // Queue a reader ahead of Remove so we can inspect the committed metadata before
+    // it disappears. A lock request must park while the deposit worker is held.
+    std::future::poll_fn(|cx| {
+        assert!(inspect.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let remove = rig.admin.dispatch(
+        AdminOpBody::Remove {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: BROWSER_ID.into(),
+        },
+        "remove-fixture",
+        None,
+    );
+    let mut remove = std::pin::pin!(remove);
+    // Poll once while the deposit worker is held: the real admin dispatch must park on
+    // the id lock instead of removing the record between the two transactions.
+    std::future::poll_fn(|cx| {
+        assert!(remove.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    let inspect = wait_for_event("id lock after login and before Remove", inspect).await;
+    assert_eq!(rig.store.meta(BROWSER_ID).unwrap().provider_ids, ["openai"]);
+    drop(inspect);
+    watch_event(&mut watched, 44, done()).await;
+    watch_end(&mut watched, 44).await;
+    assert!(matches!(
+        wait_for_event("Remove after the login commit", remove).await,
+        crate::admin_surface::AdminDispatch::Local(Ok(_))
+    ));
+    assert!(matches!(
+        rig.store.meta(BROWSER_ID),
+        Err(StoreOpError::NotFound)
+    ));
+    let audit = rig.store.read_audit(None).unwrap();
+    let audit = &audit[before..];
+    assert_eq!(audit.len(), 3);
+    assert_eq!(
+        (
+            audit[0].op.clone(),
+            audit[1].op.clone(),
+            audit[2].op.clone()
+        ),
+        ("login".into(), "set_providers".into(), "remove".into())
+    );
+}
+
+fn set_registered_default(rig: &Rig, provider_id: &str) {
+    rig.db().execute(
+        "INSERT INTO registered_providers (service, categories_json, provider_ids_json, created_at_ms)
+         VALUES (?1, '[\"llm-provider\"]', ?2, 0)",
+        rusqlite::params![REGISTERED_SERVICE, json!([provider_id]).to_string()],
+    ).unwrap();
+}
+
+fn registered_key_fixture() -> &'static ApiKeyProvider {
+    // Built-in catalog ids intentionally ignore registrations. Give the fixture
+    // login row an uncatalogued id so it exercises registered default resolution.
+    static ROW: OnceLock<ApiKeyProvider> = OnceLock::new();
+    ROW.get_or_init(|| {
+        let mut row = api_key_provider(KEY_PROVIDER).unwrap().clone();
+        row.default_id = REGISTERED_ID;
+        row
+    })
+}
+
+#[tokio::test]
+async fn provider_ids_failure_is_a_note_not_a_second_deposit() {
+    let rig = rig(TestHooks {
+        key_row: Some(registered_key_fixture()),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let before = audit_count(&rig);
+    set_registered_default(&rig, "fixture-provider");
+    rig.db()
+        .execute_batch(
+            "CREATE TRIGGER refuse_provider_id BEFORE INSERT ON credential_provider_ids
+        BEGIN SELECT RAISE(FAIL, 'inert-login-store-sentinel'); END;",
+        )
+        .unwrap();
+    let start = start_unchecked(&rig, false).await;
+    let mut watch = watch_waiting(&rig, id(&start), 45).await;
+    assert_eq!(complete_key(&rig, &start).await, json!({}));
+    watch_event(&mut watch, 45, json!({"event":"done", "id":REGISTERED_ID, "identity":{}, "notes":["key_unvalidated", "provider_ids_failed"]})).await;
+    watch_end(&mut watch, 45).await;
+    let meta = rig.store.meta(REGISTERED_ID).unwrap();
+    assert_eq!(meta.record_version, 1);
+    assert!(meta.provider_ids.is_empty());
+    assert_eq!(audit_count(&rig), before + 1);
+}
+
+#[tokio::test]
+async fn failing_post_deposit_metadata_read_keeps_the_receipt() {
+    let mut rig = rig(TestHooks::default());
+    let before = audit_count(&rig);
+    let db = rig.db().path().unwrap().to_string();
+    let missing = Arc::new(AtomicBool::new(false));
+    Arc::get_mut(&mut rig.routes).unwrap().3.hooks.deposited = Some(Arc::new({
+        let db = db.clone();
+        let missing = missing.clone();
+        move |store| {
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(
+                    "ALTER TABLE credential_provider_ids RENAME TO unavailable_provider_ids",
+                )
+                .unwrap();
+            missing.store(store.meta(KEY_ID).is_err(), Ordering::SeqCst);
+        }
+    }));
+    bind_desktop(&rig).await;
+    let identity = RecordIdentity {
+        account_id: Some("fixture-retained-account".into()),
+        ..RecordIdentity::default()
+    };
+    let seed = VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"old".to_vec(), None)
+        .with_identity(identity.clone());
+    rig.store
+        .create_audited(
+            KEY_ID,
+            &seed,
+            AuditCtx::route_admin(AuditOp::Put, "fixture"),
+        )
+        .unwrap();
+    let start = start_unchecked(&rig, true).await;
+    let mut watch = watch_waiting(&rig, id(&start), 46).await;
+    assert_eq!(complete_key(&rig, &start).await, json!({}));
+    watch_event(
+        &mut watch,
+        46,
+        json!({"event":"done", "id":KEY_ID, "identity":identity, "notes":["key_unvalidated"]}),
+    )
+    .await;
+    watch_end(&mut watch, 46).await;
+    assert!(missing.load(Ordering::SeqCst));
+    rig.db()
+        .execute_batch("ALTER TABLE unavailable_provider_ids RENAME TO credential_provider_ids")
+        .unwrap();
+    let record = rig.store.get(KEY_ID).unwrap();
+    assert_eq!(record.identity, identity);
+    assert_eq!(record.record_version, 2);
+    assert_eq!(audit_count(&rig), before + 2);
+}
+
+#[tokio::test]
+async fn replacing_a_key_keeps_explicit_provider_ids_without_a_missing_note() {
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"old".to_vec(), None);
+    rig.store
+        .create_audited(
+            KEY_ID,
+            &record,
+            AuditCtx::route_admin(AuditOp::Put, "fixture"),
+        )
+        .unwrap();
+    let provider_ids = vec!["fixture-provider".to_owned()];
+    credentials_core::admin_ops::apply(
+        &rig.store,
+        AdminOpBody::SetProviders {
+            v: ADMIN_OP_SCHEMA_V2,
+            credential_id: KEY_ID.into(),
+            mode: SetProvidersMode::Add,
+            provider_ids: provider_ids.clone(),
+        },
+        "fixture",
+    )
+    .unwrap();
+    let start = start_unchecked(&rig, true).await;
+    let mut watch = watch_waiting(&rig, id(&start), 55).await;
+    assert_eq!(complete_key(&rig, &start).await, json!({}));
+    watch_event(
+        &mut watch,
+        55,
+        json!({"event":"done", "id":KEY_ID, "identity":{}, "notes":["key_unvalidated"]}),
+    )
+    .await;
+    watch_end(&mut watch, 55).await;
+    assert_eq!(rig.store.meta(KEY_ID).unwrap().provider_ids, provider_ids);
+}
+
+#[tokio::test]
+async fn provider_resolution_and_deposit_failures_write_nothing() {
+    for reserved in [false, true] {
+        let rig = rig(TestHooks {
+            key_row: Some(registered_key_fixture()),
+            ..TestHooks::default()
+        });
+        bind_desktop(&rig).await;
+        let before = audit_count(&rig);
+        let start = start_unchecked(&rig, false).await;
+        if reserved {
+            set_registered_default(&rig, "fixture-gw-default");
+        } else {
+            rig.db()
+                .execute_batch(
+                    "CREATE TRIGGER refuse_deposit BEFORE INSERT ON credentials
+                BEGIN SELECT RAISE(FAIL, 'inert-login-store-sentinel'); END;",
+                )
+                .unwrap();
+        }
+        let mut watch = watch_waiting(&rig, id(&start), 47).await;
+        assert_eq!(complete_key(&rig, &start).await, json!({}));
+        watch_event(&mut watch, 47, failure("store_error")).await;
+        watch_end(&mut watch, 47).await;
+        assert!(matches!(
+            rig.store.meta(REGISTERED_ID),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(audit_count(&rig), before);
+    }
+}
+
+#[tokio::test]
+async fn create_race_and_replacement_kind_refusals_leave_the_existing_record() {
+    for replace in [false, true] {
+        let device = DeviceRig::new().await;
+        let before = audit_count(&device.rig);
+        let seed = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "fixture",
+            b"original".to_vec(),
+            None,
+        );
+        let deposit_original = || {
+            device
+                .rig
+                .store
+                .create_audited(
+                    BROWSER_ID,
+                    &seed,
+                    AuditCtx::route_admin(AuditOp::Put, "fixture"),
+                )
+                .unwrap()
+        };
+        if replace {
+            deposit_original();
+        }
+        let start = call(
+            &device.rig,
+            "login.start",
+            json!({"provider":"openai", "replace":replace}),
+        )
+        .await;
+        if !replace {
+            deposit_original();
+        }
+        let session = id(&start);
+        let mut watch = watch_waiting(&device.rig, session, 48).await;
+        let callback = format!("{CODE}#{}", browser_state(&start));
+        assert_eq!(
+            call(
+                &device.rig,
+                "login.complete",
+                json!({"session":session,"callback":callback})
+            )
+            .await,
+            json!({})
+        );
+        let mut device = device;
+        respond(
+            device
+                .next_outbound("token exchange before the store refusal")
+                .await,
+            200,
+            browser_tokens(),
+        );
+        watch_event(
+            &mut watch,
+            48,
+            failure(if replace { "kind_mismatch" } else { "exists" }),
+        )
+        .await;
+        watch_end(&mut watch, 48).await;
+        let record = device.rig.store.get(BROWSER_ID).unwrap();
+        assert_eq!(record.kind, CredentialKind::ApiKey);
+        assert!(record.payload.expose() == b"original");
+        assert_eq!(record.record_version, 1);
+        assert_eq!(audit_count(&device.rig), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn browser_exchange_refusals_use_only_the_scrubbed_classifier() {
+    for (status, error, reason) in [
+        (401, "invalid_grant", "callback_invalid"),
+        (400, CODE, "callback_invalid"),
+        (400, "invalid_client", "provider_error"),
+        (503, CODE, "provider_error"),
+    ] {
+        let mut device = DeviceRig::new().await;
+        let before = audit_count(&device.rig);
+        let start = start_browser(&device.rig).await;
+        let session = id(&start);
+        let port = browser_port(&device.rig, session);
+        let mut watch = watch_waiting(&device.rig, session, 49).await;
+        let callback = format!("{CODE}#{}", browser_state(&start));
+        assert_eq!(
+            call(
+                &device.rig,
+                "login.complete",
+                json!({"session":session,"callback":callback})
+            )
+            .await,
+            json!({})
+        );
+        respond(
+            device.next_outbound("failed token exchange").await,
+            status,
+            json!({"error":error, "error_description":ACCESS}),
+        );
+        watch_event(&mut watch, 49, failure(reason)).await;
+        watch_end(&mut watch, 49).await;
+        assert_eq!(audit_count(&device.rig), before);
+        drop(outside(port));
+    }
+}
+
+struct Warning(String);
+
+#[async_trait::async_trait]
+impl HttpTransport for Warning {
+    async fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        Err(RefreshError::Transport(self.0.clone()))
+    }
+
+    async fn post(
+        &self,
+        _: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        panic!("the fixture key uses a GET probe")
+    }
+}
+
+#[tokio::test]
+async fn key_check_failures_and_warnings_are_closed_and_never_echo_diagnostics() {
+    let mut device = DeviceRig::new().await;
+    let before = audit_count(&device.rig);
+    let refused_account = "inert-login-invalid-account-sentinel";
+    let refused = call(
+        &device.rig,
+        "login.start",
+        json!({"provider":"cloudflare-workers-ai","replace":false,"account_id":refused_account}),
+    )
+    .await;
+    error(&refused, "invalid_params", "permanent");
+    assert!(!refused.to_string().contains(refused_account));
+    assert_eq!(device.count.load(Ordering::SeqCst), 0);
+    let params = json!({"provider":"openai", "id":"apikey:openai", "replace":false});
+    let start = call(&device.rig, "login.start", params.clone()).await;
+    let session = id(&start);
+    let mut watch = watch_waiting(&device.rig, session, 50).await;
+    error(
+        &call(
+            &device.rig,
+            "login.complete",
+            json!({"session":session,"callback": CODE,"key":KEY}),
+        )
+        .await,
+        "invalid_params",
+        "permanent",
+    );
+    assert_eq!(complete_key(&device.rig, &start).await, json!({}));
+    respond(
+        device
+            .next_outbound("key probe rejects an invalid key")
+            .await,
+        401,
+        json!({"error": KEY}),
+    );
+    watch_event(&mut watch, 50, failure("key_rejected")).await;
+    watch_end(&mut watch, 50).await;
+    assert_eq!(audit_count(&device.rig), before);
+    assert!(matches!(
+        device.rig.store.meta("apikey:openai"),
+        Err(StoreOpError::NotFound)
+    ));
+
+    let diagnostic = "inert-login-warning-sentinel";
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(Warning(diagnostic.into()))),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let start = call(&rig, "login.start", params).await;
+    let mut watch = watch_waiting(&rig, id(&start), 51).await;
+    assert_eq!(complete_key(&rig, &start).await, json!({}));
+    let frame = next_reply(&mut watch, "key warning result").await;
+    assert_eq!(frame.header.ty, FrameType::StreamData);
+    let value: Value = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(value["event"], "done");
+    assert_eq!(value["notes"][0], "key_check_incomplete");
+    assert!(!value.to_string().contains(diagnostic));
+    assert!(!value.to_string().contains(KEY));
+    watch_end(&mut watch, 51).await;
+    let record = rig.store.get("apikey:openai").unwrap();
+    assert!(record.payload.expose() == KEY.as_bytes());
+    assert!(!format!("{record:?}").contains(KEY));
+    assert!(!format!("{:?}", ValidationOutcome::Warning(diagnostic.into())).contains(diagnostic));
+    assert!(!format!("{:?}", ValidationOutcome::Invalid(KEY.into())).contains(KEY));
+}
+
+#[tokio::test]
+async fn browser_plan_failure_produces_a_fixed_note_without_echoing_secrets() {
+    let (send, mut requests) = mpsc::unbounded_channel();
+    let rig = rig(TestHooks {
+        fail_listener: true,
+        transport: Some(Arc::new(Provider {
+            count: Arc::new(AtomicUsize::new(0)),
+            requests: send,
+        })),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"anthropic","replace":false}),
+    )
+    .await;
+    assert_eq!(start["mode"], "paste");
+    let session = id(&start);
+    let verifier = {
+        let registry = rig.routes.3.registry();
+        let Phase::Live(live) = &registry.entries[session].phase else {
+            panic!("expected a live browser session")
+        };
+        let Some(InputMode::Browser(browser)) = &live.input else {
+            panic!("expected browser input")
+        };
+        browser.verifier.clone()
+    };
+    assert!(!start.to_string().contains(verifier.expose()));
+    assert!(!format!("{verifier:?}").contains(verifier.expose()));
+    let mut watch = watch_waiting(&rig, session, 53).await;
+    let result = call(
+        &rig,
+        "login.complete",
+        json!({"session":session,"callback":format!("{CODE}#{}",browser_state(&start))}),
+    )
+    .await;
+    assert_eq!(result, json!({}));
+    let exchange = wait_for_event("Anthropic code exchange", requests.recv())
+        .await
+        .unwrap();
+    let mut tokens = browser_tokens();
+    tokens["expires_in"] = json!(17);
+    respond(exchange, 200, tokens);
+    let probe = wait_for_event("Anthropic plan lookup", requests.recv())
+        .await
+        .unwrap();
+    respond(probe, 503, json!({"error":ACCESS}));
+    let terminal = next_reply(&mut watch, "Anthropic terminal event").await;
+    let json: Value = serde_json::from_slice(&terminal.body).unwrap();
+    assert_eq!(terminal.header.ty, FrameType::StreamData);
+    assert_eq!(json["event"], "done");
+    // The catalog can supply routing ids independently of plan detection.
+    assert_eq!(json["notes"][0], "plan_unavailable");
+    for secret in [ACCESS, REFRESH, CODE, verifier.expose()] {
+        assert!(!json.to_string().contains(secret));
+    }
+    watch_end(&mut watch, 53).await;
+    let record = rig.store.get("oauth:anthropic").unwrap();
+    for secret in [ACCESS, REFRESH] {
+        assert!(!format!("{record:?}").contains(secret));
+    }
+}
+
+struct Replay(Mutex<VecDeque<Value>>);
+
+impl Replay {
+    fn reply(&self, method: &str, url: &str) -> HttpResponse {
+        let next = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected fixture request");
+        assert!(
+            next["method"] == method && next["url"] == url,
+            "unexpected fixture endpoint"
+        );
+        HttpResponse {
+            status: next["status"].as_u64().unwrap().try_into().unwrap(),
+            body: serde_json::to_vec(&next["body"]).unwrap(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for Replay {
+    async fn get(&self, url: &str, _: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        Ok(self.reply("GET", url))
+    }
+
+    async fn post(
+        &self,
+        url: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        Ok(self.reply("POST", url))
+    }
+}
+
+async fn replay_login(inputs: &oracle::Inputs, case: &oracle::Case, mode: &str) -> Value {
+    let vault = oracle::Vault::new(&format!("daemon-{}-{mode}", case.name), inputs);
+    let db = vault.data_dir().join("store.db");
+    let store = Arc::new(EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap());
+    let transport = Arc::new(Replay(Mutex::new(case.replies.clone().into())));
+    let (clock, mut sleeps) = Clock::at(inputs.wall_ms);
+    let browser_wire = case.browser.as_ref().map(|browser| {
+        let mut wire = *login_provider(&case.provider).unwrap();
+        // Replay the same login via a code-display wire without changing its provider,
+        // tokens, or record inputs. The oracle's CLI wire is a loopback fixture.
+        if mode == "paste" {
+            wire.code_redirect_uri = Some(wire.redirect_uri);
+            wire.code_paste_prompt = Some("Paste the displayed fixture code");
+        }
+        assert!(browser.wire.is_object());
+        wire
+    });
+    let rig = with_hooks(
+        Rig::from_store(store, db, vault.root, vec![]),
+        TestHooks {
+            clock: Some(clock.clone()),
+            transport: Some(transport.clone()),
+            fail_listener: mode == "paste",
+            browser_wire,
+            ..TestHooks::default()
+        },
+    );
+    bind_desktop(&rig).await;
+    let started = call(&rig, "login.start", json!({
+        "provider":case.provider,"id":case.id,"replace":false,"device":case.device,"account_id":case.account_id,
+    })).await;
+    assert_eq!(started["mode"], mode, "invalid start for {}", case.name);
+    let session = id(&started);
+    let mut watch = watch_waiting(&rig, session, 52).await;
+    match (mode, &case.browser, &case.key) {
+        ("loopback", Some(browser), _) => {
+            let port = browser_port(&rig, session);
+            let wire = browser_wire.unwrap();
+            let path = login_shared::redirect_path(wire.redirect_uri);
+            let query = format!("code={}&state={}", browser.code, browser_state(&started));
+            assert!(browser_callback(port, path, &query)
+                .await
+                .starts_with("HTTP/1.1 200"));
+        }
+        ("paste", Some(browser), _) => {
+            let callback = format!("{}#{}", browser.code, browser_state(&started));
+            assert_eq!(
+                call(
+                    &rig,
+                    "login.complete",
+                    json!({"session":session,"callback":callback})
+                )
+                .await,
+                json!({})
+            );
+        }
+        ("key", _, Some(key)) => {
+            assert_eq!(
+                call(&rig, "login.complete", json!({"session":session,"key":key})).await,
+                json!({})
+            );
+        }
+        ("device", None, None) => {
+            let delay = wait_for_event("fixture device poll sleep", sleeps.recv())
+                .await
+                .unwrap();
+            clock.step(delay);
+        }
+        _ => panic!("the login fixture does not match its mode"),
+    }
+    let terminal = next_reply(&mut watch, "oracle terminal login event").await;
+    let event: Value = serde_json::from_slice(&terminal.body).unwrap();
+    assert_eq!(
+        (terminal.header.ty, terminal.header.corr),
+        (FrameType::StreamData, 52)
+    );
+    assert_eq!(
+        event["event"], "done",
+        "the {} {mode} fixture failed",
+        case.name
+    );
+    assert_eq!(event["id"], case.id);
+    assert!(event["notes"].is_array());
+    let record = rig.store.get(&case.id).unwrap();
+    assert_eq!(event["identity"], json!(record.identity));
+    if case.provider == KEY_PROVIDER {
+        assert_eq!(
+            event["notes"],
+            json!(["key_unvalidated", "no_provider_ids"])
+        );
+    }
+    watch_end(&mut watch, 52).await;
+    assert!(transport.0.lock().unwrap().is_empty());
+    oracle::snapshot(&rig.store, &case.id)
+}
+
+#[tokio::test]
+async fn daemon_login_modes_reproduce_the_legacy_cli_oracle() {
+    let inputs: oracle::Inputs = serde_json::from_str(oracle::INPUTS).unwrap();
+    let mut expected: Value = serde_json::from_str(oracle::EXPECTED).unwrap();
+    for case in &inputs.cases {
+        let modes: &[&str] = if case.browser.is_some() {
+            &["loopback", "paste"]
+        } else if case.key.is_some() {
+            &["key"]
+        } else {
+            &["device"]
+        };
+        let projection = &mut expected[&case.name];
+        for row in projection["audit"].as_array_mut().unwrap() {
+            assert_eq!(row["actor"], "offline-cli");
+            row["actor"] = json!("operator_app:alfonso-desktop");
+        }
+        for mode in modes {
+            let actual = replay_login(&inputs, case, mode).await;
+            for field in ["record", "metadata", "audit"] {
+                assert!(
+                    actual[field] == projection[field],
+                    "{} {mode}: {field} differs from the legacy CLI",
+                    case.name
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn daemon_and_cli_relative_device_expiry_use_the_fixture_wall_clock() {
+    let inputs: oracle::Inputs = serde_json::from_str(oracle::INPUTS).unwrap();
+    let mut case = inputs
+        .cases
+        .iter()
+        .find(|case| case.name == "device_oauth")
+        .unwrap()
+        .clone();
+    case.replies.last_mut().unwrap()["body"]["expires_in"] = json!(17);
+    let projection = replay_login(&inputs, &case, "device").await;
+    let expiry = json!(inputs.wall_ms + 17_000);
+    // The isolated CLI replay pins these same two fields on the same input and clock.
+    assert_eq!(projection["record"]["expires_at_ms"], expiry);
+    assert_eq!(projection["record"]["oauth"]["expires_at_ms"], expiry);
+}

@@ -115,8 +115,23 @@ pub fn apply_unlocked(
     op: AdminOpBody,
     actor: &str,
 ) -> Result<serde_json::Value, AdminApplyError> {
+    apply_unlocked_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+}
+
+pub(crate) fn apply_unlocked_with_deposit_identity(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+) -> Result<
+    (
+        serde_json::Value,
+        Option<credentials_core::record::RecordIdentity>,
+    ),
+    AdminApplyError,
+> {
     validate_op(&op)?;
-    credentials_core::admin_ops::apply(store, op, actor).map_err(AdminApplyError::Store)
+    credentials_core::admin_ops::apply_with_deposit_identity(store, op, actor)
+        .map_err(AdminApplyError::Store)
 }
 
 pub(crate) enum AdminDispatch {

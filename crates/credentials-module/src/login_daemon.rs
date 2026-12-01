@@ -6,17 +6,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
 
+use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
 use credentials_core::catalog::{
-    api_key_provider, login_provider, ApiKeyProvider, DeviceKind, LoginProvider,
+    api_key_provider, login_provider, ApiKeyProvider, DeviceKind, KeyValidation, LoginProvider,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
 };
 use credentials_core::google_login::GoogleLoginProvider;
-use credentials_core::oauth_login::{generate_pkce, generate_state, login_id_is_valid};
+use credentials_core::oauth_login::{
+    generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
+};
+use credentials_core::record::VaultRecord;
 use credentials_core::refresh_adapters::HttpTransport;
 use credentials_core::secret::SecretString;
-use credentials_core::store::StoreOpError;
+use credentials_core::store::{EncryptedStore, StoreOpError};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,8 +30,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::admin_surface::AdminSurface;
-use crate::login_shared::{self, CallbackInput, LoginWirePlan};
+use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
+use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{while_live, OperatorBind};
 use crate::{
     route_result_frame, uniform_not_found, wrap_result, ModuleError, RouteEpochs, RouteRequest,
@@ -182,11 +186,15 @@ enum Selection {
 }
 
 impl StartParams {
-    fn resolve(self, actor: &'static str) -> Result<(Target, Selection), Refusal> {
+    fn resolve(
+        self,
+        actor: &'static str,
+        sessions: &LoginSessions,
+    ) -> Result<(Target, Selection), Refusal> {
         let wire = login_provider(&self.provider);
         let google_id =
             GoogleLoginProvider::parse(&self.provider).map(GoogleLoginProvider::default_id);
-        let key = api_key_provider(&self.provider);
+        let key = sessions.key_row(&self.provider);
         let proprietary = matches!(
             self.provider.as_str(),
             "cursor" | "devin" | "snowflake" | "digitalocean"
@@ -270,7 +278,7 @@ struct Live {
 }
 
 struct Browser {
-    wire: &'static LoginProvider,
+    wire: LoginProvider,
     plan: LoginWirePlan,
     state: String,
     verifier: SecretString,
@@ -280,11 +288,11 @@ struct Browser {
 enum InputMode {
     Key(&'static ApiKeyProvider, Option<String>),
     Device,
-    Browser(Browser),
+    Browser(Box<Browser>),
 }
 
 enum ClaimedInput {
-    Browser(Browser, SecretString),
+    Browser(Box<Browser>, SecretString),
     Key(&'static ApiKeyProvider, Option<String>, SecretString),
     Device(
         &'static LoginProvider,
@@ -298,6 +306,7 @@ enum ClaimedInput {
 struct Claimed {
     session: SessionKey,
     abort: AbortRx,
+    deadline: Instant,
     input: ClaimedInput,
 }
 
@@ -354,6 +363,14 @@ impl LoginSessions {
         Ok(bytes)
     }
 
+    fn key_row(&self, provider: &str) -> Option<&'static ApiKeyProvider> {
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(row) = self.hooks.key_row.filter(|row| row.key == provider) {
+            return Some(row);
+        }
+        api_key_provider(provider)
+    }
+
     fn transport(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
         #[cfg(all(debug_assertions, feature = "test-support"))]
         if let Some(http) = &self.hooks.transport {
@@ -383,8 +400,7 @@ impl LoginSessions {
 }
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
-type CommitHook =
-    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> + Send + Sync;
+type DepositHook = dyn Fn(&EncryptedStore) + Send + Sync;
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[derive(Default)]
@@ -394,7 +410,11 @@ struct TestHooks {
     transport: Option<Arc<dyn HttpTransport>>,
     listener_port: Option<u16>,
     fail_listener: bool,
-    commit: Option<Arc<CommitHook>>,
+    browser_wire: Option<LoginProvider>,
+    key_row: Option<&'static ApiKeyProvider>,
+    lock_waiting: Option<Arc<dyn Fn() + Send + Sync>>,
+    deposited: Option<Arc<DepositHook>>,
+    finished: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 fn failure(reason: &'static str) -> Value {
@@ -639,6 +659,7 @@ impl Registry {
                 route,
             },
             abort: live.abort.subscribe(),
+            deadline: live.deadline,
             input,
         })
     }
@@ -748,7 +769,11 @@ pub(crate) fn serve(
                     )
                 })
                 .ok_or(Refusal::Retired)??;
-            tokio::spawn(complete_claimed(Arc::clone(&routes), claimed));
+            tokio::spawn(complete_claimed(
+                Arc::clone(&routes),
+                Arc::clone(&admin),
+                claimed,
+            ));
             Ok(json!({}))
         }),
         Method::Cancel => decode::<SessionParams>(body.params).and_then(|params| {
@@ -795,13 +820,13 @@ fn decode<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, Refusal> {
 
 async fn start(
     params: Value,
-    admin: &AdminSurface,
+    admin: &Arc<AdminSurface>,
     routes: &Arc<RouteEpochs>,
     bind: OperatorBind,
     route: Route,
 ) -> Result<Value, Refusal> {
-    let (target, selection) = decode::<StartParams>(params)?.resolve(bind.actor())?;
     let sessions = &routes.3;
+    let (target, selection) = decode::<StartParams>(params)?.resolve(bind.actor(), sessions)?;
     let (key, mut abort) = bind
         .while_live(&routes.0, || {
             sessions.registry().reserve(route, || sessions.draw())
@@ -850,7 +875,13 @@ async fn start(
                 .while_live(&routes.0, || start_browser(sessions, key, target, wire))
                 .ok_or(Refusal::Retired)??;
             if let Some(path) = path {
-                tokio::spawn(listen(Arc::clone(routes), key.clone(), abort.clone(), path));
+                tokio::spawn(listen(
+                    Arc::clone(routes),
+                    Arc::clone(admin),
+                    key.clone(),
+                    abort.clone(),
+                    path,
+                ));
             }
             tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
             Ok(reply)
@@ -890,10 +921,10 @@ async fn start(
             .ok_or(Refusal::Retired)?;
             tokio::spawn(poll_device(
                 Arc::clone(routes),
+                Arc::clone(admin),
                 key.clone(),
                 abort,
-                wire,
-                kind,
+                (wire, kind),
                 http,
                 authorization,
             ));
@@ -908,6 +939,8 @@ fn start_browser(
     target: Target,
     wire: &'static LoginProvider,
 ) -> Result<(Value, Instant, Option<&'static str>), Refusal> {
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    let wire = sessions.hooks.browser_wire.as_ref().unwrap_or(wire);
     let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
     let verifier = pkce.verifier.into();
     let state = generate_state().map_err(|_| Refusal::StartFailed)?;
@@ -935,7 +968,7 @@ fn start_browser(
     let reply = json!({"session": key.id, "mode": mode, "url": plan.authorize_url});
     let deadline = sessions.clock().now() + SESSION_LIFETIME;
     let browser = Browser {
-        wire,
+        wire: *wire,
         plan,
         state,
         verifier,
@@ -943,7 +976,13 @@ fn start_browser(
     };
     sessions
         .registry()
-        .publish(key, target, InputMode::Browser(browser), deadline, listener)
+        .publish(
+            key,
+            target,
+            InputMode::Browser(Box::new(browser)),
+            deadline,
+            listener,
+        )
         .ok_or(Refusal::Retired)?;
     Ok((reply, deadline, path))
 }
@@ -968,13 +1007,14 @@ async fn expire(routes: Arc<RouteEpochs>, key: SessionKey, mut abort: AbortRx, d
 
 async fn poll_device(
     routes: Arc<RouteEpochs>,
+    admin: Arc<AdminSurface>,
     key: SessionKey,
     mut abort: AbortRx,
-    wire: &'static LoginProvider,
-    kind: DeviceKind,
+    provider: (&'static LoginProvider, DeviceKind),
     http: Arc<dyn HttpTransport>,
     authorization: credentials_core::DeviceAuthorization,
 ) {
+    let (wire, kind) = provider;
     let clock = routes.3.clock();
     let deadline = authorization.deadline();
     let result = {
@@ -991,9 +1031,11 @@ async fn poll_device(
         Ok(tokens) => {
             complete_claimed(
                 routes,
+                admin,
                 Claimed {
                     session: key,
                     abort,
+                    deadline,
                     input: ClaimedInput::Device(wire, kind, tokens, http),
                 },
             )
@@ -1006,7 +1048,13 @@ async fn poll_device(
     }
 }
 
-async fn listen(routes: Arc<RouteEpochs>, key: SessionKey, mut abort: AbortRx, path: &'static str) {
+async fn listen(
+    routes: Arc<RouteEpochs>,
+    admin: Arc<AdminSurface>,
+    key: SessionKey,
+    mut abort: AbortRx,
+    path: &'static str,
+) {
     let sessions = &routes.3;
     loop {
         // Poll while borrowing the registry's listener, without retaining a socket
@@ -1062,7 +1110,11 @@ async fn listen(routes: Arc<RouteEpochs>, key: SessionKey, mut abort: AbortRx, p
         });
         let accepted = claimed.is_some();
         if let Some(claimed) = claimed {
-            tokio::spawn(complete_claimed(Arc::clone(&routes), claimed));
+            tokio::spawn(complete_claimed(
+                Arc::clone(&routes),
+                Arc::clone(&admin),
+                claimed,
+            ));
         }
         answer_browser(stream, accepted).await;
         if accepted {
@@ -1086,19 +1138,30 @@ async fn answer_browser(mut stream: TcpStream, accepted: bool) {
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-async fn complete_claimed(routes: Arc<RouteEpochs>, claimed: Claimed) {
+async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, claimed: Claimed) {
     let Claimed {
         session,
         input,
-        abort,
+        mut abort,
+        deadline,
     } = claimed;
-    if abort.has_changed().is_err() {
-        return;
-    }
-    if matches!(input, ClaimedInput::Denied) {
-        fail_live(&routes, &session, "provider_denied");
-        return;
-    }
+    let prepared = {
+        let stopped = abort.clone();
+        let aborted = || stopped.has_changed().is_err() || routes.3.clock().now() >= deadline;
+        tokio::select! {
+            biased;
+            _ = abort.changed() => return,
+            _ = routes.3.clock().sleep_until(deadline) => Err("expired"),
+            result = prepare_record(&routes.3, input, &aborted) => result,
+        }
+    };
+    let prepared = match prepared {
+        Ok(record) => record,
+        Err(reason) => {
+            fail_live(&routes, &session, reason);
+            return;
+        }
+    };
     let Some(target) = while_live(&routes.0, session.route.0, session.route.1, || {
         routes
             .3
@@ -1109,37 +1172,219 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, claimed: Claimed) {
         return;
     };
 
-    // Replace this no-write hand-off when implementing login commit: run provider
-    // exchanges while live, then claim the commit before touching the store.
-    discard_input(target, input);
-    let terminal = failure("provider_error");
-    #[cfg(all(debug_assertions, feature = "test-support"))]
-    let terminal = if let Some(commit) = &routes.3.hooks.commit {
-        commit().await
-    } else {
-        terminal
-    };
+    // This task is daemon-owned. Losing the route does not cancel the lock wait
+    // or either transaction; the registry discards the outcome on a closed route.
+    let terminal = commit(&routes.3, &admin, target, prepared).await;
     routes.3.registry().finish_commit(&session, terminal);
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    if let Some(finished) = &routes.3.hooks.finished {
+        finished();
+    }
 }
 
-fn discard_input(target: Target, input: ClaimedInput) {
-    let Target { actor, .. } = target;
-    let _ = actor;
-    match input {
-        ClaimedInput::Browser(browser, code) => {
-            let Browser {
-                wire,
-                plan,
-                verifier,
-                challenge,
-                ..
-            } = browser;
-            drop((wire, plan, verifier, challenge, code));
-        }
-        ClaimedInput::Key(row, account, key) => drop((row, account, key)),
-        ClaimedInput::Device(wire, kind, tokens, http) => drop((wire, kind, tokens, http)),
-        ClaimedInput::Denied => {}
+struct PreparedRecord {
+    record: VaultRecord,
+    key: bool,
+    notes: Vec<&'static str>,
+}
+
+async fn prepare_record(
+    sessions: &LoginSessions,
+    input: ClaimedInput,
+    aborted: &credentials_core::device_flow::DeviceAbort<'_>,
+) -> Result<PreparedRecord, &'static str> {
+    if aborted() {
+        return Err("cancelled");
     }
+    let mut notes = Vec::new();
+    let key = matches!(&input, ClaimedInput::Key(..));
+    let record = match input {
+        ClaimedInput::Denied => return Err("provider_denied"),
+        ClaimedInput::Browser(browser, code) => {
+            let http = sessions.transport().map_err(|_| "provider_error")?;
+            let callback = Callback {
+                code: code.expose().clone(),
+                state: browser.state.clone(),
+            };
+            let tokens = login_shared::exchange_code_with_pkce(
+                http.as_ref(),
+                &browser.wire,
+                &browser.plan,
+                &callback,
+                &browser.state,
+                (browser.verifier.expose(), &browser.challenge),
+                sessions.clock().now_ms(),
+            )
+            .await
+            .map_err(|error| match error {
+                // The exchange helper returns only an allow-listed OAuth code or
+                // a fixed fallback, never the provider body. An explicit grant
+                // rejection (any status) or an unclassified 400 rejects the code;
+                // other recognized OAuth errors and statuses are provider failures.
+                LoginError::Status(status, code)
+                    if code == "invalid_grant"
+                        || (status == 400 && code == "provider rejected the exchange") =>
+                {
+                    "callback_invalid"
+                }
+                LoginError::Unparseable | LoginError::StateMismatch => "callback_invalid",
+                _ => "provider_error",
+            })?;
+            if aborted() {
+                return Err("cancelled");
+            }
+            let (mut record, _) = login_shared::browser_record(&browser.wire, tokens);
+            if login_shared::browser_plan_unavailable(http.as_ref(), &browser.wire, &mut record)
+                .await
+            {
+                notes.push("plan_unavailable");
+            }
+            record
+        }
+        ClaimedInput::Key(row, account, secret) => {
+            if matches!(row.validation, KeyValidation::Unvalidated { .. }) {
+                notes.push("key_unvalidated");
+            } else {
+                let http = sessions.transport().map_err(|_| "provider_error")?;
+                match login_shared::probe_api_key(
+                    http.as_ref(),
+                    row,
+                    secret.expose(),
+                    account.as_deref(),
+                )
+                .await
+                {
+                    ValidationOutcome::Invalid(_) => return Err("key_rejected"),
+                    ValidationOutcome::Warning(_) => notes.push("key_check_incomplete"),
+                    ValidationOutcome::Unchecked(_) => notes.push("key_unchecked"),
+                    ValidationOutcome::Valid => {}
+                }
+            }
+            login_shared::api_key_record(secret.expose().clone(), account)
+        }
+        ClaimedInput::Device(wire, kind, tokens, http) => {
+            login_shared::device_record(wire, kind, tokens, http.as_ref(), aborted)
+                .await
+                .map_err(|_| "provider_error")?
+                .record
+        }
+    };
+    Ok(PreparedRecord { record, key, notes })
+}
+
+async fn commit(
+    sessions: &LoginSessions,
+    admin: &AdminSurface,
+    target: Target,
+    record: PreparedRecord,
+) -> Value {
+    #[cfg(not(all(debug_assertions, feature = "test-support")))]
+    let _ = sessions;
+    let engine = admin.login_engine();
+    let lock = engine.acquire_admin_lock(&target.id);
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    let lock = async {
+        let mut lock = std::pin::pin!(lock);
+        let mut waiting = sessions.hooks.lock_waiting.as_ref();
+        std::future::poll_fn(|cx| {
+            let poll = std::future::Future::poll(lock.as_mut(), cx);
+            if poll.is_pending() {
+                if let Some(waiting) = waiting.take() {
+                    waiting();
+                }
+            }
+            poll
+        })
+        .await
+    };
+    let guard = lock.await;
+    let store = Arc::clone(engine.store());
+    #[cfg(all(debug_assertions, feature = "test-support"))]
+    let deposited = sessions.hooks.deposited.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        commit_locked(
+            &store,
+            target,
+            record,
+            #[cfg(all(debug_assertions, feature = "test-support"))]
+            deposited.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| failure("store_error"))
+}
+
+fn commit_locked(
+    store: &EncryptedStore,
+    target: Target,
+    prepared: PreparedRecord,
+    #[cfg(all(debug_assertions, feature = "test-support"))] deposited: Option<&DepositHook>,
+) -> Value {
+    let Target { id, replace, actor } = target;
+    let PreparedRecord {
+        record,
+        key,
+        mut notes,
+    } = prepared;
+    let Ok(ids) = login_shared::deposit_provider_ids(
+        &id,
+        Vec::new(),
+        || store.registered_providers().unwrap_or_default(),
+        || {
+            store
+                .meta(&id)
+                .is_ok_and(|meta| !meta.provider_ids.is_empty())
+        },
+    ) else {
+        return failure("store_error");
+    };
+    let audit = match (key, replace) {
+        (false, _) => AdminAuditOp::Login,
+        (true, false) => AdminAuditOp::Put,
+        (true, true) => AdminAuditOp::Overwrite,
+    };
+    let mode = if replace {
+        StoreMode::ReplaceUnconditional
+    } else {
+        StoreMode::Create
+    };
+    let op = login_shared::store_op(&id, record, audit, mode);
+    let mut identity = None;
+    match login_shared::commit_deposit(op, &id, &ids, |op| {
+        let (result, sealed_identity) = apply_unlocked_with_deposit_identity(store, op, actor)?;
+        if sealed_identity.is_some() {
+            identity = sealed_identity;
+            #[cfg(all(debug_assertions, feature = "test-support"))]
+            if let Some(deposited) = deposited {
+                deposited(store);
+            }
+        }
+        Ok(result)
+    }) {
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
+            return failure("exists")
+        }
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::KindMismatch { .. }))) => {
+            return failure("kind_mismatch")
+        }
+        Err(DepositError::Store(_)) => return failure("store_error"),
+        Err(DepositError::SetProviders(_)) => notes.push("provider_ids_failed"),
+        Ok(_)
+            if ids.is_empty()
+                && store.meta(&id).is_ok_and(|meta| {
+                    meta.provider_ids.is_empty()
+                        && meta
+                            .categories
+                            .iter()
+                            .any(|category| category == "llm-provider")
+                }) =>
+        {
+            notes.push("no_provider_ids")
+        }
+        Ok(_) => {}
+    }
+    json!({"event": "done", "id": id, "identity": identity.unwrap_or_default(), "notes": notes})
 }
 
 async fn send_reply(

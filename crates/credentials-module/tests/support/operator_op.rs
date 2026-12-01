@@ -61,7 +61,7 @@ impl Rig {
         Self::from_store(Arc::new(store), db_path, root, vec![])
     }
 
-    fn from_store(
+    pub(super) fn from_store(
         store: Arc<EncryptedStore>,
         db_path: PathBuf,
         root: TestTempDir,

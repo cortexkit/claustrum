@@ -6,7 +6,8 @@ use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use credentials_core::catalog::{
-    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, LoginProvider,
+    default_provider_ids, ApiKeyProvider, AuthScheme, DeviceKind, ExchangeWire, KeyValidation,
+    LoginProvider,
 };
 use credentials_core::credential_id::parse_credential_id;
 use credentials_core::device_flow::{
@@ -52,6 +53,259 @@ pub fn check_account_id(row: &ApiKeyProvider, account_id: Option<&str>) -> Resul
             value.chars().count(),
             prompt.format.describe()
         )),
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum ValidationOutcome {
+    Valid,
+    Invalid(String),
+    Warning(String),
+    /// No probe was run, by design, for the reason given. Distinct from `Valid` so login
+    /// never claims a key was checked when it was not.
+    Unchecked(&'static str),
+}
+
+impl std::fmt::Debug for ValidationOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Valid => "Valid",
+            Self::Invalid(_) => "Invalid([REDACTED])",
+            Self::Warning(_) => "Warning([REDACTED])",
+            Self::Unchecked(_) => "Unchecked",
+        })
+    }
+}
+
+/// The message Amazon Q returns, with a 403, for a bearer it does not accept. Observed on
+/// 2026-10-06 for both a `ksk_`-prefixed and a malformed synthetic key.
+const AWS_INVALID_BEARER_MESSAGE: &str = "The bearer token included in the request is invalid.";
+
+/// Check a key with the row's probe. `account_id` is the non-secret account the key
+/// acts on, for rows with an `account_id_prompt`; every other row passes `None`.
+pub(crate) async fn probe_api_key(
+    transport: &dyn HttpTransport,
+    row: &ApiKeyProvider,
+    key: &str,
+    account_id: Option<&str>,
+) -> ValidationOutcome {
+    if let KeyValidation::Unvalidated { reason } = &row.validation {
+        return ValidationOutcome::Unchecked(reason);
+    }
+    // Only a successful probe verifies the key. Other non-auth statuses might
+    // describe a missing endpoint or a proxy failure rather than key acceptance.
+    let Some(auth) = row.auth else {
+        return ValidationOutcome::Warning("key check has no auth descriptor".to_string());
+    };
+    let key_value = match auth.scheme {
+        AuthScheme::Bearer => format!("Bearer {key}"),
+        AuthScheme::Raw => key.to_string(),
+    };
+    let mut headers = vec![(auth.header, key_value.as_str())];
+    match &row.validation {
+        KeyValidation::OpenAiChat { base_url, model } => {
+            let url = format!("{}/chat/completions", base_url);
+            let body = serde_json::json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 1
+            });
+            let body_bytes = serde_json::to_vec(&body).unwrap();
+            match transport
+                .post(&url, &headers, "application/json", body_bytes)
+                .await
+            {
+                Ok(resp) => {
+                    if resp.status == 401 || resp.status == 403 {
+                        ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
+                    } else if (200..=299).contains(&resp.status) {
+                        ValidationOutcome::Valid
+                    } else {
+                        ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+                    }
+                }
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+            }
+        }
+        KeyValidation::AnthropicMessages { base_url, model } => {
+            let url = format!("{}/v1/messages", base_url);
+            headers.push(("anthropic-version", "2023-06-01"));
+            let body = serde_json::json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 1
+            });
+            let body_bytes = serde_json::to_vec(&body).unwrap();
+            match transport
+                .post(&url, &headers, "application/json", body_bytes)
+                .await
+            {
+                Ok(resp) => {
+                    if resp.status == 401 || resp.status == 403 {
+                        ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
+                    } else if (200..=299).contains(&resp.status) {
+                        ValidationOutcome::Valid
+                    } else {
+                        ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+                    }
+                }
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+            }
+        }
+        KeyValidation::AwsApiKeyGet { url } => {
+            // Request from decolua/9router src/lib/oauth/services/kiro.js,
+            // listAvailableApiKeyModels at a99cf57239ff778b61e434c2786009d5ed1c412c.
+            // TokenType makes Amazon Q authenticate the bearer as an API key.
+            // Curl with invalid keys returned 403 here but 200 with empty profiles
+            // on bearer-only profile listing; the catalog records those observations.
+            headers.extend([("TokenType", "API_KEY"), ("Accept", "application/json")]);
+            match transport.get(url, &headers).await {
+                Ok(resp) if (200..=299).contains(&resp.status) => ValidationOutcome::Valid,
+                // Only the refusal actually observed for a bad key counts as Invalid. AWS
+                // also answers 403 AccessDenied for reasons that say nothing about the key
+                // (no subscription, a policy denial), and refusing a good key blocks the
+                // login outright; those 403s fall through to Warning and the key is kept.
+                Ok(resp)
+                    if resp.status == 403
+                        && String::from_utf8_lossy(&resp.body)
+                            .contains(AWS_INVALID_BEARER_MESSAGE) =>
+                {
+                    ValidationOutcome::Invalid("unauthorized (status 403)".to_string())
+                }
+                Ok(resp) => {
+                    ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+                }
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+            }
+        }
+        KeyValidation::FirecrawlCreditUsage { url } => match transport.get(url, &headers).await {
+            Ok(resp) if (200..=299).contains(&resp.status) => ValidationOutcome::Valid,
+            Ok(resp)
+                if resp.status == 401
+                    && serde_json::from_slice::<serde_json::Value>(&resp.body)
+                        .ok()
+                        .and_then(|body| {
+                            body.get("error")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .as_deref()
+                        == Some("Unauthorized: Invalid token") =>
+            {
+                ValidationOutcome::Invalid("unauthorized (status 401)".to_string())
+            }
+            Ok(resp) => ValidationOutcome::Warning(format!("unexpected status {}", resp.status)),
+            Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+        },
+        KeyValidation::TinyFishWallet { url } => match transport.get(url, &headers).await {
+            Ok(resp) if (200..=299).contains(&resp.status) => ValidationOutcome::Valid,
+            Ok(resp)
+                if resp.status == 401
+                    && serde_json::from_slice::<serde_json::Value>(&resp.body)
+                        .ok()
+                        .and_then(|body| {
+                            body.get("error")
+                                .and_then(|error| error.get("code"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .as_deref()
+                        == Some("INVALID_API_KEY") =>
+            {
+                ValidationOutcome::Invalid("unauthorized (status 401)".to_string())
+            }
+            Ok(resp) => ValidationOutcome::Warning(format!("unexpected status {}", resp.status)),
+            Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+        },
+        KeyValidation::GetEndpoint { .. } => match row.probe_get(transport, key, None).await {
+            Ok(resp) => {
+                if resp.status == 401 || resp.status == 403 {
+                    ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
+                } else if (200..=299).contains(&resp.status) {
+                    ValidationOutcome::Valid
+                } else {
+                    ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+                }
+            }
+            Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+        },
+        KeyValidation::CloudflareWorkersAiModels { api_base } => {
+            let Some(account_id) = account_id else {
+                // The account is part of the URL, so there is nothing to probe without
+                // it. Login always supplies one for this row; refusing here keeps a
+                // future caller that forgets from storing an unchecked token silently.
+                return ValidationOutcome::Invalid(
+                    "no Cloudflare account id was given to check the token against".to_string(),
+                );
+            };
+            let url = format!("{api_base}/accounts/{account_id}/ai/models/search?per_page=1");
+            match transport.get(&url, &headers).await {
+                Ok(resp) => classify_cloudflare_workers_ai(resp.status, &resp.body, account_id),
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+            }
+        }
+        KeyValidation::Unvalidated { reason } => ValidationOutcome::Unchecked(reason),
+    }
+}
+
+/// Cloudflare's error code for a credential header it could not parse at all.
+const CLOUDFLARE_MALFORMED_AUTH_CODE: i64 = 9106;
+
+/// Classify Cloudflare's answer to the Workers AI model search.
+///
+/// Observed on 2026-10-21 by sending the probe with fake credentials (no real token
+/// involved) to `/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/models/search?per_page=1`:
+/// - a well-formed but unknown Bearer token -> 401,
+///   `{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],...}`;
+/// - a Bearer value Cloudflare cannot parse (contains a space or non-ASCII) -> 400,
+///   `{"errors":[{"code":9106,"message":"Authentication failed (status: 400)"}],...}`.
+///
+/// Both mean the token itself is bad, so the login refuses it. A 403 is what Cloudflare
+/// returns for a token it authenticated but that may not act here: the token lacks the
+/// Workers AI permission, or the account id is not one the token is scoped to. Wrangler
+/// treats Workers AI 403s (codes 10000 and 1031) as missing permissions. That case was
+/// not reproduced live, since it needs a real token. It also refuses, because storing
+/// such a token would only fail on first use. Anything else (5xx, rate limiting, an
+/// unexpected 4xx) says nothing certain about the token and only warns, as other rows do.
+///
+/// Messages carry Cloudflare's numeric error codes, never the token.
+fn classify_cloudflare_workers_ai(status: u16, body: &[u8], account_id: &str) -> ValidationOutcome {
+    let codes: Vec<i64> = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|body| {
+            body.get("errors")?.as_array().map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|e| e.get("code")?.as_i64())
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let code_note = if codes.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = codes.iter().map(i64::to_string).collect();
+        format!(", Cloudflare error code {}", joined.join(", "))
+    };
+    match status {
+        200..=299 => ValidationOutcome::Valid,
+        401 => ValidationOutcome::Invalid(format!(
+            "Cloudflare rejected the API token (status 401{code_note}); check that it was \
+             copied whole and has not been revoked"
+        )),
+        400 if codes.contains(&CLOUDFLARE_MALFORMED_AUTH_CODE) => {
+            ValidationOutcome::Invalid(format!(
+                "Cloudflare could not read the API token (status 400{code_note}); it is \
+                 malformed"
+            ))
+        }
+        403 => ValidationOutcome::Invalid(format!(
+            "Cloudflare accepted the API token but refused Workers AI access on account \
+             {account_id} (status 403{code_note}); the token most likely lacks the Workers AI \
+             Read and Edit permissions, or the account id is not an account the token is \
+             scoped to"
+        )),
+        _ => ValidationOutcome::Warning(format!("unexpected status {status}{code_note}")),
     }
 }
 
@@ -229,6 +483,27 @@ pub(crate) async fn exchange_code(
     pkce: &Pkce,
     now_ms: i64,
 ) -> Result<LoginTokens, LoginError> {
+    exchange_code_with_pkce(
+        http,
+        wire,
+        plan,
+        callback,
+        state,
+        (&pkce.verifier, &pkce.challenge),
+        now_ms,
+    )
+    .await
+}
+
+pub(crate) async fn exchange_code_with_pkce(
+    http: &dyn HttpTransport,
+    wire: &LoginProvider,
+    plan: &LoginWirePlan,
+    callback: &Callback,
+    state: &str,
+    (verifier, challenge): (&str, &str),
+    now_ms: i64,
+) -> Result<LoginTokens, LoginError> {
     match wire.exchange {
         ExchangeWire::AnthropicJson => {
             exchange_authorization_code(
@@ -238,7 +513,7 @@ pub(crate) async fn exchange_code(
                 plan.redirect_uri,
                 callback,
                 state,
-                &pkce.verifier,
+                verifier,
                 now_ms,
             )
             .await
@@ -247,7 +522,7 @@ pub(crate) async fn exchange_code(
             // xAI echoes the PKCE challenge alongside the verifier; OpenAI does not.
             let extra_body: &[(&str, &str)] = if wire.exchange_echoes_challenge {
                 &[
-                    ("code_challenge", &pkce.challenge),
+                    ("code_challenge", challenge),
                     ("code_challenge_method", "S256"),
                 ]
             } else {
@@ -260,7 +535,7 @@ pub(crate) async fn exchange_code(
                 plan.redirect_uri,
                 callback,
                 state,
-                &pkce.verifier,
+                verifier,
                 extra_body,
                 now_ms,
             )

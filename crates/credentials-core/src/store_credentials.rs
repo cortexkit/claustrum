@@ -335,6 +335,16 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.create_audited_with_identity(credential_id, record, ctx)
+            .map(|_| ())
+    }
+
+    pub(crate) fn create_audited_with_identity(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+    ) -> Result<RecordIdentity, StoreOpError> {
         self.create_with_category_selection_audited(credential_id, record, ctx, None)
     }
 
@@ -374,6 +384,7 @@ impl EncryptedStore {
             AuditCtx::route_admin(AuditOp::Put, actor),
             Some(&categories),
         )
+        .map(|_| ())
     }
 
     fn create_with_category_selection_audited(
@@ -382,7 +393,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         categories: Option<&[String]>,
-    ) -> Result<(), StoreOpError> {
+    ) -> Result<RecordIdentity, StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         // A retry as create must not bypass the write check for the vault's
         // active transfer key.
@@ -459,6 +470,7 @@ impl EncryptedStore {
         now: i64,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         self.create_with_category_selection_in_tx(tx, credential_id, record, ctx, now, None)
+            .map(|result| result.map(|_| ()))
     }
 
     fn create_with_category_selection_in_tx(
@@ -469,12 +481,12 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         now: i64,
         categories: Option<&[String]>,
-    ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        if let Err(error) =
-            self.insert_new_record_in_tx(tx, credential_id, record, now, categories)?
-        {
-            return Ok(Err(error));
-        }
+    ) -> rusqlite::Result<Result<RecordIdentity, StoreOpError>> {
+        let identity =
+            match self.insert_new_record_in_tx(tx, credential_id, record, now, categories)? {
+                Ok(identity) => identity,
+                Err(error) => return Ok(Err(error)),
+            };
         let payload_hash = hex32(&audit::payload_fingerprint(
             &self.audit_key,
             record.payload.expose(),
@@ -506,7 +518,7 @@ impl EncryptedStore {
                 },
             )?;
         }
-        Ok(Ok(()))
+        Ok(Ok(identity))
     }
 
     pub(super) fn insert_new_record_in_tx(
@@ -516,7 +528,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         now: i64,
         categories: Option<&[String]>,
-    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+    ) -> rusqlite::Result<Result<RecordIdentity, StoreOpError>> {
         let record = match Self::prepare_create_record(credential_id, record) {
             Ok(record) => record,
             Err(error) => return Ok(Err(error)),
@@ -588,7 +600,7 @@ impl EncryptedStore {
         if changed == 0 {
             return Ok(Err(StoreOpError::AlreadyExists));
         }
-        Ok(Ok(()))
+        Ok(Ok(record.identity))
     }
 
     /// Replace or clear the complete SSH enrollment in the same transaction that
@@ -815,6 +827,17 @@ impl EncryptedStore {
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.overwrite_audited_with_identity(credential_id, record, preserve_existing_identity, ctx)
+            .map(|_| ())
+    }
+
+    pub(crate) fn overwrite_audited_with_identity(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        preserve_existing_identity: bool,
+        ctx: AuditCtx<'_>,
+    ) -> Result<RecordIdentity, StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let incoming = validate_overwrite_identity(credential_id, record)?;
@@ -841,7 +864,7 @@ impl EncryptedStore {
         // removed. A CasMismatch here would mean the row vanished mid-txn (a
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
-        let outcome = self.fenced_write_or_refuse(|tx| {
+        let (outcome, identity) = self.fenced_write_or_refuse(|tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -853,12 +876,12 @@ impl EncryptedStore {
                 )
                 .optional()?;
             let Some((current_version, existing_envelope)) = existing else {
-                return Ok(Ok(IdentityPolicyOverwriteOutcome::NotFound));
+                return Ok(Ok((IdentityPolicyOverwriteOutcome::NotFound, RecordIdentity::default())));
             };
             if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
                 && gateway::has_settings(tx, credential_id)?
             {
-                return Ok(Ok(IdentityPolicyOverwriteOutcome::GatewayFixedKind));
+                return Ok(Ok((IdentityPolicyOverwriteOutcome::GatewayFixedKind, RecordIdentity::default())));
             }
             let next_version = (current_version as u64).saturating_add(1);
 
@@ -880,10 +903,10 @@ impl EncryptedStore {
                         (identity.account_id.as_ref(), incoming_account_id.as_ref())
                     {
                         if retained_account_id != incoming_account_id {
-                            return Ok(Ok(IdentityPolicyOverwriteOutcome::AccountMismatch {
+                            return Ok(Ok((IdentityPolicyOverwriteOutcome::AccountMismatch {
                                 retained_account_id: retained_account_id.clone(),
                                 incoming_account_id: incoming_account_id.clone(),
-                            }));
+                            }, RecordIdentity::default())));
                         }
                     }
                     sealed.identity = identity;
@@ -924,7 +947,7 @@ impl EncryptedStore {
                     ctx,
                 )?;
             }
-            Ok(Ok(IdentityPolicyOverwriteOutcome::Updated(n)))
+            Ok(Ok((IdentityPolicyOverwriteOutcome::Updated(n), sealed.identity)))
         })?;
         match outcome {
             IdentityPolicyOverwriteOutcome::NotFound => Err(StoreOpError::NotFound),
@@ -940,7 +963,7 @@ impl EncryptedStore {
                 incoming_account_id,
             }),
             IdentityPolicyOverwriteOutcome::Updated(0) => Err(StoreOpError::CasMismatch),
-            IdentityPolicyOverwriteOutcome::Updated(_) => Ok(()),
+            IdentityPolicyOverwriteOutcome::Updated(_) => Ok(identity),
         }
     }
 

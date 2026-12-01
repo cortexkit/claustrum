@@ -14,6 +14,9 @@ use super::*;
 use crate::operator_op_tests::{reserved, Rig};
 use crate::{handle_frame, Egress, ReadRequest, PROTOCOL_VERSION};
 
+#[path = "login_daemon_commit.rs"]
+mod commit_tests;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -43,16 +46,22 @@ async fn expect_closed(receiver: &mut mpsc::Receiver<Frame>, event: &str) {
 
 struct Clock {
     origin: Instant,
+    wall_ms: i64,
     elapsed: watch::Sender<Duration>,
     delays: mpsc::UnboundedSender<Duration>,
 }
 
 impl Clock {
     fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Duration>) {
+        Self::at(1_755_000_000_000)
+    }
+
+    fn at(wall_ms: i64) -> (Arc<Self>, mpsc::UnboundedReceiver<Duration>) {
         let (delays, receiver) = mpsc::unbounded_channel();
         (
             Arc::new(Self {
                 origin: Instant::now(),
+                wall_ms,
                 elapsed: watch::channel(Duration::ZERO).0,
                 delays,
             }),
@@ -72,7 +81,7 @@ impl DeviceClock for Clock {
     }
 
     fn now_ms(&self) -> i64 {
-        1_755_000_000_000
+        self.wall_ms
     }
 
     async fn sleep(&self, duration: Duration) {
@@ -96,6 +105,10 @@ struct Provider {
 
 #[async_trait::async_trait]
 impl HttpTransport for Provider {
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        self.post(url, headers, "", Vec::new()).await
+    }
+
     async fn post(
         &self,
         _: &str,
@@ -112,9 +125,12 @@ impl HttpTransport for Provider {
     }
 }
 
-fn rig(mut hooks: TestHooks) -> Rig {
+fn rig(hooks: TestHooks) -> Rig {
+    with_hooks(Rig::new(vec![]), hooks)
+}
+
+fn with_hooks(mut rig: Rig, mut hooks: TestHooks) -> Rig {
     hooks.listener_port = hooks.listener_port.or(Some(0));
-    let mut rig = Rig::new(vec![]);
     rig.routes = Arc::new(RouteEpochs(
         Default::default(),
         Default::default(),
@@ -128,6 +144,27 @@ fn rig(mut hooks: TestHooks) -> Rig {
 }
 
 struct NoOutbound;
+
+struct BrowserReply;
+
+#[async_trait::async_trait]
+impl HttpTransport for BrowserReply {
+    async fn post(
+        &self,
+        _: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        Ok(HttpResponse {
+            status: 200,
+            body: serde_json::to_vec(
+                &json!({"access_token":"inert-access","refresh_token":"inert-refresh"}),
+            )
+            .unwrap(),
+        })
+    }
+}
 
 #[async_trait::async_trait]
 impl HttpTransport for NoOutbound {
@@ -1007,7 +1044,7 @@ async fn loopback_port_is_released_on_every_session_exit() {
         let (clock, _) = Clock::new();
         let rig = rig(TestHooks {
             clock: Some(clock.clone()),
-            commit: Some(Arc::new(|| Box::pin(async { done() }))),
+            transport: Some(Arc::new(BrowserReply)),
             ..TestHooks::default()
         });
         bind_desktop(&rig).await;
@@ -1046,24 +1083,17 @@ async fn loopback_port_is_released_on_every_session_exit() {
 #[tokio::test]
 async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() {
     let entered = Arc::new(Notify::new());
-    let finish = Arc::new(Notify::new());
+    let (clock, _) = Clock::new();
     let old_ids = Mutex::new(VecDeque::from([1, 1, 2, 2, 3, 4, 5]));
     let rig = rig(TestHooks {
         entropy: Some(Arc::new(move || {
             old_ids.lock().unwrap().pop_front().map(|b| [b; 16])
         })),
-        commit: Some(Arc::new({
+        clock: Some(clock.clone()),
+        transport: Some(Arc::new(BrowserReply)),
+        lock_waiting: Some(Arc::new({
             let entered = entered.clone();
-            let finish = finish.clone();
-            move || {
-                let entered = entered.clone();
-                let finish = finish.clone();
-                Box::pin(async move {
-                    entered.notify_one();
-                    finish.notified().await;
-                    done()
-                })
-            }
+            move || entered.notify_one()
         })),
         ..TestHooks::default()
     });
@@ -1072,6 +1102,11 @@ async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() 
     assert_eq!(id(&retained), "01".repeat(16));
     call(&rig, "login.cancel", json!({"session": id(&retained)})).await;
     let committing = start_browser(&rig).await;
+    let hold = rig
+        .admin
+        .login_engine()
+        .acquire_admin_lock("chatgpt:openai")
+        .await;
     assert_eq!(id(&committing), "02".repeat(16));
     let port = browser_port(&rig, id(&committing));
     let callback = format!("inert-code#{}", browser_state(&committing));
@@ -1111,37 +1146,42 @@ async fn retained_and_committing_ids_are_redrawn_and_commit_releases_the_port() 
         call(&rig, "login.cancel", json!({"session": id(&committing)})).await,
         json!({})
     );
-    finish.notify_one();
+    clock.step(Duration::from_secs(300));
+    drop(hold);
     watch_event(&mut watched, 23, done()).await;
     watch_end(&mut watched, 23).await;
-    assert_eq!(rig.routes.3.registry().active, 3);
 }
 
 #[tokio::test]
 async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() {
     let (clock, _) = Clock::new();
     let entered = Arc::new(Notify::new());
-    let finish = Arc::new(Notify::new());
     let finishing = Arc::new(Notify::new());
     let rig = rig(TestHooks {
         clock: Some(clock.clone()),
-        commit: Some(Arc::new({
-            let (entered, finish, finishing) = (entered.clone(), finish.clone(), finishing.clone());
-            move || {
-                let (entered, finish, finishing) =
-                    (entered.clone(), finish.clone(), finishing.clone());
-                Box::pin(async move {
-                    entered.notify_one();
-                    finish.notified().await;
-                    finishing.notify_one();
-                    done()
-                })
-            }
+        lock_waiting: Some(Arc::new({
+            let entered = entered.clone();
+            move || entered.notify_one()
+        })),
+        finished: Some(Arc::new({
+            let finishing = finishing.clone();
+            move || finishing.notify_one()
         })),
         ..TestHooks::default()
     });
     bind_desktop(&rig).await;
-    let started = start_key(&rig).await;
+    let credential = "apikey:cline-pass";
+    let started = call(
+        &rig,
+        "login.start",
+        json!({"provider":"cline-pass", "replace":false}),
+    )
+    .await;
+    let hold = rig
+        .admin
+        .login_engine()
+        .acquire_admin_lock(credential)
+        .await;
     let mut waiting = watch_waiting(&rig, id(&started), 23).await;
     assert_eq!(
         call(
@@ -1170,13 +1210,23 @@ async fn a_commit_outlives_rebind_without_retaining_or_sending_an_old_outcome() 
         rig.routes.3.registry().entries[id(&started)].phase,
         Phase::Committing { route_closed: true }
     ));
-    finish.notify_one();
+    assert!(matches!(
+        rig.store.meta(credential),
+        Err(StoreOpError::NotFound)
+    ));
+    drop(hold);
     wait_for_event(
         "claimed commit to finish after rebind",
         finishing.notified(),
     )
     .await;
     assert_no_session(&rig);
+    assert!(rig.store.get(credential).is_ok());
+    let audit = rig.store.read_audit(None).unwrap();
+    assert!(audit
+        .iter()
+        .any(|entry| entry.actor == "operator_app:alfonso-desktop"
+            && entry.credential_id.as_deref() == Some(credential)));
     let mut watch = request_on(
         &rig,
         (CHANNEL, EPOCH + 1),
@@ -1224,7 +1274,7 @@ async fn browser_callback(port: u16, path: &str, query: &str) -> String {
 #[tokio::test]
 async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
     let rig = rig(TestHooks {
-        commit: Some(Arc::new(|| Box::pin(async { done() }))),
+        transport: Some(Arc::new(BrowserReply)),
         ..TestHooks::default()
     });
     bind_desktop(&rig).await;

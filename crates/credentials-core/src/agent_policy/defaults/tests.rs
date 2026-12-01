@@ -33,7 +33,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.2");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -41,11 +41,11 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 4);
+    assert_eq!(rules.revision, 5);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
-    assert_eq!(rules.kinds.len(), 45);
+    assert_eq!(rules.kinds.len(), 51);
     for kind in &rules.kinds {
         assert!(
             matches!(kind.class, Class::Read | Class::Speech),
@@ -206,6 +206,62 @@ fn github_revision_two_only_appends_six_non_overlapping_reads() {
             ..Constraints::default()
         });
         assert_eq!(rest.query, query, "{name}");
+    }
+}
+
+#[test]
+fn github_revision_five_only_appends_six_non_overlapping_reads() {
+    let revision_four = github_rule_set_for_named_release("cortexkit-defaults-2026.12").unwrap();
+    // Load the whole release so the matcher checks the new requests against the existing ones.
+    let mut revision_five =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.2").unwrap();
+    assert_eq!(revision_five.revision, 5);
+    let appended = revision_five.kinds.split_off(revision_four.kinds.len());
+    revision_five.revision = revision_four.revision;
+    revision_five.source = revision_four.source.clone();
+    assert_eq!(revision_five, revision_four);
+
+    let expected = [
+        (
+            "github.actions.run.attempt_jobs",
+            "actions/runs/{id}/attempts/{number}/jobs",
+        ),
+        ("github.actions.runs.list", "actions/runs"),
+        (
+            "github.actions.run.artifacts",
+            "actions/runs/{id}/artifacts",
+        ),
+        ("github.actions.workflows.list", "actions/workflows"),
+        ("github.actions.workflow.get", "actions/workflows/{name}"),
+        (
+            "github.actions.workflow.runs",
+            "actions/workflows/{name}/runs",
+        ),
+    ];
+    assert_eq!(appended.len(), expected.len());
+    let permissions = [("actions".to_owned(), "read".to_owned())].into();
+    for (kind, (name, suffix)) in appended.iter().zip(expected) {
+        assert_eq!(kind.kind, name);
+        assert_eq!(kind.class, Class::Read, "{name}");
+        assert_eq!(kind.approval, Approval::None, "{name}");
+        assert_eq!(kind.identity, Identity::Agent, "{name}");
+        assert!(kind.ownership.is_none() && kind.consent.is_none(), "{name}");
+        assert_eq!(
+            kind.credential.as_ref().unwrap().github_permissions,
+            permissions,
+            "{name}"
+        );
+        let [Request::Rest(rest)] = kind.requests.as_slice() else {
+            panic!("expected one REST request for {name}");
+        };
+        assert_eq!(rest.host, "api.github.com", "{name}");
+        assert_eq!(rest.method, "GET", "{name}");
+        assert_eq!(
+            rest.path,
+            format!("/repos/{{owner}}/{{repo}}/{suffix}"),
+            "{name}"
+        );
+        assert!(rest.body.is_none() && rest.query.is_none(), "{name}");
     }
 }
 

@@ -468,6 +468,21 @@ async fn policy_token_narrows_create_pull_request_to_repository_and_ref_permissi
 }
 
 #[tokio::test]
+async fn policy_token_narrows_workflow_runs_to_one_repository_and_actions_read() {
+    let (mut rig, github, _) = setup();
+    let mut request = params();
+    request["kind"] = json!("github.actions.workflow.runs");
+    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
+    let permissions = json!({"actions":"read"});
+    assert_eq!(result["repositories"], json!(["org/r"]));
+    assert_eq!(result["permissions"], permissions);
+    assert_eq!(
+        github.posts.lock().unwrap().as_slice(),
+        &[json!({"repositories":["r"],"permissions":permissions})]
+    );
+}
+
+#[tokio::test]
 async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
     let (mut rig, github, _) = setup();
     let active = rig.store.active_agent_policy().unwrap().1.unwrap();

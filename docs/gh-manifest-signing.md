@@ -116,9 +116,9 @@ ck auth policy sign --file <policy.json> --manifest-version <M> --approver <name
 
 For the first policy, derive uses the
 [current embedded GitHub rules](wire-contract-v1.md#rule-sets-kinds-and-actions)
-(`cortexkit-defaults-2026.12`) unless a release is specified. Later derivations
+(`cortexkit-defaults-2026.12.2`) unless a release is specified. Later derivations
 keep the head policy's rules unless `--rules-release` names an embedded release.
-For example, `--rules-release cortexkit-defaults-2026.12` derives a candidate
+For example, `--rules-release cortexkit-defaults-2026.12.2` derives a candidate
 with all rules from that release while keeping the head policy's bindings and
 identities. Review the candidate before approving it. The signer still accepts
 policies that cite an earlier release and stay within its rules.

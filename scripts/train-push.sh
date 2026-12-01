@@ -380,11 +380,22 @@ fi
 # The train's contract is "fast-forward main to this sha". Run from anywhere but
 # main, that contract publishes whatever the branch happens to carry, and the
 # operator's mental model of what is being landed is silently wrong.
+#
+# A linked worktree is the one exception. The shared checkout must stay equal to
+# origin, and nobody merges in it: other tools start work from its HEAD, so a
+# merge parked there for a CI run leaks unlanded commits into them. Merges are
+# therefore made in a short-lived linked worktree, and the train runs from
+# there. The mistake above happened in the primary checkout, where a branch
+# is easy to forget; in a linked worktree the whole tree exists to land it. The
+# commit list printed below names exactly what this train publishes.
 current_branch="$(git symbolic-ref -q --short HEAD || echo '<detached>')"
-if [ "$current_branch" != "$default_branch" ]; then
+# A linked worktree's own git directory differs from the shared one.
+worktree_git_dir="$(cd "$(git rev-parse --git-dir)" && pwd -P)"
+shared_git_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+if [ "$current_branch" != "$default_branch" ] && [ "$worktree_git_dir" = "$shared_git_dir" ]; then
   refuse "on branch '$current_branch', not '$default_branch' -- a train fast-forwards \
 $default_branch to HEAD, so from here it would publish every commit this branch carries. \
-If that is what you want, merge into $default_branch first and run the train from there."
+Merge in a linked worktree and run the train there, or check out $default_branch here."
 fi
 
 head_sha="$(git rev-parse HEAD)"
@@ -393,6 +404,8 @@ head_sha="$(git rev-parse HEAD)"
 if ! git merge-base --is-ancestor "$remote_default" "$head_sha"; then
   refuse "HEAD is not a descendant of $remote/$default_branch (rebase onto $remote/$default_branch first)"
 fi
+say "from '$current_branch', this train publishes $(git rev-list --count "$remote_default..$head_sha") commits:"
+git log --oneline --no-decorate "$remote_default..$head_sha" | head -40
 
 # ---------------------------------------------------------------------------
 # First-run self-check: prove the trigger instead of believing the YAML

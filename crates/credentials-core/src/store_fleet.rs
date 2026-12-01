@@ -20,15 +20,19 @@ redacted_debug!(EpochRow);
 const CURRENT_FLEET_SETTING: &str = "fleet.current";
 const UNNAMED_NAMED_SETTING: &str = "fleet.unnamed_named";
 
-fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
+fn read_fleet_setting(
+    conn: &rusqlite::Connection,
+    name: &str,
+) -> Result<Option<String>, FleetError> {
     Ok(conn
-        .query_row(
-            "SELECT value FROM settings WHERE name = ?1",
-            [CURRENT_FLEET_SETTING],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_default())
+        .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
+    Ok(read_fleet_setting(conn, CURRENT_FLEET_SETTING)?.unwrap_or_default())
 }
 
 fn fleet_has_rows(conn: &rusqlite::Connection, fleet: &str) -> Result<bool, FleetError> {
@@ -83,6 +87,43 @@ fn check_fleet_id(fleet: &str) -> Result<(), FleetError> {
     } else {
         Err(FleetError::InvalidParams)
     }
+}
+
+fn resolve_held_fleet(
+    conn: &rusqlite::Connection,
+    selector: Option<&str>,
+) -> Result<String, FleetError> {
+    let current = current_fleet(conn)?;
+    let Some(fleet) = selector else {
+        return Ok(current);
+    };
+    check_fleet_id(fleet)?;
+    if fleet == current || fleet_has_rows(conn, fleet)? {
+        Ok(fleet.to_owned())
+    } else {
+        Err(FleetError::NotHeld)
+    }
+}
+
+fn resolve_import_fleet(
+    conn: &rusqlite::Connection,
+    selector: Option<&str>,
+) -> Result<String, FleetError> {
+    let current = current_fleet(conn)?;
+    let Some(fleet) = selector else {
+        return Ok(current);
+    };
+    check_fleet_id(fleet)?;
+    if fleet == current {
+        return Ok(current);
+    }
+    if current.is_empty() {
+        return Err(FleetError::Unnamed);
+    }
+    if !fleet_has_rows(conn, fleet)? && held_fleet(conn, &current)?.is_some() {
+        return Err(FleetError::EpochCapacity);
+    }
+    Ok(fleet.to_owned())
 }
 
 fn rows(conn: &rusqlite::Connection, fleet: &str) -> Result<Vec<EpochRow>, FleetError> {
@@ -391,6 +432,12 @@ impl EncryptedStore {
         })
     }
 
+    /// Returns the stored current fleet id (`""` for the unnamed fleet) for
+    /// callers capturing the fleet of a removal observation.
+    pub fn fleet_current_id(&self) -> Result<String, FleetError> {
+        self.fleet_read(current_fleet)
+    }
+
     pub fn fleet_adopt(&self, fleet: &str) -> Result<FleetAdopt, FleetError> {
         check_fleet_id(fleet)?;
         let adopted = self.fleet_write(|tx| {
@@ -507,8 +554,12 @@ impl EncryptedStore {
     }
 
     pub fn fleet_epoch_status(&self) -> Result<FleetStatus, FleetError> {
+        self.fleet_epoch_status_in(None)
+    }
+
+    pub fn fleet_epoch_status_in(&self, fleet: Option<&str>) -> Result<FleetStatus, FleetError> {
         self.fleet_read(|conn| {
-            let fleet = current_fleet(conn)?;
+            let fleet = resolve_held_fleet(conn, fleet)?;
             let rows = rows(conn, &fleet)?;
             let removed = removals(conn, &fleet)?;
             let current = rows.iter().find(|r| r.state == "current");
@@ -602,6 +653,18 @@ impl EncryptedStore {
         ciphertext: &[u8],
         aad: &[u8],
     ) -> Result<crate::secret::Secret<Vec<u8>>, FleetError> {
+        self.fleet_epoch_open_in(None, sealer, epoch, nonce, ciphertext, aad)
+    }
+
+    pub fn fleet_epoch_open_in(
+        &self,
+        fleet: Option<&str>,
+        sealer: FleetSealer,
+        epoch: u32,
+        nonce: &[u8],
+        ciphertext: &[u8],
+        aad: &[u8],
+    ) -> Result<crate::secret::Secret<Vec<u8>>, FleetError> {
         let item = FleetOpenInput {
             epoch,
             nonce,
@@ -610,7 +673,7 @@ impl EncryptedStore {
         };
         item.validate()?;
         self.fleet_read(|conn| {
-            let fleet = current_fleet(conn)?;
+            let fleet = resolve_held_fleet(conn, fleet)?;
             self_member(conn)?;
             let key = open_record_key(&self.key, conn, &fleet, item.epoch)?;
             open_record(&key, sealer, &item)
@@ -622,9 +685,18 @@ impl EncryptedStore {
         sealer: FleetSealer,
         items: &[FleetOpenInput<'_>],
     ) -> Result<Vec<FleetOpenResult>, FleetError> {
+        self.fleet_epoch_open_batch_in(None, sealer, items)
+    }
+
+    pub fn fleet_epoch_open_batch_in(
+        &self,
+        fleet: Option<&str>,
+        sealer: FleetSealer,
+        items: &[FleetOpenInput<'_>],
+    ) -> Result<Vec<FleetOpenResult>, FleetError> {
         validate_batch(items.len(), items.iter().map(FleetOpenInput::validate))?;
         self.fleet_read(|conn| {
-            let fleet = current_fleet(conn)?;
+            let fleet = resolve_held_fleet(conn, fleet)?;
             self_member(conn)?;
             let mut keys = BTreeMap::new();
             items
@@ -801,7 +873,33 @@ impl EncryptedStore {
         observations: &[FleetRemoval],
         observed_at_ms: i64,
     ) -> Result<usize, FleetError> {
-        if observations.iter().any(|item| {
+        self.record_removal_observations(
+            observations.iter().map(|item| (None, item)),
+            observed_at_ms,
+        )
+    }
+
+    /// Records Callosum tombstones with the fleet id captured for each pair.
+    /// Counts new receipts even if the fleet no longer exists and cannot get a removal row.
+    pub fn fleet_record_removals_captured(
+        &self,
+        observations: &[(&str, &FleetRemoval)],
+        observed_at_ms: i64,
+    ) -> Result<usize, FleetError> {
+        self.record_removal_observations(
+            observations
+                .iter()
+                .map(|&(fleet, item)| (Some(fleet), item)),
+            observed_at_ms,
+        )
+    }
+
+    fn record_removal_observations<'a>(
+        &self,
+        observations: impl Iterator<Item = (Option<&'a str>, &'a FleetRemoval)> + Clone,
+        observed_at_ms: i64,
+    ) -> Result<usize, FleetError> {
+        if observations.clone().any(|(_, item)| {
             !crate::federation::valid_member_id(&item.member_id) || item.removal_id.is_empty()
         }) {
             return Err(FleetError::InvalidParams);
@@ -812,7 +910,7 @@ impl EncryptedStore {
             let mut stmt = conn.prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM fleet_removal_receipts WHERE member_id = ?1 AND removal_id = ?2)",
             )?;
-            for item in observations {
+            for (_, item) in observations.clone() {
                 if !stmt.query_row([&item.member_id, &item.removal_id], |r| r.get::<_, bool>(0))? {
                     return Ok(false);
                 }
@@ -823,16 +921,40 @@ impl EncryptedStore {
             return Ok(0);
         }
         self.fleet_write(|tx| {
-            let fleet = current_fleet(tx)?;
+            let current = current_fleet(tx)?;
+            let unnamed_named = if observations.clone().any(|(fleet, _)| fleet == Some("")) {
+                read_fleet_setting(tx, UNNAMED_NAMED_SETTING)?
+            } else {
+                None
+            };
             let mut count = 0;
-            for item in observations {
-                let changed = tx.execute("INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)", rusqlite::params![item.member_id, item.removal_id])?;
-                if changed != 0 {
-                    tx.execute("INSERT OR IGNORE INTO fleet_removals (fleet, member_id, removal_id, observed_at_ms) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![fleet, item.member_id, item.removal_id, observed_at_ms])?;
-                    append_audit_tx(tx, &self.audit_key, &AuditRecord { op: AuditOp::FleetRemoval,
-                        credential_id: None, payload_hash: None, actor: "vault".into(), alarm: None })?;
-                    count += 1;
+            for (captured, item) in observations {
+                let changed = tx.execute(
+                    "INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)",
+                    rusqlite::params![item.member_id, item.removal_id],
+                )?;
+                if changed == 0 {
+                    continue;
                 }
+                let fleet = match captured {
+                    None => &current,
+                    Some("") => unnamed_named.as_deref().unwrap_or(""),
+                    Some(fleet) => fleet,
+                };
+                if fleet == current || fleet_has_rows(tx, fleet)? {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO fleet_removals (fleet, member_id, removal_id, observed_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![fleet, item.member_id, item.removal_id, observed_at_ms],
+                    )?;
+                }
+                append_audit_tx(tx, &self.audit_key, &AuditRecord {
+                    op: AuditOp::FleetRemoval,
+                    credential_id: None,
+                    payload_hash: None,
+                    actor: "vault".into(),
+                    alarm: None,
+                })?;
+                count += 1;
             }
             Ok(count)
         })
@@ -896,6 +1018,15 @@ impl EncryptedStore {
         wrap: &FleetWrap,
         peers: &[FleetPeer],
     ) -> Result<FleetImport, FleetError> {
+        self.fleet_epoch_import_in(None, wrap, peers)
+    }
+
+    pub fn fleet_epoch_import_in(
+        &self,
+        fleet: Option<&str>,
+        wrap: &FleetWrap,
+        peers: &[FleetPeer],
+    ) -> Result<FleetImport, FleetError> {
         let peers = peers_map(peers)?;
         let enc = decode(&wrap.enc, 32)?;
         let ct = decode(&wrap.ct, MAX_BYTES + 16)?;
@@ -903,7 +1034,7 @@ impl EncryptedStore {
             return Err(FleetError::InvalidParams);
         }
         self.fleet_write(|tx| {
-            let fleet = current_fleet(tx)?;
+            let fleet = resolve_import_fleet(tx, fleet)?;
             let myself = self_member(tx)?;
             let removed = removals(tx, &fleet)?;
             let rows = rows(tx, &fleet)?;
@@ -1199,6 +1330,500 @@ mod tests {
         assert!(entry.credential_id.is_none());
         assert!(entry.payload_hash.is_none());
         assert_eq!(store.verify_audit_chain().unwrap(), None);
+    }
+
+    type StoredEpoch = (u32, Vec<u8>, String, String, Option<String>, String, i64);
+
+    fn stored_epochs(store: &EncryptedStore, fleet: &str) -> Vec<StoredEpoch> {
+        store
+            .fleet_read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT epoch, key, minter, members_json, mint_id, state, created_at_ms
+                     FROM fleet_epochs WHERE fleet = ?1 ORDER BY epoch",
+                )?;
+                let rows = stmt.query_map([fleet], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap()
+    }
+
+    fn opened_in(store: &EncryptedStore, fleet: &str, record: &FleetSealed) -> FleetOpenResult {
+        store.fleet_epoch_open_in(
+            Some(fleet),
+            FleetSealer::Entorhinal,
+            record.epoch,
+            &decode(&record.nonce, 24).unwrap(),
+            &decode(&record.ciphertext, MAX_BYTES + 16).unwrap(),
+            b"context",
+        )
+    }
+
+    #[test]
+    fn fleet_scoped_import_open_and_wrap_isolate_held_rows() {
+        let (_a, a) = rig("fleet-scoped-a", 1);
+        let (_b, b) = rig("fleet-scoped-b", 2);
+        let (_c, c) = rig("fleet-scoped-c", 3);
+        a.fleet_name_current(FLEET_A).unwrap();
+        b.fleet_name_current(FLEET_B).unwrap();
+        c.fleet_name_current(FLEET_B).unwrap();
+        let to_b = [peer(&b, 2)];
+        let from_a = [peer(&a, 1)];
+        let to_c = [peer(&c, 3)];
+
+        commit(&a, &[id(1)], &[]);
+        commit(&b, &[id(2)], &[]);
+        let seal = |store: &EncryptedStore, text: &[u8]| {
+            store
+                .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", text)
+                .unwrap()
+        };
+        let a1 = seal(&a, b"first from A");
+        let b1 = seal(&b, b"first from B");
+        let first = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        let b_before = stored_epochs(&b, FLEET_B);
+        assert_eq!(
+            b.fleet_epoch_import_in(Some(FLEET_A), &first, &from_a)
+                .unwrap()
+                .epochs,
+            [1]
+        );
+        assert!(stored_epochs(&b, FLEET_B) == b_before);
+
+        let a_mint = commit(&a, &[id(1), id(2)], &to_b);
+        let second = &a_mint.wraps[0].wrap;
+        let b_pending = b.fleet_epoch_mint(&[id(2)], &[]).unwrap();
+        let b_with_pending = stored_epochs(&b, FLEET_B);
+        for fleet in [None, Some(FLEET_B)] {
+            assert_no_fleet_write(&b, Err(FleetError::EpochPending), || {
+                b.fleet_epoch_import_in(fleet, second, &from_a)
+            });
+        }
+        assert_eq!(
+            b.fleet_epoch_import_in(Some(FLEET_A), second, &from_a)
+                .unwrap()
+                .epochs,
+            [2]
+        );
+        assert!(stored_epochs(&b, FLEET_B) == b_with_pending);
+        b.fleet_epoch_discard(b_pending.epoch, &b_pending.mint_id)
+            .unwrap();
+        let a2 = seal(&a, b"second from A");
+        let current = b.fleet_epoch_status().unwrap();
+        assert_eq!(current.current, Some(1));
+        assert_eq!(b.fleet_epoch_status_in(Some(FLEET_B)).unwrap(), current);
+        let held = b.fleet_epoch_status_in(Some(FLEET_A)).unwrap();
+        assert_eq!(held.current, Some(2));
+        assert_eq!(held.held, [1, 2]);
+        assert!(held.pending.is_none());
+
+        assert_eq!(opened(&b, &b1).unwrap().expose(), b"first from B");
+        assert_eq!(
+            opened_in(&b, FLEET_B, &b1).unwrap().expose(),
+            b"first from B"
+        );
+        assert_eq!(opened(&b, &a1).unwrap_err(), FleetError::EpochOpenFailed);
+        assert_eq!(opened(&b, &a2).unwrap_err(), FleetError::EpochUnavailable);
+        assert_eq!(
+            opened_in(&b, FLEET_A, &a1).unwrap().expose(),
+            b"first from A"
+        );
+
+        let records = [&a1, &a2];
+        let parts = records.map(|r| {
+            (
+                decode(&r.nonce, 24).unwrap(),
+                decode(&r.ciphertext, MAX_BYTES + 16).unwrap(),
+            )
+        });
+        let items: Vec<_> = records
+            .iter()
+            .zip(&parts)
+            .map(|(record, (nonce, ciphertext))| FleetOpenInput {
+                epoch: record.epoch,
+                nonce,
+                ciphertext,
+                aad: b"context",
+            })
+            .collect();
+        let results = b
+            .fleet_epoch_open_batch_in(Some(FLEET_A), FleetSealer::Entorhinal, &items)
+            .unwrap();
+        for (result, expected) in results
+            .into_iter()
+            .zip([b"first from A".as_slice(), b"second from A"])
+        {
+            assert_eq!(result.unwrap().expose(), expected);
+        }
+
+        let a_before = stored_epochs(&b, FLEET_A);
+        let exported = b.fleet_epoch_wrap_for(&id(3), &to_c).unwrap();
+        assert!(stored_epochs(&b, FLEET_A) == a_before);
+        let from_b = [peer(&b, 2)];
+        assert_eq!(
+            c.fleet_epoch_import_in(Some(FLEET_B), &exported, &from_b)
+                .unwrap()
+                .epochs,
+            [1]
+        );
+        assert_no_fleet_write(
+            &c,
+            Ok(FleetImport {
+                already_held: true,
+                epochs: vec![],
+            }),
+            || c.fleet_epoch_import(&exported, &from_b),
+        );
+        assert_eq!(opened(&c, &b1).unwrap().expose(), b"first from B");
+        assert_eq!(opened(&c, &a1).unwrap_err(), FleetError::EpochOpenFailed);
+        assert_eq!(opened(&c, &a2).unwrap_err(), FleetError::EpochUnavailable);
+
+        a.fleet_epoch_wrap_for(&id(3), &to_c).unwrap();
+        let added_member = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        let before = audit_len(&b);
+        let b_before = stored_epochs(&b, FLEET_B);
+        let expected = FleetImport {
+            already_held: true,
+            epochs: vec![],
+        };
+        assert_eq!(
+            b.fleet_epoch_import_in(Some(FLEET_A), &added_member, &from_a)
+                .unwrap(),
+            expected
+        );
+        assert_fleet_audit(&b, before, "fleet_epoch_import");
+        let all_members = serde_json::to_string(&[id(1), id(2), id(3)]).unwrap();
+        let a_after = stored_epochs(&b, FLEET_A);
+        assert_eq!(a_after.len(), 2);
+        assert!(a_after.iter().all(|epoch| epoch.3 == all_members));
+        assert!(stored_epochs(&b, FLEET_B) == b_before);
+        assert_no_fleet_write(&b, Ok(expected), || {
+            b.fleet_epoch_import_in(Some(FLEET_A), &added_member, &from_a)
+        });
+
+        assert!(b.fleet_adopt(FLEET_A).unwrap().adopted);
+        assert_eq!(opened(&b, &b1).unwrap_err(), FleetError::EpochOpenFailed);
+        assert_eq!(
+            opened_in(&b, FLEET_B, &b1).unwrap().expose(),
+            b"first from B"
+        );
+    }
+
+    #[test]
+    fn fleet_scoped_refusals_precede_self_and_wrap_authentication() {
+        let (_a, a) = rig("fleet-scoped-refusal-a", 1);
+        let (_b, b) = taxonomy_tests::rig("fleet-scoped-refusal-b", 2);
+        b.ensure_fleet_keys(1).unwrap();
+        let from_a = [peer(&a, 1)];
+        let first = id(1);
+        let second = id(2);
+        let b_public = peer(&b, 2);
+        let (enc, ct) = crate::kem::seal_base(
+            b_public.public_key(),
+            b"unauthenticated",
+            &wrap_info(&first, &second),
+            b"",
+        )
+        .unwrap();
+        let unauthentic = FleetWrap {
+            from: first,
+            to: second,
+            enc: encode(&enc),
+            ct: encode(&ct),
+            v: WRAP_DOMAIN.into(),
+        };
+        assert_no_fleet_write(&b, Err(FleetError::Unnamed), || {
+            b.fleet_epoch_import_in(Some(FLEET_A), &unauthentic, &from_a)
+        });
+        b.fleet_name_current(FLEET_B).unwrap();
+        seed_held(&b, FLEET_A, 1, &[id(2)]);
+        let item = FleetOpenInput {
+            epoch: 1,
+            nonce: &[0; 24],
+            ciphertext: &[0; 16],
+            aad: b"",
+        };
+        let sealer = FleetSealer::Entorhinal;
+        assert_eq!(
+            b.fleet_epoch_status_in(Some(FLEET_C)),
+            Err(FleetError::NotHeld)
+        );
+        assert_eq!(
+            b.fleet_epoch_status_in(Some(FLEET_A)).unwrap().current,
+            Some(1)
+        );
+        for (fleet, expected) in [
+            (Some(FLEET_C), FleetError::NotHeld),
+            (Some(FLEET_A), FleetError::EpochUnavailable),
+        ] {
+            assert_eq!(
+                b.fleet_epoch_open_in(
+                    fleet,
+                    sealer,
+                    item.epoch,
+                    item.nonce,
+                    item.ciphertext,
+                    item.aad
+                )
+                .unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                b.fleet_epoch_open_batch_in(fleet, sealer, std::slice::from_ref(&item))
+                    .unwrap_err(),
+                expected
+            );
+        }
+        assert_no_fleet_write(&b, Err(FleetError::EpochCapacity), || {
+            b.fleet_epoch_import_in(Some(FLEET_C), &unauthentic, &from_a)
+        });
+        set_self(&b, 2);
+        for (fleet, expected) in [
+            (FLEET_C, FleetError::EpochCapacity),
+            (FLEET_A, FleetError::WrapRefused),
+        ] {
+            assert_no_fleet_write(&b, Err(expected), || {
+                b.fleet_epoch_import_in(Some(fleet), &unauthentic, &from_a)
+            });
+        }
+        let mut malformed = unauthentic;
+        malformed.enc.clear();
+        assert_no_fleet_write(&b, Err(FleetError::InvalidParams), || {
+            b.fleet_epoch_import_in(Some(FLEET_C), &malformed, &from_a)
+        });
+    }
+
+    fn tombstone(member: usize, event: &str) -> FleetRemoval {
+        FleetRemoval {
+            member_id: id(member),
+            removal_id: event.into(),
+        }
+    }
+
+    fn stored_removals(store: &EncryptedStore, fleet: &str) -> Vec<(String, String, i64)> {
+        store
+            .fleet_read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT member_id, removal_id, observed_at_ms FROM fleet_removals
+                 WHERE fleet = ?1 ORDER BY member_id, removal_id",
+                )?;
+                let rows = stmt.query_map([fleet], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap()
+    }
+
+    fn assert_removal_audits(store: &EncryptedStore, before: usize, added: usize) {
+        let audit = store.read_audit(None).unwrap();
+        assert_eq!(audit.len(), before + added);
+        for entry in &audit[before..] {
+            assert_eq!(entry.op, "fleet_removal");
+            assert_eq!(entry.actor, "vault");
+            assert!(entry.credential_id.is_none());
+            assert!(entry.payload_hash.is_none());
+        }
+        assert_eq!(store.verify_audit_chain().unwrap(), None);
+    }
+
+    #[test]
+    fn fleet_scoped_removal_replay_stays_recorded_after_adopt_drop_and_reimport() {
+        let (_source, source) = rig("fleet-reimport-source", 1);
+        let (_b, b) = rig("fleet-reimport-recipient", 2);
+        source.fleet_name_current(FLEET_B).unwrap();
+        seed(&source, 1, &[id(1), id(3)]);
+        let from_source = [peer(&source, 1)];
+        let wrap = source.fleet_epoch_wrap_for(&id(2), &[peer(&b, 2)]).unwrap();
+        b.fleet_name_current(FLEET_B).unwrap();
+        b.fleet_epoch_import(&wrap, &from_source).unwrap();
+        seed_held(&b, FLEET_A, 1, &[id(2), id(3), id(4)]);
+        let c = tombstone(3, "removed-c");
+        let d = tombstone(4, "removed-d");
+        let before = audit_len(&b);
+        assert_eq!(
+            b.fleet_record_removals_captured(&[(FLEET_B, &c)], 17),
+            Ok(1)
+        );
+        assert_removal_audits(&b, before, 1);
+        assert!(b.fleet_adopt(FLEET_A).unwrap().adopted);
+        assert_eq!(
+            b.fleet_epoch_status_in(Some(FLEET_B))
+                .unwrap()
+                .sealing_blocked_by,
+            [id(3)]
+        );
+        assert!(b
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"record")
+            .is_ok());
+        assert_no_fleet_write(&b, Err(FleetError::WrapRefused), || {
+            b.fleet_epoch_import_in(Some(FLEET_B), &wrap, &from_source)
+        });
+
+        let snapshot = [(FLEET_A, &c), (FLEET_A, &d)];
+        let before = audit_len(&b);
+        assert_eq!(b.fleet_record_removals_captured(&snapshot, 19), Ok(1));
+        assert_removal_audits(&b, before, 1);
+        assert_eq!(
+            stored_removals(&b, FLEET_A),
+            [(id(4), "removed-d".into(), 19)]
+        );
+        assert_eq!(
+            stored_removals(&b, FLEET_B),
+            [(id(3), "removed-c".into(), 17)]
+        );
+        assert_eq!(b.fleet_epoch_status().unwrap().sealing_blocked_by, [id(4)]);
+        assert_eq!(
+            b.fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"record")
+                .unwrap_err(),
+            FleetError::EpochUnavailable
+        );
+        assert_no_fleet_write(&b, Ok(0), || {
+            b.fleet_record_removals_captured(&snapshot, 21)
+        });
+
+        assert!(b.fleet_drop(FLEET_B).unwrap().dropped);
+        assert_no_fleet_write(&b, Ok(0), || {
+            b.fleet_record_removals_captured(&snapshot, 23)
+        });
+        assert_eq!(
+            b.fleet_epoch_import_in(Some(FLEET_B), &wrap, &from_source)
+                .unwrap()
+                .epochs,
+            [1]
+        );
+        assert_no_fleet_write(&b, Ok(0), || {
+            b.fleet_record_removals_captured(&[(FLEET_B, &c)], 25)
+        });
+        assert!(stored_removals(&b, FLEET_B).is_empty());
+        assert!(b
+            .fleet_epoch_status_in(Some(FLEET_B))
+            .unwrap()
+            .sealing_blocked_by
+            .is_empty());
+    }
+
+    #[test]
+    fn fleet_scoped_removal_snapshot_is_atomic_across_captured_fleets() {
+        let (_b, b) = rig("fleet-removal-batch", 2);
+        b.fleet_name_current(FLEET_B).unwrap();
+        commit(&b, &[id(2)], &[]);
+        seed_held(&b, FLEET_A, 1, &[id(2)]);
+        let c = tombstone(3, "captured-before-adopt");
+        let d = tombstone(4, "captured-after-adopt");
+        let earlier = b.fleet_current_id().unwrap();
+        assert_eq!(earlier, FLEET_B);
+        fails_atomically(&b, || {
+            b.fleet_record_removals_captured(&[(&earlier, &c)], 1)
+        });
+        assert!(b.fleet_adopt(FLEET_A).unwrap().adopted);
+        let later = b.fleet_current_id().unwrap();
+        assert_eq!(later, FLEET_A);
+        let snapshot = [(earlier.as_str(), &c), (later.as_str(), &d)];
+
+        b.fenced_write(|tx| tx.execute_batch(
+            "CREATE TRIGGER fail_second_removal_audit BEFORE INSERT ON audit_log
+             WHEN NEW.op = 'fleet_removal' AND (SELECT count(*) FROM audit_log WHERE op = 'fleet_removal') = 1
+             BEGIN SELECT RAISE(ABORT, 'second removal audit fault'); END;",
+        )).unwrap();
+        let writes = b.subscribe_writes();
+        let before = b.read_audit(None).unwrap();
+        assert_eq!(
+            b.fleet_record_removals_captured(&snapshot, 2),
+            Err(FleetError::StoreError)
+        );
+        assert!(!writes.has_changed().unwrap());
+        assert!(stored_removals(&b, FLEET_A).is_empty());
+        assert!(stored_removals(&b, FLEET_B).is_empty());
+        assert_eq!(b.read_audit(None).unwrap(), before);
+        b.fleet_read(|conn| {
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM fleet_removal_receipts", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+        b.fenced_write(|tx| tx.execute_batch("DROP TRIGGER fail_second_removal_audit;"))
+            .unwrap();
+
+        assert_eq!(b.fleet_record_removals_captured(&snapshot, 3), Ok(2));
+        assert_eq!(
+            stored_removals(&b, FLEET_B),
+            [(id(3), "captured-before-adopt".into(), 3)]
+        );
+        assert_eq!(
+            stored_removals(&b, FLEET_A),
+            [(id(4), "captured-after-adopt".into(), 3)]
+        );
+        assert_removal_audits(&b, before.len(), 2);
+        assert_no_fleet_write(&b, Ok(0), || b.fleet_record_removals_captured(&snapshot, 4));
+    }
+
+    #[test]
+    fn fleet_scoped_removal_captured_unnamed_follows_naming_but_not_adopt_or_drop() {
+        let (_b, b) = rig("fleet-removal-unnamed", 2);
+        let captured = b.fleet_current_id().unwrap();
+        assert!(captured.is_empty());
+        b.fleet_name_current(FLEET_B).unwrap();
+        let c = tombstone(3, "preserve-time");
+        b.fenced_write(|tx| tx.execute(
+            "INSERT INTO fleet_removals (fleet, member_id, removal_id, observed_at_ms) VALUES (?1, ?2, ?3, 5)",
+            rusqlite::params![FLEET_B, c.member_id, c.removal_id],
+        )).unwrap();
+        let before = audit_len(&b);
+        assert_eq!(
+            b.fleet_record_removals_captured(&[(&captured, &c)], 10),
+            Ok(1)
+        );
+        assert_eq!(
+            stored_removals(&b, FLEET_B),
+            [(id(3), "preserve-time".into(), 5)]
+        );
+        assert!(stored_removals(&b, "").is_empty());
+        assert_removal_audits(&b, before, 1);
+
+        seed_held(&b, FLEET_A, 1, &[id(2)]);
+        assert!(b.fleet_adopt(FLEET_A).unwrap().adopted);
+        let d = tombstone(4, "before-naming-and-adopt");
+        let before = audit_len(&b);
+        assert_eq!(
+            b.fleet_record_removals_captured(&[(&captured, &d)], 12),
+            Ok(1)
+        );
+        assert_eq!(
+            stored_removals(&b, FLEET_B),
+            [
+                (id(3), "preserve-time".into(), 5),
+                (id(4), "before-naming-and-adopt".into(), 12),
+            ]
+        );
+        assert!(stored_removals(&b, FLEET_A).is_empty());
+        assert_removal_audits(&b, before, 1);
+
+        assert!(b.fleet_drop(FLEET_B).unwrap().dropped);
+        let e = tombstone(5, "before-naming-and-drop");
+        let before = audit_len(&b);
+        assert_eq!(
+            b.fleet_record_removals_captured(&[(&captured, &e)], 14),
+            Ok(1)
+        );
+        assert_removal_audits(&b, before, 1);
+        for fleet in ["", FLEET_A, FLEET_B] {
+            assert!(stored_removals(&b, fleet).is_empty());
+        }
+        assert_eq!(b.fleet_list().unwrap().fleets.len(), 1);
+        assert_no_fleet_write(&b, Ok(0), || {
+            b.fleet_record_removals_captured(&[(FLEET_A, &e)], 15)
+        });
     }
 
     #[test]

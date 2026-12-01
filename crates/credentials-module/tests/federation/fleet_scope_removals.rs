@@ -1,9 +1,8 @@
 //! Callosum tombstones through the sharing watch, alongside the fleet routes.
 
 use super::{
-    adopt, assert_no_write, audit_count, commit_epoch, conn, discard, drop_fleet, entry,
-    epoch_rows, import, listed, member, name, open_in, peers, refused, Pair, Vault, F_A, F_B,
-    OTHER,
+    adopt, audit_count, commit_epoch, conn, discard, drop_fleet, entry, epoch_rows, import, listed,
+    member, name, open_in, peers, refused, Pair, Vault, F_A, F_B, OTHER,
 };
 use crate::support::{wait_for_signal, wait_until, Reply, SharedCallosumStandIn, TARGET_MODULE};
 use claustrum_module_probe::federation::sharing::{
@@ -39,6 +38,11 @@ pub(super) fn receipts(db: &Connection) -> Vec<(String, String)> {
 
 fn event(n: usize) -> (String, String) {
     (member(n), format!("account-removal-{n}"))
+}
+
+fn data_version(db: &Connection) -> i64 {
+    db.query_row("PRAGMA data_version", [], |row| row.get(0))
+        .unwrap()
 }
 
 fn snapshot(grant_marker: bool, removed: &[usize]) -> Value {
@@ -116,8 +120,11 @@ impl<'a> Observer<'a> {
 
     async fn replay_then_end(&mut self, removed: &[usize]) {
         let audit = audit_count(self.vault);
-        let writes = self.vault.store.subscribe_writes();
         let persisted = (rows(&self.db), receipts(&self.db));
+        // The previous delivery's commit can be visible before its write notice
+        // arrives. Use the same independent connection to detect new commits
+        // from the store pool, regardless of when subscribers are notified.
+        let version = data_version(&self.db);
         self.deliver(false, removed).await;
         assert_eq!(self.callosum.watch_snapshot(None).await, 1);
         // A terminal notice is processed after the replay on the same watch. It
@@ -126,7 +133,12 @@ impl<'a> Observer<'a> {
             wait_for_signal(self.rewatch.recv()).await,
             Some(RetryTimingForTest::Sleeping(_))
         ));
-        assert_no_write(self.vault, audit, &writes);
+        assert_eq!(
+            data_version(&self.db),
+            version,
+            "replaying a removal snapshot wrote to the store"
+        );
+        assert_eq!(audit_count(self.vault), audit);
         assert_eq!((rows(&self.db), receipts(&self.db)), persisted);
     }
 

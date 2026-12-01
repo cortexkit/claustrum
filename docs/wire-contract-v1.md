@@ -6865,7 +6865,7 @@ Codes in the mapper are not necessarily reachable by these ten bodies.
 These methods use the desktop admission gate in § 20. The vault performs the
 provider exchange and deposit. The app opens the public login URL or supplies
 the required user input; it does not receive tokens, private device codes or
-the PKCE verifier. The store and audit operations are those of
+the OAuth code verifier (PKCE). The store and audit operations are those of
 `ck auth login --provider`, with the actor `operator_app:alfonso-desktop`.
 
 ### `login.start`

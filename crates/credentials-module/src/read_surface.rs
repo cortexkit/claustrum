@@ -5409,18 +5409,25 @@ mod error_class_tests {
         // A code table may list invalid_params (the agent-secrets table does, to show
         // its full refusal set), but only as a transport Error. A row presenting it as
         // an in-result code with a class would tell consumers to branch on it there.
-        // The one exception is the module-secret table: those operations really do
-        // answer invalid_params in the result (contract section 1a names them), and
-        // that table is pinned against the live code by the module-secret tests.
-        let module_secret_table = doc
-            .split("### Module-secret refusals")
-            .nth(1)
-            .and_then(|rest| rest.split("\n## ").next())
-            .expect("the contract has a module-secret refusal table");
+        // The exceptions are the module-secret table and the desktop sections
+        // (`operator.op` and `login.*`): those operations really do answer
+        // invalid_params in the result (contract section 1a names them), and their
+        // tables are pinned against the live code by their own sample tests.
+        let section = |start: &str| {
+            doc.split(start)
+                .nth(1)
+                .and_then(|rest| rest.split("\n## ").next())
+                .unwrap_or_else(|| panic!("the contract has the section {start}"))
+        };
+        let in_result_tables = [
+            section("### Module-secret refusals"),
+            section("## 20. `operator.op`"),
+            section("## 21. `login.start`"),
+        ];
         for row in doc
             .lines()
             .filter(|line| line.starts_with("| `invalid_params` |"))
-            .filter(|line| !module_secret_table.contains(line))
+            .filter(|line| !in_result_tables.iter().any(|table| table.contains(line)))
         {
             assert!(
                 row.contains("transport Error"),

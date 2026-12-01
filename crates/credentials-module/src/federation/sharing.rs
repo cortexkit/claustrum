@@ -2,14 +2,14 @@
 //! A failed lookup is not an empty inventory: no grant changes until a full snapshot
 //! has decoded, and each snapshot's grant changes commit with their audits together.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use credentials_core::federation::{
     is_lower_hex_16_bytes, is_lower_hex_sha256, valid_pairing_id, VaultSharingMember,
 };
-use credentials_core::fleet::FleetRemoval;
+use credentials_core::fleet::{FleetError, FleetRemoval};
 use credentials_core::store::EncryptedStore;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -261,9 +261,14 @@ impl RetryState {
     }
 }
 
+type RemovalPair = (String, String);
+type RemovalCaptures = BTreeMap<RemovalPair, Option<String>>;
+
 #[derive(Default)]
 struct PendingRemovals {
-    items: Mutex<BTreeSet<(String, String)>>,
+    // Serialize capture, write and dequeue so a fresh snapshot and a retry
+    // cannot attribute the same pending pair to different fleets.
+    items: tokio::sync::Mutex<RemovalCaptures>,
     observed: tokio::sync::Notify,
 }
 
@@ -272,41 +277,65 @@ impl PendingRemovals {
         if tombstones.is_empty() {
             return;
         }
-        let batch: Vec<_> = tombstones
+        let pairs: Vec<_> = tombstones
             .into_iter()
-            .map(|item| FleetRemoval {
-                member_id: item.member_id,
-                removal_id: item.removal_id,
-            })
+            .map(|item| (item.member_id, item.removal_id))
             .collect();
-        if store
-            .fleet_record_removals(&batch, super::transfer::wall_now_ms())
-            .is_ok()
-        {
-            let mut pending = self.items.lock().expect("pending fleet removals");
-            for item in batch {
-                pending.remove(&(item.member_id, item.removal_id));
-            }
-        } else {
-            let mut pending = self.items.lock().expect("pending fleet removals");
-            pending.extend(
-                batch
-                    .into_iter()
-                    .map(|item| (item.member_id, item.removal_id)),
-            );
+        let mut items = self.items.blocking_lock();
+        for pair in &pairs {
+            items.entry(pair.clone()).or_default();
+        }
+        if Self::record_batch(store, &mut items, &pairs).is_err() {
             self.observed.notify_one();
         }
     }
 
-    async fn run(&self, store: Arc<EncryptedStore>) {
+    fn retry(&self, store: &EncryptedStore) -> Result<(), FleetError> {
+        let mut items = self.items.blocking_lock();
+        let pairs: Vec<_> = items.keys().cloned().collect();
+        Self::record_batch(store, &mut items, &pairs)
+    }
+
+    fn record_batch(
+        store: &EncryptedStore,
+        items: &mut RemovalCaptures,
+        pairs: &[RemovalPair],
+    ) -> Result<(), FleetError> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        if pairs.iter().any(|pair| items[pair].is_none()) {
+            let current = store.fleet_current_id()?;
+            for pair in pairs {
+                items
+                    .get_mut(pair)
+                    .expect("queued removal pair")
+                    .get_or_insert_with(|| current.clone());
+            }
+        }
+        let removals: Vec<_> = pairs
+            .iter()
+            .map(|(member_id, removal_id)| FleetRemoval {
+                member_id: member_id.clone(),
+                removal_id: removal_id.clone(),
+            })
+            .collect();
+        let batch: Vec<_> = pairs
+            .iter()
+            .zip(&removals)
+            .map(|(pair, item)| (items[pair].as_deref().expect("captured fleet"), item))
+            .collect();
+        store.fleet_record_removals_captured(&batch, super::transfer::wall_now_ms())?;
+        for pair in pairs {
+            items.remove(pair);
+        }
+        Ok(())
+    }
+
+    async fn run(self: &Arc<Self>, store: Arc<EncryptedStore>) {
         let mut failures = 1u32;
         loop {
-            if self
-                .items
-                .lock()
-                .expect("pending fleet removals")
-                .is_empty()
-            {
+            if self.items.lock().await.is_empty() {
                 failures = 1;
                 self.observed.notified().await;
                 continue;
@@ -315,28 +344,10 @@ impl PendingRemovals {
                 tracing::warn!(target: "federation", "fleet removals not recorded; retrying");
             }
             tokio::time::sleep(retry_delay(failures)).await;
-            let pending = self.items.lock().expect("pending fleet removals").clone();
-            if pending.is_empty() {
-                continue;
-            }
             let store = Arc::clone(&store);
-            let result = tokio::task::spawn_blocking(move || {
-                let batch: Vec<_> = pending
-                    .iter()
-                    .map(|(member_id, removal_id)| FleetRemoval {
-                        member_id: member_id.clone(),
-                        removal_id: removal_id.clone(),
-                    })
-                    .collect();
-                store.fleet_record_removals(&batch, super::transfer::wall_now_ms())?;
-                Ok::<_, credentials_core::fleet::FleetError>(pending)
-            })
-            .await;
-            if let Ok(Ok(committed)) = result {
-                let mut items = self.items.lock().expect("pending fleet removals");
-                for item in committed {
-                    items.remove(&item);
-                }
+            let pending = Arc::clone(self);
+            let result = tokio::task::spawn_blocking(move || pending.retry(&store)).await;
+            if let Ok(Ok(())) = result {
                 failures = 1;
             } else {
                 failures = failures.saturating_add(1);
@@ -554,6 +565,163 @@ pub(super) async fn next_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use credentials_core::{key::MasterKey, test_support::TestTempDir};
+    use rusqlite::{Connection, OptionalExtension};
+
+    const FLEET_BEFORE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const FLEET_AFTER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn removal_store(label: &str) -> (TestTempDir, EncryptedStore, Connection) {
+        let root = TestTempDir::new(format!("sharing-removals-{label}"));
+        let path = root.join("store.db");
+        let sqlite = open_sqlite(&StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: path.to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([24; 32])).unwrap();
+        store.fleet_name_current(FLEET_BEFORE).unwrap();
+        // Keep the original fleet held after the simulated adopt.
+        store
+            .fleet_record_removals(
+                &[FleetRemoval {
+                    member_id: "fed-computer:00000000000000000000000000000000".into(),
+                    removal_id: "already-removed".into(),
+                }],
+                0,
+            )
+            .unwrap();
+        (root, store, Connection::open(path).unwrap())
+    }
+
+    fn simulate_adopt(conn: &Connection) {
+        assert_eq!(
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE name = 'fleet.current'",
+                [FLEET_AFTER],
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    fn recorded_fleet(conn: &Connection, removal_id: &str) -> Option<String> {
+        conn.query_row(
+            "SELECT fleet FROM fleet_removals WHERE removal_id = ?1",
+            [removal_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    fn fail_removal_writes(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TRIGGER fail_removal BEFORE INSERT ON fleet_removals
+             BEGIN SELECT RAISE(ABORT, 'removal write failed'); END;",
+        )
+        .unwrap();
+    }
+
+    fn old_tombstone() -> SharingTombstone {
+        SharingTombstone {
+            member_id: "fed-computer:11111111111111111111111111111111".into(),
+            removal_id: "before-adopt".into(),
+        }
+    }
+
+    #[test]
+    fn pending_removals_reuses_fleet_when_snapshot_repeats_a_pair_after_adopt() {
+        let (_root, store, conn) = removal_store("snapshot");
+        let pending = PendingRemovals::default();
+        fail_removal_writes(&conn);
+        pending.record(&store, vec![old_tombstone()]);
+        assert_eq!(recorded_fleet(&conn, "before-adopt"), None);
+
+        simulate_adopt(&conn);
+        conn.execute_batch(
+            "DROP TRIGGER fail_removal;
+             CREATE TRIGGER fail_removal BEFORE INSERT ON fleet_removals
+             WHEN NEW.removal_id = 'after-adopt'
+             BEGIN SELECT RAISE(ABORT, 'removal write failed'); END;",
+        )
+        .unwrap();
+        let snapshot = vec![
+            old_tombstone(),
+            SharingTombstone {
+                member_id: "fed-computer:22222222222222222222222222222222".into(),
+                removal_id: "after-adopt".into(),
+            },
+        ];
+        pending.record(&store, snapshot.clone());
+        // The second pair's failure rolls back the first pair even across fleets.
+        assert_eq!(recorded_fleet(&conn, "before-adopt"), None);
+        assert_eq!(recorded_fleet(&conn, "after-adopt"), None);
+
+        conn.execute_batch("DROP TRIGGER fail_removal").unwrap();
+        pending.record(&store, snapshot);
+        assert_eq!(
+            recorded_fleet(&conn, "before-adopt").as_deref(),
+            Some(FLEET_BEFORE)
+        );
+        assert_eq!(
+            recorded_fleet(&conn, "after-adopt").as_deref(),
+            Some(FLEET_AFTER)
+        );
+        assert!(pending.items.blocking_lock().is_empty());
+    }
+
+    #[test]
+    fn pending_removals_retry_keeps_capture_after_a_failed_write() {
+        let (_root, store, conn) = removal_store("retry");
+        let pending = PendingRemovals::default();
+        fail_removal_writes(&conn);
+        pending.record(&store, vec![old_tombstone()]);
+        simulate_adopt(&conn);
+
+        assert_eq!(pending.retry(&store), Err(FleetError::StoreError));
+        assert_eq!(recorded_fleet(&conn, "before-adopt"), None);
+        conn.execute_batch("DROP TRIGGER fail_removal").unwrap();
+        pending.retry(&store).unwrap();
+        assert_eq!(
+            recorded_fleet(&conn, "before-adopt").as_deref(),
+            Some(FLEET_BEFORE)
+        );
+        assert!(pending.items.blocking_lock().is_empty());
+    }
+
+    #[test]
+    fn pending_removals_capture_current_fleet_after_a_failed_read() {
+        let (_root, store, conn) = removal_store("read-failure");
+        let pending = PendingRemovals::default();
+        // SQLite can hold a blob in the settings row, but the fleet reader needs text.
+        conn.execute_batch("UPDATE settings SET value = x'00' WHERE name = 'fleet.current'")
+            .unwrap();
+        assert_eq!(store.fleet_current_id(), Err(FleetError::StoreError));
+        let tombstone = old_tombstone();
+        pending.record(&store, vec![tombstone.clone()]);
+        assert_eq!(
+            pending
+                .items
+                .blocking_lock()
+                .get(&(tombstone.member_id, tombstone.removal_id)),
+            Some(&None)
+        );
+
+        simulate_adopt(&conn);
+        pending.retry(&store).unwrap();
+        assert_eq!(
+            recorded_fleet(&conn, "before-adopt").as_deref(),
+            Some(FLEET_AFTER)
+        );
+        assert!(pending.items.blocking_lock().is_empty());
+    }
 
     #[test]
     fn an_invalid_roster_names_the_check_it_failed() {

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.24.0
+
+- Support `@cortexkit/subc-client` `>=0.26.11 <0.29.0`, so consumers can share one
+  SDK on the 0.26, 0.27, or 0.28 line. A 0.28 `route_dead` subscription end still
+  reports `transport_lost` from a watch with the original error.
+- `listScoped` keeps healthy rows and reports each dropped malformed row in
+  `undecodableRows`, identified by id or zero-based row index and error code.
+  This includes malformed `orgId` and invalid `auth_method` values on gateway
+  rows. A malformed listing envelope still fails the whole call.
+- A malformed success reply is non-retryable (`invalid_response`, `permanent`,
+  `gone`). A reply with a malformed `result.error` is treated as an error rather
+  than decoded as success; malformed errors and unknown classes stay transient.
+- The SUBC SDK's retry classifier now decides whether a coded terminal transport
+  refusal is retryable. Non-retryable refusals are `permanent`/`gone` and do not
+  reconnect; they are not verdicts about a credential.
+- `reportUsageScoped` does not resend a quota reading if its receipt is lost.
+- `detectClaustrumConnection` reports the SDK's protocol version after the SDK
+  validates the connection file, avoiding a race with connection-file replacement.
+- The README now marks the client as alpha and recommends pinning an exact version.
+
 ## 0.23.0
 
 - `listScoped` exposes the learned API-key organization as optional `orgId`.

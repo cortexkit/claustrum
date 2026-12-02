@@ -138,9 +138,11 @@ function openWatch<Notice>(
         try { onNotice(notice) }
         catch { finish(new ScopedWatchError('callback_failed')) }
       })
+      // On an Error frame, closed rejects with the coded error even when SUBC 0.28 reports
+      // route_dead on ended.
       await subscription.closed
       if (settled) return
-      // The SDK erases Response bodies. Only an immediate close needs a confirming
+      // closed does not carry the Response body. Only an immediate close needs a confirming
       // read; after notices, the caller reopens once to discover a revocation.
       if (notices > 0) finish({ kind: 'ended' })
       else {

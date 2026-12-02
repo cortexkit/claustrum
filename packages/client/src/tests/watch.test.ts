@@ -10,7 +10,9 @@ const samples: string[] = fixture.operations.find((op: { op: string }) => op.op 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 const notice = (seq = 1, epoch = 'epoch-a'): ScopedWatchNotice => ({ kind: 'changed', epoch, seq, view: 'view', keys: 'keys' })
 const refusal = { result: { error: { code: 'not_found', class: 'permanent' } } }
-type Script = { notices: Uint8Array[]; failure?: string; hold?: boolean }
+type WatchFailure = { kind: 'error' | 'route_dead'; code: string; message: string; detail?: unknown }
+type WatchEnd = WatchFailure | { kind: 'stream_end' | 'cancelled' }
+type Script = { notices: Uint8Array[]; failure?: WatchFailure; hold?: boolean }
 
 function isReadRequest(body: unknown): boolean {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return false
@@ -19,7 +21,7 @@ function isReadRequest(body: unknown): boolean {
     'method' in body && typeof body.method === 'string'
 }
 
-// Like the SDK, this stand-in erases terminal Response bodies and StreamEnd alike.
+// Like the SDK, closed signals success or failure while ended carries the terminal kind.
 class WatchDaemon {
   opens: unknown[][] = []
   requests: unknown[] = []
@@ -33,19 +35,25 @@ class WatchDaemon {
     this.requests.push(body)
     const script = this.scripts.shift()!
     let resolve!: () => void
+    let end!: (value: WatchEnd) => void
+    const ended = new Promise<WatchEnd>((yes) => { end = yes })
     const closed = new Promise<void>((yes, no) => {
       resolve = yes
+      const fail = (failure: WatchFailure) => {
+        end(failure)
+        no(Object.assign(new Error(failure.message), { code: failure.code, detail: failure.detail }))
+      }
       queueMicrotask(() => {
         if (!isReadRequest(body)) {
-          no(Object.assign(new Error('request body not decodable'), { code: 'invalid_request' }))
+          fail({ kind: 'error', code: 'invalid_request', message: 'request body not decodable' })
           return
         }
         for (const bytes of script.notices) onEvent(bytes)
-        if (script.failure) no(Object.assign(new Error(script.failure), { code: script.failure }))
-        else if (!script.hold) yes()
+        if (script.failure) fail(script.failure)
+        else if (!script.hold) { end({ kind: 'stream_end' }); yes() }
       })
     })
-    return { closed, unsubscribe: () => { this.cancels++; resolve() } }
+    return { closed, ended, unsubscribe: () => { this.cancels++; end({ kind: 'cancelled' }); resolve() } }
   }
   async call(...args: unknown[]) {
     this.reads.push(args)
@@ -213,14 +221,32 @@ test('watch draining zero-notice close reports not_accepting after one successfu
 })
 
 test('watch route_closed reports transport loss without reconnecting', async () => {
-  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [encode(notice())], failure: 'route_closed' }]
+  const daemon = new WatchDaemon()
+  daemon.scripts = [{ notices: [encode(notice())], failure: { kind: 'error', code: 'route_closed', message: 'lost route' } }]
   expect(await (await clientWith(daemon)).watchScoped(() => {}).closed).toMatchObject({ kind: 'transport_lost', error: { code: 'route_closed' } })
   expect(daemon.opens).toHaveLength(1)
   expect(daemon.reads).toHaveLength(0)
 })
 
+test('watch route_dead reports the same transport loss as an error end', async () => {
+  const daemon = new WatchDaemon()
+  const failure = { code: 'stale_route_epoch', message: 'route epoch expired', detail: { reason: 'stale' } }
+  const client = await clientWith(daemon)
+  try {
+    for (const kind of ['error', 'route_dead'] as const) {
+      daemon.scripts.push({ notices: [encode(notice())], failure: { kind, ...failure } })
+      expect(await client.watchScoped(() => {}).closed).toMatchObject({ kind: 'transport_lost', error: failure })
+    }
+    expect(daemon.opens).toHaveLength(2)
+    expect(daemon.reads).toHaveLength(0)
+  } finally {
+    client.close()
+  }
+})
+
 test('watch unknown_method reports unsupported for polling fallback', async () => {
-  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [], failure: 'unknown_method' }]
+  const daemon = new WatchDaemon()
+  daemon.scripts = [{ notices: [], failure: { kind: 'error', code: 'unknown_method', message: 'old vault' } }]
   expect(await (await clientWith(daemon)).watchScoped(() => {}).closed).toEqual({ kind: 'unsupported' })
   expect(daemon.reads).toHaveLength(0)
 })

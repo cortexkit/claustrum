@@ -159,10 +159,30 @@ pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
     json!({ "result": value })
 }
 
-#[tokio::main]
-async fn main() -> Result<(), ModuleError> {
+fn main() -> Result<(), ModuleError> {
+    subc_os::protect_current_thread()
+        .map_err(|error| ModuleError::Message(format!("main thread protection failed: {error}")))?;
     credentials_core::harden_process()
         .map_err(|error| ModuleError::Message(format!("process hardening failed: {error}")))?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .on_thread_start(|| {
+            if let Err(error) = subc_os::protect_current_thread() {
+                use std::io::Write;
+                // Tokio can swallow a hook panic. Even a failed stderr write must exit.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "claustrum: runtime thread protection failed: {error}"
+                );
+                std::process::exit(1);
+            }
+        })
+        .build()
+        .map_err(|error| ModuleError::Message(format!("cannot build daemon runtime: {error}")))?
+        .block_on(run_from_args())
+}
+
+async fn run_from_args() -> Result<(), ModuleError> {
     // Answered BEFORE the --subc gate, so it works on a binary that is not being
     // supervised. Without this the only way to ask a deployed daemon what it is was to
     // start it, which needs a connection file and a live supervisor -- an identity
@@ -21986,6 +22006,7 @@ mod tests {
     /// The sites are:
     ///
     ///   println!  `--version`, before any connection exists
+    ///   writeln!  startup thread protection failed; reports only the OS error
     ///   eprintln! the logger failed to install (no request has been read yet)
     ///   eprintln! a corrupt KEM record's capped escaped id and fixed text only
     ///   warn!     route-epoch drop: frame-header integers and a value this module chose
@@ -22134,17 +22155,18 @@ mod tests {
         };
         let eprintln = count("eprintln");
         let println = count("println") - eprintln;
+        let writeln = count("writeln");
         let tracing: usize = ["trace", "debug", "info", "warn", "error"]
             .iter()
             .map(|level| count(level))
             .sum();
         let other = count("print") + count("eprint") + count("dbg");
 
-        let observed = (println, eprintln, tracing, other);
+        let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 40, 0),
-            "the daemon's output sites changed (println, eprintln, tracing, other). Before \
+            (1, 2, 1, 40, 0),
+            "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
              this test's doc comment. Log lines are durable files since fleet-logging r2."
@@ -22159,7 +22181,7 @@ mod tests {
 
         // WHAT each site logs: no argument may read a secret.
         let shapes = [
-            "println", "eprintln", "trace", "debug", "info", "warn", "error",
+            "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
         for (source, marker) in [
             (login_daemon, "fn complete_claimed("),
@@ -22284,7 +22306,7 @@ mod tests {
         // so the total is the sum of the per-shape counts above.
         assert_eq!(
             sites,
-            println + eprintln + tracing,
+            println + eprintln + writeln + tracing,
             "control: the argument reader missed output sites the count found"
         );
         // And it must flag a planted read, so a reader that never matches cannot pass.

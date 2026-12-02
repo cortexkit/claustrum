@@ -130,14 +130,48 @@ fn ck_auth_hardens_before_any_other_main_statement() {
 }
 
 #[test]
-fn ck_claustrum_hardens_before_any_other_main_statement() {
+fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
+    let main = main_body(
+        include_str!("../src/main.rs"),
+        "fn main() -> Result<(), ModuleError> {",
+    );
+    let mut statements = main.splitn(3, ';').map(str::trim_start);
     assert!(
-        main_body(
-            include_str!("../src/main.rs"),
-            "async fn main() -> Result<(), ModuleError> {",
-        )
-        .starts_with("credentials_core::harden_process()"),
-        "ck-claustrum must harden the process as main's first statement",
+        statements.next().is_some_and(
+            |stmt| stmt.starts_with("subc_os::protect_current_thread()") && stmt.ends_with('?')
+        ),
+        "ck-claustrum must protect the main thread first and fail closed on error",
+    );
+    assert!(
+        statements.next().is_some_and(|stmt| stmt
+            .starts_with("credentials_core::harden_process()")
+            && stmt.ends_with('?')),
+        "ck-claustrum must harden the process and fail closed before creating runtime threads",
+    );
+    assert!(statements
+        .next()
+        .unwrap()
+        .starts_with("tokio::runtime::Builder::new_multi_thread()"));
+}
+
+#[test]
+fn ck_claustrum_protects_tokio_threads_and_exits_if_protection_fails() {
+    let source = include_str!("../src/main.rs").replace("\r\n", "\n");
+    let main = main_body(&source, "fn main() -> Result<(), ModuleError> {");
+    let (main, _) = main.split_once("\n}\n").expect("main ends");
+    let (_, hook) = main
+        .split_once(".on_thread_start(|| {")
+        .expect("Tokio worker and blocking-pool threads must have a start hook");
+    let (hook, after_hook) = hook.split_once("\n        })").expect("start hook ends");
+    assert!(after_hook.trim_start().starts_with(".build()"));
+    assert!(
+        hook.trim_start()
+            .starts_with("if let Err(error) = subc_os::protect_current_thread() {"),
+        "Tokio threads must protect themselves before doing any work",
+    );
+    assert!(
+        hook.contains("std::process::exit(1);"),
+        "thread protection failure must stop the daemon, not just panic in Tokio",
     );
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0
+
+- Uses the subc 0.39 line (`subc-protocol` 0.39 and `subc-client-rs` 0.46).
+  Callers of `with_consumer` must use the same SDK line. There are no other
+  client API changes.
+
 ## 0.17.3
 
 - On SDK-backed routes, daemon `route_busy` refusals that prove non-delivery

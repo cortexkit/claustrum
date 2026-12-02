@@ -111,7 +111,10 @@ pub(crate) async fn connect() -> Result<NatsHub, Error> {
     let subc = SubcConsumer::connect_default(ConsumerOptions::default())
         .await
         .map_err(|_| Error::Reply("cannot connect to the supervisor for a hub credential"))?;
-    let client = HubClient::connect(Arc::new(subc), BusClientOptions::new("claustrum")?).await?;
+    let mut options = BusClientOptions::new("claustrum")?;
+    // Let the vault observe each failed connect for its bus_unreachable health rule.
+    options.startup_grace = std::time::Duration::ZERO;
+    let client = HubClient::connect(Arc::new(subc), options).await?;
     let box_id = hub_box_id(&client)?;
     let identity = InstalledHubIdentity::new(client.connection_changes(), hub_identity(&client));
     Ok(NatsHub {

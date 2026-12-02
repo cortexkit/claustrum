@@ -1702,7 +1702,13 @@ fn health_detail_text(text: &str) -> String {
     text.replace(|c: char| c.is_control() || c == '`', "�")
 }
 
-fn append_health_ids(detail: &mut String, ids: &[String], shown: usize, total: usize) {
+fn append_health_ids(
+    detail: &mut String,
+    ids: &[String],
+    shown: usize,
+    total: usize,
+    sanitize: fn(&str) -> String,
+) {
     if shown == 0 {
         return;
     }
@@ -1711,10 +1717,18 @@ fn append_health_ids(detail: &mut String, ids: &[String], shown: usize, total: u
         if i > 0 {
             detail.push_str(", ");
         }
-        detail.push_str(&health_detail_text(id));
+        detail.push_str(&sanitize(id));
     }
     if shown < total {
         detail.push_str(&format!(" and {} more", total - shown));
+    }
+}
+
+fn health_action_count(n: usize, compact_counts: bool) -> String {
+    if compact_counts && n > 9999 {
+        "9999+".to_string()
+    } else {
+        n.to_string()
     }
 }
 
@@ -1724,13 +1738,7 @@ fn needs_action_detail(
     hub: Option<&str>,
 ) -> String {
     let render = |login_ids, corrupt_ids, suffixes: [Option<&str>; 2], command, compact_counts| {
-        let count = |n: usize| {
-            if compact_counts && n > 9999 {
-                "9999+".to_string()
-            } else {
-                n.to_string()
-            }
-        };
+        let count = |n| health_action_count(n, compact_counts);
         let mut detail = String::new();
         if health.needs_reauth > 0 {
             let (subject, each) = if health.needs_reauth == 1 {
@@ -1747,6 +1755,7 @@ fn needs_action_detail(
                 &health.needs_reauth_ids,
                 login_ids,
                 health.needs_reauth,
+                health_detail_text,
             );
             detail.push_str(&format!(". Run `{command}`{each}; that usually fixes it."));
         }
@@ -1768,6 +1777,7 @@ fn needs_action_detail(
                 &health.corrupt_ids,
                 corrupt_ids,
                 health.corrupt,
+                health_detail_text,
             );
             detail.push('.');
         }
@@ -1835,8 +1845,96 @@ fn needs_action_detail(
     render(0, 0, [None, None], HEALTH_LOGIN_TEMPLATE, true)
 }
 
+fn health_summary_id(id: &str) -> String {
+    // Unlike the legacy detail, summaries cannot contain JSON delimiters or
+    // Unicode line separators, even when they came from an operator-chosen id.
+    health_detail_text(id).replace(['{', '[', '\u{2028}', '\u{2029}'], "�")
+}
+
+fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> String {
+    let render = |login_ids, corrupt_ids, command, compact_counts| {
+        let mut summary = String::new();
+        if health.corrupt > 0 {
+            let count = health_action_count(health.corrupt, compact_counts);
+            let subject = if health.corrupt == 1 {
+                "credential"
+            } else {
+                "credentials"
+            };
+            summary.push_str(&format!(
+                "{count} {subject} can't be read and must be added again"
+            ));
+            append_health_ids(
+                &mut summary,
+                &health.corrupt_ids,
+                corrupt_ids,
+                health.corrupt,
+                health_summary_id,
+            );
+            summary.push('.');
+        }
+        if health.needs_reauth > 0 {
+            if !summary.is_empty() {
+                summary.push(' ');
+            }
+            let count = health_action_count(health.needs_reauth, compact_counts);
+            let (subject, scope) = if health.needs_reauth == 1 {
+                ("login needs", "it")
+            } else {
+                ("logins need", "each one")
+            };
+            summary.push_str(&format!("{count} {subject} signing in again"));
+            append_health_ids(
+                &mut summary,
+                &health.needs_reauth_ids,
+                login_ids,
+                health.needs_reauth,
+                health_summary_id,
+            );
+            summary.push_str(&format!(
+                ". Signing in again usually fixes {scope}: run `{command}`"
+            ));
+        }
+        summary
+    };
+    let login_ids = health.needs_reauth_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
+    let corrupt_ids = health.corrupt_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
+    let concrete = if health.needs_reauth == 1 {
+        health
+            .needs_reauth_ids
+            .first()
+            .and_then(|id| health_login_command(id))
+    } else {
+        None
+    };
+    let command = concrete.as_deref().unwrap_or(HEALTH_LOGIN_TEMPLATE);
+    let fits =
+        |summary: &str| summary.chars().count() <= subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
+    // Drop corrupt ids before login ids. Prefer the actual command to an id
+    // list, but try the list again if a template is the only command that fits.
+    let id_counts = (0..=corrupt_ids)
+        .rev()
+        .map(|shown| (login_ids, shown))
+        .chain((0..login_ids).rev().map(|shown| (shown, 0)));
+    for (login_ids, corrupt_ids) in id_counts {
+        let summary = render(login_ids, corrupt_ids, command, false);
+        if fits(&summary) {
+            return summary;
+        }
+    }
+    if concrete.is_some() {
+        for shown in (0..=login_ids).rev() {
+            let summary = render(shown, 0, HEALTH_LOGIN_TEMPLATE, false);
+            if fits(&summary) {
+                return summary;
+            }
+        }
+    }
+    render(0, 0, HEALTH_LOGIN_TEMPLATE, true)
+}
+
 /// Map the wire-agnostic core [`VaultHealth`] onto the subc health-report wire
-/// shape. The status drives supervision; doctor also reads `detail` for its next step.
+/// shape. New readers take the next step from `summary`; older doctor builds use `detail`.
 fn health_report(
     health: &credentials_core::health::VaultHealth,
     mut hub: Option<&str>,
@@ -1856,6 +1954,7 @@ fn health_report(
                 health.overdue_intent_ids.join(", ")
             )
         });
+    let mut summary = None;
     let mut detail = if health.refresher_stalled {
         Some(
             "health refresher stalled: the background snapshot task stopped updating \
@@ -1871,6 +1970,7 @@ fn health_report(
     } else if !health.store_readable {
         Some("store unreadable: cannot serve any credential (check disk / lease)".to_string())
     } else if health.needs_reauth > 0 || health.corrupt > 0 {
+        summary = Some(needs_action_summary(health));
         Some(needs_action_detail(
             health,
             overdue.take().as_deref(),
@@ -1938,6 +2038,7 @@ fn health_report(
         status,
         detail,
         metrics: Some(metrics),
+        summary,
     }
 }
 
@@ -3266,6 +3367,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // than of what the supervisor currently bothers to read -- which is a fact about the
     // reader, and readers change.
     .trust_tier(Some(TrustTier::FirstParty))
+    // The vault runs only its own code. With false, any provider_declarations it
+    // requests in HELLO become effective without operator approval. It requests
+    // none today; adding provider declarations requires the owner's approval first.
+    .hosts_third_party_code(false)
     // The person-facing name the apps' Permissions pages show for this module's grants.
     // The builder refuses text that isn't plain or is over 40 characters; this literal
     // passes, and every test that builds the manifest would panic here if it ever didn't.
@@ -4236,6 +4341,7 @@ mod tests {
     #[test]
     fn the_manifest_still_declares_the_fields_protocol_0_19_made_optional() {
         let manifest = super::manifest("claustrum", None);
+        assert_eq!(manifest.hosts_third_party_code, Some(false));
         assert_eq!(
             manifest.trust_tier,
             Some(TrustTier::FirstParty),
@@ -15674,6 +15780,179 @@ mod tests {
         let metrics = metrics.unwrap();
         assert_eq!(metrics["needsReauth"], usize::MAX);
         assert_eq!(metrics["corrupt"], usize::MAX);
+    }
+
+    #[test]
+    fn health_summary_puts_the_only_command_last_and_omits_suffixes() {
+        for (logins, corrupt, expected) in [
+            (
+                &["oauth:anthropic:dogaseker"][..],
+                &[][..],
+                "1 login needs signing in again: oauth:anthropic:dogaseker. \
+                 Signing in again usually fixes it: run \
+                 `ck auth login --provider anthropic --id oauth:anthropic:dogaseker --replace`",
+            ),
+            (
+                &["apikey:exa"],
+                &[],
+                "1 login needs signing in again: apikey:exa. Signing in again usually fixes it: run \
+                 `ck auth login --provider exa --id apikey:exa --replace`",
+            ),
+            (
+                &["dsn:warehouse"],
+                &[],
+                "1 login needs signing in again: dsn:warehouse. Signing in again usually fixes it: run \
+                 `ck auth login --provider <provider> --id <id> --replace`",
+            ),
+            (
+                &[
+                    "oauth:anthropic",
+                    "chatgpt:openai",
+                    "oauth:xai",
+                    "oauth:google",
+                    "oauth:cursor",
+                ],
+                &[],
+                "5 logins need signing in again: oauth:anthropic, chatgpt:openai, oauth:xai and 2 more. \
+                 Signing in again usually fixes each one: run \
+                 `ck auth login --provider <provider> --id <id> --replace`",
+            ),
+            (
+                &[],
+                &["apikey:exa"],
+                "1 credential can't be read and must be added again: apikey:exa.",
+            ),
+            (
+                &[],
+                &["one", "two", "three", "four"],
+                "4 credentials can't be read and must be added again: one, two, three and 1 more.",
+            ),
+            (
+                &["apikey:exa"],
+                &["one"],
+                "1 credential can't be read and must be added again: one. \
+                 1 login needs signing in again: apikey:exa. Signing in again usually fixes it: run \
+                 `ck auth login --provider exa --id apikey:exa --replace`",
+            ),
+        ] {
+            let mut health = action_health(logins, corrupt);
+            health.overdue_intents = 1;
+            health.overdue_intent_ids = vec!["overdue:sample".to_string()];
+            assert_health_summary(&health, Some("bus_unreachable (hub)"), expected);
+        }
+    }
+
+    #[test]
+    fn health_summary_sanitizes_ids_and_uses_the_template_for_unsafe_ids() {
+        assert_health_summary(
+            &action_health(&["oauth:anthropic:[{\n`ck forged`"], &[]),
+            None,
+            "1 login needs signing in again: oauth:anthropic:����ck forged�. \
+             Signing in again usually fixes it: run `ck auth login --provider <provider> --id <id> --replace`",
+        );
+        assert_health_summary(
+            &action_health(&[], &["broken\u{7f}\u{2028}\u{2029}"]),
+            None,
+            "1 credential can't be read and must be added again: broken���.",
+        );
+    }
+
+    #[test]
+    fn health_summary_trims_ids_then_uses_the_command_template() {
+        let long = "x".repeat(255);
+        assert_health_summary(
+            &action_health(&["x"], &["a", &long]),
+            None,
+            "2 credentials can't be read and must be added again: a and 1 more. \
+             1 login needs signing in again: x. Signing in again usually fixes it: run \
+             `ck auth login --provider <provider> --id <id> --replace`",
+        );
+        let long_login = format!("oauth:anthropic:{long}");
+        assert!(health_login_command(&long_login).is_some());
+        assert_health_summary(
+            &action_health(&[&long_login], &[]),
+            None,
+            "1 login needs signing in again. Signing in again usually fixes it: run \
+             `ck auth login --provider <provider> --id <id> --replace`",
+        );
+    }
+
+    #[test]
+    fn health_summary_accepts_200_scalars_and_trims_at_201() {
+        let prefix = "1 credential can't be read and must be added again: ";
+        let id = "é".repeat(200 - prefix.chars().count() - 1);
+        assert_health_summary(&action_health(&[], &[&id]), None, &format!("{prefix}{id}."));
+        assert_health_summary(
+            &action_health(&[], &[&format!("{id}é")]),
+            None,
+            "1 credential can't be read and must be added again.",
+        );
+    }
+
+    #[test]
+    fn health_summary_compacts_counts_as_a_last_resort() {
+        let mut health = action_health(&[], &[]);
+        health.needs_reauth = usize::MAX;
+        health.corrupt = usize::MAX;
+        assert_health_summary(
+            &health,
+            None,
+            "9999+ credentials can't be read and must be added again. \
+             9999+ logins need signing in again. Signing in again usually fixes each one: run \
+             `ck auth login --provider <provider> --id <id> --replace`",
+        );
+    }
+
+    fn assert_health_summary(
+        health: &credentials_core::health::VaultHealth,
+        hub: Option<&str>,
+        expected: &str,
+    ) {
+        let ModuleControlResponse::HealthCheck { summary, .. } = health_report(health, hub) else {
+            panic!("expected HealthCheck");
+        };
+        let summary = summary.expect("needs-action report has a summary");
+        assert!(!summary.trim().is_empty());
+        assert!(summary.chars().count() <= subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS);
+        assert!(!summary.chars().any(char::is_control));
+        assert!(!summary.contains(['{', '[', '\u{2028}', '\u{2029}']));
+        if let Some((_, span)) = summary.split_once('`') {
+            let command = span
+                .strip_suffix('`')
+                .expect("command must end the summary");
+            let args = command.strip_prefix("ck ").expect("expected a ck command");
+            assert!(!args.trim().is_empty() && !args.contains('`'));
+        }
+        assert_eq!(summary, expected);
+    }
+
+    #[test]
+    fn health_summary_is_absent_for_other_states() {
+        use credentials_core::health::VaultHealth;
+
+        let healthy = VaultHealth::summarize(&[], 0, false);
+        let mut stalled = action_health(&["apikey:exa"], &[]);
+        stalled.mark_refresher_stalled();
+        let fenced = VaultHealth::summarize(&[], 0, true);
+        let unreadable = VaultHealth::unreadable();
+        let mut overdue_only = VaultHealth::summarize(&[], 1, false);
+        overdue_only.status = credentials_core::health::VaultHealthStatus::Degraded;
+        overdue_only.overdue_intents = 1;
+        overdue_only.overdue_intent_ids = vec!["overdue:sample".to_string()];
+        for (name, health, hub) in [
+            ("ok", &healthy, None),
+            ("stalled", &stalled, None),
+            ("fenced", &fenced, None),
+            ("unreadable", &unreadable, None),
+            ("overdue only", &overdue_only, None),
+            ("hub only", &healthy, Some("bus_unreachable (hub)")),
+        ] {
+            let ModuleControlResponse::HealthCheck { summary, .. } = health_report(health, hub)
+            else {
+                panic!("expected HealthCheck");
+            };
+            assert_eq!(summary, None, "{name}");
+        }
     }
 
     fn action_health(

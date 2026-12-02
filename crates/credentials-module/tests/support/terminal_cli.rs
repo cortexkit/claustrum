@@ -42,6 +42,11 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
         -1
     );
+    // The harness keeps one slave descriptor open until it has read everything. On
+    // macOS the last close of a PTY slave can discard output the master has not read
+    // yet, so a CLI that prints an error and exits at once could otherwise leave an
+    // empty screen. With this copy open, the child's exit is never the last close.
+    let held_slave = slave.try_clone().unwrap();
     command
         .stdin(slave.try_clone().unwrap())
         .stdout(slave.try_clone().unwrap())
@@ -68,33 +73,33 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
     let mut prompt_start = 0;
     let mut status = None;
     loop {
+        // Check for exit before reading. Once the child has exited, everything it
+        // wrote is already queued on the PTY, so reading until the queue is empty
+        // collects all of it.
+        if status.is_none() {
+            status = child.try_wait().expect("poll terminal CLI");
+        }
         let mut buffer = [0; 4096];
-        let eof = match master.read(&mut buffer) {
+        let drained = match master.read(&mut buffer) {
             Ok(0) => true,
             Ok(n) => {
                 bytes.extend_from_slice(&buffer[..n]);
                 false
             }
-            // Linux reports EIO when the last slave closes; macOS reports EOF.
+            // Linux reports EIO once every slave descriptor is closed. The harness
+            // holds one until the loop ends, so this arm only guards an unexpected close.
             Err(error) if error.raw_os_error() == Some(libc::EIO) => true,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                false
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => true,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => false,
             Err(error) => panic!("read PTY: {error}"),
         };
-        if status.is_none() {
-            status = child.try_wait().expect("poll terminal CLI");
-        }
         if status.is_some() {
-            if eof {
+            if drained {
                 break;
             }
-        } else if Instant::now() >= deadline {
+            continue;
+        }
+        if Instant::now() >= deadline {
             child.kill().expect("kill stuck terminal CLI");
             status = Some(child.wait().expect("reap stuck terminal CLI"));
         } else if let Some((prompt, answer, hidden)) = steps.get(step) {
@@ -140,6 +145,7 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
         let result = unsafe { libc::poll(&mut poll, 1, 25) };
         assert!(result >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted);
     }
+    drop(held_slave);
     (
         child.wait().expect("reap terminal CLI"),
         String::from_utf8_lossy(&bytes).into_owned(),

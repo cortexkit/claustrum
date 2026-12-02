@@ -3,7 +3,8 @@ use super::{
     GITHUB_DEFAULT_RELEASE, GITHUB_DEFAULT_SHA256, GITHUB_RELEASES,
 };
 use crate::agent_policy::{
-    canonical_bytes, policy_sha256, Approval, Class, Constraints, Identity, Request,
+    canonical_bytes, policy_sha256, Approval, Class, Constraints, Identity, PolicyError, Request,
+    RuleSet,
 };
 
 const GITHUB_DEFAULT_BYTES: &[u8] = include_bytes!("../../../policy-defaults/github.json");
@@ -33,7 +34,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.2");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.3");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -41,11 +42,11 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 5);
+    assert_eq!(rules.revision, 6);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
-    assert_eq!(rules.kinds.len(), 51);
+    assert_eq!(rules.kinds.len(), 52);
     for kind in &rules.kinds {
         assert!(
             matches!(kind.class, Class::Read | Class::Speech),
@@ -263,6 +264,67 @@ fn github_revision_five_only_appends_six_non_overlapping_reads() {
         );
         assert!(rest.body.is_none() && rest.query.is_none(), "{name}");
     }
+}
+
+#[test]
+fn github_revision_six_only_adds_the_pull_request_files_read() {
+    let revision_five = github_rule_set_for_named_release("cortexkit-defaults-2026.12.2").unwrap();
+    let mut revision_six =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.3").unwrap();
+    assert_eq!(revision_six.revision, 6);
+    let files_index = revision_six
+        .kinds
+        .iter()
+        .position(|kind| kind.kind == "github.pull_request.files")
+        .unwrap();
+    assert_eq!(
+        revision_six.kinds[files_index - 1].kind,
+        "github.pull_request.get"
+    );
+    let files = revision_six.kinds.remove(files_index);
+    revision_six.revision = revision_five.revision;
+    revision_six.source = revision_five.source.clone();
+    assert_eq!(revision_six, revision_five);
+
+    assert_eq!(
+        serde_json::to_value(files).unwrap(),
+        serde_json::json!({
+            "approval": "none",
+            "class": "read",
+            "consent": null,
+            "credential": {"github_permissions": {"contents": "read", "pull_requests": "read"}},
+            "identity": "agent",
+            "kind": "github.pull_request.files",
+            "ownership": null,
+            "requests": [{"rest": {
+                "host": "api.github.com",
+                "method": "GET",
+                "path": "/repos/{owner}/{repo}/pulls/{number}/files",
+                "query": {"optional": ["page", "per_page"]},
+            }}],
+        })
+    );
+}
+
+#[test]
+fn github_revision_six_rejects_a_template_overlapping_pull_request_files() {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.3").unwrap();
+    let mut overlapping = rules
+        .kinds
+        .iter()
+        .find(|kind| kind.kind == "github.pull_request.files")
+        .unwrap()
+        .clone();
+    overlapping.kind = "github.pull_request.subresource".into();
+    let [Request::Rest(rest)] = overlapping.requests.as_mut_slice() else {
+        panic!("expected one REST request for github.pull_request.files");
+    };
+    rest.path = "/repos/{owner}/{repo}/pulls/{number}/{name}".into();
+    rules.kinds.push(overlapping);
+    assert_eq!(
+        RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),
+        Err(PolicyError::RequestOverlap)
+    );
 }
 
 #[test]

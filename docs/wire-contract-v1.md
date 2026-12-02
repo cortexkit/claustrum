@@ -6139,7 +6139,8 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
-| 5 (current default) | `cortexkit-defaults-2026.12.2` | `github-2026.12.2.json` | `7b24b175b7bbbafcb0617d8900dae12c479463ce753138037b2c28d321547fb8` | 51 |
+| 6 (current default) | `cortexkit-defaults-2026.12.3` | `github-2026.12.3.json` | `f3dcb21a72dbdbc6b83c2a64d13baf765cb213a7ccb6fce48546690ac11d05eb` | 52 |
+| 5 (still accepted) | `cortexkit-defaults-2026.12.2` | `github-2026.12.2.json` | `7b24b175b7bbbafcb0617d8900dae12c479463ce753138037b2c28d321547fb8` | 51 |
 | 4 (still accepted) | `cortexkit-defaults-2026.12` | `github-2026.12.json` | `291a831d53979fc1f30956618d922753d197f4c7be2367ab8ab53ed1b1eb9162` | 45 |
 | 3 (still accepted) | `cortexkit-defaults-2026.11.3` | `github-2026.11.3.json` | `e7676294619e771cce4a16b2abcf22d0309fa11f05473e42c90b8a9304c2ba5f` | 45 |
 | 2 (still accepted) | `cortexkit-defaults-2026.11.2` | `github-2026.11.2.json` | `c67bdaaeec7e2c86d3672afc1e7056b0dffecb3b37e9ab17b36414640d1599db` | 45 |
@@ -6156,8 +6157,12 @@ adds `contents: read` to `create_pull_request`, `edit_pull_request`,
 whether the app token can read the refs on private repositories. Release
 `cortexkit-defaults-2026.12.2` adds six repository reads with `actions: read`:
 jobs for a run attempt, the repository's runs, artifacts for a run, the repository's
-workflows, a workflow by ID or filename, and runs for a workflow. Policies that cite
-an earlier release are still checked against its unchanged rules.
+workflows, a workflow by ID or filename, and runs for a workflow. Release
+`cortexkit-defaults-2026.12.3` adds `github.pull_request.files`, a read of
+`GET /repos/{owner}/{repo}/pulls/{number}/files` with optional `page` and
+`per_page` parameters. It grants `pull_requests: read` and `contents: read`
+because the response can include file patches. Policies that cite an earlier
+release are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
@@ -6482,7 +6487,7 @@ Sign and derive require the newest manifest to have no paired policy. Sign requi
 the next policy version and, if a policy is stored, the same bindings as the head,
 including identities. Derive copies the head policy's rules if one exists;
 otherwise it uses the [current embedded GitHub rule set](#rule-sets-kinds-and-actions)
-(`cortexkit-defaults-2026.12.2`). To override that choice,
+(`cortexkit-defaults-2026.12.3`). To override that choice,
 `ck auth policy derive --rules-release <release>` requests a named embedded release.
 The returned rule set contains all rules from that release and cites its name and
 SHA-256 in `source`. Derive still requires its `identities` object to map exactly

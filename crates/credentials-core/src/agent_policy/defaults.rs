@@ -18,9 +18,11 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // Release 2026.12 grants contents: read for PR creation, base edits, and stack
 // writes because GitHub checks whether the app token can read private repo refs.
 // Release 2026.12.2 adds six Actions reads so bots can monitor CI without a broad token.
-const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.2";
+// Release 2026.12.3 adds a PR file-list read. File patches include repository
+// contents, so the rule grants contents: read as well as pull_requests: read.
+const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.3";
 const GITHUB_DEFAULT_SHA256: &str =
-    "7b24b175b7bbbafcb0617d8900dae12c479463ce753138037b2c28d321547fb8";
+    "f3dcb21a72dbdbc6b83c2a64d13baf765cb213a7ccb6fce48546690ac11d05eb";
 
 struct Release {
     release: &'static str,
@@ -52,9 +54,14 @@ const GITHUB_RELEASES: &[Release] = &[
         bytes: include_bytes!("../../policy-defaults/github-2026.12.json"),
     },
     Release {
+        release: "cortexkit-defaults-2026.12.2",
+        sha256: "7b24b175b7bbbafcb0617d8900dae12c479463ce753138037b2c28d321547fb8",
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.2.json"),
+    },
+    Release {
         release: GITHUB_DEFAULT_RELEASE,
         sha256: GITHUB_DEFAULT_SHA256,
-        bytes: include_bytes!("../../policy-defaults/github-2026.12.2.json"),
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.3.json"),
     },
 ];
 

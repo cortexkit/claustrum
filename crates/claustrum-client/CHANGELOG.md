@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0
+
+- Uses `subc-client-rs` 0.47 (at least 0.47.1) and `subc-transport` 0.19.
+  `subc-protocol` stays on 0.39. This moves off `subc-transport` 0.18.5 and
+  0.18.6, patch releases that changed the protocol line and are to be yanked.
+  Callers of `with_consumer` must use the same SDK line. There are no client
+  API changes.
+
 ## 0.18.0
 
 - Uses the subc 0.39 line (`subc-protocol` 0.39 and `subc-client-rs` 0.46).

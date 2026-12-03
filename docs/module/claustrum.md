@@ -56,7 +56,7 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 
 ## Security
 
-**What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/`. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key stays in your OS key store or key file, never in the data folder, and backups don't contain it.
+**What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\claustrum\` on Windows. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key stays in your OS key store or key file, never in the data folder, and backups don't contain it.
 
 **What it can reach.** The sign-in and token addresses of the providers it supports and, for sharing, your paired computers through Connected Devices.
 
@@ -78,7 +78,7 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 
 ## Settings
 
-Settings live in `claustrum.jsonc` in the CortexKit config folder (`~/.config/cortexkit/` on macOS and Linux, your roaming `APPDATA` folder on Windows) and apply without a restart. If you've locked CortexKit's configuration with `ck config stamp`, an edit is only a proposal: review it with `ck config plan`, then `ck config apply <digest>` and approve it in the desktop app.
+Settings live in `claustrum.jsonc` in the CortexKit config folder (`~/.config/cortexkit/` on macOS and Linux, your roaming `APPDATA` folder on Windows) and apply without a restart. If you've locked CortexKit's configuration with `ck config stamp`, an edit is only a proposal: review it with `ck config plan`, then `ck config apply <digest>`, and approve it in the desktop app or on your phone (a small change may need only your computer's own prompt).
 
 ### `/login_sharing`
 

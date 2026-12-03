@@ -1036,6 +1036,49 @@ Token rotation (`auth.enroll_rotate`) keeps the same consumer and preserves its 
 moment the new one is minted. The consumer-side ceremony is in
 [the wire contract](wire-contract-v1.md#21-enrollment-for-a-consumer-with-no-supervised-identity).
 
+### Approving from the Alfonso desktop
+
+The Alfonso desktop can also approve a plugin's enrollment, or give a module or an
+enrolled plugin more access, without the master key. The desktop asks the vault
+(`operator.request`); the vault checks everything the change would check, stores a
+pending request and files one approval card in Cingulate. The person approves it
+in an Alfonso app, which signs the card's statement (Face ID, Touch ID, Windows
+Hello or the password), and the vault applies the change in one transaction. The
+card shows the computer, the plugin's names and display name, and every grant the
+change writes. The wire details are in
+[the wire contract](wire-contract-v1.md#20a-desktop-access-approvals-operatorrequest-operatorrequest_status-accessapprove).
+
+Limits to know:
+
+- **Only `read` and `list` grants**, with an `exact` or `category` selector, can be
+  requested from the desktop, and an enrollment can carry at most the four grants
+  the plugin proposed. Every other operation (`sign`, `open`, `deposit`,
+  `account_token`, `seal`, `policy_token`) and `--keep-grants` stay at the terminal:
+  `ck auth grant` and `ck auth enroll approve`.
+- **Only enrolled names.** The desktop grants access to `enrolled:<name>` only when a
+  live plugin has that name; otherwise it is refused `principal_not_enrolled`. A
+  plugin that is still asking to enroll gets its access with its enrollment card,
+  from the grants it proposed. Approval is for the plugin that was reviewed: if it is
+  revoked and the name enrolled again before approval, the request fails.
+- **Only the secrets home approves.** A vault whose agent secrets live on another
+  computer refuses desktop requests and approvals with `secret_home_elsewhere`,
+  naming the home (`remote_setup_incomplete` while that setup is unfinished),
+  because the phone's approval key is registered only on the home. Approve a plugin
+  that enrolls on such a computer with `ck auth enroll approve` there.
+- **An approver must exist**: a paired phone approval key, or the development switch
+  below. Without one, the desktop gets `no_approver` and nothing is stored.
+- A request stays open **one hour**. A decline in the app refuses it; an unanswered
+  one expires. At most 16 requests are pending at a time. Approving an enrollment
+  gives the plugin at least 15 minutes to collect its token.
+
+Every request writes an `access_request` audit row with the actor
+`operator_app:alfonso-desktop`. Every approval writes an `access_approval` row whose
+actor is the approver: `fed-phone:<fingerprint>` for a paired phone, or
+`desktop-development` for the development route. The enrollment and grant rows the
+approval writes, and the new enrollment's `approved_by`, carry the same approver.
+`ck auth enroll list`, `ck auth grants` and `ck auth audit` show the result as for a
+terminal approval.
+
 ### Connect OpenCode or Pi
 
 The [claustrum-auth](https://github.com/cortexkit/claustrum-auth) plugin serves OpenCode 1,
@@ -1324,6 +1367,8 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `fetch_anomaly` | Record a read-surface fetch-rate or enumeration anomaly. |
 | `grant_create` | Create a principal-scoped exact or category operation grant. |
 | `grant_revoke` | Revoke a principal-scoped exact or category operation grant. |
+| `access_request` | Store a desktop access request (`operator.request`): a plugin enrollment or a `read`/`list` grant awaiting a signed approval, or an already-live grant answered at once. The target is the vault-minted request id and the actor is `operator_app:alfonso-desktop`. Nothing is granted. |
+| `access_approval` | Record the approval of a desktop access request (`access.approve`). The target is the request id and the actor is the approver, `fed-phone:<fingerprint>` or `desktop-development`; the op's own `enroll_approve` or `grant_create` rows, and the new enrollment's `approved_by`, carry the same actor. A refused or failed decision, an identical resend and a decline add no row. |
 | `declaration_seen` | Replace a module's last-seen declaration; `payload_hash` is lowercase-hex SHA-256 of the stored `grants_json` bytes. |
 | `settings_refs_seen` | Replace a module's last-seen settings revision or reference list; `payload_hash` is lowercase-hex SHA-256 of the stored `refs_json` bytes. |
 | `enroll.approve` | Approve a pending enrolled-consumer incarnation. |
@@ -2179,3 +2224,11 @@ The development desktop sends the phone's canonical envelope with a 32-zero
 These approvals are audited as `desktop-development`. Turning the switch off
 stops new development approvals; existing grants retain their original expiry.
 The phone path remains paired, production-attested and signed.
+
+The switch also lets the development desktop approve desktop access requests
+(see "Approving from the Alfonso desktop"), but only from a route the daemon
+stamped as the Alfonso desktop, with params exactly `{envelope_b64url}`. It counts
+as an approver, so `operator.request` does not answer `no_approver` while it is on.
+The `access_approval` row and the new enrollment's `approved_by` name
+`desktop-development`. Turning the switch off also stops an approval that is
+already waiting for the vault.

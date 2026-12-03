@@ -24,6 +24,30 @@ MIN_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs
 MAX_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
 ACCESS_REQUEST_RETENTION_LIMIT_MS crates/credentials-core/src/store_access_card.rs terminal_access_requests_and_extra_cards_are_pruned_at_twenty_four_hours
 #
+# Desktop access approvals (wire contract section 20a) use ten limits. Seven are
+# checked rows in this file:
+#   1 hour request lifetime   MAX_ACCESS_REQUEST_AGE_MS (above)
+#   16 live requests          MAX_LIVE_ACCESS_REQUESTS (above)
+#   request-key length 16-64  MIN_ACCESS_REQUEST_KEY_BYTES, MAX_ACCESS_REQUEST_KEY_BYTES (above)
+#   24 h retention            ACCESS_REQUEST_RETENTION_LIMIT_MS (above)
+#   4 grants per enrollment   REQUESTED_GRANTS_LIMIT (below)
+#   60 s last-use rewrite     ENROLLMENT_LAST_USED_MIN_INTERVAL_MS (below)
+#   120 s issue window        SECRET_ISSUE_SKEW_LIMIT_MS (below; shared with secret
+#                             approvals, and the access envelope is refused one
+#                             millisecond past it in
+#                             envelope_and_request_mismatches_do_not_change_a_pending_request)
+# The other three have names without a threshold word, so the scan cannot see them
+# and they cannot be checked rows. They are recorded here with the tests that
+# exercise them; none of these is an exact two-sided boundary test.
+#   15 min token window and enrollment hold  ENROLLMENT_PENDING_TTL_MS crates/credentials-core/src/enrollment.rs
+#       development_approval_without_phone_keys_extends_the_token_window
+#       access_request_enrollment_hold_stops_at_original_expiry_without_shortening_the_hold
+#   20 s Cingulate call deadline  CALL_TIMEOUT crates/credentials-module/src/access_cingulate.rs
+#       answers_timeout_still_sweeps_files_and_withdraws
+#   10 s answers poll             PASS_INTERVAL crates/credentials-module/src/access_cingulate.rs
+#       idle_does_not_poll_and_an_operator_request_restarts_passes
+#
+#
 # Hand-maintained, and checked by scripts/threshold-controls.py. Unlike the
 # endpoint and domain-separator manifests this one is NOT derived: the mapping
 # from a threshold to the test that covers its boundary cannot be recovered by

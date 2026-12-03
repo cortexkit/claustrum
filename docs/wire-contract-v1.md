@@ -127,6 +127,10 @@ and `module_secret.*` are exceptions: their typed-param decode failures are clas
 failures are `Response` refusals with `result.error.{code, class, message}` and
 `invalid_params`/`permanent` (§ 20 and § 21). Before admission they get the uniform
 `not_found` response with no `message`, even when the params could not be decoded.
+`operator.request` and `operator.request_status` are exceptions too: after
+admission, their param decode failures are `Response` refusals
+`result.error.{code, class}` with `invalid_params`/`permanent` and no `message`
+(§ 20a). `access.approve` param failures keep the transport `Error` shape.
 Purpose-bound ck-bus signing input refusals use the classless transport `Error`
 shape with `invalid_params`, after authorizing the caller; ordinary request decoding
 is unchanged.
@@ -442,7 +446,10 @@ The ceremony is `auth.enroll_propose` → operator approval → `auth.enroll_pol
    field as `invalid_params`; clients must explicitly choose whether to retry without
    it, since that refusal also identifies malformed grants. A resumed proposal keeps
    the first request's list and display name; it cannot widen or remove either.
-2. **Wait.** An operator approves with the master key (`ck auth enroll approve`).
+2. **Wait.** An operator approves with the master key (`ck auth enroll approve`),
+   or the person approves from the Alfonso desktop with a signed approval (§ 20a).
+   A desktop approval moves the request's expiry to at least 15 minutes after the
+   approval, so keep polling until then.
    `ck auth enroll list` shows the proposed display name. Approval admits a NAME and mints nothing — which is what stops a squatter who proposed
    a name it does not hold from collecting a token even if approval is granted by mistake.
 3. **Poll.** Send `request_secret` as the original 64 lowercase hex characters,
@@ -4636,6 +4643,7 @@ and the vault's health counts.
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
+| `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 
 Access a module has through a key picked in its approved settings is not listed here.
 
@@ -4682,10 +4690,61 @@ ends an existing phone watch with the same `phone_access_off` refusal.
 Generated samples and their `SHA256SUMS` are in
 `crates/credentials-module/tests/vectors/connectors-v1/`. `inventory.json` includes
 an account with identity and plan, a refused key and its reason, signed-out and
-damaged accounts, a home copy, and the omission of a seeded signing key.
+damaged accounts, a home copy with its `home_computer`, and the omission of a seeded
+signing key.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other shapes.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.
+
+## 16a. Plugins list and sign-in catalog (`enrollment.list`, `login.providers`)
+
+Both are queries with the same admission as `connectors.list` (§ 16). Params are
+the closed empty object `{}`; anything else gets the transport `invalid_params`
+`Error`. A store failure is `result.error {code:"store_error", class:"transient"}`.
+Neither starts a network call or a background timer.
+
+### `enrollment.list`
+
+Returns `{"pending": [...], "enrolled": [...]}`:
+
+- `pending` lists only live pending enrollments (pending and before their expiry),
+  sorted by `created_at_ms`, then `request_id`. Each row has `request_id`,
+  `proposed_name`, `display_name` (omitted when absent), `requested_grants` (an
+  array of `{selector_kind, selector, operation}`), `created_at_ms`,
+  `expires_at_ms` and `access_request`. `access_request` is `null`, or
+  `{request_id, card}` for the live desktop access request (§ 20a) of that
+  enrollment, where `card` is `"open"` while its approval card is open in Cingulate
+  and `"unavailable"` otherwise (not yet filed, or no longer open).
+- `enrolled` lists live enrolled plugins sorted by `name`. Each row has `name`,
+  `display_name` (omitted when absent), `approved_at_ms` and `last_used_ms` (`null`
+  when never used).
+
+No request secret, token or token hash appears. `last_used_ms` is written after a
+plugin's scoped call, authorized by its enrollment token, has succeeded and
+committed, at most once every 60 seconds, and only on the enrollment the token
+belongs to: a plugin enrolled again under the same name never shows an earlier
+plugin's time. A failed last-use write does not change the call's reply.
+
+### `login.providers`
+
+Returns `{"providers": [...]}`: one row per sign-in the desktop can start, from the
+login table and the API-key table, sorted by `id`. Several rows may share a
+`provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
+exactly when `login.start` with that `provider` and `id` would start it; Google
+OAuth and the proprietary drivers are not listed, while `apikey:google` is.
+
+| Field | Value |
+|---|---|
+| `id` | The entry's default login id. Start the sign-in with both `provider` and `id`. |
+| `provider` | The provider name for `login.start`. |
+| `display_name` | The API-key entry's name, or the login's connector name, falling back to `provider`. |
+| `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
+| `device_option` | `true` when a `browser` row also accepts `device: true`. |
+| `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
+
+Samples of both, recorded from the handlers, are in
+`crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`
+(§ 20a).
 
 ## 17. GitHub manifest bindings and activation
 
@@ -6941,6 +7000,390 @@ Codes in the mapper are not necessarily reachable by these ten bodies.
 | `credential_id_is_remote` | This credential belongs to another vault. |
 | All other mapped codes | The vault refused the operation. |
 
+## 20a. Desktop access approvals (`operator.request`, `operator.request_status`, `access.approve`)
+
+The Alfonso desktop can approve a plugin's enrollment, or give a module or an
+enrolled plugin `read` or `list` access to more credentials, without the master
+key. The desktop asks the vault with `operator.request`; the vault checks
+everything the change would check, stores a pending access request, files one
+approval card in Cingulate and answers `approval_required`. The person approves
+the card in an Alfonso app, which signs an envelope over the vault's statement and
+calls `access.approve`. The vault verifies the envelope and applies the stored
+change in one transaction. `operator.request_status` reads the outcome.
+
+Every other grant operation (`sign`, `open`, `deposit`, `account_token`, `seal`,
+`policy_token`), and any selector other than `exact` or `category`, stays
+terminal-only (`ck auth grant`). `ck auth enroll approve` and `admin.op` are
+unchanged by this section.
+
+### Admission and roles
+
+`operator.request` and `operator.request_status` use the desktop admission gate
+of § 20 (`alfonso-desktop` stamp, `Direct` principal, no scope). Any other caller
+gets the uniform `Response` body
+`{"result":{"error":{"code":"not_found","class":"permanent"}}}` before params are
+decoded. `operator.op` still refuses `admin.enroll_approve` and
+`admin.grant_create_v2` with `operator_op_not_allowed`: the desktop widens access
+only through a signed approval. `access.approve` is served on the phone route and
+on the development route (below).
+
+The management manifest declares `operator.request` and `access.approve` as
+`Mutate`, and `operator.request_status`, `enrollment.list` (§ 16a) and
+`login.providers` (§ 16a) as `Query`.
+
+Only the secrets home approves. A vault **approves** when its secret-home role is
+`Single` or `Home`. On any other role every check that names the role answers with
+the role refusal, unchanged, on every route:
+
+| Role | Reply under `result` |
+|---|---|
+| `Remote` | `{"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":"fed-computer:<32 hex>"}}` |
+| `RemoteSetupIncomplete` | `{"error":{"code":"remote_setup_incomplete","class":"permanent","remedy_member":"fed-computer:<32 hex>"}}`, `remedy_member` only when known |
+| role unreadable | `{"error":{"code":"store_error","class":"transient"}}` |
+
+A role refusal on `access.approve` is never reported as `approval_invalid`. A
+plugin enrolling on another computer is approved there with
+`ck auth enroll approve`.
+
+### `operator.request`
+
+Params are exactly `{request_key, op}`. `request_key` is 16 to 64 ASCII
+characters of `[A-Za-z0-9_-]`, chosen by the desktop and saved before it sends:
+the same key and the same op always refer to one request. `op` is one
+`AdminOpBody`, as `ck auth` sends it to `admin.op`:
+
+- `admin.enroll_approve` (`v` 2): `request_id`, `final_name`, optional
+  `display_name`, optional `grant_requested`. `keep_grants` must be absent or
+  `false`.
+- `admin.grant_create_v2` (`v` 2): `principal_kind` (`reserved` or `enrolled`),
+  `principal_id`, `selector_kind` (`exact` or `category`), `selector`, and
+  `operation` (`read` or `list`).
+
+The vault re-serializes `op` from its typed value: object keys in RFC 8785 order,
+no whitespace, defaulted fields omitted, so `keep_grants:false` and an omitted
+`keep_grants` are the same op. Those bytes are stored, compared on key reuse, and
+hashed (lowercase hex SHA-256) as the statement's `op_sha256`.
+
+One write transaction runs these checks, in this order, and stores the request.
+No Cingulate call is made while it is open.
+
+1. **Key.** A known key with different op bytes is `request_key_reused`. A known
+   key with the same op bytes replays: an ended request, or one whose card was
+   filed, returns its `approval_required` payload again (also after a
+   `card_unavailable` reply) or its stored no-card result, and files nothing. A
+   live request whose card was never filed files again (see the reply below); on a
+   vault that does not approve it gets the role refusal instead.
+2. **Role.** A vault that does not approve answers the role refusal and stores
+   nothing.
+3. **Shape.** Any other op, `keep_grants:true`, an operation other than `read` or
+   `list`, or a selector kind other than `exact` or `category` is
+   `op_not_requestable`. A `v` the vault does not serve is
+   `op_version_unsupported`. `admin.op` keeps creating every grant it creates
+   today; this filter is the desktop's only.
+4. **Preflight.** Every check the change's apply runs, in the apply's order,
+   writing nothing:
+   - enrollment: an invalid `display_name` (the store's display-name refusal), an
+     invalid `final_name` (`invalid_principal`), a missing, non-pending or
+     expired pending enrollment (`not_found`), a `final_name` held by a live
+     plugin (`enrollment_name_in_use`), a `final_name` that already has grants
+     (`enrollment_name_has_grants`); with `grant_requested:true`, each stored
+     requested grant is validated for `enrolled:<final_name>` and refused with the
+     grant check's code;
+   - grant: an invalid category (`invalid_category_name`), a reserved key (its
+     `*_reserved` code, for example `bus_key_reserved` or `transfer_key_reserved`),
+     the store's grant validation (its code), and for `enrolled:<name>` no live
+     enrolled plugin of that name (`principal_not_enrolled`). The desktop grants
+     access only to a plugin name that has enrolled; a plugin still asking to
+     enroll gets its access with its enrollment card (`grant_requested`).
+     `admin.op` does not run this last check.
+5. **Hold window.** An enrollment request is accepted only before the pending
+   enrollment's original expiry (created plus 15 minutes). One kept pending past
+   that by an earlier request is `enrollment_hold_exhausted`; nothing is stored.
+6. **Already live.** A grant whose row already exists answers at once with the
+   op's result and no card: `{"grant_created":false,"already_granted":true}`,
+   plus `"declared_covers":true` when a module's declared grants cover it. The
+   request is stored as `approved` and its key replays that result.
+7. **Approver.** With no paired phone approval key and the development switch
+   off: `no_approver`, nothing stored.
+8. **One per target.** A live request for the same pending enrollment, or with the
+   same op bytes for a grant: `access_request_pending`.
+9. **Cap.** At most 16 live requests; a 17th is `too_many_pending`.
+
+The transaction stores the request (card unfiled), its statement and an
+`access_request` audit row with the actor `operator_app:alfonso-desktop`. For an
+enrollment it moves the pending enrollment's expiry to the request's expiry if
+that is later; it never shortens it. The plugin keeps polling `auth.enroll_poll`
+unchanged.
+
+After the commit the vault files the card. When the filing call succeeds the
+reply is:
+
+```json
+{"approval_required":{"request_id":"<64 lowercase hex>","statement_b64url":"<unpadded base64url>","expires_at_ms":1}}
+```
+
+When it fails, the request stays stored and the reply is the transient
+`card_unavailable`; send the same key again to retry. The app reads the outcome
+with `operator.request_status`.
+
+All replies, including refusals, are `Response` frames carrying the reply under
+`result`. Refusals are `{"error":{"code","class"}}` with no message (the role
+refusals add `remedy_member`). Params that are not exactly the two keys, a key that
+breaks its grammar, or an `op` that does not decode get
+`{"error":{"code":"invalid_params","class":"permanent"}}` in the same shape (§ 1a).
+
+| Code | Class | When |
+|---|---|---|
+| `request_key_reused` | `permanent` | The key is bound to different op bytes. |
+| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal (table above). |
+| `op_not_requestable` | `permanent` | Step 3. |
+| `op_version_unsupported` | `permanent` | Step 3. |
+| `not_found` | `permanent` | The pending enrollment is missing, no longer pending, or expired; also the uniform refusal to a caller outside the gate. |
+| `enrollment_name_in_use` | `permanent` | A live plugin already has `final_name`. |
+| `enrollment_name_has_grants` | `permanent` | `final_name` already has grants. |
+| `principal_not_enrolled` | `permanent` | A grant to `enrolled:<name>` with no live plugin of that name. |
+| the apply's grant and name codes | as the store maps them | For example `invalid_principal`, `invalid_category_name`, `bus_key_reserved`, `transfer_key_reserved`. |
+| `enrollment_hold_exhausted` | `permanent` | Step 5. |
+| `no_approver` | `transient` | Step 7. |
+| `access_request_pending` | `permanent` | Step 8. |
+| `too_many_pending` | `transient` | Step 9. |
+| `card_unavailable` | `transient` | The request is stored but the card could not be filed. |
+| `store_error` | `transient` | The store failed. |
+
+### The statement: `ck-vault-access-statement/v1`
+
+The statement is canonical JSON in the broker-action form: the tag in `v`, object
+keys in RFC 8785 order, no whitespace, absent optional keys omitted (never
+`null`), digests in lowercase hex. The app shows it and signs over its SHA-256.
+
+| Field | Value |
+|---|---|
+| `v` | `ck-vault-access-statement/v1` |
+| `request_id` | The vault-minted request id: 32 random bytes as 64 lowercase hex. It is not the request key and not the pending enrollment's id. |
+| `computer` | This vault's `fed-computer:<32 hex>`. Omitted when the vault has no recorded member id; the app then shows no computer. |
+| `op_sha256` | SHA-256 of the canonical op bytes. |
+| `kind` | `enroll` or `grant`. |
+| `principal` | `enrolled:<name>` or `reserved:<module>`. |
+| `proposed_name`, `final_name` | Enrollment only. |
+| `display_name` | Enrollment only: the label the apply will store, the trimmed `op.display_name`, else the proposed label. Omitted when neither exists. |
+| `grants` | The grants the apply will write, each `{selector_kind, selector, operation}`. An enrollment lists 0 to 4 entries from the pending request when `grant_requested` is true, otherwise none; a zero-grant card is valid. A grant lists exactly one. |
+| `issued_at_ms`, `expires_at_ms` | The request's creation and expiry (creation plus 1 hour). |
+
+**Grammar.** The desktop adds no bound beyond what the vault already enforces, and
+a valid card must be drawable:
+
+- an enrolled name (`final_name`, `proposed_name`, the name in `enrolled:<name>`)
+  uses the enrollment-name grammar, which is the category-name grammar
+  `^[a-z][a-z0-9-]{1,31}$`;
+- a `reserved` principal id is any non-empty string without `|`, with no length or
+  character-set cap;
+- a `category` selector matches `^[a-z][a-z0-9-]{1,31}$`;
+- an `exact` selector is any non-empty string the reserved-key rules admit, with no
+  length or character-set cap;
+- `display_name` is 1 to 40 Unicode scalar values with no control, line or
+  paragraph separator, bidirectional or zero-width characters;
+- `grants` has 0 to 4 entries; `selector_kind` is `exact` or `category` and
+  `operation` is `read` or `list`. An app refuses to draw a card with any other
+  value (the decoder-only sample below carries one).
+
+### The envelope: `ck-vault-access-envelope/v1`
+
+The app signs the canonical bytes of:
+
+| Field | Value |
+|---|---|
+| `v` | `ck-vault-access-envelope/v1` |
+| `request_id` | The statement's `request_id`. |
+| `statement_sha256` | Lowercase hex SHA-256 of the statement bytes. |
+| `decision` | `allow`. |
+| `device_fingerprint` | The approving phone's 32-hex fingerprint; `00000000000000000000000000000000` on the development route. |
+| `issued_at_ms` | The app's time of approval, at most `9007199254740991`. |
+
+The vault refuses with `approval_invalid` a non-canonical or malformed envelope,
+another tag (including `ck-broker-action-envelope/v1`), a `request_id` that is not
+64 lowercase hex (a ULID or uppercase hex is refused), a `decision` other than
+`allow`, a fingerprint that is not the caller's, `|now − issued_at_ms|` over
+120 000 ms, or (phone) a signature that is not a valid P-256 DER signature over the
+envelope bytes by the phone's registered approval key.
+
+### `access.approve`
+
+**Phone route.** Params are exactly `{envelope_b64url, signature_b64url}` (unpadded
+base64url). The bind is the paired phone's, as for the other phone operations, in
+this order: a paired build whose `peer_build` is not `production` gets
+`phone_not_attested`; params that are not exactly those keys (`card_ref`
+included) get the transport `Error` frame
+`{"code":"invalid_params","message":"params not decodable: invalid secret params"}`;
+an unavailable pairing lookup gets `pairing_unavailable`; an unpaired or
+unregistered phone gets `phone_not_registered`; then the role refusal; then the
+approval-key lookup and the envelope checks. `access.approve` never writes the phone
+observation row, whether it succeeds, is refused or replays.
+
+**Development route.** With `secret.dev_desktop_approvals` on, the stamped
+`alfonso-desktop` route also serves `access.approve` with params exactly
+`{envelope_b64url}`; `signature_b64url`, `card_ref` or any other key is the same
+transport `invalid_params` `Error`. The switch off, or any caller without the
+desktop stamp, gets the uniform `not_found` before anything else, on every role,
+also for an approval already queued when the switch turns off. Then come the role
+refusal and the envelope checks with the all-zero fingerprint, no key lookup, no
+pairing and no signature. It works with no phone key registered. See also
+"Development desktop approvals".
+
+Then, on both routes, in one transaction:
+
+1. The envelope checks above.
+2. The request by `request_id`: unknown or pruned, a `statement_sha256` that is not
+   the stored statement's, or an `issued_at_ms` before the request's creation is
+   `approval_invalid`.
+3. A decided request: the same envelope bytes from the same fingerprint as the
+   deciding envelope return the stored reply (an identical resend; signatures are
+   verified, not compared). Any other envelope is `already_decided`. A declined
+   request is `already_decided`; an expired one is `expired`.
+4. A pending request past its expiry is marked `expired` and refused `expired`. A
+   live request with an envelope issued at or after its expiry is
+   `approval_invalid` and stays pending.
+5. The preflight of `operator.request` runs again, including
+   `principal_not_enrolled`. For a grant to `enrolled:<name>`, a live plugin of
+   that name that is not the one reviewed (revoked and enrolled again) is
+   `statement_changed`. The vault then rebuilds the statement from current rows;
+   different bytes are `statement_changed`. Each of these ends the request
+   `failed` with that code and applies nothing.
+6. The request is marked `approved` and the stored op is applied. If the apply
+   refuses, the request ends `failed` with the apply's code and nothing is applied.
+7. After an approved enrollment, the pending enrollment's expiry becomes at least
+   now plus 15 minutes, so the plugin has time to collect its token with
+   `auth.enroll_poll`.
+
+Approved:
+
+```json
+{"state":"approved","request_id":"<64 lowercase hex>","result":{"grant_created":true}}
+```
+
+`result` is exactly the reply `admin.op` gives for the op: for an enrollment
+`{"enrollment_id","name","display_name"?}`, for a grant `{"grant_created":true}`
+plus `"declared_covers":true` when declared grants cover it (omitted when the
+declared sets cannot be read). A failed decision answers its refusal
+`{"error":{"code","class"}}`; an identical resend gets the same reply and writes no
+second audit row. Every decision stores the envelope's SHA-256, the fingerprint,
+the decision time and the reply.
+
+On the phone route the reply travels as the phone operations' `Response` under
+`result`; on the development route it is wrapped the same way. Refusals are
+`Response` frames except the transport `invalid_params` `Error`:
+
+| Code | Class | When |
+|---|---|---|
+| `invalid_params` | (transport Error frame, no class) | Params are not exactly the route's keys. |
+| `phone_not_attested` | `permanent` | Phone route, the paired build is not `production` (simulator, development). |
+| `pairing_unavailable` | `transient` | Phone route, the pairing lookup failed. |
+| `phone_not_registered` | `permanent` | Phone route, the phone is not paired or has no approval key. |
+| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. |
+| `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
+| `expired` | `permanent` | The request is past its hour. |
+| `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
+| `not_found` | `permanent` | Development route with the switch off or no desktop stamp; or the apply's own refusal when the pending enrollment is gone (a failed decision). |
+| `enrollment_name_in_use`, `enrollment_name_has_grants`, `principal_not_enrolled`, `statement_changed` | `permanent` | Failed decision (step 5). |
+| the apply's grant codes | as the store maps them | Failed decision. |
+| `store_error` | `transient` | The store failed; the request stays pending. |
+
+**Actors and audit.** The requester is `operator_app:alfonso-desktop`. The approver
+is `fed-phone:<fingerprint>` on the phone route and `desktop-development` on the
+development route. An approval writes an `access_approval` audit row (credential id
+= the request id) with the approver as actor; the op's own audit rows and the
+`approved_by` value of the new enrollment carry the same approver. A failed
+decision writes no `access_approval` row.
+
+### `operator.request_status`
+
+Params are exactly `{request_id}`; others are `invalid_params`. The reply is
+`{state, expires_at_ms, result?, refusal?}`: `state` is `pending`, `approved`,
+`refused` (declined in Cingulate), `expired` or `failed`; `result` is the op's
+result when approved, and `refusal` the code when failed. Unknown or pruned ids
+get `not_found`.
+
+### Lifetime
+
+A request is **live** while it is `pending` and the vault's time is before
+`expires_at_ms` (creation plus 1 hour). Every path uses this: a pending request past
+its expiry reads `expired` before the sweep writes it, and nothing moves it to
+`approved`, `failed` or `refused`. A refusal or expiry never shortens the pending
+enrollment's expiry. Ended requests are pruned 24 hours after they end, with their
+key; a pruned request is `not_found` and its key is free again.
+
+### Approval cards in Cingulate
+
+The vault files and settles cards itself through the daemon's outbound client
+(requester `reserved:claustrum`), on the `cingulate` module's management route,
+with a 20-second deadline per call and never while a store write is open:
+
+| Call | Params the vault sends | Success it reads |
+|---|---|---|
+| `consent.request` | `{"kind":"vault_access","vault_access":{"statement_b64url":"<statement>"}}` | `{"elicitation_id":"<id>"}` |
+| `consent.withdraw` | `{"elicitation_id":"<id>"}` | the card's record, `withdrawn` for a pending card |
+| `consent.answers` | `{"since":<cursor>}`, `0` on first use | `{records, cursor, continuation?}` |
+| `consent.ack` | `{"cursor":<cursor>}` | `{"ok":true}` |
+
+Cingulate returns one `elicitation_id` for byte-identical statement bytes while
+that card is pending, so a same-key retry or a concurrent filing converges on one
+card. A record carries `elicitation_id`, `state` (`answered` or `expired`),
+`answered_choice_id` (`allow` or `decline`, answered only) and the filed body under
+`vault_access.statement_b64url`. Records match requests by the SHA-256 of that
+statement, so a decline counts even when the vault never learned the card's id.
+A bodiless tombstone (`{elicitation_id, state:"expired", settled_at}`) matches only
+by a recorded id; other unmatched records are skipped. A decline marks a live
+request `refused` and applies nothing; an allow record changes nothing (only
+`access.approve` approves).
+
+One daemon task reads the feed at startup and every 10 seconds while any access
+request needs it. Each page's outcomes and its cursor commit together; a page with
+`continuation` is followed at once by `since = continuation`, and the vault then
+acknowledges the committed page's cursor. When a request ends with its card open,
+the vault withdraws the card; a failed withdraw is retried on the next pass.
+Until Cingulate serves the `vault_access` kind, filing fails and `operator.request`
+answers `card_unavailable` with the request stored.
+
+### Recorded samples
+
+`crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/` holds
+`cases.json`, `contract-fixtures.json`, `decoder-only.json` and their `SHA256SUMS`;
+its `README.md` explains the layout and groups the cases. `cases.json` is recorded from the vault's real
+handlers through the desktop, phone and development routes:
+
+- the statement and envelope as literal bytes with their SHA-256, with and without
+  `computer`, plus the phone's DER signature and public key;
+- every `operator.request` reply listed above, each `access.approve` refusal in the
+  frame its route sends, approvals of a zero-grant and a 4-grant enrollment card
+  and of a card with non-ASCII and punctuation strings, the no-card already-live
+  results with and without `declared_covers`, a decline, expiry, failed decisions
+  and identical resends, and `operator.request_status` in each state;
+- the vault's outgoing `consent.request`, `consent.answers`, `consent.ack` and
+  `consent.withdraw` params;
+- `enrollment.list`, `login.providers`, `login.start` by id and
+  `provider_required` (§ 16a, § 21).
+
+The vault's clock is fixed for the recording. Only two values are replaced after
+recording, both random and in no signed byte: the `enrollment_id` in an enrollment
+approval's result (64 zeros) and the `login.start` session id (32 zeros).
+
+`contract-fixtures.json` holds labelled fixtures, not recordings: the Cingulate
+replies the vault's stand-in serves, written from Cingulate's requester contract
+(a filing reply, allow and decline records, a tombstone, a withdraw result, a
+two-page `consent.answers` feed and a `consent.ack` result). The decline record's
+`answered_choice_id` is the value the vault reads (`decline`). They are checked
+against Cingulate's implemented `vault_access` kind before desktop approval is
+used. `decoder-only.json` is a synthetic statement no vault mints, with an unknown
+grant `selector_kind`; apps must refuse to draw it.
+
+Regenerate all four files from the handlers; do not edit them by hand:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte -- --exact
+```
+
+Apply the tag `vault-access-approval-vectors-v1` only after the handlers and
+samples are on master and CI is green. The tag is immutable once created.
+
 ## 21. `login.start`, `login.complete`, `login.cancel`, `login.watch`
 
 These methods use the desktop admission gate in § 20. The vault performs the
@@ -6951,13 +7394,28 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider, id?, replace, device?, account_id?}`. `provider` and `id`
+Params: `{provider?, id?, replace, device?, account_id?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
-The provider names are those of `ck auth login --provider`. With no `id`, the
+The provider names are those of `ck auth login --provider` and the `provider`
+values of `login.providers` (§ 16a). With no `id`, the
 vault resolves the provider's default, preferring OAuth, then Google OAuth,
 then an API-key row. A mismatched or invalid id is refused before provider I/O.
 `replace: false` refuses an existing resolved id at start; the check at commit
 is authoritative. `replace: true` may replace only a credential of the same kind.
+
+**Signing in again by id.** `provider` may be omitted to sign in again to a
+stored login. Then `id` and `replace: true` are both required (otherwise
+`invalid_params`), and the record must exist in this vault (otherwise the uniform
+`not_found` `Response`). The vault derives the provider from the one catalog entry,
+in either the login or the API-key table, whose default id the stored id matches,
+then starts exactly as if that `provider` had been sent with the same `id`,
+`device` and `account_id`: `device: true` on an API-key row is still
+`invalid_params`, and a row that prompts for an account id still needs
+`account_id`. `copilot:github` starts its device login, `apikey:google` a key
+session, and an OAuth row its browser login. An id that matches no entry or more
+than one, or whose entry the desktop cannot sign in to (Google OAuth, Snowflake and
+the other proprietary drivers), is `provider_required` (`permanent`): ask the
+person to choose the provider. With `provider` given, behavior is unchanged.
 
 The success result is `{session, mode, url?, url_complete?, user_code?}`. `session`
 is an opaque 32-character lowercase hex string bound to the starting channel
@@ -7068,6 +7526,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | `exists` | `permanent` | A credential already exists for this id. |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
+| `provider_required` | `permanent` | The vault cannot tell which provider signs in to this id; name the provider. |
 | `login_session_unknown` | `permanent` | The login session is unknown. |
 | `login_session_closed` | `permanent` | The login session no longer accepts input. |
 | `login_session_limit` | `transient` | Too many login sessions are active. |
@@ -7137,6 +7596,12 @@ harness label starts with `fed-`, is never admitted.
 There is no signature field: `signature_b64url`, even empty, is `invalid_params`.
 `card_ref` has the same optional display-reference grammar as phone secret
 approvals; it is not used for manifest approvals.
+
+The switch also opens `access.approve` (desktop access approvals, § 20a), but only
+on a route the daemon stamped `alfonso-desktop`; every other local caller gets
+`not_found`. Its params are exactly `{envelope_b64url}` (no `card_ref`), its
+envelope is `ck-vault-access-envelope/v1` with the all-zero fingerprint, and it
+works with no phone key registered. Approvals name `desktop-development`.
 
 Decode `envelope_b64url` to the exact canonical phone envelope bytes:
 `ck-secret-use-envelope/v1` for agent and flow requests, or

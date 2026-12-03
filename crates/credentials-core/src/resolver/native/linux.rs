@@ -18,6 +18,14 @@ const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
+/// How long one bus call may take before the store is reported unavailable. A write
+/// makes the keyring daemon re-encrypt and save its whole keyring file, which has taken
+/// over 5 seconds on a busy machine (a first `CreateItem` on a hosted CI runner timed
+/// out at 5). The bound exists only for a keyring daemon that stops answering: a locked
+/// collection is refused before any call is made, and when a call answers that the
+/// person must unlock or confirm something, the vault refuses instead of waiting.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn bus_error(e: impl ToString) -> MasterKeyError {
     unavailable("secret-service", e)
 }
@@ -49,7 +57,7 @@ impl Session {
     fn connect() -> Result<Self, MasterKeyError> {
         let connection = Builder::session()
             .map_err(bus_error)?
-            .method_timeout(Duration::from_secs(5))
+            .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(bus_error)?;
         let service = Proxy::new(&connection, DESTINATION, ROOT, SERVICE).map_err(bus_error)?;

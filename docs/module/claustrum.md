@@ -1,0 +1,132 @@
+# Credential Vault
+
+## Intro
+
+The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks you before an agent may use a secret.
+
+## What it does
+
+- **Holds your credentials.** Logins, API keys, connection strings, cookies and other secrets live in one encrypted store, not in each tool's files.
+- **Keeps logins working.** Only the vault refreshes OAuth tokens, and refresh tokens never leave it, so two tools can't race each other into a provider revoking the login.
+- **Gives each module only what you allow.** A module or plugin can use a credential only if a grant covers it, and each grant allows one action, such as reading a token or signing.
+- **Lets agents use secrets without seeing them.** After you approve, the vault puts the password or API key into the agent's request.
+- **Shares logins with your paired computers**, without the refresh token leaving the vault that holds the login.
+
+Modules that use it:
+
+- **Model Runner** calls models with your logins and keys; **AI Model Routing** sees their names, plans and state, never values; **Usage Limits** receives quota readings the vault vouches for.
+- **Third-Party Harnesses** sign-in plugins let OpenCode, Pi and Claude Code use your model logins.
+- **Agent Foundational Toolkit**, **Browser and Computer Use** and **Automations** use agent secrets you approved; **Service Connections** uses GitHub App keys.
+- **Context and Memory Manager** and **Agents and Projects** sign and seal shared records with vault keys.
+- **Connected Devices** pairs your computers and carries approvals; **Approvals** shows the vault's approval cards.
+
+## How to use it
+
+**Install.** Run `ck upgrade`, then `ck setup claustrum`. Setup creates the master key; if it was interrupted first, run `ck auth bootstrap`. Check with `ck auth status`.
+
+**Sign in to a provider.** Run `ck auth login` and pick a provider. The vault makes its own login, separate from any other tool's. Give a second account a label:
+
+```sh
+ck auth login --provider anthropic --id oauth:anthropic:work
+```
+
+**Store an API key or other secret.** Run `ck auth put`, pick the kind, name it, and paste the value at the hidden prompt, which keeps it out of shell history.
+
+**Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks to enroll. Approve it with `ck auth enroll approve`, or request approval in the desktop app and confirm on your approving device.
+
+**Give a module access.** Run `ck auth grant` with the module, the credential or category, and the action. An API key you pick in a module's settings is granted to it when you approve the setting.
+
+**Fix a login.** Sign in again on the same id; modules keep working without new setup:
+
+```sh
+ck auth login --provider anthropic --id oauth:anthropic --replace
+```
+
+**Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; signing in again brings it back. `ck auth remove --id <id>` deletes it for good.
+
+## Features
+
+- **Built-in sign-in** for Anthropic, OpenAI, xAI, Google, GitHub Copilot and more, plus many API-key and web-search providers, checking keys where the provider allows.
+- **Master key storage, per platform:**
+  - macOS: the login Keychain. In a desktop session, a locked keychain shows the system unlock prompt.
+  - Linux: Secret Service (GNOME Keyring or KWallet). The keyring must already be unlocked; the vault never prompts.
+  - Windows: Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too; use a key file to keep it on one computer.
+  - Any platform: a key file kept outside the vault's data folder, for headless machines.
+- **Process hardening** stops other programs running as you from reading the vault's memory, on all three systems.
+- **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
+- **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
+
+## Security
+
+**What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/`. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key stays in your OS key store or key file, never in the data folder, and backups don't contain it.
+
+**What it can reach.** The sign-in and token addresses of the providers it supports and, for sharing, your paired computers through Connected Devices.
+
+**Who gets what.** Modules and plugins get only what a grant allows, and no grant implies another. Signing and encryption keys never leave the vault; modules ask it to sign or open instead. A refusal looks the same whether a credential doesn't exist or isn't granted, so it never reveals what you store. Changes need the master key, which `ck auth` uses for you, or your approval.
+
+**Approvals.** Agent secrets are released only after you approve on your approving device; today that is a paired phone running the production app. New plugins and added access for a module or plugin also need your approval, at the terminal or on your approving device.
+
+**Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
+
+**Shared logins.** A paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. API keys move only when you send one and the other computer accepts it.
+
+**Known limits:**
+
+- Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. The vault makes this detectable and revocable, not impossible.
+- Deleting the newest audit entries leaves a shorter log that still verifies.
+- Claude subscription logins are ended by Anthropic roughly every four weeks and must be signed in again.
+- Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
+- Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
+
+## Settings
+
+Settings live in `claustrum.jsonc` in the CortexKit config folder (`~/.config/cortexkit/` on macOS and Linux, your roaming `APPDATA` folder on Windows) and apply without a restart. If you've locked CortexKit's configuration with `ck config stamp`, an edit is only a proposal: review it with `ck config plan`, then `ck config apply <digest>` and approve it in the desktop app.
+
+### `/login_sharing`
+
+Shares this computer's logins with your paired computers, and accepts the logins they share. Default: `true`. Set it to `false` to keep this computer's vault separate:
+
+```jsonc
+{ "login_sharing": false }
+```
+
+Turning it off also removes the shared copies this computer received; access you granted by hand stays. Turning it on again restores sharing. An invalid value never turns sharing on.
+
+## Commands
+
+The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one's flags.
+
+| Command | What it does | Example |
+|---|---|---|
+| `login` | Sign in to a provider, or replace a broken login | `ck auth login --provider openai` |
+| `logout` | Stop serving a credential, reversibly | `ck auth logout --id oauth:xai` |
+| `status` | Vault health and every credential, without secrets | `ck auth status` |
+| `list` | Every credential with its state and version | `ck auth list --json` |
+| `put` | Store an API key, connection string, cookie or secret | `ck auth put` |
+| `grants` | List the access you granted | `ck auth grants` |
+| `grant` | Let a module or plugin use a credential or category | `ck auth grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
+| `revoke-grant` | Remove one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
+| `enroll` | List, approve, deny or revoke plugins | `ck auth enroll approve --request-id <id> --grant-requested` |
+| `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
+| `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
+| `secret` | Manage agent secrets and their grants | `ck auth secret list` |
+| `events` | Why a credential stopped working | `ck auth events --limit 50` |
+| `verify-audit` | Check the audit log hasn't been altered | `ck auth verify-audit` |
+
+## Troubleshooting
+
+**Health.** `ck auth status` and the vault's health line show one of:
+
+- `ok`: the store is readable and every credential is working or signed out on purpose.
+- `degraded`: still serving, but a credential needs signing in again or can't be read, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`).
+- `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
+
+**`ck doctor`** names up to three logins that need signing in again and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
+
+**Common problems:**
+
+- *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
+- *The master key can't be found (exit code 4).* Unlock your keychain, keyring or Credential Manager, or check the key file's path and permissions. Never create a new master key: the store can't be read without the original.
+- *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
+- *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Check `ck auth remote list` there.
+- *The audit check fails.* A message about no key slot means the wrong key or vault, not tampering.

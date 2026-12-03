@@ -52,7 +52,7 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
   - Linux: Secret Service (GNOME Keyring or KWallet). The keyring must already be unlocked; the vault never prompts.
   - Windows: Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too; use a key file to keep it on one computer.
   - Any platform: a key file kept outside the vault's data folder, for headless machines.
-- **Process hardening** stops other programs running as you from reading the vault's memory, on all three systems.
+- **Process hardening** on all three systems blocks the usual ways another program running as you could attach to the vault and read its memory. An administrator account can still get past it.
 - **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
 

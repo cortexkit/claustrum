@@ -303,6 +303,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             record.detected_plan.as_ref(),
         );
         attach_condition(&mut value, entry.condition);
+        // A copy names the computer that holds the login, so the desktop can say where
+        // to sign in again. Local rows are held here and carry no such field.
+        value["home_computer"] = json!(record.home_member);
         rows.push(value);
     }
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));

@@ -2359,6 +2359,20 @@ mod connectors_contract {
                 .unwrap();
             assert_eq!(row["status"]["state"], status);
             assert_eq!(row["setup"][1]["state"], home);
+            assert_eq!(
+                row["home_computer"],
+                "fed-computer:22222222222222222222222222222222"
+            );
+            let local: Vec<_> = body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["setup"].as_array().unwrap().len() == 1)
+                .collect();
+            assert!(!local.is_empty());
+            for local in local {
+                assert!(local.get("home_computer").is_none(), "{local}");
+            }
         }
         store
             .set_federation_member_mapping_audited(

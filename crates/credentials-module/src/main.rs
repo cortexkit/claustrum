@@ -54,6 +54,7 @@ mod operator_admission;
 mod operator_op_tests;
 mod org_learner;
 mod plan_warnings;
+mod plugin_reads;
 mod policy_token;
 mod read_surface;
 mod secret_phone;
@@ -2149,10 +2150,9 @@ async fn dispatch_request(
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
-    if method
-        .as_ref()
-        .is_some_and(|request| connectors::is_op(&request.method))
-    {
+    if method.as_ref().is_some_and(|request| {
+        connectors::is_op(&request.method) || plugin_reads::is_op(&request.method)
+    }) {
         return serve_read_request(
             decoded,
             writer,
@@ -2520,6 +2520,7 @@ async fn serve_read_request(
         }
     };
 
+    let last_use = plugin_reads::LastUse::capture(&request.method, &request.params);
     let result = match request.method.as_str() {
         method if module_secret::is_op(method) => {
             let route = federation::RouteCaller::Principal(caller.clone());
@@ -2596,6 +2597,10 @@ async fn serve_read_request(
         }
         method @ ("connectors.list" | "connectors.watch") => {
             return connectors::serve(header, writer, surface, admin, method, &request.params)
+                .await;
+        }
+        method if plugin_reads::is_op(method) => {
+            return plugin_reads::serve(header, writer, surface, admin, method, &request.params)
                 .await;
         }
         method @ ("secret.use"
@@ -3028,6 +3033,9 @@ async fn serve_read_request(
             .await;
         }
     };
+    if let Some(last_use) = last_use {
+        last_use.record_if_succeeded(surface.store(), &result).await;
+    }
 
     let body = serde_json::to_vec(&result).map_err(ModuleError::Json)?;
     let response = Frame::build_with_version(
@@ -21768,6 +21776,8 @@ mod tests {
     ///             fixed admission name only, never request or credential fields
     ///   info!     admitted development desktop approval (including `policy.approve_action`):
     ///             fixed text only, no ids
+    ///   warn!     a plugin's last-use time could not be recorded: fixed text only, never
+    ///             the enrollment token, consumer name or store error
     ///   warn/debug! hub login reconciliation: fixed text and home/row ids only,
     ///               never a login value, condition or underlying error
     ///   warn!     manifest activation downgrade: member id and two version integers,
@@ -21891,6 +21901,7 @@ mod tests {
             include_str!("org_learner.rs"),
             login_daemon,
             login_shared,
+            include_str!("plugin_reads.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -21908,7 +21919,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 1, 40, 0),
+            (1, 2, 1, 41, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22034,6 +22045,13 @@ mod tests {
         ]);
         assert_eq!(output_site_arguments(sources[8], &shapes), vec![("info".into(), "target: \"connectors\", \"unsigned_desktop_development_admission admitted connectors read\"".into())]);
         assert_eq!(account_sites, vec![("warn".into(), "\"account worker exchange refused permanently; signer or contract vector may be wrong\"".into())]);
+        assert_eq!(
+            output_site_arguments(include_str!("plugin_reads.rs"), &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"enrollment\", \"plugin last-use time not recorded\"".into()
+            )]
+        );
         let mut sites = 0;
         for source in sources {
             for (call, args) in output_site_arguments(source, &shapes) {

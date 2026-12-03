@@ -1350,3 +1350,243 @@ async fn login_params_are_never_in_request_debug_or_decode_refusals() {
         assert!(!result.to_string().contains(marker));
     }
 }
+
+fn create_record(rig: &Rig, id: &str) {
+    rig.store
+        .create(
+            id,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"inert".to_vec(), None),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let listed = call(&rig, "login.providers", json!({})).await;
+    let rows = listed["providers"].as_array().unwrap();
+    let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(ids, sorted, "rows are unique and sorted by id");
+
+    // The real resolver over every entry of both tables, each with its own provider key
+    // and default id. An entry counts only when the start selects that same entry.
+    let sessions = LoginSessions::default();
+    let start = |provider: &str, id: &str, account_id: Option<String>| {
+        StartParams {
+            provider: Some(provider.into()),
+            id: Some(id.into()),
+            replace: false,
+            device: None,
+            account_id,
+        }
+        .resolve("test", &sessions)
+    };
+    let mut expected = std::collections::BTreeSet::new();
+    for entry in LOGIN_PROVIDERS {
+        if let Ok((_, Selection::Browser(wire) | Selection::Device(wire, _))) =
+            start(entry.key, entry.default_id, None)
+        {
+            if wire.default_id == entry.default_id {
+                expected.insert(entry.default_id);
+            }
+        }
+    }
+    for entry in API_KEY_PROVIDERS {
+        let account = entry
+            .account_id_prompt
+            .map(|_| "0123456789abcdef0123456789abcdef".to_owned());
+        if let Ok((_, Selection::Key(row, _))) = start(entry.key, entry.default_id, account) {
+            if row.default_id == entry.default_id {
+                expected.insert(entry.default_id);
+            }
+        }
+    }
+    assert_eq!(
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed"))
+            .clone()
+    };
+    for (id, provider, mode) in [
+        ("chatgpt:openai", "openai", "browser"),
+        ("apikey:openai", "openai", "key"),
+        ("apikey:google", "google", "key"),
+        ("copilot:github", "github-copilot", "device"),
+    ] {
+        assert_eq!(
+            (row(id)["provider"].clone(), row(id)["mode"].clone()),
+            (json!(provider), json!(mode))
+        );
+    }
+    assert_eq!(
+        row("apikey:cloudflare-workers-ai")["account_id"],
+        "required"
+    );
+    assert_eq!(row("apikey:openai")["account_id"], "none");
+    assert_eq!(
+        row("apikey:openai")["display_name"],
+        api_key_provider("openai").unwrap().display_name
+    );
+    assert_eq!(row("oauth:xai")["device_option"], true);
+    assert_eq!(row("copilot:github")["device_option"], false);
+    for id in [
+        "oauth:google",
+        "antigravity:google",
+        "oauth:gmail",
+        "oauth:snowflake",
+    ] {
+        assert!(!ids.contains(&id), "{id} must not be listed");
+    }
+    for proprietary in ["cursor", "devin", "snowflake", "digitalocean"] {
+        assert!(
+            rows.iter().all(|row| row["provider"] != proprietary),
+            "{proprietary} must not be listed"
+        );
+    }
+    for row in rows {
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "account_id",
+                "device_option",
+                "display_name",
+                "id",
+                "mode",
+                "provider"
+            ]
+        );
+    }
+    // The prompted row is listed, and starting it still needs the account id.
+    error(
+        &call(
+            &rig,
+            "login.start",
+            json!({"provider":"cloudflare-workers-ai", "replace":false}),
+        )
+        .await,
+        "invalid_params",
+        "permanent",
+    );
+}
+
+#[tokio::test]
+async fn login_start_by_id_derives_the_provider_of_an_existing_record() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    for id in [
+        "chatgpt:openai",
+        "apikey:google",
+        "apikey:openai:work",
+        "apikey:cloudflare-workers-ai",
+        "oauth:google",
+        "oauth:snowflake",
+        "oauth:not-a-catalog-provider",
+    ] {
+        create_record(&rig, id);
+    }
+    for (params, mode) in [
+        (json!({"id":"chatgpt:openai", "replace":true}), "loopback"),
+        (json!({"id":"apikey:google", "replace":true}), "key"),
+        (json!({"id":"apikey:openai:work", "replace":true}), "key"),
+        (
+            json!({"id":"apikey:cloudflare-workers-ai", "replace":true,
+                "account_id":"0123456789abcdef0123456789abcdef"}),
+            "key",
+        ),
+    ] {
+        let started = call(&rig, "login.start", params.clone()).await;
+        assert_eq!(started["mode"], mode, "{params}");
+        call(&rig, "login.cancel", json!({"session": id(&started)})).await;
+    }
+    let audit = rig.store.read_audit(None).unwrap();
+    for (params, code) in [
+        (
+            json!({"id":"chatgpt:openai", "replace":false}),
+            "invalid_params",
+        ),
+        (json!({"replace":true}), "invalid_params"),
+        (
+            json!({"id":"apikey:openai:work", "replace":true, "device":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"id":"apikey:cloudflare-workers-ai", "replace":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"id":"oauth:google", "replace":true}),
+            "provider_required",
+        ),
+        (
+            json!({"id":"oauth:snowflake", "replace":true}),
+            "provider_required",
+        ),
+        (
+            json!({"id":"oauth:not-a-catalog-provider", "replace":true}),
+            "provider_required",
+        ),
+    ] {
+        error(&call(&rig, "login.start", params).await, code, "permanent");
+    }
+    let missing = raw_reply(
+        &rig,
+        "login.start",
+        json!({"id":"oauth:anthropic", "replace":true}),
+    )
+    .await;
+    assert_eq!(
+        (missing.header.ty, missing.body),
+        (
+            FrameType::Response,
+            serde_json::to_vec(&uniform_not_found()).unwrap()
+        )
+    );
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    assert_eq!(rig.routes.3.registry().active, 0);
+}
+
+#[tokio::test]
+async fn login_start_by_id_starts_a_device_login_where_the_entry_has_one() {
+    for (params, event) in [
+        (
+            json!({"id":"copilot:github", "replace":true}),
+            "copilot device start",
+        ),
+        (
+            json!({"id":"oauth:xai", "replace":true, "device":true}),
+            "xai device start",
+        ),
+    ] {
+        let mut device = DeviceRig::new().await;
+        create_record(&device.rig, params["id"].as_str().unwrap());
+        let mut reply = request(&device.rig, 1, "login.start", params).await;
+        respond(
+            device.next_outbound("device authorization request").await,
+            200,
+            auth(900),
+        );
+        let started = frame_result(next_reply(&mut reply, event).await);
+        assert_eq!(started["mode"], "device", "{event}");
+    }
+}

@@ -83,6 +83,7 @@
       },
       {
         "category": "ai_models",
+        "home_computer": "fed-computer:22222222222222222222222222222222",
         "id": "oauth:anthropic:copy",
         "incarnation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "kind": "account",
@@ -122,7 +123,7 @@
         }
       }
     ],
-    "version": "6482b4390255a93a371a1495f4989d03a23f2c37823e9bbc76d8491ece84c07f",
+    "version": "a2cf2f2b980ca31dffdf307a5430dd0eeb3f4f4a99c68a974a1936f74cc87b7c",
     "watch": true
   }
 }

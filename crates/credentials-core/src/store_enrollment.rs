@@ -4,6 +4,10 @@ use super::*;
 
 const RETIRED_UNCOLLECTED_DETAIL: &str = "retired_uncollected";
 
+/// THRESHOLD: a consumer's last-use time is rewritten at most once a minute, so a
+/// plugin making many scoped calls costs one small write per minute, not one per call.
+pub const ENROLLMENT_LAST_USED_MIN_INTERVAL_MS: i64 = 60_000;
+
 struct PollRow {
     secret_hash: String,
     state: String,
@@ -290,6 +294,98 @@ pub fn list_enrollments_read_only_with_schema(
         rows.push(row.map_err(map)?);
     }
     Ok((rows, schema_version))
+}
+
+fn enrollment_plugins_conn(
+    conn: &rusqlite::Connection,
+    now: i64,
+) -> rusqlite::Result<serde_json::Value> {
+    use serde_json::{json, Value};
+
+    // At most one live request exists per enrollment; the ordering only makes the choice
+    // deterministic should that ever not hold.
+    let mut pending = conn.prepare(
+        "SELECT p.request_id, p.proposed_name, p.display_name, p.requested_grants_json, \
+                p.created_at_ms, p.expires_at_ms, \
+                (SELECT a.request_id FROM access_requests a \
+                 WHERE a.kind = 'enroll' AND a.enrollment_request_id = p.request_id \
+                   AND a.state = 'pending' AND ?1 < a.expires_at_ms \
+                 ORDER BY a.created_at_ms DESC, a.request_id LIMIT 1), \
+                (SELECT a.card_state FROM access_requests a \
+                 WHERE a.kind = 'enroll' AND a.enrollment_request_id = p.request_id \
+                   AND a.state = 'pending' AND ?1 < a.expires_at_ms \
+                 ORDER BY a.created_at_ms DESC, a.request_id LIMIT 1) \
+         FROM pending_enrollments p \
+         WHERE p.state = 'pending' AND ?1 < p.expires_at_ms \
+         ORDER BY p.created_at_ms, p.request_id",
+    )?;
+    let mut rows = pending.query([now])?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next()? {
+        let grants = row
+            .get::<_, Option<String>>(3)?
+            .as_deref()
+            .map(decode_requested_grants)
+            .transpose()?
+            .unwrap_or_default();
+        let grants: Vec<Value> = grants
+            .iter()
+            .map(|grant| {
+                let (kind, selector) = match &grant.selector {
+                    crate::enrollment::RequestedGrantSelector::Category(value) => {
+                        ("category", value)
+                    }
+                    crate::enrollment::RequestedGrantSelector::Exact(value) => ("exact", value),
+                };
+                json!({"selector_kind": kind, "selector": selector,
+                    "operation": grant.operation.as_str()})
+            })
+            .collect();
+        let access_request = match row.get::<_, Option<String>>(6)? {
+            Some(request_id) => {
+                // Only an open card is one the person can answer now; an unfiled card,
+                // one owed a withdrawal and a closed one all mean the app has nothing
+                // to show for this request.
+                let card = match row.get::<_, Option<String>>(7)?.as_deref() {
+                    Some("open") => "open",
+                    _ => "unavailable",
+                };
+                json!({"request_id": request_id, "card": card})
+            }
+            None => Value::Null,
+        };
+        let mut entry = json!({
+            "request_id": row.get::<_, String>(0)?,
+            "proposed_name": row.get::<_, String>(1)?,
+            "requested_grants": grants,
+            "created_at_ms": row.get::<_, i64>(4)?,
+            "expires_at_ms": row.get::<_, i64>(5)?,
+            "access_request": access_request,
+        });
+        if let Some(display_name) = row.get::<_, Option<String>>(2)? {
+            entry["display_name"] = json!(display_name);
+        }
+        pending.push(entry);
+    }
+
+    let mut live = conn.prepare(
+        "SELECT name, display_name, approved_at_ms, last_used_ms FROM enrolled_consumers \
+         WHERE revoked_at_ms IS NULL ORDER BY name",
+    )?;
+    let mut rows = live.query([])?;
+    let mut enrolled = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut entry = json!({
+            "name": row.get::<_, String>(0)?,
+            "approved_at_ms": row.get::<_, i64>(2)?,
+            "last_used_ms": row.get::<_, Option<i64>>(3)?,
+        });
+        if let Some(display_name) = row.get::<_, Option<String>>(1)? {
+            entry["display_name"] = json!(display_name);
+        }
+        enrolled.push(entry);
+    }
+    Ok(json!({"pending": pending, "enrolled": enrolled}))
 }
 
 impl EncryptedStore {
@@ -1183,6 +1279,50 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
+    /// Note that the consumer incarnation `enrollment_id` made a scoped call that has
+    /// already succeeded. Returns whether the stored time changed.
+    ///
+    /// The row is chosen by `enrollment_id`, never by name: a consumer revoked and then
+    /// enrolled again under the same name is a new row with a new id, so a write that
+    /// arrives late for the old incarnation can never give the new one a use it did not
+    /// make. The time is rewritten only when it is unset or at least
+    /// [`ENROLLMENT_LAST_USED_MIN_INTERVAL_MS`] old, which bounds the writes a busy
+    /// plugin causes.
+    ///
+    /// A display value, not an authority: like the other diagnostic writers this skips
+    /// the writer fence, and the caller logs and drops any error rather than failing the
+    /// call it describes.
+    pub fn record_enrollment_last_used(
+        &self,
+        enrollment_id: &str,
+        now: i64,
+    ) -> Result<bool, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE enrolled_consumers SET last_used_ms = ?2 \
+                     WHERE enrollment_id = ?1 \
+                       AND (last_used_ms IS NULL OR last_used_ms <= ?2 - ?3)",
+                    rusqlite::params![enrollment_id, now, ENROLLMENT_LAST_USED_MIN_INTERVAL_MS],
+                )
+            })
+            .map(|changed| changed > 0)
+            .map_err(StoreOpError::from)
+    }
+
+    /// The plugins list the desktop shows: live pending enrollments and live consumers,
+    /// read from one snapshot, as the `enrollment.list` reply body.
+    ///
+    /// A pending enrollment is listed only while `now < expires_at_ms`, in
+    /// `created_at_ms` then `request_id` order, with the live access request for it (if
+    /// any) and whether that request's approval card is open in Cingulate. Consumers are
+    /// listed by name. Request secret hashes and token hashes are never selected.
+    pub fn enrollment_plugins(&self, now: i64) -> Result<serde_json::Value, StoreOpError> {
+        self.store
+            .with_read(|conn| enrollment_plugins_conn(conn, now))
+            .map_err(StoreOpError::from)
+    }
+
     /// Revoke the live incarnation and all of its name-bound grants atomically, so a
     /// different consumer later admitted under the name cannot inherit its reach.
     pub fn revoke_enrollment(
@@ -1319,5 +1459,258 @@ impl EncryptedStore {
             Err(StoreError::Fenced { .. }) => Ok(()),
             Err(error) => Err(StoreOpError::from(error)),
         }
+    }
+}
+
+#[cfg(test)]
+mod plugins_list_tests {
+    use super::*;
+    use crate::enrollment::RequestedGrant;
+
+    fn enroll(store: &EncryptedStore, name: &str, secret: &str) -> String {
+        let request = store
+            .propose_enrollment(name, &enrollment_secret_hash(secret).unwrap())
+            .unwrap();
+        store
+            .approve_enrollment(&request.request_id, name, "fixture")
+            .unwrap();
+        let EnrollmentPoll::Approved { token, .. } =
+            store.poll_enrollment(&request.request_id, secret).unwrap()
+        else {
+            panic!("an approved enrollment polls its token");
+        };
+        token
+    }
+
+    fn enrollment_id(store: &EncryptedStore, token: &str) -> String {
+        store.resolve_enrollment_token(token).unwrap().unwrap().0
+    }
+
+    fn last_used(store: &EncryptedStore, enrollment_id: &str) -> Option<i64> {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT last_used_ms FROM enrolled_consumers WHERE enrollment_id = ?1",
+                    [enrollment_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap()
+    }
+
+    fn insert_request(store: &EncryptedStore, id: &str, pending: &str, state: &str, now: i64) {
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO access_requests (request_id, request_key, op_bytes, op_sha256, \
+                     kind, enrollment_request_id, state, requester_actor, created_at_ms, \
+                     expires_at_ms, card_state) \
+                     VALUES (?1, ?1, X'7b7d', 'digest', 'enroll', ?2, ?3, 'fixture', ?4, ?5, \
+                     'unfiled')",
+                    rusqlite::params![id, pending, state, now, now + 3_600_000],
+                )
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn enrollment_plugins_lists_live_rows_in_order_with_their_card_and_no_secrets() {
+        let (_root, store) = super::super::taxonomy_tests::rig("plugins-list", 171);
+        let now = now_ms();
+        let requested = serde_json::from_value::<Vec<RequestedGrant>>(serde_json::json!([
+            {"selector":{"category":"llm-provider"},"operation":"read"},
+            {"selector":{"exact":"apikey:one"},"operation":"list"}
+        ]))
+        .unwrap();
+        let first = store
+            .propose_enrollment_with_requested_grants_by(
+                None,
+                "first-plugin",
+                &enrollment_secret_hash(&"a1".repeat(32)).unwrap(),
+                Some("First Plugin"),
+                Some(&requested),
+            )
+            .unwrap();
+        let second = store
+            .propose_enrollment(
+                "second-plugin",
+                &enrollment_secret_hash(&"a2".repeat(32)).unwrap(),
+            )
+            .unwrap();
+        let lapsed = store
+            .propose_enrollment(
+                "lapsed-plugin",
+                &enrollment_secret_hash(&"a3".repeat(32)).unwrap(),
+            )
+            .unwrap();
+        let zed = enroll(&store, "zed-consumer", &"b1".repeat(32));
+        let alpha = enroll(&store, "alpha-consumer", &"b2".repeat(32));
+        let gone = enroll(&store, "gone-consumer", &"b3".repeat(32));
+        store.revoke_enrollment("gone-consumer", "fixture").unwrap();
+        store
+            .with_raw_conn(|conn| {
+                // Equal creation times make the request id the deciding sort key.
+                conn.execute(
+                    "UPDATE pending_enrollments SET created_at_ms = ?1 WHERE state = 'pending'",
+                    [now - 1_000],
+                )?;
+                conn.execute(
+                    "UPDATE pending_enrollments SET expires_at_ms = ?1 WHERE request_id = ?2",
+                    rusqlite::params![now, lapsed.request_id],
+                )
+            })
+            .unwrap();
+        insert_request(&store, "ended", &first.request_id, "refused", now);
+        insert_request(&store, "live", &first.request_id, "pending", now);
+        insert_request(
+            &store,
+            "lapsed-request",
+            &second.request_id,
+            "pending",
+            now - 3_600_000,
+        );
+
+        let card = |store: &EncryptedStore| {
+            store.enrollment_plugins(now).unwrap()["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["request_id"] == first.request_id.as_str())
+                .unwrap()["access_request"]
+                .clone()
+        };
+        let list = store.enrollment_plugins(now).unwrap();
+        let mut ids = [first.request_id.clone(), second.request_id.clone()];
+        ids.sort();
+        assert_eq!(
+            list["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["request_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            "a lapsed enrollment is not listed and equal times sort by request id"
+        );
+        let row = list["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["request_id"] == first.request_id.as_str())
+            .unwrap();
+        assert_eq!(
+            *row,
+            serde_json::json!({
+                "request_id": first.request_id,
+                "proposed_name": "first-plugin",
+                "display_name": "First Plugin",
+                "requested_grants": [
+                    {"selector_kind":"category","selector":"llm-provider","operation":"read"},
+                    {"selector_kind":"exact","selector":"apikey:one","operation":"list"}
+                ],
+                "created_at_ms": now - 1_000,
+                "expires_at_ms": row["expires_at_ms"],
+                "access_request": {"request_id":"live","card":"unavailable"},
+            })
+        );
+        let other = list["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["request_id"] == second.request_id.as_str())
+            .unwrap();
+        assert_eq!(other["requested_grants"], serde_json::json!([]));
+        assert!(other.get("display_name").is_none());
+        assert_eq!(
+            other["access_request"],
+            serde_json::Value::Null,
+            "a request past its expiry is not live, even before the sweep marks it"
+        );
+        assert_eq!(
+            list["enrolled"],
+            serde_json::json!([
+                {"name":"alpha-consumer","approved_at_ms":list["enrolled"][0]["approved_at_ms"],"last_used_ms":null},
+                {"name":"zed-consumer","approved_at_ms":list["enrolled"][1]["approved_at_ms"],"last_used_ms":null},
+            ])
+        );
+        let text = list.to_string();
+        for secret in ["a1", "a2", "b1", "b2"] {
+            let secret = secret.repeat(32);
+            assert!(!text.contains(&secret));
+            assert!(!text.contains(&enrollment_secret_hash(&secret).unwrap()));
+        }
+        for token in [&zed, &alpha, &gone] {
+            assert!(!text.contains(token.as_str()));
+            assert!(!text.contains(&enrollment_secret_hash(token).unwrap()));
+        }
+
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE access_requests SET card_state = 'open', elicitation_id = 'card-1' \
+                     WHERE request_id = 'live'",
+                    [],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            card(&store),
+            serde_json::json!({"request_id":"live","card":"open"})
+        );
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE access_requests SET card_state = 'withdraw_owed' \
+                     WHERE request_id = 'live'",
+                    [],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            card(&store),
+            serde_json::json!({"request_id":"live","card":"unavailable"})
+        );
+    }
+
+    #[test]
+    fn enrollment_last_used_rewrites_at_sixty_seconds_not_before() {
+        let (_root, store) = super::super::taxonomy_tests::rig("last-used-interval", 172);
+        let id = enrollment_id(&store, &enroll(&store, "plugin", &"c1".repeat(32)));
+        let at = 1_800_000_000_000;
+        assert!(store.record_enrollment_last_used(&id, at).unwrap());
+        assert_eq!(last_used(&store, &id), Some(at));
+        assert!(!store
+            .record_enrollment_last_used(&id, at + ENROLLMENT_LAST_USED_MIN_INTERVAL_MS - 1)
+            .unwrap());
+        assert_eq!(last_used(&store, &id), Some(at));
+        assert!(store
+            .record_enrollment_last_used(&id, at + ENROLLMENT_LAST_USED_MIN_INTERVAL_MS)
+            .unwrap());
+        assert_eq!(
+            last_used(&store, &id),
+            Some(at + ENROLLMENT_LAST_USED_MIN_INTERVAL_MS)
+        );
+        assert_eq!(
+            store.enrollment_plugins(at).unwrap()["enrolled"][0]["last_used_ms"],
+            at + ENROLLMENT_LAST_USED_MIN_INTERVAL_MS
+        );
+    }
+
+    #[test]
+    fn a_late_last_use_write_never_reaches_a_reenrolled_name() {
+        let (_root, store) = super::super::taxonomy_tests::rig("last-used-reenrolled", 173);
+        let old = enrollment_id(&store, &enroll(&store, "plugin", &"d1".repeat(32)));
+        store.revoke_enrollment("plugin", "fixture").unwrap();
+        let new = enrollment_id(&store, &enroll(&store, "plugin", &"d2".repeat(32)));
+        assert_ne!(old, new);
+        // The write for a call the old incarnation made lands after the re-enrollment.
+        store.record_enrollment_last_used(&old, now_ms()).unwrap();
+        assert_eq!(last_used(&store, &new), None);
+        assert_eq!(
+            store.enrollment_plugins(now_ms()).unwrap()["enrolled"],
+            serde_json::json!([{"name":"plugin",
+                "approved_at_ms":store.enrollment_plugins(now_ms()).unwrap()["enrolled"][0]["approved_at_ms"],
+                "last_used_ms":null}])
+        );
     }
 }

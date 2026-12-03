@@ -1,0 +1,22 @@
+{
+  "case": "allow.declined",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "approval_declined",
+        "reason": "person"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoiYXBwcm92YWxfZGVjbGluZWQiLCJyZWFzb24iOiJwZXJzb24ifX19",
+  "reply_frame_type": "response",
+  "reply_sha256": "7741226d40cb03b8645c446b10b58ffbe8bee20f508623743f2f7f0ec5255c76",
+  "request": {
+    "method": "secret.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6ImhvdXIiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMzdjYWE5YzA0OTdjNjk2MzM2ODI3ZjUxYWQ5NWIxN2MxYzBmYmZlMjEzOTdmMTc0MWRjNTc0MDhhOTJjZTdhYiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+    }
+  },
+  "summary": "Allow agent_4444444444444444 to use the secret operations-key for an hour."
+}

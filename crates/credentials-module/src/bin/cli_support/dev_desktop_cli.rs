@@ -1,5 +1,4 @@
-//! Unsigned desktop approvals: a development route, off by default, kept in alpha
-//! releases until signed desktop approvals ship, then removed.
+//! Switches for confirmed and development desktop approvals.
 use crate::{commit_admin, store_path, CliError, GlobalArgs};
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
@@ -7,15 +6,27 @@ use credentials_core::{
 };
 
 pub fn setting(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    let usage = || CliError::Usage("secret dev-desktop-approvals takes on, off or status".into());
+    set(global, args, "dev-desktop-approvals", false)
+}
+
+pub fn confirm_setting(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+    set(global, args, "desktop-confirm", true)
+}
+
+fn set(global: &GlobalArgs, args: &[String], name: &str, confirmed: bool) -> Result<(), CliError> {
+    let usage = || CliError::Usage(format!("secret {name} takes on, off or status"));
     let [action] = args else {
         return Err(usage());
     };
     if action == "status" {
-        let status =
-            EncryptedStore::secret_dev_desktop_approvals_status_read_only(&store_path(global))
-                .map_err(|_| CliError::Usage("cannot read dev-desktop-approvals setting".into()))?;
-        println!("dev-desktop-approvals setting {status}");
+        let path = store_path(global);
+        let status = if confirmed {
+            EncryptedStore::secret_desktop_confirm_status_read_only(&path)
+        } else {
+            EncryptedStore::secret_dev_desktop_approvals_status_read_only(&path)
+        }
+        .map_err(|_| CliError::Usage(format!("cannot read {name} setting")))?;
+        println!("{name} setting {status}");
         return Ok(());
     }
     let enabled = match action.as_str() {
@@ -23,16 +34,18 @@ pub fn setting(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         "off" => false,
         _ => return Err(usage()),
     };
-    commit_admin(
-        global,
+    let op = if confirmed {
+        AdminOpBody::SecretDesktopConfirmSet {
+            v: ADMIN_OP_SCHEMA_V2,
+            enabled,
+        }
+    } else {
         AdminOpBody::SecretDevDesktopApprovalsSet {
             v: ADMIN_OP_SCHEMA_V2,
             enabled,
-        },
-    )?;
-    println!(
-        "dev-desktop-approvals setting {}",
-        if enabled { "on" } else { "off" }
-    );
+        }
+    };
+    commit_admin(global, op)?;
+    println!("{name} setting {action}");
     Ok(())
 }

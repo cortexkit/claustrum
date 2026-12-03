@@ -3,6 +3,7 @@ use super::agent_policy_admin::{
     validate_binding_owners, AgentPolicyApproval, PrepareAgentPolicyError,
 };
 use super::gh_manifests::ManifestRootReadError;
+use super::store_agent_secrets::desktop::{ApprovalAuthority, DesktopPreview};
 use super::{
     append_audit_tx, gh_proposals, hex32, payload_hash, EncryptedStore, GhManifestProposal,
     GhManifestSource, GhManifestVersion,
@@ -140,15 +141,39 @@ fn reply(p: &GhManifestProposal) -> Value {
 
 impl EncryptedStore {
     /// Runs under the serializing writer after the caller's approval admission.
-    /// Both approval modes use the same proposal and commitment checks.
     pub(super) fn gh_manifest_approval_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         fingerprint: &str,
-        authority: super::store_agent_secrets::desktop::ApprovalAuthority<'_>,
+        authority: ApprovalAuthority<'_>,
         bytes: &[u8],
         now: i64,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
+        Ok(self
+            .gh_manifest_approval_check(tx, fingerprint, authority, bytes, now, true)?
+            .and_then(DesktopPreview::into_reply))
+    }
+
+    pub(super) fn gh_manifest_desktop_preview(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        fingerprint: &str,
+        authority: ApprovalAuthority<'_>,
+        bytes: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
+        self.gh_manifest_approval_check(tx, fingerprint, authority, bytes, now, false)
+    }
+
+    fn gh_manifest_approval_check(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        fingerprint: &str,
+        authority: ApprovalAuthority<'_>,
+        bytes: &[u8],
+        now: i64,
+        write: bool,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
         let Some(credential_id) = gh_proposals::setup_root_credential_id(tx)? else {
             return Ok(Err(SecretError::ManifestSetupIncomplete));
         };
@@ -180,7 +205,7 @@ impl EncryptedStore {
                     && approved_fingerprint.as_deref() == Some(fingerprint)
                     && now <= issued.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS)
                 {
-                    Ok(reply(&p))
+                    Ok(DesktopPreview::Reply(reply(&p)))
                 } else {
                     Err(SecretError::ApprovalInvalid)
                 },
@@ -225,6 +250,14 @@ impl EncryptedStore {
         } else {
             None
         };
+
+        if !write {
+            // A binding proposal adds one repository to one bot; committed_manifest
+            // just verified that there are no other edits in the successor.
+            return Ok(Ok(DesktopPreview::Summary(
+                "Apply the bot repository changes for 1 bots.".into(),
+            )));
+        }
 
         let actor = authority.actor(fingerprint, true);
         let approval = append_audit_tx(
@@ -296,7 +329,7 @@ impl EncryptedStore {
             )
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
-        Ok(Ok(reply(&p)))
+        Ok(Ok(DesktopPreview::Reply(reply(&p))))
     }
 }
 

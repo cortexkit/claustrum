@@ -443,6 +443,9 @@ fn has_approver(conn: &Connection) -> rusqlite::Result<bool> {
             store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING,
         )?
         .as_deref()
+            == Some("true")
+        || federation_store::read_setting(conn, store_agent_secrets::DESKTOP_CONFIRM_SETTING)?
+            .as_deref()
             == Some("true"))
 }
 

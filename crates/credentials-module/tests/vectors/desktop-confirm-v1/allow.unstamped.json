@@ -1,0 +1,21 @@
+{
+  "case": "allow.unstamped",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoibm90X2ZvdW5kIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "0bce0b6798d1e653a331c727c1fbba4472705a50990aec74fb56e2762a14b235",
+  "request": {
+    "method": "secret.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6ImhvdXIiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMzdjYWE5YzA0OTdjNjk2MzM2ODI3ZjUxYWQ5NWIxN2MxYzBmYmZlMjEzOTdmMTc0MWRjNTc0MDhhOTJjZTdhYiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+    }
+  },
+  "summary": null
+}

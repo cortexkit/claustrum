@@ -1,0 +1,23 @@
+{
+  "case": "delete.confirmed",
+  "reply": {
+    "result": {
+      "results": [
+        {
+          "outcome": "granted",
+          "request_id": "01HF7YAT000000000000000002"
+        }
+      ]
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsicmVzdWx0cyI6W3sib3V0Y29tZSI6ImdyYW50ZWQiLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDIifV19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "1290175f7d2c8abb54799f76ea0f93a520ef95cca3a7dd7291facc71796f9b84",
+  "request": {
+    "method": "secret.delete",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic3RhdGVtZW50X3NoYTI1NiI6IjI1YmFmZjZmZDgwMDViNTc2MzAzMzhhYjU5NzhiODUwNTg3ZmFkNTBjNGQ5Yjk5NzhhNDk5MTJhNDk1M2UyNjUifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+    }
+  },
+  "summary": "Delete the secret operations-key and its 1 grants."
+}

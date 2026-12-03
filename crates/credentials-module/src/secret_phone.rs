@@ -90,7 +90,7 @@ pub enum PhoneAnswer {
     PermissionsOperatorRequired,
 }
 
-fn answer(result: Result<Value, SecretError>) -> PhoneAnswer {
+pub(crate) fn answer(result: Result<Value, SecretError>) -> PhoneAnswer {
     match result {
         Ok(body) => PhoneAnswer::Reply(body),
         Err(SecretError::InvalidParams) => {
@@ -98,6 +98,23 @@ fn answer(result: Result<Value, SecretError>) -> PhoneAnswer {
         }
         Err(error) => PhoneAnswer::Reply(error.body()),
     }
+}
+
+pub(crate) fn parse_desktop_confirmation(
+    method: &str,
+    params: &Value,
+) -> Result<(Vec<u8>, Option<String>), SecretError> {
+    keys(
+        params,
+        &["envelope_b64url"],
+        if method == "secret.approve" {
+            &["card_ref"]
+        } else {
+            &[]
+        },
+    )?;
+    let envelope = base64(text(params, "envelope_b64url")?)?;
+    Ok((envelope, card_ref(params)?.map(str::to_owned)))
 }
 
 fn answer_for_method(method: &str, result: Result<Value, SecretError>) -> PhoneAnswer {

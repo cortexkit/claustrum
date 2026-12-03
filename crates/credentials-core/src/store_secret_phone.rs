@@ -7,6 +7,7 @@ pub const MULTI_HOST_SETTING: &str = "secret.multi_host";
 pub const BASIC_AUTH_SETTING: &str = "secret.basic_auth";
 pub const LOCAL_PROGRAMS_SETTING: &str = "secret.local_programs";
 pub const DEV_DESKTOP_APPROVALS_SETTING: &str = "secret.dev_desktop_approvals";
+pub const DESKTOP_CONFIRM_SETTING: &str = "secret.desktop_confirm";
 
 #[cfg(test)]
 thread_local! {
@@ -266,7 +267,7 @@ impl EncryptedStore {
             if old == Some(rusqlite::types::Value::Text(wanted.to_owned())) {
                 return Ok(false);
             }
-            if matches!(name, LOCAL_PROGRAMS_SETTING | BASIC_AUTH_SETTING | DEV_DESKTOP_APPROVALS_SETTING) && old.is_none() && !enabled {
+            if matches!(name, LOCAL_PROGRAMS_SETTING | BASIC_AUTH_SETTING | DEV_DESKTOP_APPROVALS_SETTING | DESKTOP_CONFIRM_SETTING) && old.is_none() && !enabled {
                 return Ok(false);
             }
             tx.execute(
@@ -653,8 +654,8 @@ fn deposit_key_error(error: StoreOpError) -> SecretError {
     }
 }
 
-pub(super) fn self_member(tx: &rusqlite::Transaction<'_>) -> Result<String, SecretError> {
-    tx.query_row(
+pub(super) fn self_member(conn: &rusqlite::Connection) -> Result<String, SecretError> {
+    conn.query_row(
         "SELECT value FROM settings WHERE name='federation.self_member'",
         [],
         |r| r.get::<_, String>(0),

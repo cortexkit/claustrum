@@ -1,4 +1,5 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
+MAX_OPERATOR_SUMMARY_SCALARS crates/credentials-core/src/store_secret_desktop.rs desktop_confirm_summary_accepts_200_scalars_and_shortens_201
 MODULE_SECRET_MAX_ITEMS crates/credentials-core/src/store_module_secrets.rs module_secret_limit_counts_corrupt_and_protected_items_and_allows_replacement
 MODULE_SECRET_MAX_VALUE_BYTES crates/credentials-core/src/store_module_secrets.rs module_secret_bounds_validate_before_store_access
 MODULE_SECRET_MAX_NAME_BYTES crates/credentials-core/src/store_module_secrets.rs module_secret_bounds_validate_before_store_access

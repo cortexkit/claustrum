@@ -7117,8 +7117,8 @@ No Cingulate call is made while it is open.
    op's result and no card: `{"grant_created":false,"already_granted":true}`,
    plus `"declared_covers":true` when a module's declared grants cover it. The
    request is stored as `approved` and its key replays that result.
-7. **Approver.** With no paired phone approval key and the development switch
-   off: `no_approver`, nothing stored.
+7. **Approver.** With no paired phone approval key and both desktop approval
+   switches off: `no_approver`, nothing stored.
 8. **One per target.** A live request for the same pending enrollment, or with the
    same op bytes for a grant: `access_request_pending`.
 9. **Cap.** At most 16 live requests; a 17th is `too_many_pending`.
@@ -7233,7 +7233,13 @@ unregistered phone gets `phone_not_registered`; then the role refusal; then the
 approval-key lookup and the envelope checks. `access.approve` never writes the phone
 observation row, whether it succeeds, is refused or replays.
 
-**Development route.** With `secret.dev_desktop_approvals` on, the stamped
+**Daemon-confirmed desktop route.** With `secret.desktop_confirm` on, the stamped
+`alfonso-desktop` route serves `access.approve` with exactly `{envelope_b64url}`
+and the local computer fingerprint, without a phone key. See "Desktop-confirmed
+answers" below for the read, prompt and commit sequence.
+
+**Development route.** With desktop confirmation off and
+`secret.dev_desktop_approvals` on, the stamped
 `alfonso-desktop` route also serves `access.approve` with params exactly
 `{envelope_b64url}`; `signature_b64url`, `card_ref` or any other key is the same
 transport `invalid_params` `Error`. The switch off, or any caller without the
@@ -7243,14 +7249,15 @@ refusal and the envelope checks with the all-zero fingerprint, no key lookup, no
 pairing and no signature. It works with no phone key registered. See also
 "Development desktop approvals".
 
-Then, on both routes, in one transaction:
+The phone and development routes run the following in one transaction.
+The confirmed route checks in a read first, then repeats the checks in the write:
 
 1. The envelope checks above, including the phone signature, run before the
    vault looks up the request by `request_id`.
 2. The vault checks the issue-time window before processing the lookup result:
    `|now − issued_at_ms|` over 120 000 ms is `approval_invalid` for every envelope
-   except an identical resend of the deciding envelope on an `approved` or
-   `failed` request.
+   except an identical phone or development resend of the deciding envelope on an
+   `approved` or `failed` request. The confirmed route also bounds replay by 120 s.
 3. An unknown or pruned request, a `statement_sha256` that is not
    the stored statement's, or an `issued_at_ms` before the request's creation is
    `approval_invalid`.
@@ -7599,8 +7606,7 @@ are on master and CI is green. The tag is immutable once created.
 
 ## Development desktop approvals
 
-A development route, kept in alpha releases (switched off by default) until signed
-desktop approvals ship, then removed. It exists so the development desktop can approve the same pending agent,
+A development route, switched off by default. It exists so the development desktop can approve the same pending agent,
 flow and bot-repository manifest cards as the phone, without desktop keys or a
 daemon stamp identifying a signed desktop app. It is not a production approval
 authority.
@@ -7645,3 +7651,71 @@ requirements are unchanged, even while this switch is on.
 
 Vault-generated request/reply samples, including refusals, are in
 `crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v1/`.
+
+## Desktop-confirmed answers
+
+`secret.desktop_confirm` defaults to off. Change it with
+`ck auth secret desktop-confirm on|off|status`. A write is
+`admin.secret_desktop_confirm_set` with `{v:2, enabled:true|false}` on the existing
+authenticated admin path, audited as `secret_desktop_confirm_set`. Repeating the
+current value writes nothing.
+
+With the switch on, the vault admits a desktop answer only on a direct route the
+daemon stamped `operator_app: alfonso-desktop`, captured when the frame arrives.
+Only `secret.approve`, `manifest.approve`, `access.approve` and the `secret.delete`
+commit can use this path. Use the same canonical envelope and fields as the phone,
+except omit `signature_b64url`: params are exactly `{envelope_b64url}`, with an
+optional `card_ref` only on `secret.approve`. A desktop on a vault whose agent
+secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
+any prompt. `device_fingerprint` is the 32 hex characters in the vault's own
+`federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
+`approval_invalid`, and a missing self member is `secret_setup_incomplete`.
+
+With the switch off, the stamped route falls through to the existing
+development route (an unsigned approval if that switch admits the method,
+otherwise `not_found`). Unstamped routes and signed phone answers keep their
+existing behavior. `policy.approve_action` is not a desktop-confirmed answer.
+
+The vault reads and checks the pending request(s), then asks the daemon on
+channel 0 to `operator.confirm` with `summary`, `route_channel` and
+`route_epoch`, using the incoming client route's channel and epoch. It sends
+neither `kind` nor `operation`. The vault holds no SQLite transaction open while
+the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
+allows the vault to proceed. It rechecks admission and the requests in the
+shared approval transaction; for example, a request consumed or expired while
+waiting gets the normal refusal, with no writes. An exact envelope resend within
+the 120 s issue-time window returns the stored reply without another prompt.
+
+The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
+whitespace, control, zero-width or bidi characters. It is built from the stored
+requests, never from a caller's label. Long names are shortened with `…` while
+preserving the fixed wording. For a batch, list names in envelope order without
+duplicates. The prompts are:
+
+| Card | Sentence |
+| --- | --- |
+| Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored agent id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. |
+| Batch of secret-use requests | `Approve {n} requests to use secrets: {name}, {name}, …` |
+| Single flow | `Allow the automation {flow id} to use the secret {name}.` |
+| Bot binding | `Apply the bot repository changes for {n} bots.` |
+| Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |
+| Added access | `Give {principal's plain name} {operation} access to {selector}.` |
+| Single delete | `Delete the secret {name} and its {n} grants.` Count live grants. |
+| Batch delete | `Delete {n} secrets and their {g} grants: {name}, {name}, …` Count live grants across all targets. A delete envelope that includes a use item is refused before prompting. |
+
+| Daemon refusal | Vault reply |
+| --- | --- |
+| `operator_declined` | `approval_declined`, class `permanent`, with `reason`: `person`, `backoff` (also `retry_after_ms`), `route_closed`, `caller_cancelled` or `module_closed`. |
+| `operator_presence_unavailable` | `approval_unavailable`, class `transient`, with `reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform` or `provider_error`. |
+| `operator_summary_invalid`, `operator_request_not_permitted` | `store_error`; the vault logs a warning naming the daemon code, not the summary. |
+
+Daemon refusals write nothing; the card stays answerable. Existing grant rows
+are tied to the audit row that names the approval authority through the envelope
+hash. The audit actor is `desktop_confirmed:fed-computer:<32 hex>`, distinct
+from both the phone and development actors. Logs omit the summary, names and
+envelope.
+
+Recorded handler replies in
+`crates/credentials-module/tests/vectors/desktop-confirm-v1/` use the
+`secret-home-desktop-v1` sample format with one extra field, `summary`. It is
+`null` when the vault sent no prompt.

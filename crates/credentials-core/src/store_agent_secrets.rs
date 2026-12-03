@@ -3,16 +3,17 @@ use crate::agent_secret::{self, DEPOSIT_KEY_ID};
 
 #[path = "store_secret_desktop.rs"]
 pub(super) mod desktop;
+pub use desktop::{DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp};
 
 #[path = "store_secret_phone.rs"]
 mod phone;
-pub(super) use phone::DEV_DESKTOP_APPROVALS_SETTING;
 pub(super) use phone::{local_programs_enabled, mapping_gates_from_conn};
 pub use phone::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,
     secret_multi_host_status_read_only, secret_phone_gate_status_read_only, PhoneDeposit,
     PhoneOperation,
 };
+pub(super) use phone::{DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING};
 #[path = "store_secret_approval.rs"]
 mod approval;
 #[path = "store_credential_permissions.rs"]

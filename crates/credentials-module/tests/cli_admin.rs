@@ -10039,6 +10039,7 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
             "--grant-id",
         ),
         (vec!["phone-gate", "status"], "--name"),
+        (vec!["desktop-confirm", "status"], "--name"),
     ] {
         let argv = {
             let mut argv = vec!["secret"];
@@ -10059,12 +10060,21 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     let page = cli().args(["help", "secret"]).output().unwrap();
     assert!(page.status.success());
     let page = String::from_utf8_lossy(&page.stdout).to_string();
-    for verb in ["put", "list", "grants", "delete", "revoke", "phone-gate"] {
+    for verb in [
+        "put",
+        "list",
+        "grants",
+        "delete",
+        "revoke",
+        "phone-gate",
+        "desktop-confirm on|off|status",
+    ] {
         assert!(
             page.contains(verb),
             "{verb} missing from the secret page: {page}"
         );
     }
+    assert!(page.lines().all(|line| line.chars().count() <= 80));
     // An unknown secret verb names itself and prints the page rather than silently doing
     // nothing.
     let unknown = cli().args(["secret", "frobnicate"]).output().unwrap();

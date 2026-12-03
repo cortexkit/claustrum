@@ -227,6 +227,7 @@ pub struct AdminSurface {
     /// The daemon's own remote reader, so `remote add` fetches and validates exactly as
     /// a consumer read does (same adapter set, same reply type). Attached at startup.
     remote: OnceLock<Arc<crate::federation::RemoteReader>>,
+    desktop_confirmation: OnceLock<Arc<dyn crate::desktop_confirm::OperatorConfirmation>>,
     /// The one budget each federation admin op's outbound calls share. Only tests
     /// shorten it.
     federation_budget: Duration,
@@ -385,6 +386,7 @@ impl AdminSurface {
         crate::secret_phone::serve_dev_desktop(Arc::clone(self.engine.store()), method, params)
             .await
     }
+
     pub fn new(
         engine: Arc<RefreshEngine>,
         mac_key: AdminMacKey,
@@ -395,6 +397,7 @@ impl AdminSurface {
             home: crate::federation::HomeVault::new(Arc::clone(&engine)),
             transfers: crate::federation::Transfers::new(Arc::clone(engine.store())),
             remote: OnceLock::new(),
+            desktop_confirmation: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
             login_data_dir: None,
@@ -405,6 +408,21 @@ impl AdminSurface {
             binds: Mutex::new(HashMap::new()),
             outstanding_nonces: AtomicU64::new(0),
         }
+    }
+
+    #[allow(dead_code)] // Not used by the standalone test library's admin surface.
+    pub(crate) fn attach_desktop_confirmation(
+        &self,
+        daemon: Arc<dyn crate::desktop_confirm::OperatorConfirmation>,
+    ) {
+        let _ = self.desktop_confirmation.set(daemon);
+    }
+
+    #[allow(dead_code)] // The daemon binary owns the route dispatcher.
+    pub(crate) fn desktop_confirmation(
+        &self,
+    ) -> Option<&dyn crate::desktop_confirm::OperatorConfirmation> {
+        self.desktop_confirmation.get().map(Arc::as_ref)
     }
 
     /// Replace a channel's principal, harness and nonce on rebind. The wire epoch lets an

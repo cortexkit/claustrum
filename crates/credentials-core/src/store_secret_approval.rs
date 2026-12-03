@@ -1,3 +1,4 @@
+use super::desktop::{DesktopPreview, DesktopSecretItem};
 use super::*;
 use crate::agent_secret::{
     ApprovalEnvelope, ApprovalItem, SecretError, SecretScope,
@@ -31,6 +32,58 @@ struct Pending {
     /// request's approval creates records the same asker.
     asking_member: String,
     local_use: Option<String>,
+}
+
+enum ItemMode<'a, 'tx> {
+    Write(&'a rusqlite::Transaction<'tx>),
+    Preview(&'a mut Option<DesktopSecretItem>),
+}
+
+fn desktop_use_item(pending: &Pending, owner: &str) -> DesktopSecretItem {
+    DesktopSecretItem::Use {
+        name: pending.name.clone(),
+        who: pending
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| owner.strip_prefix("reserved:").unwrap_or(owner).to_owned()),
+    }
+}
+
+impl<'a, 'tx> ItemMode<'a, 'tx> {
+    fn writer(
+        self,
+        item: impl FnOnce() -> rusqlite::Result<DesktopSecretItem>,
+    ) -> rusqlite::Result<Option<&'a rusqlite::Transaction<'tx>>> {
+        match self {
+            Self::Write(tx) => Ok(Some(tx)),
+            Self::Preview(slot) => {
+                *slot = Some(item()?);
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn approval_reply(
+    conn: &rusqlite::Connection,
+    hash: &str,
+    fingerprint: &str,
+    delete: bool,
+    now: i64,
+) -> rusqlite::Result<Option<Value>> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT reply FROM secret_approval_replies WHERE envelope_sha256=?1 AND fingerprint=?2 AND delete_op=?3 AND expires_at_ms>?4",
+            rusqlite::params![hash, fingerprint, delete, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    stored
+        .map(|body| {
+            serde_json::from_str(&body)
+                .map_err(|_| rusqlite_err("stored approval reply is unreadable"))
+        })
+        .transpose()
 }
 
 impl EncryptedStore {
@@ -159,20 +212,12 @@ impl EncryptedStore {
             "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
             [now],
         )?;
-        let stored: Option<String> = tx
-            .query_row(
-                "SELECT reply FROM secret_approval_replies WHERE envelope_sha256=?1 AND fingerprint=?2 AND delete_op=?3",
-                rusqlite::params![hash, fingerprint, delete],
-                |r| r.get(0),
-            )
-            .optional()?;
         let issued_at_ms = envelope.issued_at_ms as i64;
         let in_window = now.abs_diff(issued_at_ms) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64;
-        if let Some(stored) = stored.filter(|_| in_window) {
-            return match serde_json::from_str(&stored) {
-                Ok(reply) => Ok(Ok(reply)),
-                Err(_) => Err(rusqlite_err("stored approval reply is unreadable")),
-            };
+        if in_window {
+            if let Some(reply) = approval_reply(tx, &hash, fingerprint, delete, now)? {
+                return Ok(Ok(reply));
+            }
         }
         let actor = authority.actor(fingerprint, false);
         let mut results = Vec::with_capacity(envelope.items.len());
@@ -184,6 +229,7 @@ impl EncryptedStore {
             }
             let accepted = self.secret_approval_item_tx(
                 tx,
+                ItemMode::Write(tx),
                 item,
                 &envelope,
                 member.as_deref(),
@@ -212,10 +258,71 @@ impl EncryptedStore {
         Ok(Ok(reply))
     }
 
+    pub(super) fn secret_desktop_preview(
+        &self,
+        conn: &rusqlite::Connection,
+        fingerprint: &str,
+        authority: desktop::ApprovalAuthority<'_>,
+        bytes: &[u8],
+        delete: bool,
+        now: i64,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
+        let envelope = match authority.secret(bytes, fingerprint) {
+            Ok(envelope) => envelope,
+            Err(error) => return Ok(Err(error)),
+        };
+        let member = match phone::self_member(conn) {
+            Ok(member) => member,
+            Err(error) => return Ok(Err(error)),
+        };
+        let hash = phone::hex(&payload_hash(bytes));
+        if now.abs_diff(envelope.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
+            if let Some(reply) = approval_reply(conn, &hash, fingerprint, delete, now)? {
+                return Ok(Ok(DesktopPreview::Reply(reply)));
+            }
+        }
+        let mut items = Vec::with_capacity(envelope.items.len());
+        let mut refusals = Vec::with_capacity(envelope.items.len());
+        for item in &envelope.items {
+            let local_disabled = !phone::local_programs_enabled(conn)
+                && conn.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get::<_, bool>(0))?;
+            let mut display = None;
+            if !local_disabled {
+                self.secret_approval_item_tx(
+                    conn,
+                    ItemMode::Preview(&mut display),
+                    item,
+                    &envelope,
+                    Some(&member),
+                    &hash,
+                    "",
+                    None,
+                    delete,
+                    now,
+                )?;
+            }
+            items.extend(display);
+            let code = if local_disabled {
+                "secret_local_programs_disabled"
+            } else {
+                "approval_invalid"
+            };
+            refusals.push(json!({"request_id":item.request_id,"outcome":"refused","code":code}));
+        }
+        if items.len() != envelope.items.len() {
+            return Ok(Ok(DesktopPreview::Reply(json!({"results":refusals}))));
+        }
+        Ok(Ok(DesktopPreview::Summary(desktop::secret_summary(
+            &items,
+            &envelope.duration,
+        ))))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn secret_approval_item_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        conn: &rusqlite::Connection,
+        mode: ItemMode<'_, '_>,
         item: &ApprovalItem,
         e: &ApprovalEnvelope,
         member: Option<&str>,
@@ -225,7 +332,7 @@ impl EncryptedStore {
         delete: bool,
         now: i64,
     ) -> rusqlite::Result<bool> {
-        let pending = tx.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?})).optional()?;
+        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?})).optional()?;
         let Some(p) = pending else {
             return Ok(false);
         };
@@ -284,7 +391,8 @@ impl EncryptedStore {
         }
         if p.local_use.is_some() {
             return self.secret_local_approval_item_tx(
-                tx,
+                conn,
+                mode,
                 item,
                 e,
                 &p,
@@ -295,7 +403,7 @@ impl EncryptedStore {
                 now,
             );
         }
-        let row = tx.query_row("SELECT kind,state,host,path_prefix,location,origin,envelope,scope_json FROM agent_secrets WHERE name=?1 AND incarnation=?2",rusqlite::params![p.name,p.incarnation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?))).optional()?;
+        let row = conn.query_row("SELECT kind,state,host,path_prefix,location,origin,envelope,scope_json FROM agent_secrets WHERE name=?1 AND incarnation=?2",rusqlite::params![p.name,p.incarnation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?))).optional()?;
         let Some((kind, state, host, path_prefix, location, origin, blob, scope_json)) = row else {
             return Ok(false);
         };
@@ -306,6 +414,16 @@ impl EncryptedStore {
             {
                 return Ok(false);
             }
+            let Some(tx) = mode.writer(|| {
+                let grants = conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM secret_grants WHERE incarnation=?1 AND (duration='permanent' OR expires_at_ms>?2)) + (SELECT COUNT(*) FROM secret_flow_grants WHERE incarnation=?1)",
+                    rusqlite::params![p.incarnation, now],
+                    |row| row.get(0),
+                )?;
+                Ok(DesktopSecretItem::Delete { name: p.name.clone(), grants })
+            })? else {
+                return Ok(true);
+            };
             delete_secret_rows_tx(tx, &p.name, &p.incarnation)?;
             envelope_audit(
                 tx,
@@ -348,17 +466,21 @@ impl EncryptedStore {
         ) {
             Ok(scope) => scope,
             Err(_) => {
-                self.approval_quarantine(tx, &p)?;
+                if let ItemMode::Write(tx) = mode {
+                    self.approval_quarantine(tx, &p)?;
+                }
                 return Ok(false);
             }
         };
         if agent_secret::open(&self.key, &p.incarnation, &p.name, &scope, &blob).is_err() {
-            self.approval_quarantine(tx, &p)?;
+            if let ItemMode::Write(tx) = mode {
+                self.approval_quarantine(tx, &p)?;
+            }
             return Ok(false);
         }
         if flow_item {
             return self.secret_flow_approval_item_tx(
-                tx,
+                mode,
                 item,
                 e,
                 &p,
@@ -403,6 +525,9 @@ impl EncryptedStore {
         {
             return Ok(false);
         }
+        let Some(tx) = mode.writer(|| Ok(desktop_use_item(&p, owner)))? else {
+            return Ok(true);
+        };
         let id = agent_secret::request_id(now)
             .map_err(|_| rusqlite_err("grant id generation failed"))?;
         tx.execute(
@@ -424,7 +549,8 @@ impl EncryptedStore {
     #[allow(clippy::too_many_arguments)]
     fn secret_local_approval_item_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        conn: &rusqlite::Connection,
+        mode: ItemMode<'_, '_>,
         item: &ApprovalItem,
         e: &ApprovalEnvelope,
         p: &Pending,
@@ -434,7 +560,7 @@ impl EncryptedStore {
         card_ref: Option<&str>,
         now: i64,
     ) -> rusqlite::Result<bool> {
-        if !phone::local_programs_enabled(tx)
+        if !phone::local_programs_enabled(conn)
             || e.decision != "allow"
             || p.coverage.as_deref() != Some("scope")
             || !matches!(p.scope_kind.as_deref(), Some("head" | "worker"))
@@ -475,7 +601,7 @@ impl EncryptedStore {
             target: agent_secret::UseTarget::LocalProgram(local.clone()),
         };
         let key_fp = if local.is_ssh() {
-            let Some(record) = self.enrolled_ssh(tx, &p.name, &local, None)? else {
+            let Some(record) = self.enrolled_ssh(conn, &p.name, &local, None)? else {
                 return Ok(false);
             };
             if record.incarnation != p.incarnation
@@ -489,7 +615,7 @@ impl EncryptedStore {
             if saved_key.is_some() {
                 return Ok(false);
             }
-            let record = match self.check_secret_use(tx, &call)? {
+            let record = match self.check_secret_use(conn, &call)? {
                 Ok(r) => r,
                 Err(_) => return Ok(false),
             };
@@ -514,6 +640,9 @@ impl EncryptedStore {
         if *statement != expected {
             return Ok(false);
         }
+        let Some(tx) = mode.writer(|| Ok(desktop_use_item(p, owner)))? else {
+            return Ok(true);
+        };
         let mut granted = if e.duration == "once" {
             local.members()
         } else {
@@ -543,7 +672,7 @@ impl EncryptedStore {
     #[allow(clippy::too_many_arguments)]
     fn secret_flow_approval_item_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        mode: ItemMode<'_, '_>,
         item: &ApprovalItem,
         e: &ApprovalEnvelope,
         p: &Pending,
@@ -613,6 +742,15 @@ impl EncryptedStore {
         if serde_json::to_vec(&expected).ok().as_deref() != Some(p.bytes.as_slice()) {
             return Ok(false);
         }
+        let Some(tx) = mode.writer(|| {
+            Ok(DesktopSecretItem::Flow {
+                name: p.name.clone(),
+                flow: flow.flow_id.clone(),
+            })
+        })?
+        else {
+            return Ok(true);
+        };
         let id = agent_secret::request_id(now)
             .map_err(|_| rusqlite_err("grant id generation failed"))?;
         tx.execute(

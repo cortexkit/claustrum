@@ -122,6 +122,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("secret_basic_auth_set", json!({"enabled":true})),
         ("secret_local_programs_set", json!({"enabled":true})),
         ("secret_dev_desktop_approvals_set", json!({"enabled":true})),
+        ("secret_desktop_confirm_set", json!({"enabled":true})),
         (
             "secret_put",
             json!({"kind":"api_key","name":"fixture","material_b64url":"inert"}),

@@ -12,6 +12,8 @@
 
 #[cfg(not(test))]
 mod account_token_mint;
+#[allow(dead_code)] // The daemon binary owns the confirmation dispatcher.
+mod desktop_confirm;
 pub mod error_class;
 #[path = "federation/mod.rs"]
 pub mod federation;

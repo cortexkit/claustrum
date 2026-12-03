@@ -1,5 +1,4 @@
-//! Unsigned desktop approvals: a development route, off by default, kept in alpha
-//! releases until signed desktop approvals ship, then removed.
+//! Desktop admission and the unsigned forms of the shared approval envelopes.
 use super::*;
 use crate::agent_secret::{ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
@@ -14,6 +13,9 @@ pub(in crate::store) enum ApprovalAuthority<'a> {
         signature: &'a [u8],
     },
     DevelopmentDesktop,
+    DesktopConfirmed {
+        computer: &'a str,
+    },
 }
 
 impl ApprovalAuthority<'_> {
@@ -30,6 +32,7 @@ impl ApprovalAuthority<'_> {
             Self::DevelopmentDesktop => {
                 ApprovalEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT)
             }
+            Self::DesktopConfirmed { .. } => ApprovalEnvelope::parse_canonical(bytes, fingerprint),
         }
     }
 
@@ -44,9 +47,13 @@ impl ApprovalAuthority<'_> {
                 public_key,
                 signature,
             } => ManifestBindingEnvelope::verify(bytes, signature, public_key, fingerprint, now),
-            Self::DevelopmentDesktop => {
-                let envelope =
-                    ManifestBindingEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT)?;
+            Self::DevelopmentDesktop | Self::DesktopConfirmed { .. } => {
+                let expected = if matches!(self, Self::DevelopmentDesktop) {
+                    DEV_DESKTOP_FINGERPRINT
+                } else {
+                    fingerprint
+                };
+                let envelope = ManifestBindingEnvelope::parse_canonical(bytes, expected)?;
                 if now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
                     return Err(SecretError::ApprovalInvalid);
                 }
@@ -81,6 +88,7 @@ impl ApprovalAuthority<'_> {
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),
+            Self::DesktopConfirmed { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 
@@ -91,11 +99,382 @@ impl ApprovalAuthority<'_> {
             }
             Self::Phone { .. } => format!("fed-phone:{fingerprint}"),
             Self::DevelopmentDesktop => "desktop-development".to_owned(),
+            Self::DesktopConfirmed { computer } => format!("desktop_confirmed:{computer}"),
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum DesktopApprovalOp {
+    Secret,
+    Manifest,
+    Access,
+    Delete,
+}
+
+impl DesktopApprovalOp {
+    fn applied(self, reply: &Value) -> bool {
+        match self {
+            Self::Secret | Self::Delete => reply["results"].as_array().is_some_and(|items| {
+                !items.is_empty() && items.iter().all(|item| item["outcome"] == "granted")
+            }),
+            Self::Manifest => reply["status"] == "approved",
+            Self::Access => reply["state"] == "approved",
+        }
+    }
+}
+
+pub enum DesktopApprovalCheck {
+    Reply(Value),
+    Confirm(DesktopApproval),
+}
+
+/// A checked request, tied to the computer and the summary that was shown.
+pub struct DesktopApproval {
+    op: DesktopApprovalOp,
+    bytes: Vec<u8>,
+    card_ref: Option<String>,
+    computer: String,
+    summary: String,
+}
+
+impl DesktopApproval {
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+}
+
+pub(in crate::store) enum DesktopPreview {
+    Reply(Value),
+    Summary(String),
+}
+
+impl DesktopPreview {
+    pub(in crate::store) fn into_reply(self) -> Result<Value, SecretError> {
+        match self {
+            Self::Reply(reply) => Ok(reply),
+            Self::Summary(_) => Err(SecretError::StoreError),
+        }
+    }
+}
+
+fn desktop_fingerprint(computer: &str) -> Result<&str, SecretError> {
+    computer
+        .strip_prefix(crate::federation::MEMBER_ID_PREFIX)
+        .filter(|fp| *fp != DEV_DESKTOP_FINGERPRINT)
+        .ok_or(SecretError::SecretSetupIncomplete)
+}
+
+fn desktop_computer(conn: &rusqlite::Connection) -> Result<String, Result<Value, SecretError>> {
+    if !phone::setting_enabled(conn, phone::DESKTOP_CONFIRM_SETTING) {
+        return Err(Err(SecretError::NotFound));
+    }
+    // Point callers at the remote secrets home before validating the envelope.
+    // Even a vault allowed to hold secrets needs its own member id to confirm.
+    let role = operator::secret_home_role_conn(conn);
+    if matches!(
+        role,
+        operator::SecretHomeRole::Remote { .. } | operator::SecretHomeRole::StoreError
+    ) {
+        if let Some(refusal) = role.phone_deposit_refusal() {
+            return Err(refusal);
+        }
+    }
+    let computer = phone::self_member(conn).map_err(Err)?;
+    if let Some(refusal) = role.phone_deposit_refusal() {
+        return Err(refusal);
+    }
+    Ok(computer)
+}
+
+pub(super) enum DesktopSecretItem {
+    Use { name: String, who: String },
+    Flow { name: String, flow: String },
+    Delete { name: String, grants: i64 },
+}
+
+pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> String {
+    use DesktopSecretItem::{Delete, Flow, Use};
+    match items {
+        [Use { name, who }] => {
+            let duration = match duration {
+                "once" => " once.",
+                "hour" => " for an hour.",
+                "session" => " for a day.",
+                "permanent" => " until you revoke it.",
+                _ => unreachable!("checked secret approval duration"),
+            };
+            summary(&["Allow ", " to use the secret ", duration], &[who, name])
+        }
+        [Flow { name, flow }] => summary(
+            &["Allow the automation ", " to use the secret ", "."],
+            &[flow, name],
+        ),
+        [Delete { name, grants }] => summary(
+            &["Delete the secret ", &format!(" and its {grants} grants.")],
+            &[name],
+        ),
+        items => {
+            let mut seen = std::collections::HashSet::new();
+            let mut grants = 0;
+            let mut names = Vec::new();
+            for item in items {
+                let (name, count) = match item {
+                    Use { name, .. } | Flow { name, .. } => (name, 0),
+                    Delete { name, grants } => (name, *grants),
+                };
+                if seen.insert(name) {
+                    grants += count;
+                    names.push(name.as_str());
+                }
+            }
+            let prefix = if matches!(items.first(), Some(Delete { .. })) {
+                format!("Delete {} secrets and their {grants} grants: ", names.len())
+            } else {
+                format!("Approve {} requests to use secrets: ", items.len())
+            };
+            summary(&[&prefix, ""], &[&names.join(", ")])
+        }
+    }
+}
+
+pub(in crate::store) fn plugin_summary(name: &str, permissions: usize) -> String {
+    summary(
+        &[
+            "Approve the plugin ",
+            &format!(" with {permissions} permissions."),
+        ],
+        &[name],
+    )
+}
+
+pub(in crate::store) fn access_summary(name: &str, operation: &str, selector: &str) -> String {
+    summary(
+        &["Give ", &format!(" {operation} access to "), "."],
+        &[name, selector],
+    )
+}
+
+// Keep the fixed wording and suffixes intact. Allocate only the remaining scalars
+// to labels, letting short labels leave their unused space to the long ones.
+fn summary(literals: &[&str], labels: &[&str]) -> String {
+    const MAX_OPERATOR_SUMMARY_SCALARS: usize = 200;
+    let mut budget =
+        MAX_OPERATOR_SUMMARY_SCALARS - literals.iter().map(|s| s.chars().count()).sum::<usize>();
+    let labels: Vec<String> = labels.iter().map(|label| clean_label(label)).collect();
+    let mut lengths: Vec<(usize, usize)> = labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| (label.chars().count(), index))
+        .collect();
+    lengths.sort_unstable();
+    let mut cutoffs = vec![(0, 0); lengths.len()];
+    for (i, &(length, index)) in lengths.iter().enumerate() {
+        let allowed = length.min(budget / (lengths.len() - i));
+        budget -= allowed;
+        cutoffs[index] = (allowed, length);
+    }
+    let mut result = String::new();
+    for ((literal, label), (allowed, length)) in literals.iter().zip(labels).zip(cutoffs) {
+        result.push_str(literal);
+        if allowed < length {
+            result.extend(label.chars().take(allowed - 1));
+            result.push('…');
+        } else {
+            result.push_str(&label);
+        }
+    }
+    result.push_str(literals.last().expect("summary suffix"));
+    result
+}
+
+fn clean_label(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(
+                    if matches!(c, '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{0085}')
+                        || c.is_control()
+                    {
+                        ' '
+                    } else {
+                        c
+                    },
+                )
+            } else if c.is_control()
+                || matches!(c,
+            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180b}'..='\u{180f}' |
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' |
+            '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+            {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "…".into()
+    } else {
+        cleaned.into()
+    }
+}
+
 impl EncryptedStore {
+    /// Called only on a daemon-stamped desktop route. An exact resend returns its
+    /// recorded reply; otherwise return the stored request's description for the prompt.
+    pub fn check_desktop_approval(
+        &self,
+        op: DesktopApprovalOp,
+        bytes: Vec<u8>,
+        card_ref: Option<String>,
+        now: i64,
+    ) -> Result<DesktopApprovalCheck, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let computer = match desktop_computer(&read) {
+                    Ok(computer) => computer,
+                    Err(reply) => return Ok(reply.map(DesktopApprovalCheck::Reply)),
+                };
+                Ok(self
+                    .desktop_preview(&read, op, &computer, &bytes, now)?
+                    .map(|preview| match preview {
+                        DesktopPreview::Reply(reply) => DesktopApprovalCheck::Reply(reply),
+                        DesktopPreview::Summary(summary) => {
+                            DesktopApprovalCheck::Confirm(DesktopApproval {
+                                op,
+                                bytes,
+                                card_ref,
+                                computer,
+                                summary,
+                            })
+                        }
+                    }))
+            })
+            .map_err(|_| SecretError::StoreError)?
+    }
+
+    /// Invoke only after the daemon confirmed the plan's summary on the admitted route.
+    pub fn commit_desktop_approval(
+        &self,
+        plan: DesktopApproval,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        let result = self
+            .fenced_write_or_rollback(|tx| {
+                let computer = match desktop_computer(tx) {
+                    Ok(computer) => computer,
+                    Err(reply) => return Ok(Err(reply)),
+                };
+                if computer != plan.computer {
+                    return Ok(Err(Err(SecretError::ApprovalInvalid)));
+                }
+                let now = clock();
+                match self.desktop_preview(tx, plan.op, &computer, &plan.bytes, now)? {
+                    Ok(DesktopPreview::Summary(summary)) if summary == plan.summary => {}
+                    Ok(DesktopPreview::Reply(reply)) => return Ok(Err(Ok(reply))),
+                    Ok(DesktopPreview::Summary(_)) => {
+                        return Ok(Err(Err(SecretError::ApprovalInvalid)))
+                    }
+                    Err(error) => return Ok(Err(Err(error))),
+                }
+                let Ok(fingerprint) = desktop_fingerprint(&computer) else {
+                    return Ok(Err(Err(SecretError::SecretSetupIncomplete)));
+                };
+                let authority = ApprovalAuthority::DesktopConfirmed {
+                    computer: &computer,
+                };
+                let reply = match plan.op {
+                    DesktopApprovalOp::Secret | DesktopApprovalOp::Delete => self
+                        .secret_approval_tx(
+                            tx,
+                            fingerprint,
+                            authority,
+                            &plan.bytes,
+                            plan.card_ref.as_deref(),
+                            matches!(plan.op, DesktopApprovalOp::Delete),
+                            now,
+                        )?,
+                    DesktopApprovalOp::Manifest => {
+                        self.gh_manifest_approval_tx(tx, fingerprint, authority, &plan.bytes, now)?
+                    }
+                    DesktopApprovalOp::Access => {
+                        self.access_approval_tx(tx, fingerprint, authority, &plan.bytes, now)?
+                    }
+                };
+                // Some phone refusals save a reply or end the card. A refused desktop
+                // answer must leave the pending card and every grant as they were.
+                Ok(match reply {
+                    Ok(reply) if plan.op.applied(&reply) => Ok(reply),
+                    refusal => Err(refusal),
+                })
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        match result {
+            Ok(reply) => Ok(reply),
+            Err(reply) => reply,
+        }
+    }
+
+    fn desktop_preview(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        op: DesktopApprovalOp,
+        computer: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
+        let fingerprint = match desktop_fingerprint(computer) {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => return Ok(Err(error)),
+        };
+        let authority = ApprovalAuthority::DesktopConfirmed { computer };
+        match op {
+            DesktopApprovalOp::Secret | DesktopApprovalOp::Delete => self.secret_desktop_preview(
+                tx,
+                fingerprint,
+                authority,
+                bytes,
+                matches!(op, DesktopApprovalOp::Delete),
+                now,
+            ),
+            DesktopApprovalOp::Manifest => {
+                self.gh_manifest_desktop_preview(tx, fingerprint, authority, bytes, now)
+            }
+            DesktopApprovalOp::Access => {
+                self.access_desktop_preview(tx, fingerprint, authority, bytes, now)
+            }
+        }
+    }
+
+    pub fn secret_desktop_confirm_status_read_only(
+        path: &std::path::Path,
+    ) -> Result<String, StoreOpError> {
+        phone::feature_status_read_only(path, phone::DESKTOP_CONFIRM_SETTING)
+    }
+
+    pub fn secret_desktop_confirm_enabled(&self) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| Ok(phone::setting_enabled(conn, phone::DESKTOP_CONFIRM_SETTING)))
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    pub fn set_secret_desktop_confirm_audited(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+    ) -> Result<bool, StoreOpError> {
+        self.set_secret_feature_audited(
+            phone::DESKTOP_CONFIRM_SETTING,
+            AuditOp::SecretDesktopConfirmSet,
+            enabled,
+            ctx,
+        )
+    }
+
     /// Call only for the trusted desktop on a direct development session with no agent
     /// scope. Recheck the switch under the writer so disabling it cuts off queued approvals.
     pub fn access_dev_desktop_approval(

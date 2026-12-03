@@ -62,6 +62,7 @@ pub enum AuditOp {
     SecretBasicAuthSet,
     SecretLocalProgramsSet,
     SecretDevDesktopApprovalsSet,
+    SecretDesktopConfirmSet,
     SshKeyAgentAllow,
     SshKeyAgentDeny,
     /// The operator set or cleared `secrets.home_member`, the vault that holds agent secrets.
@@ -280,6 +281,7 @@ impl AuditOp {
             AuditOp::SecretBasicAuthSet => "secret_basic_auth_set",
             AuditOp::SecretLocalProgramsSet => "secret_local_programs_set",
             AuditOp::SecretDevDesktopApprovalsSet => "secret_dev_desktop_approvals_set",
+            AuditOp::SecretDesktopConfirmSet => "secret_desktop_confirm_set",
             AuditOp::SshKeyAgentAllow => "ssh_key_agent_allow",
             AuditOp::SshKeyAgentDeny => "ssh_key_agent_deny",
             AuditOp::SecretHomeSet => "secret_home_set",
@@ -1063,6 +1065,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::SecretDevDesktopApprovalsSet => {
                     AuditOp::SecretDevDesktopApprovalsSet.as_str()
                 }
+                AuditOp::SecretDesktopConfirmSet => AuditOp::SecretDesktopConfirmSet.as_str(),
                 AuditOp::SshKeyAgentAllow => AuditOp::SshKeyAgentAllow.as_str(),
                 AuditOp::SshKeyAgentDeny => AuditOp::SshKeyAgentDeny.as_str(),
                 AuditOp::SecretHomeSet => AuditOp::SecretHomeSet.as_str(),

@@ -32,6 +32,7 @@ mod account_token_mint;
 mod admin_surface;
 mod broker_action;
 mod connectors;
+mod desktop_confirm;
 mod error_class;
 mod federation;
 mod fleet_ops;
@@ -571,11 +572,12 @@ where
     // HELLO is a channel-0 control frame — send it on the control lane.
     send_hello(&egress.control, config).await?;
     let ack = expect_hello_ack(&mut read_half).await?;
+    let daemon_control = federation::outbound::RegistrationClaims::new(egress.control.clone());
     let claims = config
         .registration
         .is_channel()
-        .then(|| federation::outbound::RegistrationClaims::new(egress.control.clone()));
-    let _claim_guard = claims.as_ref().cloned().map(CloseClaimsOnDrop);
+        .then(|| daemon_control.clone());
+    let _claim_guard = CloseClaimsOnDrop(daemon_control.clone());
     if let Some(claims) = &claims {
         install_claim_minter(Arc::new(claims.clone()))
             .map_err(|e| ModuleError::Message(format!("registration claim minter: {e}")))?;
@@ -609,6 +611,9 @@ where
         build_surface(&ack, &config.module_id, config_path.clone()).await?;
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
+    if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
+        admin.attach_desktop_confirmation(Arc::new(daemon_control.clone()));
+    }
     let routes = Arc::new(RouteEpochs::default());
     let _close_logins = login_daemon::CloseLogins(Arc::clone(&routes));
     surface.set_live_routes(Arc::clone(&routes));
@@ -771,10 +776,7 @@ where
         let Some(frame) = frame else {
             return Ok(()); // clean EOF: subc closed the connection.
         };
-        if claims
-            .as_ref()
-            .is_some_and(|claims| claims.dispatch(&frame))
-        {
+        if daemon_control.dispatch(&frame) {
             continue;
         }
         if let Some(gate) = &gate {
@@ -1490,13 +1492,12 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
-            let desktop_secret_home = request
-                .body
-                .as_ref()
-                .is_ok_and(|body| body.method == secret_phone::HOME_OP)
-                && admin
-                    .capture_operator_bind(request.header.channel, request.header.epoch)
-                    .is_some();
+            let trusted_desktop_secrets = request.body.as_ref().is_ok_and(|body| {
+                body.method == secret_phone::HOME_OP
+                    || desktop_confirm::operation(&body.method, &body.params).is_some()
+            }) && admin
+                .capture_operator_bind(request.header.channel, request.header.epoch)
+                .is_some();
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
                     .body
@@ -1550,7 +1551,7 @@ async fn handle_frame(
                     &admin,
                     caller,
                     remote_watch,
-                    desktop_secret_home,
+                    trusted_desktop_secrets,
                 )
                 .await;
             });
@@ -2111,7 +2112,7 @@ async fn dispatch_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
-    desktop_secret_home: bool,
+    trusted_desktop_secrets: bool,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
@@ -2236,12 +2237,25 @@ async fn dispatch_request(
     }
     match caller {
         federation::RouteCaller::Principal(principal) => {
-            if let Some(request) = method
-                .filter(|request| request.method == secret_phone::HOME_OP && desktop_secret_home)
-            {
+            if let Some(request) = method.filter(|request| {
+                request.method == secret_phone::HOME_OP && trusted_desktop_secrets
+            }) {
                 let answer =
                     secret_phone::serve_home(Arc::clone(surface.store()), &request.params).await;
                 return send_phone_answer(writer, header, answer).await;
+            }
+            if let Some(request) = method.filter(|_| trusted_desktop_secrets) {
+                if let Some(answer) = desktop_confirm::serve(
+                    Arc::clone(surface.store()),
+                    admin.desktop_confirmation(),
+                    header,
+                    &request.method,
+                    &request.params,
+                )
+                .await
+                {
+                    return send_phone_answer(writer, header, answer).await;
+                }
             }
             if let Some(request) = method.as_ref().filter(|request| {
                 matches!(

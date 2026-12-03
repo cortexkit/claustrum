@@ -147,9 +147,13 @@ mod secret_home_vectors {
         }
 
         async fn bind_direct(&self, app: Option<&str>) {
+            self.bind_direct_at(app, 1).await;
+        }
+
+        async fn bind_direct_at(&self, app: Option<&str>, epoch: u32) {
             let mut bind = serde_json::to_value(ModuleControlRequest::RouteBind {
                 route_channel: DESKTOP_CHANNEL,
-                epoch: 1,
+                epoch,
                 target: subc_protocol::RouteTarget::ToolProvider {
                     module_id: credentials_core::contract::MODULE_ID.into(),
                 },
@@ -189,12 +193,16 @@ mod secret_home_vectors {
         }
 
         async fn route(&self, channel: u16, method: &str, params: serde_json::Value) -> Frame {
+            self.route_at(channel, 1, method, params).await
+        }
+
+        async fn route_at(&self, channel: u16, epoch: u32, method: &str, params: serde_json::Value) -> Frame {
             let frame = Frame::build_with_version(
                 PROTOCOL_VERSION,
                 FrameType::Request,
                 Flags::new(false, Priority::Interactive, false),
                 channel,
-                1,
+                epoch,
                 1,
                 serde_json::to_vec(&json!({"method": method, "params": params})).unwrap(),
             )
@@ -213,7 +221,7 @@ mod secret_home_vectors {
             let reply = replies.recv().await.expect("route reply");
             assert_eq!(
                 (reply.header.channel, reply.header.epoch, reply.header.corr),
-                (channel, 1, 1)
+                (channel, epoch, 1)
             );
             reply
         }
@@ -298,6 +306,11 @@ mod secret_home_vectors {
             assert_eq!(kind, FrameType::Response, "{method}");
             body
         }
+    }
+
+    mod desktop_confirm_tests {
+        use super::*;
+        include!("desktop_confirm_tests.rs");
     }
 
     fn hex_of(bytes: &[u8]) -> String {

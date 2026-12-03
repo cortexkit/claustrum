@@ -8,7 +8,9 @@ use super::access_request::{
     json_error, live_access_request, preflight_access, refusal, AccessPreflightRefusal,
     AccessTarget,
 };
-use super::store_agent_secrets::desktop::{ApprovalAuthority, DEV_DESKTOP_FINGERPRINT};
+use super::store_agent_secrets::desktop::{
+    self, ApprovalAuthority, DesktopPreview, DEV_DESKTOP_FINGERPRINT,
+};
 use super::{append_audit_tx, rusqlite_err, ApplyAuthority, EncryptedStore, StoreOpError};
 use crate::admin_ops::enrollment_approve_result;
 use crate::agent_secret::SecretError;
@@ -40,12 +42,19 @@ impl ApprovalAuthority<'_> {
                 ACCESS_ENVELOPE_VERSION,
                 is_lower_hex_32,
             ),
-            Self::DevelopmentDesktop => BrokerActionEnvelope::parse_for_replay(
-                bytes,
-                DEV_DESKTOP_FINGERPRINT,
-                ACCESS_ENVELOPE_VERSION,
-                is_lower_hex_32,
-            ),
+            Self::DevelopmentDesktop | Self::DesktopConfirmed { .. } => {
+                let expected = if matches!(self, Self::DevelopmentDesktop) {
+                    DEV_DESKTOP_FINGERPRINT
+                } else {
+                    fingerprint
+                };
+                BrokerActionEnvelope::parse_for_replay(
+                    bytes,
+                    expected,
+                    ACCESS_ENVELOPE_VERSION,
+                    is_lower_hex_32,
+                )
+            }
         }
     }
 }
@@ -152,12 +161,37 @@ impl EncryptedStore {
         bytes: &[u8],
         now: i64,
     ) -> ApprovalResult {
+        Ok(self
+            .access_approval_check(tx, Some(tx), fingerprint, authority, bytes, now)?
+            .and_then(DesktopPreview::into_reply))
+    }
+
+    pub(super) fn access_desktop_preview(
+        &self,
+        conn: &Connection,
+        fingerprint: &str,
+        authority: ApprovalAuthority<'_>,
+        bytes: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
+        self.access_approval_check(conn, None, fingerprint, authority, bytes, now)
+    }
+
+    fn access_approval_check(
+        &self,
+        conn: &Connection,
+        writer: Option<&Transaction<'_>>,
+        fingerprint: &str,
+        authority: ApprovalAuthority<'_>,
+        bytes: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
         let envelope = match authority.access_envelope(bytes, fingerprint) {
             Ok(envelope) => envelope,
             Err(error) => return Ok(Err(error)),
         };
         let request_id = &envelope.request_id;
-        let stored = StoredRequest::load(tx, request_id, now);
+        let stored = StoredRequest::load(conn, request_id, now);
         let decision = Decision {
             request_id,
             fingerprint,
@@ -169,9 +203,11 @@ impl EncryptedStore {
                 .as_ref()
                 .is_some_and(|stored| stored.was_decided_by(&decision))
         });
-        // Only the envelope that made the decision can bypass the issue-time window.
-        // For all others, refuse an out-of-window envelope before using the lookup result.
-        if !identical_resend && !envelope.within_issue_window(now) {
+        // Phone and development can replay after the window, but only with the
+        // deciding envelope. Desktop confirmation bounds replays too.
+        if (!identical_resend || matches!(authority, ApprovalAuthority::DesktopConfirmed { .. }))
+            && !envelope.within_issue_window(now)
+        {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
         let Some(stored) = stored? else {
@@ -184,7 +220,7 @@ impl EncryptedStore {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
         if identical_resend {
-            return stored.replay();
+            return Ok(stored.replay()?.map(DesktopPreview::Reply));
         }
         match stored.state.as_str() {
             "approved" | "failed" | "refused" => return Ok(Err(SecretError::AlreadyDecided)),
@@ -193,7 +229,9 @@ impl EncryptedStore {
             _ => return Err(rusqlite_err("unknown access request state")),
         }
         if !stored.live {
-            end_access_request(tx, request_id, "expired", now)?;
+            if let Some(tx) = writer {
+                end_access_request(tx, request_id, "expired", now)?;
+            }
             return Ok(Err(SecretError::Expired));
         }
         if issued >= stored.expires_at_ms {
@@ -201,9 +239,13 @@ impl EncryptedStore {
         }
 
         let op = serde_json::from_slice(&stored.op_bytes).map_err(json_error)?;
-        let target = match preflight_access(tx, &op, now)? {
+        let fail = |reply| match writer {
+            Some(tx) => Ok(decision.fail(tx, reply)?.map(DesktopPreview::Reply)),
+            None => Ok(Ok(DesktopPreview::Reply(reply))),
+        };
+        let target = match preflight_access(conn, &op, now)? {
             Ok(target) => target,
-            Err(error) => return decision.fail(tx, error.reply()),
+            Err(error) => return fail(error.reply()),
         };
         let principal_enrollment_id = match &target {
             AccessTarget::Grant {
@@ -213,11 +255,11 @@ impl EncryptedStore {
             AccessTarget::Enroll { .. } => None,
         };
         if principal_enrollment_id != stored.principal_enrollment_id.as_deref() {
-            return decision.fail(tx, refusal("statement_changed", "permanent"));
+            return fail(refusal("statement_changed", "permanent"));
         }
         let op_hash = sha256_hex(&stored.op_bytes);
         let statement = target.statement(
-            tx,
+            conn,
             request_id,
             &op_hash,
             stored.created_at_ms,
@@ -227,9 +269,31 @@ impl EncryptedStore {
             || stored.statement_bytes.as_deref() != Some(statement.as_slice())
             || sha256_hex(&statement) != envelope.statement_sha256
         {
-            return decision.fail(tx, refusal("statement_changed", "permanent"));
+            return fail(refusal("statement_changed", "permanent"));
         }
-        self.decide_access_request(tx, &decision, &op, &authority.actor(fingerprint, false))
+        let Some(tx) = writer else {
+            let summary = match target {
+                AccessTarget::Enroll {
+                    display_name,
+                    final_name,
+                    grants,
+                    ..
+                } => desktop::plugin_summary(
+                    display_name.as_deref().unwrap_or(final_name),
+                    grants.len(),
+                ),
+                AccessTarget::Grant {
+                    principal_id,
+                    selector,
+                    operation,
+                    ..
+                } => desktop::access_summary(principal_id, operation.as_str(), selector),
+            };
+            return Ok(Ok(DesktopPreview::Summary(summary)));
+        };
+        Ok(self
+            .decide_access_request(tx, &decision, &op, &authority.actor(fingerprint, false))?
+            .map(DesktopPreview::Reply))
     }
 
     fn decide_access_request(

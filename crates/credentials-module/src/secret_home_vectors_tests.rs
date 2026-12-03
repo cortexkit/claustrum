@@ -441,6 +441,45 @@ mod secret_home_vectors {
         }
     }
 
+    /// Serializes vector emission: the desktop generator tests pin files in one
+    /// folder from parallel threads, and each one rewrites that folder's
+    /// SHA256SUMS after its own file, so a sums rewrite must not interleave
+    /// with another test's file write. A poisoned lock means another emitter
+    /// already failed; take it anyway so each test still reports its own verdict.
+    static EMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A folder's SHA256SUMS text: `<hex>  <name>` lines over its JSON files
+    /// sorted by name, the same format as
+    /// `vault-access-approval-vectors-v1/SHA256SUMS`. The sums file itself and
+    /// the README are not hashed.
+    fn desktop_folder_sums(dir: &std::path::Path) -> String {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".json"))
+            .collect();
+        names.sort();
+        names
+            .iter()
+            .map(|name| format!("{}  {name}\n", hex_of(&std::fs::read(dir.join(name)).unwrap())))
+            .collect()
+    }
+
+    /// Check or rewrite `dir`'s SHA256SUMS, mirroring
+    /// `vault_access_approval_samples_regenerate_byte_for_byte`: emit mode
+    /// rewrites it, check mode fails when it differs.
+    fn pin_desktop_sums(dir: &std::path::Path, emit: bool) {
+        if emit {
+            std::fs::write(dir.join("SHA256SUMS"), desktop_folder_sums(dir)).unwrap();
+        } else {
+            assert_eq!(
+                std::fs::read(dir.join("SHA256SUMS")).unwrap_or_default(),
+                desktop_folder_sums(dir).as_bytes(),
+                "SHA256SUMS differs; regenerate with CK_EMIT_SECRET_VECTORS=1",
+            );
+        }
+    }
+
     fn pin_desktop_case(name: &str, params: serde_json::Value, reply: &Frame) {
         pin_desktop_sample("secret-home-desktop-v1", name, secret_phone::HOME_OP, params, reply);
     }
@@ -455,31 +494,47 @@ mod secret_home_vectors {
             FrameType::Error => "error",
             other => panic!("{name}: unexpected reply frame type {other:?}"),
         });
-        let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/vectors")
-            .join(folder)
-            .join(format!("{name}.json"));
-        if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-            std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
-            std::fs::write(&pinned, serde_json::to_vec_pretty(&sample).unwrap()).unwrap();
-        } else {
-            let expected = std::fs::read(&pinned)
-                .unwrap_or_else(|error| panic!("read {}: {error}", pinned.display()));
-            if name == "put.stored" {
-                // Each put mints a fresh incarnation. Keep the actual captured bytes on
-                // disk, and compare the new reply after substituting just that field.
-                let expected_sample: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+            .join(folder);
+        let pinned = dir.join(format!("{name}.json"));
+        let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
+        // Only the trusted desktop Secrets set carries checksums; the secret-home
+        // desktop samples stay as they are.
+        let with_sums = folder == "desktop-secrets-v1";
+        if name == "put.stored" {
+            // Each put mints a fresh incarnation. Keep the recorded one so the
+            // pinned bytes (and their sums) are stable across regenerations;
+            // a changed reply shape still lands on disk. A first-ever record
+            // keeps its fresh incarnation.
+            if let Ok(recorded) = std::fs::read(&pinned) {
+                let recorded: serde_json::Value = serde_json::from_slice(&recorded).unwrap();
                 let body = &mut sample["reply"];
                 assert_eq!(serde_json::to_vec(body).unwrap(), reply.body);
                 let token = body["result"]["incarnation"].as_str().unwrap();
                 assert_eq!(token.len(), 32);
                 assert!(token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                body["result"]["incarnation"] = expected_sample["reply"]["result"]["incarnation"].clone();
+                body["result"]["incarnation"] =
+                    recorded["reply"]["result"]["incarnation"].clone();
                 let bytes = serde_json::to_vec(body).unwrap();
                 sample["reply_b64url"] = json!(URL_SAFE_NO_PAD.encode(&bytes));
                 sample["reply_sha256"] = json!(hex_of(&bytes));
             }
+        }
+        if emit {
+            let _guard = EMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&pinned, serde_json::to_vec_pretty(&sample).unwrap()).unwrap();
+            if with_sums {
+                pin_desktop_sums(&dir, true);
+            }
+        } else {
+            let expected = std::fs::read(&pinned)
+                .unwrap_or_else(|error| panic!("read {}: {error}", pinned.display()));
             assert_eq!(serde_json::to_vec_pretty(&sample).unwrap(), expected, "desktop vector changed: {name}");
+            if with_sums {
+                pin_desktop_sums(&dir, false);
+            }
         }
     }
 

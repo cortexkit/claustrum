@@ -464,6 +464,7 @@
               "llm-provider"
             ],
             "email": "fixture@example.invalid",
+            "fusiform_provider_id": "anthropic",
             "hosts": [
               "api.anthropic.com"
             ],
@@ -524,7 +525,7 @@
           }
         ],
         "grants": 2,
-        "view": "sryP1RRUCbe9nkyQEM14GdW+Z0Aoc8pBsvgxGyOe+yc="
+        "view": "5BOCwCHhIUlh9zDl6BQWNIgm9deCCo9h1Ok/V/bWk3U="
       }
     },
     "refusal": {

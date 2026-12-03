@@ -86,7 +86,7 @@ test('provider catalog decodes producer Fusiform ids and hosts', () => {
   expect(openai.hosts).toEqual(['api.openai.com'])
   expect(openai.fusiformProviderId).toBe('openai')
   const oauth = decoded.rows.find((row) => row.id === 'oauth:anthropic')!
-  expect(oauth.fusiformProviderId).toBeUndefined()
+  expect(oauth.fusiformProviderId).toBe('anthropic')
 })
 
 test('list_scoped decodes login hosts without static auth', () => {

@@ -2475,10 +2475,13 @@ impl InventoryProviderProjection<'_> {
             Self::Provider {
                 catalog,
                 registered,
-            } => match catalog.api_key {
-                Some(key) => key.fusiform_provider_id,
-                None => registered.and_then(|provider| provider.fusiform_provider_id.as_deref()),
-            },
+            } => catalog
+                .api_key
+                .and_then(|key| key.fusiform_provider_id)
+                .or(catalog.login_fusiform_provider_id)
+                .or_else(|| {
+                    registered.and_then(|provider| provider.fusiform_provider_id.as_deref())
+                }),
         }
     }
 }

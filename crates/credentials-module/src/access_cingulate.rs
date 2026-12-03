@@ -159,8 +159,8 @@ impl AnswerRecord {
                     && self.answered_choice_id.as_deref() == Some("decline"),
             });
         }
-        // Other consent kinds can share the owner feed, but only a bodiless expiry
-        // tombstone is allowed to match an access request by id alone.
+        // Cards of other kinds that this vault files also appear in its answers feed,
+        // but only a bodiless expiry tombstone may match an access request by id alone.
         (self.state == "expired"
             && self.kind.is_none()
             && self.vault_access.is_none()

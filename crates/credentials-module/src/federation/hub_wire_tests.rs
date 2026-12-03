@@ -59,23 +59,32 @@ fn hub_wire_samples_preserve_producer_bytes() {
         version: 29,
         payload_sha256: "a".repeat(64),
         verdict: GhManifestVerdict::Invalid,
-        reason: Some("private test diagnosis, not on the hub".into()),
+        reason: Some("private test diagnosis,\nnot on the hub".into()),
     };
-    let signed = String::from_utf8(
-        hub_manifest::seal(
-            &report,
-            home_box,
-            home,
-            HubReportSeq::new(9_007_199_254_740_991).unwrap(),
-            &record_pem,
-        )
-        .unwrap(),
-    )
-    .unwrap();
     let record_public = public_key_ed25519(&record_pem).unwrap().public_key_hex;
+    let manifest_sample = |report: &HubOwnReport| {
+        let signed = String::from_utf8(
+            hub_manifest::seal(
+                report,
+                home_box,
+                home,
+                HubReportSeq::new(9_007_199_254_740_991).unwrap(),
+                &record_pem,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        json!({"key":home_box, "value":signed, "writer_public_hex":record_public})
+    };
+    let fallback_sample = manifest_sample(&report);
+    let aft_reason_sample = manifest_sample(&HubOwnReport {
+        reason: Some("no pinned policy root".into()),
+        ..report
+    });
 
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hub-wire-v1/samples.json");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hub-wire-v1");
+    let path = folder.join("samples.json");
+    let aft_reason_path = folder.join("manifest-aft-reason.json");
     if std::env::var_os("CK_EMIT_HUB_WIRE_SAMPLES").as_deref() == Some("1".as_ref()) {
         let sample = json!({
             "login": {
@@ -85,9 +94,14 @@ fn hub_wire_samples_preserve_producer_bytes() {
                 "recipient_private_b64":STANDARD.encode(recipient_scalar),
                 "plaintext":String::from_utf8(plaintext.clone()).unwrap(),
             },
-            "manifest": {"key":home_box, "value":signed, "writer_public_hex":record_public},
+            "manifest": fallback_sample,
         });
         fs::write(&path, serde_json::to_string_pretty(&sample).unwrap() + "\n").unwrap();
+        fs::write(
+            &aft_reason_path,
+            serde_json::to_string_pretty(&aft_reason_sample).unwrap() + "\n",
+        )
+        .unwrap();
     }
     let sample: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let login = &sample["login"];
@@ -113,8 +127,8 @@ fn hub_wire_samples_preserve_producer_bytes() {
         .unwrap(),
         plaintext
     );
-    assert_eq!(
-        sample["manifest"],
-        json!({"key":home_box, "value":signed, "writer_public_hex":record_public})
-    );
+    assert_eq!(sample["manifest"], fallback_sample);
+    let recorded_aft_reason: Value =
+        serde_json::from_slice(&fs::read(aft_reason_path).unwrap()).unwrap();
+    assert_eq!(recorded_aft_reason, aft_reason_sample);
 }

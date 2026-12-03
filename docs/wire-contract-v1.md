@@ -5025,9 +5025,11 @@ exactly `box`, `member`, `version`, `manifest_sha256`, `verdict`, `reason`, and 
 The `manifest_sha256` and `verdict` fields come from `payload_sha256` and `verdict`
 in the local `manifest.report_active` request. Vault readers require `reason` to
 be `null` for `valid` and accept any string of 1 to 128 printable ASCII bytes
-(`0x20` through `0x7e`) for `invalid`. Writers still publish `"reported_invalid"`
-for `invalid`, not the original reason from that request, and do not publish the
-local timestamp. `seq` is a JSON integer token in
+(`0x20` through `0x7e`) for `invalid`. Writers publish `null` for `valid`. For
+`invalid`, they publish the reason from the Agent Foundational Toolkit (AFT)'s
+local `manifest.report_active` request if it meets that bound, or
+`"reported_invalid"` if the stored reason is missing or does not meet the bound.
+Writers do not publish the local timestamp. `seq` is a JSON integer token in
 `1..=9007199254740991`, with no sign, fraction, or exponent. The sequence is durable
 and increases for each new signed publication. The envelope and body reject
 unknown, missing or duplicate fields.

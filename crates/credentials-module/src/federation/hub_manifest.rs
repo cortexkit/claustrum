@@ -41,10 +41,23 @@ pub(super) struct Body {
     pub(super) seq: HubReportSeq,
 }
 
-fn public_reason(verdict: GhManifestVerdict) -> Value {
-    match verdict {
+fn valid_invalid_reason(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_HUB_MANIFEST_REASON_BYTES
+        && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn public_reason(report: &HubOwnReport) -> Value {
+    match report.verdict {
         GhManifestVerdict::Valid => Value::Null,
-        GhManifestVerdict::Invalid => Value::String(REPORTED_INVALID.into()),
+        GhManifestVerdict::Invalid => Value::String(
+            report
+                .reason
+                .as_deref()
+                .filter(|text| valid_invalid_reason(text))
+                .unwrap_or(REPORTED_INVALID)
+                .into(),
+        ),
     }
 }
 
@@ -65,7 +78,7 @@ pub(super) fn seal(
         version: report.version,
         manifest_sha256: report.payload_sha256.clone(),
         verdict: report.verdict,
-        reason: public_reason(report.verdict),
+        reason: public_reason(report),
         seq,
     })
     .map_err(|_| StoreOpError::Encode("hub manifest body".into()))?;
@@ -96,16 +109,13 @@ pub(super) fn matches_report(
     let Some((envelope, body)) = decode(bytes) else {
         return false;
     };
-    // Match what this vault publishes today. Once all vaults can read the original
-    // reason, a follow-up will publish what the Agent Foundational Toolkit (AFT)
-    // sends to `manifest.report_active`.
     envelope.key_id == key_id
         && body.r#box == box_id
         && body.member == member
         && body.version == report.version
         && body.manifest_sha256 == report.payload_sha256
         && body.verdict == report.verdict
-        && body.reason == public_reason(report.verdict)
+        && body.reason == public_reason(report)
 }
 
 /// The sequence of a value this vault signed for `box_id` with the key `key_id`,
@@ -123,11 +133,7 @@ pub(super) fn published_seq(
 fn valid_reason(verdict: GhManifestVerdict, reason: &Value) -> bool {
     match verdict {
         GhManifestVerdict::Valid => reason.is_null(),
-        GhManifestVerdict::Invalid => reason.as_str().is_some_and(|text| {
-            !text.is_empty()
-                && text.len() <= MAX_HUB_MANIFEST_REASON_BYTES
-                && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
-        }),
+        GhManifestVerdict::Invalid => reason.as_str().is_some_and(valid_invalid_reason),
     }
 }
 

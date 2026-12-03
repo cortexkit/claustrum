@@ -14,7 +14,7 @@ use credentials_core::{
     fleet::RECORD_KEY_ID,
     hub_counters::HubReportSeq,
     key::MasterKey,
-    signing::{public_key_ed25519, sign_ed25519},
+    signing::{key_id_for_public, public_key_ed25519, sign_ed25519},
     store::{EncryptedStore, GhManifestSource, GhManifestVerdict, GhManifestVersion, HubOwnReport},
     test_support::TestTempDir,
 };
@@ -27,7 +27,7 @@ use super::{
         Hub, HubEntry, HubIdentity, HubOperation, MANIFEST_ACTIVE,
     },
     hub_binding::{HubBinding, HubBindings},
-    hub_manifest::{seal, verify},
+    hub_manifest::{matches_report, seal, verify},
     hub_manifest_collector, hub_manifest_reporter,
     sharing::{decode_snapshot, VaultSharingSnapshot},
 };
@@ -444,6 +444,73 @@ fn hub_manifest_accepts_signed_aft_invalid_reason() {
 }
 
 #[test]
+fn hub_manifest_writer_publishes_the_stored_aft_reason() {
+    let vault = Vault::new(PEER, HOME);
+    let pem = vault.pem();
+    let reporter = binding(PEER_BOX, &pem);
+    let key_id = key_id_for_public(&public(&pem));
+    vault.record(PEER, 28, Some("no pinned policy root"));
+    let report = vault.store.hub_own_report().unwrap().unwrap();
+    let published = seal(&report, PEER_BOX, PEER, HubReportSeq::FIRST, &pem).unwrap();
+    assert_eq!(
+        verify(&published, &reporter).unwrap().reason,
+        "no pinned policy root"
+    );
+    assert!(matches_report(&published, &report, PEER_BOX, PEER, &key_id));
+
+    let previous = signed_with_reason(&pem, "invalid", Some(json!("reported_invalid")));
+    assert!(!matches_report(&previous, &report, PEER_BOX, PEER, &key_id));
+}
+
+#[test]
+fn hub_manifest_writer_uses_fallback_for_reasons_outside_the_wire_bound() {
+    let pem = Vault::new(PEER, HOME).pem();
+    let reporter = binding(PEER_BOX, &pem);
+    let key_id = key_id_for_public(&public(&pem));
+    let at_limit = "a".repeat(128);
+    let over_limit = "a".repeat(129);
+    for (verdict, reason, expected) in [
+        (
+            GhManifestVerdict::Invalid,
+            Some(at_limit.as_str()),
+            json!(at_limit),
+        ),
+        (
+            GhManifestVerdict::Invalid,
+            Some(over_limit.as_str()),
+            json!("reported_invalid"),
+        ),
+        (
+            GhManifestVerdict::Invalid,
+            Some(""),
+            json!("reported_invalid"),
+        ),
+        (
+            GhManifestVerdict::Invalid,
+            Some("a\nb"),
+            json!("reported_invalid"),
+        ),
+        (
+            GhManifestVerdict::Invalid,
+            Some("café"),
+            json!("reported_invalid"),
+        ),
+        (GhManifestVerdict::Invalid, None, json!("reported_invalid")),
+        (GhManifestVerdict::Valid, Some("ignored"), Value::Null),
+    ] {
+        let report = HubOwnReport {
+            version: 28,
+            payload_sha256: HASH.into(),
+            verdict,
+            reason: reason.map(str::to_owned),
+        };
+        let published = seal(&report, PEER_BOX, PEER, HubReportSeq::FIRST, &pem).unwrap();
+        assert_eq!(verify(&published, &reporter).unwrap().reason, expected);
+        assert!(matches_report(&published, &report, PEER_BOX, PEER, &key_id));
+    }
+}
+
+#[test]
 fn hub_manifest_reason_accepts_128_bytes_and_refuses_129() {
     let pem = Vault::new(PEER, HOME).pem();
     let reporter = binding(PEER_BOX, &pem);
@@ -498,7 +565,7 @@ async fn reporter_recovers_local_commit_and_repairs_delete_reset_and_record_key_
     // re-pair.
     rig.grant(REPAIR);
     rig.views(Some(REPAIR), Some((REPAIR, PEER_BOX, &pem)));
-    rig.peer.record(PEER, 28, Some("a local-only diagnostic"));
+    rig.peer.record(PEER, 28, Some("\na local-only diagnostic"));
     assert!(
         rig.peer.store.hub_report_task_state().unwrap().is_none(),
         "AFT does not sign"

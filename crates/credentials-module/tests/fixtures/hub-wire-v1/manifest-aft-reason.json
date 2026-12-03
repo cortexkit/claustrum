@@ -1,0 +1,5 @@
+{
+  "key": "11111111111111111111111111111111",
+  "value": "{\"v\":1,\"body\":\"{\\\"box\\\":\\\"11111111111111111111111111111111\\\",\\\"member\\\":\\\"fed-computer:01010101010101010101010101010101\\\",\\\"version\\\":29,\\\"manifest_sha256\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"verdict\\\":\\\"invalid\\\",\\\"reason\\\":\\\"no pinned policy root\\\",\\\"seq\\\":9007199254740991}\",\"signature_b64\":\"6r/QWzHrESqzsuPotp6I/JA2DbQZsvOoXEVD88wcHgA+HapCe6+/3Z8FLF5jVIqm/UPYEnbbm7CY6d2OsxivAQ==\",\"key_id\":\"56fae12f77164627\"}",
+  "writer_public_hex": "66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633"
+}

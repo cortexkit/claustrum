@@ -1,7 +1,10 @@
 use super::*;
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
+    federation::{MemberGrantOperation, MemberGrantSelector},
+    hub_counters::HubReportSeq,
     record::VaultRecord,
+    store::{GhManifestActivationReport, GhManifestVerdict},
 };
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
@@ -144,6 +147,55 @@ fn manifest_cli_import_list_retire_and_one_tap_dispatch_admin_ops() {
     assert!(listed["computers"][0]["retired_at_ms"].as_i64().unwrap() > 0);
     assert_eq!(audit_count(&vault, "gh_manifest_retire"), 1);
     assert!(!vault.data_dir.join("signed-payloads").exists());
+}
+
+#[test]
+fn manifest_cli_list_preserves_the_published_peer_reason() {
+    let (vault, _) = setup("manifest-cli-peer-reason");
+    let signed = result(sign(&vault, 28));
+    let peer = "fed-computer:33333333333333333333333333333333";
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    store
+        .set_secret_home_audited(Some("self"), AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    assert!(store
+        .create_member_grant_audited(
+            peer,
+            MemberGrantOperation::SecretUse,
+            &MemberGrantSelector::None,
+            "pair"
+        )
+        .unwrap());
+    assert!(store
+        .record_hub_manifest_report(
+            &GhManifestActivationReport {
+                member_id: peer,
+                version: 28,
+                payload_sha256: signed["manifest_sha256"].as_str().unwrap(),
+                verdict: GhManifestVerdict::Invalid,
+                reason: Some("no pinned policy root"),
+                reported_at_ms: 45,
+            },
+            "33333333333333333333333333333333",
+            "pair",
+            HubReportSeq::FIRST,
+            || true,
+            AuditCtx::vault(AuditOp::GhManifestActivation),
+        )
+        .unwrap()
+        .is_some());
+    drop(store);
+
+    let listed = result(vault.run(&["manifest", "list"]));
+    let entry = listed["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["member_id"] == peer)
+        .expect("the expected peer is listed");
+    assert_eq!(entry["expected"], true);
+    assert_eq!(entry["verdict"], "invalid");
+    assert_eq!(entry["reason"], "no pinned policy root");
 }
 
 #[test]

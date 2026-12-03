@@ -578,18 +578,20 @@ class ScriptContracts(unittest.TestCase):
                          if re.search(r'\bgh\s+release\b', step.get('run', ''))]
         self.assertEqual({step['name'] for step in release_steps}, {
             'Create the release if it does not exist', 'Upload release manifest',
-            'Upload to the release', 'Download draft release assets', 'Undraft the release',
+            'Upload to the release', 'Upload module page to the release',
+            'Download draft release assets', 'Undraft the release',
         })
         for step in release_steps:
             with self.subTest(step=step['name']):
                 self.assertEqual(step['if'], real_only)
         self.assertEqual(jobs['publish']['if'], real_only)
         self.assertEqual(jobs['publish']['needs'], 'verify')
-        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets'])
+        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page'])
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
                      'Build release binaries', 'Package assets', 'Verify packaged versions and revisions',
+                     'Require the module documentation page', 'Package module page and checksum',
                      'Verify uploaded asset names and checksums'):
             self.assertNotIn('if', steps[name], name)
         self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], real_only)
@@ -601,6 +603,12 @@ class ScriptContracts(unittest.TestCase):
             self.assertEqual(upload['with']['name'], artifact_name)
             self.assertEqual(upload['with']['path'], path)
             self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        upload = steps['Upload rehearsal module page']
+        self.assertEqual(upload['if'], 'inputs.rehearse')
+        self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+        self.assertEqual(upload['with']['name'], 'rehearsal-module-page')
+        self.assertEqual(upload['with']['path'].splitlines(), ['module-claustrum.md', 'module-claustrum.md.sha256'])
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
         download = steps['Download rehearsal artifacts']
         self.assertEqual(download['if'], 'inputs.rehearse')
         self.assertTrue(download['uses'].startswith('actions/download-artifact@'))
@@ -643,16 +651,64 @@ class ScriptContracts(unittest.TestCase):
     def release_verify_env(self, assets):
         return dict(self.env, ASSET_DIR=os.fspath(assets), ASSET_MATRIX=self.release_matrix())
 
+    def test_release_refuses_a_missing_module_page_before_creating_the_draft(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        labels = [step.get('name') for step in workflow['jobs']['prepare']['steps']]
+        label = 'Require the module documentation page'
+        self.assertLess(labels.index('Refuse a commit that is not on master'), labels.index(label))
+        self.assertLess(labels.index(label), labels.index('Create the release if it does not exist'))
+        step = self.release_step(label)
+        result = self.run_shell(step['run'], cwd=self.root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('REFUSING: docs/module/claustrum.md is missing', result.stdout)
+
+        page = self.root / 'docs/module/claustrum.md'
+        page.parent.mkdir(parents=True)
+        page.write_text('# Vault documentation\n')
+        result = self.run_shell(step['run'], cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_release_packages_and_uploads_one_module_page_with_a_two_field_sidecar(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        page_job = workflow['jobs']['module_page']
+        self.assertEqual(page_job['needs'], 'prepare')
+        self.assertNotIn('strategy', page_job)
+        self.assertNotIn('if', page_job)
+        checkout = next(step for step in page_job['steps'] if step.get('uses', '').startswith('actions/checkout@'))
+        self.assertEqual(checkout['with']['ref'], '${{ needs.prepare.outputs.checked_sha }}')
+        labels = [step.get('name') for step in page_job['steps']]
+        for upload_label in ('Upload module page to the release', 'Upload rehearsal module page'):
+            self.assertLess(labels.index('Package module page and checksum'), labels.index(upload_label))
+
+        page = self.root / 'docs/module/claustrum.md'
+        page.parent.mkdir(parents=True)
+        payload = b'# Vault documentation\n\nRelease-specific content.\n'
+        page.write_bytes(payload)
+        package = self.release_step('Package module page and checksum')
+        result = self.run_shell(package['run'], cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((self.root / 'module-claustrum.md').read_bytes(), payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        self.assertEqual((self.root / 'module-claustrum.md.sha256').read_bytes(),
+                         f'{digest}  module-claustrum.md\n'.encode())
+
+        self.executable('gh', 'printf "%s\\n" "$@"')
+        upload = self.release_step('Upload module page to the release')
+        env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo')
+        result = self.run_shell(upload['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout.splitlines(), ['release', 'upload', 'v1', 'module-claustrum.md',
+                                                       'module-claustrum.md.sha256', '--repo', 'scratch/repo', '--clobber'])
+
     def uploaded_release(self):
         assets = self.root / 'uploaded'
         assets.mkdir()
-        for platform in RELEASE_RUNNERS:
-            for binary in ('ck-auth', 'ck-claustrum'):
-                name = f'{binary}-{platform}.zip'
-                payload = (name + ' uploaded bytes').encode()
-                (assets / name).write_bytes(payload)
-                digest = hashlib.sha256(payload).hexdigest()
-                (assets / (name + '.sha256')).write_text(f'{digest}  {name}\n')
+        names = [f'{binary}-{platform}.zip' for platform in RELEASE_RUNNERS for binary in ('ck-auth', 'ck-claustrum')]
+        for name in [*names, 'module-claustrum.md']:
+            payload = (name + ' uploaded bytes').encode()
+            (assets / name).write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            (assets / (name + '.sha256')).write_text(f'{digest}  {name}\n')
         (assets / 'release-manifest.json').write_text(json.dumps({'requires_core': workspace_core_version()}))
         self.executable('gh', '''case "$*" in
           *"--json body"*) echo "Permanent notes plus release-specific instructions.";;
@@ -690,6 +746,19 @@ class ScriptContracts(unittest.TestCase):
                 archive.write_bytes(original)
         result = self.run_shell(step['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_release_asset_gate_checks_downloaded_module_page_against_its_sidecar(self):
+        assets = self.uploaded_release()
+        step = self.release_step('Verify uploaded asset names and checksums')
+        env = self.release_verify_env(assets)
+        result = self.run_shell(step['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('module-claustrum.md: OK', result.stdout)
+
+        (assets / 'module-claustrum.md').write_bytes(b'changed after packaging')
+        result = self.run_shell(step['run'], env, cwd=self.root)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('module-claustrum.md: FAILED', result.stdout)
 
     def test_release_asset_gate_rejects_a_sidecar_for_a_different_zip(self):
         assets = self.uploaded_release()
@@ -806,9 +875,9 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
                 hold = self.root / asset.name
                 asset.rename(hold)
                 result = self.run_shell(step['run'], env, cwd=self.root)
+                hold.rename(asset)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f'missing {asset.name}', result.stdout)
-                hold.rename(asset)
 
     def test_release_manifest_is_uploaded_from_workspace_core_floor(self):
         version = workspace_core_version()

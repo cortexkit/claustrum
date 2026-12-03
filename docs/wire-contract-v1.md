@@ -1774,14 +1774,16 @@ permission to connect to the hub are not outages.
 A `failing` store or refresher still takes precedence. The vault starts and continues to
 serve operations that don't need the hub.
 
-The `detail` for `needs_reauth` records names logins that need signing in again. Its first
-backtick span starting with `ck ` is the next step for doctor: a `ck auth login` command with
-`--replace`. A single ID that matches the login catalog can supply the command's values;
-otherwise it uses literal `<provider>` and `<id>` placeholders. Unreadable records are named
-separately, after the login sentence if both states are present, with no command of their own.
-Each list shows at most three IDs. This detail has no control characters and is at most 200
-Unicode scalar values. To fit, the vault may omit IDs, use the placeholder command, or omit
-the overdue-intent and hub suffixes. The metric counts and ID samples do not change.
+The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
+with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
+matches the login catalog supplies the command's values; otherwise it uses literal
+`<provider>` and `<id>` placeholders. Unreadable records are named first, before the login
+sentence when both states are present, with no command of their own. Each list shows at most
+three IDs. The summary has no control characters and fits within the protocol's summary
+bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
+In this state `detail` holds only the operator suffixes -- the overdue-intent text and the
+hub text, joined with `"; "` -- and never a backticked command. The metric counts and ID
+samples do not change.
 
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a
 database outage must not be plottable as "0 active credentials", which is

@@ -22,6 +22,7 @@ MAX_ACCESS_REQUEST_AGE_MS crates/credentials-core/src/store_access_request.rs ac
 MAX_LIVE_ACCESS_REQUESTS crates/credentials-core/src/store_access_request.rs access_request_cap_accepts_sixteenth_and_refuses_seventeenth_under_concurrency
 MIN_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
 MAX_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
+ACCESS_REQUEST_RETENTION_LIMIT_MS crates/credentials-core/src/store_access_card.rs terminal_access_requests_and_extra_cards_are_pruned_at_twenty_four_hours
 #
 # Hand-maintained, and checked by scripts/threshold-controls.py. Unlike the
 # endpoint and domain-separator manifests this one is NOT derived: the mapping

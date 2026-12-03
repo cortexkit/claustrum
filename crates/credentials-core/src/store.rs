@@ -1743,6 +1743,9 @@ mod access_request;
 pub use access_request::{AccessRequestFiling, AccessRequestOutcome};
 #[path = "store_access_approval.rs"]
 mod access_approval;
+#[path = "store_access_card.rs"]
+mod access_card;
+pub use access_card::{AccessAnswer, AccessWithdrawal};
 
 #[cfg(test)]
 #[path = "store_access_request_storage_tests.rs"]

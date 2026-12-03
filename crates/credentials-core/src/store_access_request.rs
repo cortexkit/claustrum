@@ -48,7 +48,7 @@ pub struct AccessRequestFiling {
 }
 
 impl AccessRequestFiling {
-    fn new(request_id: String, statement_bytes: &[u8], expires_at_ms: i64) -> Self {
+    pub(super) fn new(request_id: String, statement_bytes: &[u8], expires_at_ms: i64) -> Self {
         Self {
             request_id,
             statement_b64url: BASE64_URL_SAFE_NO_PAD.encode(statement_bytes),

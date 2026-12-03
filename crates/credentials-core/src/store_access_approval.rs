@@ -3,6 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
+use super::access_card::end_access_request;
 use super::access_request::{
     json_error, live_access_request, preflight_access, refusal, AccessPreflightRefusal,
     AccessTarget,
@@ -142,24 +143,6 @@ impl Decision<'_> {
         self.record_reply(tx, &reply)?;
         Ok(Ok(reply))
     }
-}
-
-fn end_access_request(
-    tx: &Transaction<'_>,
-    request_id: &str,
-    state: &str,
-    now: i64,
-) -> rusqlite::Result<()> {
-    let changed = tx.execute(
-        "UPDATE access_requests SET state = ?2, decided_at_ms = ?3, card_state = CASE card_state \
-         WHEN 'open' THEN 'withdraw_owed' WHEN 'unfiled' THEN 'closed' ELSE card_state END \
-         WHERE request_id = ?1 AND state = 'pending'",
-        params![request_id, state, now],
-    )?;
-    if changed != 1 {
-        return Err(rusqlite_err("pending access request did not end"));
-    }
-    Ok(())
 }
 
 impl EncryptedStore {

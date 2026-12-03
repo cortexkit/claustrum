@@ -3172,8 +3172,11 @@ allowed, so leftover state can be inspected and cleaned up.
 
 `secret.home` is a phone-callable query with the same caller admission as `secret.list`:
 it needs a current pairing from callosum but no registered phone keys, because the phone
-asks it to learn which vault to register with. It is declared beside the phone ops and is
-never on the member allowlist. Request `{}`:
+asks it to learn which vault to register with. The trusted desktop route (stamped by
+the daemon as `operator_app = alfonso-desktop`) may call it without a pairing and gets
+the same role answers and setup refusals. Other direct routes get the uniform `not_found`.
+It is never on the member allowlist. Request `{}` (any params other than an empty
+object are refused with `invalid_params` on an admitted route):
 
 <!-- golden:home.request -->
 ```json
@@ -3234,11 +3237,17 @@ The pinned samples for the phone app's Secrets page are
 request (`method`, `params`) and the exact reply bytes as `reply_b64url` with their
 `reply_sha256`, covering the unset, `self` and remote rows above, a `secret.list` refused
 `secret_home_elsewhere` on the remote vault, the setup refusal, and the uniform
-`not_found` reply returned when a non-phone route calls `secret.home`.
+`not_found` reply returned when an ordinary principal calls `secret.home`.
 `secret_home_vectors_tests.rs` (`secret_home_ckios_vectors_are_emitted_by_vault_code_and_pinned`)
 regenerates them on every run, through the phone channel's own serve function with a
 fixed pairing answer and through the real route dispatch for the non-phone refusal, and
 `CK_EMIT_SECRET_VECTORS=1` rewrites the file.
+
+The separate desktop samples in
+`crates/credentials-module/tests/vectors/secret-home-desktop-v1/` record the same role
+answers and setup refusal, the `invalid_params` Error frame, and the `not_found` reply
+for an unstamped direct route. The desktop sample tests record them through the real
+route handler with `CK_EMIT_SECRET_VECTORS=1`.
 
 ### Ordered phone preflight and transaction admission
 

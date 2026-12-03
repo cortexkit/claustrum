@@ -1,0 +1,16 @@
+{
+  "case": "home.remote.named",
+  "reply": {
+    "result": {
+      "home": false,
+      "home_member_id": "fed-computer:00000000000000000000000000000021"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaG9tZSI6ZmFsc2UsImhvbWVfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIxIn19",
+  "reply_frame_type": "response",
+  "reply_sha256": "b321a3d2bbf12ba9c370810909f9fbd058b05baf2bb15dbc49f79fe6bd097ea2",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

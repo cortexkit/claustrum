@@ -46,10 +46,8 @@ pub const ATTESTED_PHONE_OPS: [&str; 6] = [
     OP_ACCESS_APPROVE,
 ];
 
-/// The phone-callable query that says where this account's agent secrets live. It is
-/// kept apart from [`PHONE_OPS`], the ops a vault refuses when the secrets live
-/// elsewhere, because this one answers on every vault: it is how the phone finds the
-/// home.
+/// The phone and trusted desktop query that says where this account's agent secrets
+/// live. Unlike [`PHONE_OPS`], it answers even when the secrets live elsewhere.
 pub const HOME_OP: &str = "secret.home";
 
 /// Every op the phone route serves, including [`HOME_OP`].
@@ -134,6 +132,18 @@ pub async fn serve(
         },
     )
     .await
+}
+
+/// The trusted desktop bind replaces phone pairing for this read-only query.
+pub async fn serve_home(store: Arc<EncryptedStore>, params: &Value) -> PhoneAnswer {
+    if let Err(error) = parse(HOME_OP, params) {
+        return answer(Err(error));
+    }
+    answer(
+        tokio::task::spawn_blocking(move || store.secret_home_reply())
+            .await
+            .unwrap_or(Err(SecretError::StoreError)),
+    )
 }
 
 /// Development-only unsigned approvals share the phone's transaction checks, not

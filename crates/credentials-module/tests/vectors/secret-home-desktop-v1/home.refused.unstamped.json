@@ -1,0 +1,18 @@
+{
+  "case": "home.refused.unstamped",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoibm90X2ZvdW5kIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "0bce0b6798d1e653a331c727c1fbba4472705a50990aec74fb56e2762a14b235",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

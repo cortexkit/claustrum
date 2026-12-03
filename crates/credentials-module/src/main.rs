@@ -24,6 +24,7 @@
 #[cfg(test)]
 #[path = "../tests/support/access_admission.rs"]
 mod access_admission_tests;
+mod access_cingulate;
 mod access_request;
 mod account_token_mint;
 mod admin_surface;
@@ -333,12 +334,17 @@ struct RouteEpochs(
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
     std::sync::Mutex<Option<WatchDrainTask>>,
     login_daemon::LoginSessions,
+    Arc<tokio::sync::Notify>,
 );
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
+        &self.4
+    }
+
     fn install(&self, channel: u16, epoch: u32) {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(previous) = map
@@ -674,6 +680,11 @@ where
         },
         Some(Arc::clone(&admin.home().manifest_watches)),
     );
+    let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
+        Arc::clone(surface.store()),
+        outbound.clone(),
+        Arc::clone(routes.access_card_wake()),
+    ));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.

@@ -205,6 +205,27 @@ fn record_answer(
 }
 
 impl EncryptedStore {
+    /// Poll while a request is live or a main or extra card still needs filing,
+    /// settlement tracking, or withdrawal. Closed cards on ended requests do not
+    /// keep the daemon's feed timer running.
+    pub fn access_feed_needed(&self, clock: impl FnOnce() -> i64) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                conn.query_row(
+                    concat!(
+                        "SELECT EXISTS(SELECT 1 FROM access_requests WHERE ",
+                        live_access_request!(),
+                        " OR card_state IN ('unfiled', 'open', 'withdraw_owed')) ",
+                        "OR EXISTS(SELECT 1 FROM access_request_extra_cards ",
+                        "WHERE card_state = 'withdraw_owed')",
+                    ),
+                    [clock()],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| SecretError::StoreError)
+    }
+
     /// Begin the daemon's feed step at the last committed cursor (initially zero), before
     /// sweeping expiry, filing and withdrawing cards.
     pub fn access_answers_cursor(&self) -> Result<i64, SecretError> {

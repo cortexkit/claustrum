@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use credentials_core::{
     agent_secret::SecretError,
-    store::{AccessRequestFiling, AccessRequestOutcome, EncryptedStore},
+    store::{AccessRequestOutcome, EncryptedStore},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::EnvelopeHeader;
 
 use crate::{
+    access_cingulate::Cingulate,
     federation::OutboundClient,
     operator_admission::{admitted_bind, decode_op, OperatorBind},
     secret_phone::wall_now_ms,
@@ -45,14 +46,14 @@ pub(crate) async fn serve(
     admitted_bind(bind, &routes.0, header, &params)?;
     let store = Arc::clone(store);
     let worker_store = Arc::clone(&store);
-    let routes = Arc::clone(routes);
+    let worker_routes = Arc::clone(routes);
     let status = match method {
         OP_STATUS => true,
         OP_REQUEST => false,
         _ => return None,
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        if !routes.matches(header.channel, header.epoch) {
+        if !worker_routes.matches(header.channel, header.epoch) {
             return None;
         }
         Some(if status {
@@ -77,16 +78,18 @@ pub(crate) async fn serve(
 
     Some(match outcome {
         Ok(AccessRequestOutcome::Reply(reply)) => reply,
-        Ok(AccessRequestOutcome::File(filing)) => file_access_card(outbound, &store, filing).await,
+        Ok(AccessRequestOutcome::File(filing)) => {
+            let filed = match outbound {
+                Some(outbound) => Cingulate::new(outbound).file(&store, &filing).await,
+                None => false,
+            };
+            routes.access_card_wake().notify_one();
+            if filed {
+                filing.approval_required()
+            } else {
+                json!({"error":{"code":"card_unavailable","class":"transient"}})
+            }
+        }
         Err(error) => error.body(),
     })
-}
-
-async fn file_access_card(
-    _outbound: Option<&OutboundClient>,
-    _store: &EncryptedStore,
-    _filing: AccessRequestFiling,
-) -> Value {
-    // The request is committed but no card was filed. Leave it unfiled so the same key can retry.
-    json!({"error":{"code":"card_unavailable","class":"transient"}})
 }

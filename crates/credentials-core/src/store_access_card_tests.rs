@@ -118,6 +118,34 @@ fn assert_replay(store: &EncryptedStore, op: &AdminOpBody, now: i64, expected: V
 }
 
 #[test]
+fn access_feed_is_needed_for_live_requests_and_unclosed_cards() {
+    let (_root, store) = rig("card-feed-needed", 9);
+    enable_dev(&store);
+    assert!(!store.access_feed_needed(|| NOW).unwrap());
+
+    let filing = request(&store, KEY, &grant("test-key"), NOW);
+    assert!(store.access_feed_needed(|| filing.expires_at_ms).unwrap());
+    let statement = statement(&filing);
+    store
+        .apply_access_answers_page(0, 1, true, &[settled("settled", &statement, false)], || NOW)
+        .unwrap();
+    assert!(store.access_feed_needed(|| NOW).unwrap());
+    assert!(!store.access_feed_needed(|| filing.expires_at_ms).unwrap());
+
+    store
+        .record_access_filing(&filing.request_id, "extra", || NOW)
+        .unwrap();
+    store
+        .sweep_access_requests(|| filing.expires_at_ms)
+        .unwrap();
+    assert!(store.access_feed_needed(|| filing.expires_at_ms).unwrap());
+    store
+        .close_access_withdrawal(&filing.request_id, "extra")
+        .unwrap();
+    assert!(!store.access_feed_needed(|| filing.expires_at_ms).unwrap());
+}
+
+#[test]
 fn filing_rechecks_liveness_and_role_including_both_remote_roles() {
     for (role_setting, self_member) in [("self", None), (HOME, Some(MEMBER)), (HOME, None)] {
         let (_root, store) = rig("card-filing-role", 9);

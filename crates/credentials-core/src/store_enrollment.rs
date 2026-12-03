@@ -343,9 +343,8 @@ fn enrollment_plugins_conn(
             .collect();
         let access_request = match row.get::<_, Option<String>>(6)? {
             Some(request_id) => {
-                // Only an open card is one the person can answer now; an unfiled card,
-                // one owed a withdrawal and a closed one all mean the app has nothing
-                // to show for this request.
+                // Only an open card is one the person can answer now; in any other card
+                // state the app has nothing to show for this request.
                 let card = match row.get::<_, Option<String>>(7)?.as_deref() {
                     Some("open") => "open",
                     _ => "unavailable",

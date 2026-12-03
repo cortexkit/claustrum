@@ -218,6 +218,11 @@ fn row(
         "status":{"state":status}, "permissions":permissions,
         "setup":setup,
     });
+    // The stored vault groups, the same values `credential.list_scoped` carries as
+    // `categories`. Sorted ascending so a picker can compare rows byte for byte.
+    let mut sorted_groups = groups.to_vec();
+    sorted_groups.sort();
+    value["groups"] = json!(sorted_groups);
     if let Some(category) = category(groups, catalog_category) {
         value["category"] = json!(category);
     }

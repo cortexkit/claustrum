@@ -8,6 +8,9 @@
             "reason": "provider_verification_required",
             "since_ms": 7
           },
+          "groups": [
+            "antigravity-native"
+          ],
           "id": "oauth:antigravity:condition-fixture",
           "incarnation": "00000000000000000000000000000001",
           "kind": "account",
@@ -34,7 +37,7 @@
           }
         }
       ],
-      "version": "6476eb85881295fb88d1b0f9d74b153cee2ad2eb8576ca6eddbf5ffbd5487fcb",
+      "version": "b6f164f45f7fb2db3bb2792494c7790d0e5f2bb82f52b610fac886db2da8a3cc",
       "watch": true
     }
   },

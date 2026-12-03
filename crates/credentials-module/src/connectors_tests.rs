@@ -1562,7 +1562,9 @@ mod connectors_contract {
                 detected_plan: None,
                 identity: RecordIdentity::default(),
                 home_version: 1,
-                categories: vec!["llm-provider".into()],
+                // This remote copy carries `embedding-provider` so the desktop key
+                // picker can tell an embedding key from a chat key.
+                categories: vec!["embedding-provider".into(), "llm-provider".into()],
             })
             .unwrap();
         store
@@ -1809,6 +1811,107 @@ mod connectors_contract {
                 "{id}",
             );
         }
+    }
+
+    #[tokio::test]
+    async fn connectors_groups_match_list_scoped_categories() {
+        use credentials_core::store::SetCategoryMode;
+
+        let (surface, admin, store, _db, _root) = rig(222);
+        let reader = "groups-reader";
+        admin.record_bind_at(78, 1, reserved(reader), "");
+        let key = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "test",
+            b"groups-key".to_vec(),
+            None,
+        );
+        for id in ["apikey:groups-local", "apikey:groups-bare"] {
+            store.create(id, &key).unwrap();
+        }
+        // Unsorted insertion order proves the row sorts ascending.
+        store
+            .set_categories_audited(
+                "apikey:groups-local",
+                SetCategoryMode::Set,
+                &["web-search".into(), "embedding-provider".into()],
+                AuditCtx::admin(AuditOp::SetCategory),
+            )
+            .unwrap();
+        store
+            .set_categories_audited(
+                "apikey:groups-bare",
+                SetCategoryMode::Set,
+                &[],
+                AuditCtx::admin(AuditOp::SetCategory),
+            )
+            .unwrap();
+        store
+            .remote_add_audited(&NewRemoteRecord {
+                provider_ids: Vec::new(),
+                credential_id: "oauth:groups-copy".into(),
+                home_member: "fed-computer:22222222222222222222222222222222".into(),
+                refresh_adapter: Some("anthropic".into()),
+                detected_plan: None,
+                identity: RecordIdentity::default(),
+                home_version: 1,
+                categories: vec!["llm-provider".into(), "embedding-provider".into()],
+            })
+            .unwrap();
+        for id in [
+            "apikey:groups-local",
+            "apikey:groups-bare",
+            "oauth:groups-copy",
+        ] {
+            grant_for(&store, reader, id, GrantOperation::List);
+        }
+        let (_, bytes) =
+            routed_reply(&surface, &admin, 78, "credential.list_scoped", json!({})).await;
+        let scoped: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let connectors = reply(&surface, &admin).await;
+        for id in [
+            "apikey:groups-local",
+            "apikey:groups-bare",
+            "oauth:groups-copy",
+        ] {
+            let scoped_row = scoped["result"]["credentials"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing scoped row for {id}"));
+            let connector_row = connectors["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing connector row for {id}"));
+            // The connector row carries the record's stored categories, the same
+            // source `credential.list_scoped` projects as `categories`.
+            assert_eq!(
+                connector_row.get("groups"),
+                scoped_row.get("categories"),
+                "{id}",
+            );
+        }
+        let by_id = |id: &str| {
+            connectors["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            by_id("apikey:groups-local")["groups"],
+            json!(["embedding-provider", "web-search"])
+        );
+        assert_eq!(
+            by_id("oauth:groups-copy")["groups"],
+            json!(["embedding-provider", "llm-provider"])
+        );
+        assert_eq!(by_id("apikey:groups-bare")["groups"], json!([]));
     }
 
     #[tokio::test]

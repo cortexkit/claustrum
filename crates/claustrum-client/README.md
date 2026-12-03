@@ -9,8 +9,8 @@ Rust client for the claustrum credential vault, used by subc-supervised CortexKi
 modules. The vault owns this client alongside its TypeScript client so the wire
 decoders can be tested against the producer's serialized replies.
 
-The resolver for claim-bound modules uses a caller-owned `subc-client-rs` 0.47.1
-consumer. Its subc dependencies use `subc-protocol` 0.39.0, `subc-control` 0.47.0
+The resolver for claim-bound modules uses a caller-owned `subc-client-rs` 0.47.3
+consumer. Its subc dependencies use `subc-protocol` 0.39.1, `subc-control` 0.47.2
 (via the SDK), `subc-transport` 0.19.0, and `subc-os` 0.1.61. The legacy raw
 constructors remain available. Listed credentials carry optional
 `plan_tier_since_ms`: use the operator's effective start when present, otherwise

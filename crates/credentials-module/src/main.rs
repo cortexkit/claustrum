@@ -164,6 +164,123 @@ const OP_ADMIN_CHALLENGE: &str = "admin.challenge";
 const OP_ADMIN_OP: &str = "admin.op";
 const OP_OPERATOR_OP: &str = "operator.op";
 
+// The phone and desktop show these titles when a person chooses a device's operations.
+const OPERATION_TITLES: &[(&str, &str)] = &[
+    ("secret.phone_keys_register", "Register a phone's keys"),
+    ("secret.deposit_keys", "Show deposit keys"),
+    ("secret.deposit", "Save a secret"),
+    ("secret.approve", "Approve an agent's use of a secret"),
+    ("access.approve", "Approve a plugin's access"),
+    ("manifest.approve", "Approve app permissions"),
+    ("secret.list", "List secrets"),
+    ("secret.delete", "Delete a secret"),
+    ("secret.revoke_grant", "Stop an agent's use of a secret"),
+    ("secret.home", "Show where a secret is kept"),
+    ("secret.use", "Use a secret"),
+    ("secret.ssh_sign", "Sign an SSH login"),
+    ("manifest.propose_binding", "Propose app permissions"),
+    ("manifest.latest", "Show latest app permissions"),
+    ("manifest.watch", "Watch app permissions"),
+    ("manifest.report_active", "Report active app permissions"),
+    ("manifest.active_status", "Show active app permissions"),
+    ("policy.active", "Show current access rules"),
+    ("policy.watch", "Watch access rules"),
+    ("credential.policy_token", "Create a GitHub access token"),
+    ("policy.request_action", "Request a sensitive action"),
+    ("policy.approve_action", "Approve a sensitive action"),
+    ("federation.manifest_latest", "Show shared app permissions"),
+    ("federation.manifest_watch", "Watch shared app permissions"),
+    (
+        "secret.request_flow_approval",
+        "Request approval to use a secret",
+    ),
+    ("secret.revoke_flow_grants", "Stop a task's use of secrets"),
+    ("permissions.list", "List app permissions"),
+    ("connectors.list", "Show sign-ins and keys"),
+    ("enrollment.list", "List connected apps"),
+    ("login.providers", "Show sign-in providers"),
+    ("connectors.watch", "Watch sign-ins and keys"),
+    ("permissions.revoke", "Revoke an app's access"),
+    ("credential.account_token", "Create an account access token"),
+    ("admin.challenge", "Start administrator approval"),
+    ("admin.op", "Run an administrator action"),
+    ("operator.op", "Run a desktop action"),
+    ("operator.request", "Request desktop access"),
+    ("operator.request_status", "Check a desktop access request"),
+    ("credential.deposit_cookie", "Save a browser session"),
+    ("module_secret.put", "Save a plugin secret"),
+    ("module_secret.get", "Read a plugin secret"),
+    ("module_secret.delete", "Delete a plugin secret"),
+    ("module_secret.list", "List plugin secrets"),
+    ("auth.enroll_propose", "Connect an app"),
+    ("auth.enroll_poll", "Check an app connection"),
+    ("auth.enroll_rotate", "Replace an app's access key"),
+    ("credential.get", "Read a sign-in or key"),
+    ("fleet.epoch_seal", "Protect data for a fleet"),
+    ("fleet.epoch_open", "Open fleet-protected data"),
+    (
+        "fleet.epoch_seal_batch",
+        "Protect multiple items for a fleet",
+    ),
+    (
+        "fleet.epoch_open_batch",
+        "Open multiple fleet-protected items",
+    ),
+    ("fleet.epoch_status", "Show fleet key status"),
+    ("fleet.epoch_mint", "Prepare a new fleet key"),
+    ("fleet.epoch_commit", "Use a prepared fleet key"),
+    ("fleet.epoch_discard", "Discard a prepared fleet key"),
+    ("fleet.epoch_import", "Import a fleet key"),
+    ("fleet.epoch_wrap_for", "Share fleet keys with a computer"),
+    ("fleet.name_current", "Name the current fleet"),
+    ("fleet.list", "List fleets"),
+    ("fleet.adopt", "Use a saved fleet"),
+    ("fleet.drop", "Remove a saved fleet"),
+    ("credential.get_scoped", "Read an allowed sign-in or key"),
+    ("usage.report_scoped", "Report account usage"),
+    ("credential.list_scoped", "List sign-ins and keys"),
+    ("auth.watch_scoped", "Watch allowed sign-ins and keys"),
+    ("credential.get_many", "Read multiple sign-ins and keys"),
+    ("credential.status", "Check a sign-in or key"),
+    ("credential.sign", "Sign data with a saved key"),
+    ("credential.public_key", "Show a public key"),
+    ("credential.open", "Open protected data"),
+    ("credential.seal", "Protect data for a recipient"),
+    (
+        "credential.report_auth_failure",
+        "Report a rejected sign-in",
+    ),
+    ("credential.report_condition", "Report a sign-in problem"),
+    ("credential.clear_condition", "Clear a sign-in problem"),
+    ("federation.remote_token", "Provide a sign-in token"),
+    (
+        "federation.report_auth_failure",
+        "Report a shared sign-in rejection",
+    ),
+    (
+        "federation.report_condition",
+        "Report a shared sign-in problem",
+    ),
+    (
+        "federation.clear_condition",
+        "Clear a shared sign-in problem",
+    ),
+    ("federation.transfer_deliver", "Receive a transferred key"),
+    ("federation.secret_use", "Share a secret with a computer"),
+    (
+        "federation.secret_ssh_sign",
+        "Sign an SSH login for a computer",
+    ),
+    (
+        "federation.secret_request_flow_approval",
+        "Request secret approval for a computer",
+    ),
+    (
+        "federation.secret_revoke_flow_grants",
+        "Stop a paired computer's task",
+    ),
+];
+
 pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
     json!({ "result": value })
 }
@@ -3354,7 +3471,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // `PROTOCOL_VERSION` of the crate compiled into this binary, which is strictly better
     // than restating it here, because a restatement is a second place that can disagree
     // with the wire it names.
-    ModuleManifest::builder(
+    let mut builder = ModuleManifest::builder(
         module_id.to_string(),
         env!("CARGO_PKG_VERSION").to_string(),
     )
@@ -3602,192 +3719,192 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // what it is.
         concurrency: Concurrency::ModuleManaged,
         operations: vec![
-            ManagementOperation { name: "secret.phone_keys_register".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.deposit_keys".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "secret.deposit".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "access.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.list".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "secret.delete".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_grant".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "secret.deposit".into(), description: Some("Save a protected secret for an approved agent.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.approve".into(), description: Some("Allow an agent to use one saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the permissions requested by an app.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove an agent's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
-            ManagementOperation { name: "secret.home".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "secret.home".into(), description: Some("Show which paired computer holds a saved secret.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
-            ManagementOperation { name: "secret.use".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.ssh_sign".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.propose_binding".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.latest".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "manifest.watch".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "manifest.report_active".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.active_status".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.active".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.watch".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "credential.policy_token".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.request_action".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "policy.approve_action".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "federation.manifest_latest".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "federation.manifest_watch".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "secret.request_flow_approval".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "permissions.list".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "connectors.list".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "enrollment.list".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "login.providers".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "connectors.watch".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "permissions.revoke".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret to an approved agent.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Use a saved SSH key to approve an agent's login.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Prepare an app's requested permissions for approval.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.latest".into(), description: Some("Show the newest app permissions and their status.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "manifest.watch".into(), description: Some("Follow changes to app permissions as they happen.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "manifest.report_active".into(), description: Some("Record which app permissions are active on this device.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.active_status".into(), description: Some("Show whether the expected app permissions are active.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "policy.active".into(), description: Some("Show the access rules currently in effect.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to access rules as they happen.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before an agent performs a sensitive action.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow an agent to perform the requested sensitive action.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "federation.manifest_latest".into(), description: Some("Show the newest app permissions shared by a paired computer.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "federation.manifest_watch".into(), description: Some("Follow changes to app permissions shared by a paired computer.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an agent's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove a task's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "permissions.list".into(), description: Some("List the sign-ins, keys and secrets each app may use.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "enrollment.list".into(), description: Some("List apps connected to this vault.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "login.providers".into(), description: Some("Show the providers available for signing in.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "connectors.watch".into(), description: Some("Follow changes to saved sign-ins and keys as they happen.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "permissions.revoke".into(), description: Some("Remove an app's permission to use a sign-in, key or secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ACCOUNT_TOKEN.to_string(),
-                description: Some("Mint a short-lived account worker token for one granted audience without exposing machine signing authority.".to_string()),
+                description: Some("Create a short-lived token for an approved account service.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_ADMIN_CHALLENGE.to_string(),
-                description: Some("Issue a single-use challenge to a direct-bound operator.".to_string()),
+                description: Some("Start the proof that an administrator may manage this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_ADMIN_OP.to_string(),
-                description: Some("Execute a master-key-authorized operator mutation.".to_string()),
+                description: Some("Make an approved administrative change to this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_OPERATOR_OP.to_string(),
-                description: Some("Execute an allowed vault operation from the trusted desktop app.".to_string()),
+                description: Some("Run an approved action from the trusted desktop app.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
-            ManagementOperation { name: "operator.request".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "operator.request_status".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "operator.request".into(), description: Some("Ask a person to approve a desktop app's requested access.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "operator.request_status".into(), description: Some("Check whether a desktop app's access request has been decided.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
-                description: Some("Deposit a consent-attested browser cookie under a reserved principal's deposit grant.".to_string()),
+                description: Some("Save an approved browser session in this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             // Written as literals, like the catalog entries above: the federation test
             // stand-in reads this list from source text. A misspelling fails the
             // connectors classification test, which matches names with `module_secret::is_op`.
-            ManagementOperation { name: "module_secret.put".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "module_secret.get".into(), description: None, kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "module_secret.delete".into(), description: None, kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "module_secret.list".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "module_secret.put".into(), description: Some("Save or replace a secret belonging to a plugin.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "module_secret.get".into(), description: Some("Return a saved secret to the plugin that owns it.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "module_secret.delete".into(), description: Some("Delete a secret belonging to a plugin.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a plugin.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
-                description: Some("Propose one bounded consumer enrollment using a pre-hashed resumption secret.".to_string()),
+                description: Some("Start connecting an app to this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_ENROLL_POLL.to_string(),
-                description: Some("Poll one enrollment using only its request id and resumption secret.".to_string()),
+                description: Some("Check whether an app's connection request is ready.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_ENROLL_ROTATE.to_string(),
-                description: Some("Replace a live enrollment token at its current generation.".to_string()),
+                description: Some("Replace the key an app uses to connect to this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_GET.to_string(),
-                description: Some("Serve a credential's secret bytes to the holder of a capability handle. Refuses signing keys.".to_string()),
+                description: Some("Return a saved sign-in or key to an approved app, excluding private signing keys.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_seal".into(),
-                description: Some("Seal under the current fleet epoch in the attested Entorhinal or Prefrontal domain.".into()),
+                description: Some("Protect data so only members of the current fleet can open it.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_open".into(),
-                description: Some("Open under a held fleet epoch in the attested Entorhinal or Prefrontal domain.".into()),
+                description: Some("Open data protected for a fleet available to this device.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_seal_batch".into(),
-                description: Some("Seal an ordered batch under one current fleet epoch in the attested caller domain.".into()),
+                description: Some("Protect multiple items for the current fleet in their original order.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_open_batch".into(),
-                description: Some("Open an ordered fleet batch with per-item results in the attested caller domain.".into()),
+                description: Some("Open multiple fleet-protected items and return a result for each one.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_status".into(),
-                description: Some("Read fleet epoch state and recover a pending mint; Entorhinal only.".into()),
+                description: Some("Show the fleet's current key state and any pending replacement.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.epoch_mint".into(),
-                description: Some("Mint a pending fleet epoch with rotation wraps; Entorhinal only.".into()),
+                description: Some("Prepare a replacement fleet key without changing the current one.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.epoch_commit".into(),
-                description: Some("Commit a matching pending fleet mint; Entorhinal only.".into()),
+                description: Some("Make a prepared fleet key current.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.epoch_discard".into(),
-                description: Some("Discard a matching pending fleet mint; Entorhinal only.".into()),
+                description: Some("Discard a prepared fleet key without changing the current one.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.epoch_import".into(),
-                description: Some("Import an authenticated fleet epoch wrap; Entorhinal only.".into()),
+                description: Some("Import a verified fleet key from a paired computer.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.epoch_wrap_for".into(),
-                description: Some("Export held fleet history to a paired computer; Entorhinal only.".into()),
+                description: Some("Let a paired computer open data protected by this fleet's keys.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.name_current".into(),
-                description: Some("Name the current fleet; Entorhinal only.".into()),
+                description: Some("Give the current fleet a recognizable name.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.list".into(),
-                description: Some("List the current and held fleets; Entorhinal only.".into()),
+                description: Some("List the current fleet and other fleets available to this device.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: "fleet.adopt".into(),
-                description: Some("Make a held fleet current; Entorhinal only.".into()),
+                description: Some("Make one of this device's fleets current.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: "fleet.drop".into(),
-                description: Some("Drop a held fleet; Entorhinal only.".into()),
+                description: Some("Remove a fleet that is not current from this device.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_GET_SCOPED.to_string(),
-                description: Some("Serve a credential's secret bytes by id to a reserved principal holding a read grant. Refuses signing keys.".to_string()),
+                description: Some("Return one allowed sign-in or key to an approved app, excluding private signing keys.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_USAGE_REPORT_SCOPED.to_string(),
-                description: Some("Queue a quota reading for insula after checking the caller's read grant. No credential or audit-chain mutation.".to_string()),
+                description: Some("Send an allowed account usage reading to the usage service.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_LIST_SCOPED.to_string(),
-                description: Some("List the non-secret credentials and caller grants visible to one reserved principal. Never returns credential material.".to_string()),
+                description: Some("List the sign-ins and keys an app is allowed to see, without returning their secret values.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_WATCH_SCOPED.to_string(),
-                description: Some("Subscribe to changes in the caller's scoped inventory and held-key generations.".to_string()),
+                description: Some("Follow changes to the sign-ins and keys an app is allowed to use.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_GET_MANY.to_string(),
-                description: Some("Serve a capped batch of handle-addressed credentials, refusing the whole batch past the cap.".to_string()),
+                description: Some("Return a limited set of saved sign-ins and keys to an approved app, excluding private signing keys.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_STATUS.to_string(),
-                description: Some("Report a credential's non-secret readiness and record version. Never returns bytes.".to_string()),
+                description: Some("Show whether a sign-in or key is ready without returning its secret value.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             // Query rather than Mutation: signing reads a stored key and returns a derived
@@ -3797,7 +3914,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // the second.
             ManagementOperation {
                 name: OP_SIGN.to_string(),
-                description: Some("Sign caller-supplied bytes with a stored signing key. The key never leaves the vault.".to_string()),
+                description: Some("Sign supplied data with a saved key while keeping the private key in this vault.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             // Query rather than Mutation for the same reason as `credential.sign`: this
@@ -3805,12 +3922,12 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // to the audit chain, so callers may publish on demand.
             ManagementOperation {
                 name: OP_PUBLIC_KEY.to_string(),
-                description: Some("Return a signing key's public half. Never returns private material.".to_string()),
+                description: Some("Return the public half of a saved signing key without exposing the private key.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_OPEN.to_string(),
-                description: Some("Open a base-mode HPKE message with a scoped KEM key.".to_string()),
+                description: Some("Open protected data with a saved key available to this app.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             // Query, as `credential.sign` with per-signature audit is: the one durable
@@ -3818,22 +3935,22 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // version or grant changes, and a repeated call just records a second use.
             ManagementOperation {
                 name: OP_SEAL.to_string(),
-                description: Some("Seal a message in HPKE auth mode under a scoped KEM key, to a caller-named recipient. Audits every call; the key never leaves the vault.".to_string()),
+                description: Some("Protect data for a chosen recipient with a saved key available to this app.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: OP_REPORT_AUTH_FAILURE.to_string(),
-                description: Some("Accept a consumer's report that a served token was refused, at the version it was served.".to_string()),
+                description: Some("Record that a provider rejected a sign-in token issued by this vault.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_REPORT_CONDITION.to_string(),
-                description: Some("Record an admitted provider condition on a login at the reported version.".into()),
+                description: Some("Record a provider problem affecting a saved sign-in.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_CLEAR_CONDITION.to_string(),
-                description: Some("Remove a provider condition on a login at the reported version.".into()),
+                description: Some("Clear a saved sign-in's provider problem after it recovers.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             // The ops another computer's vault calls on this one, relayed by callosum.
@@ -3843,27 +3960,27 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // channel, and only with that member's own grants.
             ManagementOperation {
                 name: federation::ingress::OP_REMOTE_TOKEN.to_string(),
-                description: Some("Serve a member vault a short-lived access token for a login this vault holds. Never returns refresh material.".to_string()),
+                description: Some("Give a paired computer a short-lived sign-in token without sharing the refresh secret.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: federation::ingress::OP_REPORT_AUTH_FAILURE.to_string(),
-                description: Some("Accept a member vault's report that a served token was refused upstream.".to_string()),
+                description: Some("Record that a provider rejected a token shared with a paired computer.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: federation::ingress::OP_REPORT_CONDITION.to_string(),
-                description: Some("Accept a member vault's report of a login condition.".to_string()),
+                description: Some("Record a provider problem reported by a paired computer.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: federation::ingress::OP_CLEAR_CONDITION.to_string(),
-                description: Some("Clear a login condition on a member vault's report of success.".to_string()),
+                description: Some("Clear a provider problem after a paired computer reports recovery.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: federation::ingress::OP_TRANSFER_DELIVER.to_string(),
-                description: Some("Accept a sealed static-key transfer from a member vault into the pending queue.".to_string()),
+                description: Some("Receive a protected key from a paired computer for later approval.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             // A query: the reply is either sealed to the asking vault or holds no
@@ -3871,22 +3988,22 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // write home state, as `federation.remote_token` commits its issue audit.
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_USE.to_string(),
-                description: Some("Release an agent secret this vault holds to a member vault's sender, sealed to that vault's announced key. Never returns plaintext.".to_string()),
+                description: Some("Release a saved secret securely to an approved paired computer.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_SSH_SIGN.to_string(),
-                description: Some("Sign SSH userauth for a member vault's AFT, sealed to that vault's announced key.".to_string()),
+                description: Some("Use a saved SSH key for an approved login from a paired computer.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL.to_string(),
-                description: Some("Record a member vault's flow consent request for an agent secret this vault holds.".to_string()),
+                description: Some("Record a paired computer's request for approval to use a saved secret.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS.to_string(),
-                description: Some("Revoke a member vault's flow grants for one flow install.".to_string()),
+                description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
         ],
@@ -3897,8 +4014,14 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // Empty AND explicit. This module consumes no other module's surface, and an empty
     // `consumes` is the tripwire that says so: a capability arriving here later has to
     // pass through this line.
-    .consumes(Vec::new())
-    .build()
+    .consumes(Vec::new());
+
+    for &(name, title) in OPERATION_TITLES {
+        builder = builder
+            .operation_title(name, title)
+            .expect("operation titles are valid literals for declared operations");
+    }
+    builder.build()
 }
 
 fn parse_subc_arg(
@@ -4169,6 +4292,194 @@ mod tests {
                 "broker action operation must not declare watch delivery: {name}"
             );
         }
+    }
+
+    #[test]
+    fn manifest_operation_titles_and_descriptions_are_plain() {
+        let manifest = manifest("claustrum", None);
+        let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
+            panic!("management surface")
+        };
+        assert_eq!(
+            manifest.operation_titles.len(),
+            operations.len(),
+            "every declared operation needs exactly one title"
+        );
+
+        for operation in operations {
+            let title = manifest
+                .operation_titles
+                .get(&operation.name)
+                .unwrap_or_else(|| panic!("missing title for {}", operation.name));
+            let length = title.chars().count();
+            assert!(
+                (1..=40).contains(&length),
+                "title for {} has {length} characters",
+                operation.name
+            );
+            assert!(
+                title.chars().next().is_some_and(char::is_uppercase),
+                "title for {} must start with an uppercase letter",
+                operation.name
+            );
+            assert!(
+                !title.chars().any(|ch| matches!(ch, '.' | '_' | ':')),
+                "title for {} contains an operation-name separator: {title}",
+                operation.name
+            );
+            let lowercase = title.to_lowercase();
+            for banned in ["credential", "grant", "scoped", "envelope"] {
+                assert!(
+                    !lowercase.contains(banned),
+                    "title for {} contains banned word {banned}: {title}",
+                    operation.name
+                );
+            }
+
+            let description = operation
+                .description
+                .as_deref()
+                .unwrap_or_else(|| panic!("missing description for {}", operation.name));
+            let sentence = description.strip_suffix('.').unwrap_or_else(|| {
+                panic!("description for {} must end in a period", operation.name)
+            });
+            assert!(
+                !sentence.is_empty() && !sentence.chars().any(|ch| matches!(ch, '.' | '!' | '?')),
+                "description for {} must be one sentence: {description}",
+                operation.name
+            );
+            for other in operations {
+                assert!(
+                    !description.contains(&other.name),
+                    "description for {} names operation {}",
+                    operation.name,
+                    other.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_operation_titles_match_snapshot() {
+        let expected: BTreeMap<String, String> = [
+            ("secret.phone_keys_register", "Register a phone's keys"),
+            ("secret.deposit_keys", "Show deposit keys"),
+            ("secret.deposit", "Save a secret"),
+            ("secret.approve", "Approve an agent's use of a secret"),
+            ("access.approve", "Approve a plugin's access"),
+            ("manifest.approve", "Approve app permissions"),
+            ("secret.list", "List secrets"),
+            ("secret.delete", "Delete a secret"),
+            ("secret.revoke_grant", "Stop an agent's use of a secret"),
+            ("secret.home", "Show where a secret is kept"),
+            ("secret.use", "Use a secret"),
+            ("secret.ssh_sign", "Sign an SSH login"),
+            ("manifest.propose_binding", "Propose app permissions"),
+            ("manifest.latest", "Show latest app permissions"),
+            ("manifest.watch", "Watch app permissions"),
+            ("manifest.report_active", "Report active app permissions"),
+            ("manifest.active_status", "Show active app permissions"),
+            ("policy.active", "Show current access rules"),
+            ("policy.watch", "Watch access rules"),
+            ("credential.policy_token", "Create a GitHub access token"),
+            ("policy.request_action", "Request a sensitive action"),
+            ("policy.approve_action", "Approve a sensitive action"),
+            ("federation.manifest_latest", "Show shared app permissions"),
+            ("federation.manifest_watch", "Watch shared app permissions"),
+            (
+                "secret.request_flow_approval",
+                "Request approval to use a secret",
+            ),
+            ("secret.revoke_flow_grants", "Stop a task's use of secrets"),
+            ("permissions.list", "List app permissions"),
+            ("connectors.list", "Show sign-ins and keys"),
+            ("enrollment.list", "List connected apps"),
+            ("login.providers", "Show sign-in providers"),
+            ("connectors.watch", "Watch sign-ins and keys"),
+            ("permissions.revoke", "Revoke an app's access"),
+            ("credential.account_token", "Create an account access token"),
+            ("admin.challenge", "Start administrator approval"),
+            ("admin.op", "Run an administrator action"),
+            ("operator.op", "Run a desktop action"),
+            ("operator.request", "Request desktop access"),
+            ("operator.request_status", "Check a desktop access request"),
+            ("credential.deposit_cookie", "Save a browser session"),
+            ("module_secret.put", "Save a plugin secret"),
+            ("module_secret.get", "Read a plugin secret"),
+            ("module_secret.delete", "Delete a plugin secret"),
+            ("module_secret.list", "List plugin secrets"),
+            ("auth.enroll_propose", "Connect an app"),
+            ("auth.enroll_poll", "Check an app connection"),
+            ("auth.enroll_rotate", "Replace an app's access key"),
+            ("credential.get", "Read a sign-in or key"),
+            ("fleet.epoch_seal", "Protect data for a fleet"),
+            ("fleet.epoch_open", "Open fleet-protected data"),
+            (
+                "fleet.epoch_seal_batch",
+                "Protect multiple items for a fleet",
+            ),
+            (
+                "fleet.epoch_open_batch",
+                "Open multiple fleet-protected items",
+            ),
+            ("fleet.epoch_status", "Show fleet key status"),
+            ("fleet.epoch_mint", "Prepare a new fleet key"),
+            ("fleet.epoch_commit", "Use a prepared fleet key"),
+            ("fleet.epoch_discard", "Discard a prepared fleet key"),
+            ("fleet.epoch_import", "Import a fleet key"),
+            ("fleet.epoch_wrap_for", "Share fleet keys with a computer"),
+            ("fleet.name_current", "Name the current fleet"),
+            ("fleet.list", "List fleets"),
+            ("fleet.adopt", "Use a saved fleet"),
+            ("fleet.drop", "Remove a saved fleet"),
+            ("credential.get_scoped", "Read an allowed sign-in or key"),
+            ("usage.report_scoped", "Report account usage"),
+            ("credential.list_scoped", "List sign-ins and keys"),
+            ("auth.watch_scoped", "Watch allowed sign-ins and keys"),
+            ("credential.get_many", "Read multiple sign-ins and keys"),
+            ("credential.status", "Check a sign-in or key"),
+            ("credential.sign", "Sign data with a saved key"),
+            ("credential.public_key", "Show a public key"),
+            ("credential.open", "Open protected data"),
+            ("credential.seal", "Protect data for a recipient"),
+            (
+                "credential.report_auth_failure",
+                "Report a rejected sign-in",
+            ),
+            ("credential.report_condition", "Report a sign-in problem"),
+            ("credential.clear_condition", "Clear a sign-in problem"),
+            ("federation.remote_token", "Provide a sign-in token"),
+            (
+                "federation.report_auth_failure",
+                "Report a shared sign-in rejection",
+            ),
+            (
+                "federation.report_condition",
+                "Report a shared sign-in problem",
+            ),
+            (
+                "federation.clear_condition",
+                "Clear a shared sign-in problem",
+            ),
+            ("federation.transfer_deliver", "Receive a transferred key"),
+            ("federation.secret_use", "Share a secret with a computer"),
+            (
+                "federation.secret_ssh_sign",
+                "Sign an SSH login for a computer",
+            ),
+            (
+                "federation.secret_request_flow_approval",
+                "Request secret approval for a computer",
+            ),
+            (
+                "federation.secret_revoke_flow_grants",
+                "Stop a paired computer's task",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, title)| (name.to_owned(), title.to_owned()))
+        .collect();
+        assert_eq!(manifest("claustrum", None).operation_titles, expected);
     }
 
     #[test]

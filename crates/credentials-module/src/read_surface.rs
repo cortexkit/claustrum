@@ -48,6 +48,7 @@ use tokio::sync::Mutex;
 use credentials_core::audit::{
     AlarmReason, AuditCtx, AuditOp, AuditRecord, AuthEventKind, ReporterSource,
 };
+use credentials_core::catalog::{inventory_provider, InventoryProvider};
 use credentials_core::credential_id::{default_refresh_adapter, parse_credential_id};
 use credentials_core::engine::{EngineError, RefreshEngine};
 use credentials_core::enrollment::{
@@ -56,9 +57,10 @@ use credentials_core::enrollment::{
 use credentials_core::health::VaultHealth;
 use credentials_core::refresh_adapters::RefreshError;
 use credentials_core::store::{
-    AuthEventPrincipal, GrantOperation, ScopedCoverage, ScopedInventoryCaller,
+    AuthEventPrincipal, GrantOperation, RegisteredProvider, ScopedCoverage, ScopedInventoryCaller,
     ScopedInventorySnapshot, ScopedListRow, ScopedListSnapshot, ScopedReadRefusal, StoreOpError,
 };
+use credentials_core::StoredGatewaySettings;
 use subc_protocol::Principal;
 
 use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
@@ -2458,10 +2460,58 @@ fn project_scoped_inventory(snapshot: ScopedInventorySnapshot) -> ListScopedResu
     )
 }
 
+pub(crate) enum InventoryProviderProjection<'a> {
+    Gateway(&'a StoredGatewaySettings),
+    Provider {
+        catalog: InventoryProvider,
+        registered: Option<&'a RegisteredProvider>,
+    },
+}
+
+impl InventoryProviderProjection<'_> {
+    pub(crate) fn fusiform_provider_id(&self) -> Option<&str> {
+        match self {
+            Self::Gateway(_) => None,
+            Self::Provider {
+                catalog,
+                registered,
+            } => match catalog.api_key {
+                Some(key) => key.fusiform_provider_id,
+                None => registered.and_then(|provider| provider.fusiform_provider_id.as_deref()),
+            },
+        }
+    }
+}
+
+pub(crate) fn project_inventory_provider<'a>(
+    id: &str,
+    incarnation: &str,
+    login_adapter: Option<&str>,
+    providers: &'a [RegisteredProvider],
+    gateways: &'a HashMap<String, StoredGatewaySettings>,
+) -> InventoryProviderProjection<'a> {
+    if let Some(gateway) = gateways
+        .get(id)
+        .filter(|settings| settings.incarnation == incarnation)
+    {
+        return InventoryProviderProjection::Gateway(gateway);
+    }
+    let catalog = inventory_provider(id, login_adapter);
+    let registered = if catalog.catalogued {
+        None
+    } else {
+        RegisteredProvider::for_uncatalogued_id(providers, id)
+    };
+    InventoryProviderProjection::Provider {
+        catalog,
+        registered,
+    }
+}
+
 fn project_list_scoped_with_providers(
     snapshot: ScopedListSnapshot,
-    providers: &[credentials_core::store::RegisteredProvider],
-    gateways: &HashMap<String, credentials_core::StoredGatewaySettings>,
+    providers: &[RegisteredProvider],
+    gateways: &HashMap<String, StoredGatewaySettings>,
     mut conditions: ScopedConditions,
 ) -> ListScopedResult {
     use credentials_core::ListAuthMethod;
@@ -2481,65 +2531,60 @@ fn project_list_scoped_with_providers(
         .rows
         .into_iter()
         .map(|row| {
-            let gateway = gateways
-                .get(&row.id)
-                .filter(|settings| settings.incarnation == row.incarnation);
             let login_adapter = match row.auth_method {
                 Some(
                     ListAuthMethod::Oauth | ListAuthMethod::Chatgpt | ListAuthMethod::Antigravity,
                 ) => row.refresh_adapter.as_deref(),
                 _ => None,
             };
+            let provider = project_inventory_provider(
+                &row.id,
+                &row.incarnation,
+                login_adapter,
+                providers,
+                gateways,
+            );
+            let fusiform_provider_id = provider.fusiform_provider_id().map(str::to_owned);
             let (account_id, email, org_name) = row
                 .identity
                 .map(|identity| (identity.account_id, identity.email, identity.org_name))
                 .unwrap_or((None, None, None));
-            let (fusiform_provider_id, hosts, serves) = if let Some(gateway) = gateway {
-                (
-                    None,
+            let (hosts, serves) = match provider {
+                InventoryProviderProjection::Gateway(gateway) => (
                     Some(vec![gateway.host.clone()]),
                     vec![gateway.vendor.as_str().to_owned()],
-                )
-            } else {
-                let catalog = credentials_core::catalog::inventory_provider(&row.id, login_adapter);
-                let registered = if catalog.catalogued {
-                    None
-                } else {
-                    credentials_core::store::RegisteredProvider::for_uncatalogued_id(
-                        providers, &row.id,
-                    )
-                };
-                let fusiform = match catalog.api_key {
-                    Some(key) => key.fusiform_provider_id.map(str::to_owned),
-                    None => registered.and_then(|provider| provider.fusiform_provider_id.clone()),
-                };
-                let hosts = catalog
-                    .login_hosts
-                    .or_else(|| {
+                ),
+                InventoryProviderProjection::Provider {
+                    catalog,
+                    registered,
+                } => {
+                    let hosts = catalog
+                        .login_hosts
+                        .or_else(|| {
+                            catalog
+                                .api_key
+                                .filter(|key| key.auth.is_some() && !key.hosts.is_empty())
+                                .map(|key| key.hosts)
+                        })
+                        .map(|hosts| hosts.iter().map(|host| (*host).into()).collect())
+                        .or_else(|| {
+                            registered
+                                .filter(|key| {
+                                    !key.hosts.is_empty()
+                                        && key.auth_header.is_some()
+                                        && key.auth_scheme.is_some()
+                                })
+                                .map(|key| key.hosts.clone())
+                        });
+                    (
+                        hosts,
                         catalog
-                            .api_key
-                            .filter(|key| key.auth.is_some() && !key.hosts.is_empty())
-                            .map(|key| key.hosts)
-                    })
-                    .map(|hosts| hosts.iter().map(|host| (*host).into()).collect())
-                    .or_else(|| {
-                        registered
-                            .filter(|key| {
-                                !key.hosts.is_empty()
-                                    && key.auth_header.is_some()
-                                    && key.auth_scheme.is_some()
-                            })
-                            .map(|key| key.hosts.clone())
-                    });
-                (
-                    fusiform,
-                    hosts,
-                    catalog
-                        .serves
-                        .iter()
-                        .map(|vendor| vendor.as_str().to_owned())
-                        .collect(),
-                )
+                            .serves
+                            .iter()
+                            .map(|vendor| vendor.as_str().to_owned())
+                            .collect(),
+                    )
+                }
             };
             ListScopedCredential {
                 fusiform_provider_id,

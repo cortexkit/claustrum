@@ -4,6 +4,7 @@
     "rows": [
       {
         "category": "ai_models",
+        "fusiform_provider_id": "openai",
         "id": "apikey:openai",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "kind": "api_key",
@@ -123,7 +124,7 @@
         }
       }
     ],
-    "version": "a2cf2f2b980ca31dffdf307a5430dd0eeb3f4f4a99c68a974a1936f74cc87b7c",
+    "version": "4407a28cba17f073f1ede4c850262013b815c91d1d370e838bdaaf1e69446f79",
     "watch": true
   }
 }

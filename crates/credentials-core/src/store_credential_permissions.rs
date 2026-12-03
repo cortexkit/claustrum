@@ -173,11 +173,18 @@ impl EncryptedStore {
                 });
             }
         }
+        let local_ids: BTreeSet<_> = local.iter().map(|entry| entry.record.id.as_str()).collect();
+        let gateways = gateway::scoped_settings(conn, read_schema_version(conn)?, |id| {
+            local_ids.contains(id)
+        })?;
+        let providers = registered_providers::from_conn(conn)?;
         let computer =
             federation_store::read_setting(conn, crate::federation::SELF_MEMBER_SETTING)?;
         Ok(ConnectorInventory {
             local,
             remote,
+            providers,
+            gateways,
             computer,
         })
     }

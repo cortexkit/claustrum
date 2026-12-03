@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     admin_surface::{AdminSurface, ConnectorAdmission as Admission},
-    read_surface::{ReadError, ReadSurface},
+    read_surface::{project_inventory_provider, ReadError, ReadSurface},
     ModuleError,
 };
 
@@ -262,6 +262,19 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     let inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;
+    let attach_provider_id = |row: &mut Value, id: &str, incarnation: &str| {
+        // Login adapters supply receiving hosts, not the Fusiform provider id.
+        let provider = project_inventory_provider(
+            id,
+            incarnation,
+            None,
+            &inventory.providers,
+            &inventory.gateways,
+        );
+        if let Some(id) = provider.fusiform_provider_id() {
+            row["fusiform_provider_id"] = json!(id);
+        }
+    };
     let mut rows = Vec::new();
     for entry in inventory.local {
         let record = entry.record;
@@ -274,6 +287,7 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             entry.permissions,
             None,
         );
+        attach_provider_id(&mut value, &record.id, &record.incarnation);
         labels(
             &mut value,
             &record.identity,
@@ -296,6 +310,7 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                 json!({"step":"home", "state":match record.last_fetch_outcome.as_deref() {None => "unknown", Some("ok") => "done", Some(_) => "needed"}, "where":"computer"}),
             ),
         );
+        attach_provider_id(&mut value, &record.credential_id, &record.incarnation);
         labels(
             &mut value,
             &record.identity,

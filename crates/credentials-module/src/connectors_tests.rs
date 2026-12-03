@@ -1697,6 +1697,106 @@ mod connectors_contract {
     }
 
     #[tokio::test]
+    async fn connectors_fusiform_provider_id_matches_list_scoped() {
+        use credentials_core::store::{RegisteredProviderSettings, SetProvidersMode};
+
+        let (surface, admin, store, _db, _root) = rig(219);
+        let reader = "baseline-reader";
+        admin.record_bind_at(78, 1, reserved(reader), "");
+        let key = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "vector",
+            b"vector-test-key".to_vec(),
+            None,
+        );
+        let openai = "apikey:openai";
+        store.create(openai, &key).unwrap();
+        store.force_credential_incarnation_for_test(openai, "00000000000000000000000000000001");
+        store
+            .set_providers_audited(
+                openai,
+                SetProvidersMode::Set,
+                &["openai".into()],
+                AuditCtx::admin(AuditOp::SetProviders),
+            )
+            .unwrap();
+        for operation in [GrantOperation::Read, GrantOperation::List] {
+            grant_for(&store, reader, openai, operation);
+        }
+        let scoped = || routed_reply(&surface, &admin, 78, "credential.list_scoped", json!({}));
+        let (ty, baseline) = scoped().await;
+        assert_eq!(ty, FrameType::Response);
+        assert_eq!(
+            baseline,
+            include_bytes!("../tests/vectors/list-scoped-non-gateway-baseline-v1.json")
+                .as_slice(),
+        );
+
+        store
+            .set_registered_provider_settings_audited(
+                "customconnector",
+                &[],
+                &[],
+                Some(&RegisteredProviderSettings {
+                    fusiform_provider_id: Some("anthropic".into()),
+                    ..Default::default()
+                }),
+                AuditCtx::admin(AuditOp::ProviderSet),
+            )
+            .unwrap();
+        for id in ["apikey:customconnector", "apikey:unmapped"] {
+            store.create(id, &key).unwrap();
+            grant_for(&store, reader, id, GrantOperation::List);
+        }
+        for id in ["apikey:customconnector:copy", "oauth:anthropic:copy"] {
+            store
+                .remote_add_audited(&NewRemoteRecord {
+                    provider_ids: vec!["openai-platform".into()],
+                    credential_id: id.into(),
+                    home_member: "fed-computer:22222222222222222222222222222222".into(),
+                    refresh_adapter: Some("anthropic".into()),
+                    detected_plan: None,
+                    identity: RecordIdentity::default(),
+                    home_version: 1,
+                    categories: Vec::new(),
+                })
+                .unwrap();
+            grant_for(&store, reader, id, GrantOperation::List);
+        }
+
+        let (ty, bytes) = scoped().await;
+        assert_eq!(ty, FrameType::Response);
+        let scoped: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let connectors = reply(&surface, &admin).await;
+        for (id, expected) in [
+            (openai, Some(json!("openai"))),
+            ("apikey:customconnector", Some(json!("anthropic"))),
+            ("apikey:customconnector:copy", Some(json!("anthropic"))),
+            ("apikey:unmapped", None),
+            ("oauth:anthropic:copy", None),
+        ] {
+            let scoped_row = scoped["result"]["credentials"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing scoped row for {id}"));
+            let connector_row = connectors["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing connector row for {id}"));
+            assert_eq!(scoped_row.get("fusiform_provider_id"), expected.as_ref(), "{id}");
+            assert_eq!(
+                connector_row.get("fusiform_provider_id"),
+                scoped_row.get("fusiform_provider_id"),
+                "{id}",
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn connectors_categories_identity_plan_and_permission_ids_match_permission_list() {
         let (surface, admin, store, db, _root) = rig(220);
         let mut record = oauth_record_with_adapter("gmail");
@@ -2250,6 +2350,7 @@ mod connectors_contract {
         assert_eq!(ty, FrameType::StreamData);
         surface.watches.close(77);
         let mut notice: serde_json::Value = serde_json::from_slice(&notice).unwrap();
+        assert_eq!(notice["version"], samples["inventory.json"]["result"]["version"]);
         // The process epoch is random; only that field is normalized for the sample.
         assert_eq!(notice["epoch"].as_str().unwrap().len(), 32);
         notice["epoch"] = json!("cccccccccccccccccccccccccccccccc");

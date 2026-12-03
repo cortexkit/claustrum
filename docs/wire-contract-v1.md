@@ -4665,6 +4665,7 @@ and the vault's health counts.
 | `id`, `incarnation` | The credential id and its current incarnation. |
 | `kind` | `account` or `api_key`. |
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
+| `fusiform_provider_id?` | One Fusiform provider id per provider row, projected at read time from the catalog or registration; omitted when unmapped. |
 | `category?` | `llm-provider`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
@@ -4709,8 +4710,9 @@ projected version changes:
 Notices never carry rows: read again after a changed version. Refreshes that only
 replace token bytes produce no notice; logout changes status/setup and therefore
 the version. A change to a condition, including replacing just the link, also
-changes the version. Notices may be dropped under load. Process epochs are random
-and reset on restart.
+changes the version. The projected `fusiform_provider_id` is part of the canonical
+rows hash; adding, changing or removing it changes the version. Notices may be
+dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.
 Admission is rechecked before each watch snapshot; changing the phone setting Off
@@ -4718,9 +4720,9 @@ ends an existing phone watch with the same `phone_access_off` refusal.
 
 Generated samples and their `SHA256SUMS` are in
 `crates/credentials-module/tests/vectors/connectors-v1/`. `inventory.json` includes
-an account with identity and plan, a refused key and its reason, signed-out and
-damaged accounts, a home copy with its `home_computer`, and the omission of a seeded
-signing key.
+an account with identity and plan, a refused OpenAI key with its reason and
+`fusiform_provider_id`, unmapped signed-out and damaged accounts, a home copy with
+its `home_computer`, and the omission of a seeded signing key.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other shapes.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.

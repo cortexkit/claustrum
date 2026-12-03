@@ -132,6 +132,8 @@ pub struct ConnectorRow<T> {
 pub struct ConnectorInventory {
     pub local: Vec<ConnectorRow<ConnectorRecordMetadata>>,
     pub remote: Vec<ConnectorRow<federation::RemoteInventoryRow>>,
+    pub providers: Vec<store::RegisteredProvider>,
+    pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
     pub computer: Option<String>,
 }
 pub use refresh_adapters::anthropic::AnthropicAdapter;

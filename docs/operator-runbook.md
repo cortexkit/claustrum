@@ -1117,8 +1117,9 @@ the store directly when it is not.
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.
 
-`ck doctor` and the desktop doctor window name logins that need signing in again and suggest
-`ck auth login` as the next step. A suggestion with literal `<provider>` or `<id>` needs those
+`ck doctor` and the desktop doctor window read the health summary, which names
+logins that need signing in again and suggests `ck auth login` as the next step. A
+suggestion with literal `<provider>` or `<id>` needs those
 values filled in. Check that login supports the credential's actual kind before replacing it:
 the health probe can match the ID to a login provider, but it does not read the stored kind.
 Credentials that can't be read must be added again. Doctor shows up to three IDs per group, and

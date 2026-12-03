@@ -392,10 +392,13 @@ mod tests {
         assert_eq!(degraded["metrics"], original["metrics"]);
         assert_eq!(
             degraded["detail"].as_str().unwrap(),
-            format!(
-                "{}; bus_unreachable (hub: moving)",
-                original["detail"].as_str().unwrap()
-            )
+            "bus_unreachable (hub: moving)"
+        );
+        assert_eq!(
+            degraded["summary"].as_str().unwrap(),
+            "1 login needs signing in again: apikey:dead. \
+             Signing in again usually fixes it: run \
+             `ck auth login --provider <provider> --id <id> --replace`"
         );
 
         surface.force_stale_refresher_for_test();

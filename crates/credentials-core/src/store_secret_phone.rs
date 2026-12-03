@@ -661,9 +661,9 @@ impl EncryptedStore {
     }
 }
 
-/// Build the same `secret.home` answer for phone and desktop. If the role is unknown,
+/// Build the shared role fields for `secret.home`. If the role is unknown,
 /// return a refusal rather than letting either app mistake a broken setup for a home.
-fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
+pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
     use super::operator::SecretHomeRole;
     match role {
         SecretHomeRole::Single => Ok(json!({"home":true,"home_member_id":null})),

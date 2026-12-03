@@ -661,6 +661,64 @@ async fn desktop_confirm_switch_off_falls_back_to_development_approval() {
 }
 
 #[tokio::test]
+async fn desktop_confirm_secret_home_fingerprint_matches_approval_admission() {
+    for (mode, confirm_enabled, development_enabled, expected_fp) in [
+        ("confirm", true, true, Some(COMPUTER_FP)),
+        ("development", false, true, Some(DEV_FP)),
+        ("off", false, false, None),
+    ] {
+        let (rig, stand) = setup(true, confirm_enabled, confirmed()).await;
+        rig.set_desktop_approval_switches(confirm_enabled, development_enabled);
+        let home = route(&rig, secret_phone::HOME_OP, json!({})).await;
+        let approval = &result(&home)["desktop_approval"];
+        assert_eq!(approval, &json!({"mode":mode,"device_fingerprint":expected_fp}));
+        let reported_fp = approval["device_fingerprint"].as_str();
+
+        seed_api(&rig, NAME, 1);
+        let now = if confirm_enabled { NOW } else { sc_now_ms() };
+        let item = secret_item(&rig, NAME, Some(AGENT), 1, now);
+        let before = snapshot(&rig);
+        for fingerprint in [COMPUTER_FP, DEV_FP] {
+            if Some(fingerprint) != reported_fp {
+                let submitted = use_params(std::slice::from_ref(&item), fingerprint, now, "hour");
+                let reply = route(&rig, "secret.approve", submitted).await;
+                let expected_code = if reported_fp.is_some() { "approval_invalid" } else { "not_found" };
+                assert_eq!(result(&reply)["error"]["code"], expected_code, "{mode}");
+                assert_eq!(snapshot(&rig), before, "{mode}");
+                no_prompt(&stand);
+            }
+        }
+        if let Some(fingerprint) = reported_fp {
+            let submitted = use_params(std::slice::from_ref(&item), fingerprint, now, "hour");
+            let reply = route(&rig, "secret.approve", submitted).await;
+            assert_eq!(
+                result(&reply),
+                json!({"results":[{"request_id":item["request_id"],"outcome":"granted"}]}),
+                "{mode}",
+            );
+        }
+        assert_eq!(stand.requests.lock().unwrap().len(), usize::from(confirm_enabled), "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_secret_home_reports_local_mode_even_when_home_is_remote() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.set_home(Some(HOME_MEMBER));
+    let home = route(&rig, secret_phone::HOME_OP, json!({})).await;
+    let home = result(&home);
+    assert_eq!(home, json!({"home":false,"home_member_id":HOME_MEMBER,
+        "desktop_approval":{"mode":"confirm","device_fingerprint":COMPUTER_FP}}));
+
+    let fingerprint = home["desktop_approval"]["device_fingerprint"].as_str().unwrap();
+    let submitted = use_params(&[], fingerprint, NOW, "hour");
+    let reply = route(&rig, "secret.approve", submitted).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"secret_home_elsewhere",
+        "class":"permanent","remedy_member":HOME_MEMBER}}));
+    no_prompt(&stand);
+}
+
+#[tokio::test]
 async fn desktop_confirm_delete_pins_count_and_authority() {
     let (rig, stand) = setup(true, true, confirmed()).await;
     seed_api(&rig, NAME, 1);

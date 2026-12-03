@@ -1,0 +1,20 @@
+{
+  "case": "home.development",
+  "reply": {
+    "result": {
+      "desktop_approval": {
+        "device_fingerprint": "00000000000000000000000000000000",
+        "mode": "development"
+      },
+      "home": true,
+      "home_member_id": null
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZGVza3RvcF9hcHByb3ZhbCI6eyJkZXZpY2VfZmluZ2VycHJpbnQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsIm1vZGUiOiJkZXZlbG9wbWVudCJ9LCJob21lIjp0cnVlLCJob21lX21lbWJlcl9pZCI6bnVsbH19",
+  "reply_frame_type": "response",
+  "reply_sha256": "5b9b8921046539a708eac38f39779ee61ca05a85e8de816adb402f3a04b5841b",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

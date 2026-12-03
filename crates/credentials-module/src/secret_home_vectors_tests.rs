@@ -241,6 +241,17 @@ mod secret_home_vectors {
                 .expect("self member");
         }
 
+        fn set_desktop_approval_switches(&self, confirm: bool, development: bool) {
+            self.store.set_secret_desktop_confirm_audited(
+                confirm,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            ).unwrap();
+            self.store.set_secret_dev_desktop_approvals_audited(
+                development,
+                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+            ).unwrap();
+        }
+
         /// `secret.home` on the phone's route, callosum answering the pairing.
         async fn ask_home(&self) -> Vec<u8> {
             self.phone(secret_phone::HOME_OP, Some(paired_devices()))
@@ -353,6 +364,7 @@ mod secret_home_vectors {
         let home = Rig::new(222).await;
         home.set_self(SELF_MEMBER);
         home.set_home(Some("self"));
+        home.set_desktop_approval_switches(true, true);
         let at_home = home.ask_home().await;
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&at_home).unwrap(),
@@ -487,7 +499,7 @@ mod secret_home_vectors {
     async fn secret_home_desktop_role_samples_match_the_phone() {
         let rig = Rig::new(225).await;
         rig.bind_direct(Some(DESKTOP_APP)).await;
-        for (name, setting, expected) in [
+        for (name, setting, mut expected) in [
             ("home.unset.single", None, json!({"home":true,"home_member_id":null})),
             ("home.self.named", Some("self"), json!({"home":true,"home_member_id":SELF_MEMBER})),
             ("home.remote.named", Some(HOME_MEMBER), json!({"home":false,"home_member_id":HOME_MEMBER})),
@@ -506,10 +518,71 @@ mod secret_home_vectors {
             let params = json!({});
             let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
             assert_eq!(reply.header.ty, FrameType::Response, "{name}");
+            assert_eq!(rig.ask_home().await, serde_json::to_vec(&json!({"result": expected})).unwrap(), "{name}: phone reply bytes");
+            if expected.get("home").is_some() {
+                expected["desktop_approval"] = json!({"mode":"off","device_fingerprint":null});
+            }
             assert_eq!(serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(), json!({"result": expected}), "{name}");
-            assert_eq!(reply.body, rig.ask_home().await, "{name}: phone reply bytes");
             pin_desktop_case(name, params, &reply);
         }
+    }
+
+    async fn desktop_home_approval_case(
+        confirm: bool,
+        development: bool,
+        member: Option<&str>,
+        approval: serde_json::Value,
+    ) -> Frame {
+        let rig = Rig::new(225).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        if let Some(member) = member {
+            rig.set_self(member);
+        }
+        rig.set_desktop_approval_switches(confirm, development);
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, json!({})).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(), json!({
+            "result":{"home":true,"home_member_id":null,"desktop_approval":approval},
+        }));
+        reply
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_approval_confirm_takes_precedence_over_development() {
+        let reply = desktop_home_approval_case(true, true, Some(SELF_MEMBER), json!({
+            "mode":"confirm","device_fingerprint":"00000000000000000000000000000011",
+        })).await;
+        pin_desktop_case("home.confirm", json!({}), &reply);
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_approval_development_uses_zero_fingerprint() {
+        let reply = desktop_home_approval_case(false, true, None, json!({
+            "mode":"development","device_fingerprint":"00000000000000000000000000000000",
+        })).await;
+        pin_desktop_case("home.development", json!({}), &reply);
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_approval_off_without_switches() {
+        let reply = desktop_home_approval_case(false, false, Some(SELF_MEMBER), json!({
+            "mode":"off","device_fingerprint":null,
+        })).await;
+        pin_desktop_case("home.off", json!({}), &reply);
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_approval_off_without_self_member() {
+        desktop_home_approval_case(true, true, None, json!({
+            "mode":"off","device_fingerprint":null,
+        })).await;
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_approval_off_with_reserved_self_member() {
+        desktop_home_approval_case(true, true, Some("fed-computer:00000000000000000000000000000000"), json!({
+            "mode":"off","device_fingerprint":null,
+        })).await;
     }
 
     #[tokio::test]

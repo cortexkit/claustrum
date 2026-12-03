@@ -3188,7 +3188,8 @@ allowed, so leftover state can be inspected and cleaned up.
 it needs a current pairing from callosum but no registered phone keys, because the phone
 asks it to learn which vault to register with. The trusted desktop route (stamped by
 the daemon as `operator_app = alfonso-desktop`) may call it without a pairing and gets
-the same role answers and setup refusals. Other direct routes get the uniform `not_found`.
+the same role fields and setup refusals, plus `desktop_approval` on successful replies.
+Other direct routes get the uniform `not_found`.
 It is never on the member allowlist. Request `{}` (any params other than an empty
 object are refused with `invalid_params` on an admitted route):
 
@@ -3197,7 +3198,7 @@ object are refused with `invalid_params` on an admitted route):
 {}
 ```
 
-Reply `{home, home_member_id}` per the role table above:
+Phone reply `{home, home_member_id}` per the role table above:
 
 <!-- golden:home.result.single -->
 ```json
@@ -3213,6 +3214,21 @@ Reply `{home, home_member_id}` per the role table above:
 ```json
 {"home":false,"home_member_id":"fed-computer:44444444444444444444444444444444"}
 ```
+
+Only the trusted desktop reply adds `desktop_approval`, an object with `mode` and
+`device_fingerprint`. The two switches and the vault's own federation member ID are
+read from one snapshot:
+
+| `mode` | When reported | `device_fingerprint` |
+| --- | --- | --- |
+| `confirm` | `secret.desktop_confirm` is on and the vault has a usable self member | The 32 hex characters after `fed-computer:` in `federation.self_member` |
+| `development` | `secret.desktop_confirm` is off and `secret.dev_desktop_approvals` is on | `00000000000000000000000000000000` |
+| `off` | Both switches are off, or `secret.desktop_confirm` is on without a usable self member | `null` |
+
+The all-zero fingerprint is reserved for development and cannot identify a confirmed
+desktop. The reported mode describes the queried vault even when `home` is `false`;
+an approval sent there on an enabled path still gets `secret_home_elsewhere`.
+The phone reply does not include `desktop_approval`.
 
 A role that cannot decide answers the same refusal every other phone op gets on that vault,
 so the phone never mistakes a broken setup for an answer: `remote_setup_incomplete` with
@@ -3260,8 +3276,10 @@ fixed pairing answer and through the real route dispatch for the non-phone refus
 The separate desktop samples in
 `crates/credentials-module/tests/vectors/secret-home-desktop-v1/` record the same role
 answers and setup refusal, the `invalid_params` Error frame, and the `not_found` reply
-for an unstamped direct route. The desktop sample tests record them through the real
-route handler with `CK_EMIT_SECRET_VECTORS=1`.
+for an unstamped direct route. The v1.1 samples include `desktop_approval` on successful
+replies, with one sample per mode; the `secret-home-desktop-v1` tag retains the original
+samples. The desktop sample tests record them through the real route handler with
+`CK_EMIT_SECRET_VECTORS=1`.
 
 ### Ordered phone preflight and transaction admission
 
@@ -7733,6 +7751,11 @@ With the switch off, the stamped route falls through to the existing
 development route (an unsigned approval if that switch admits the method,
 otherwise `not_found`). Unstamped routes and signed phone answers keep their
 existing behavior. `policy.approve_action` is not a desktop-confirmed answer.
+
+Read `desktop_approval` from `secret.home` on the home vault before offering an
+approval. If its `mode` is `off`, do not submit a desktop approval. Otherwise,
+send exactly one request per press with its `device_fingerprint`; do not retry
+with the other fingerprint.
 
 The vault reads and checks the pending request(s), then asks the daemon on
 channel 0 to `operator.confirm` with `summary`, `route_channel` and

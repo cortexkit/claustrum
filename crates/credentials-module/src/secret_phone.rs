@@ -167,7 +167,7 @@ pub async fn serve_trusted_desktop(
     let clock = broker_action_clock();
     answer(
         tokio::task::spawn_blocking(move || match op {
-            PhoneOperation::Home => store.secret_home_reply(),
+            PhoneOperation::Home => store.secret_desktop_home_reply(),
             PhoneOperation::List => store.secret_desktop_list(clock),
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)

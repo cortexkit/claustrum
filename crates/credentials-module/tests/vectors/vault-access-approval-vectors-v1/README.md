@@ -43,6 +43,7 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
   desktop), `alfonso-desktop (development approvals on)` (the development
   `access.approve` route) and `fed-phone:<fingerprint> (<build>)` (the phone route
   with the paired build it reported).
+  The phone and development resend cases replay the same approval 10 minutes later.
 - `outgoing`: the params the vault sent to Cingulate: `consent.request` for a
   filing, `consent.answers` for the first poll and its continuation,
   `consent.ack` for each committed page, and one `consent.withdraw`.

@@ -12,6 +12,7 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 
 const NOW: i64 = 10_000_000;
+const TEN_MINUTES_MS: i64 = 10 * 60 * 1000;
 const FP: &str = "11111111111111111111111111111111";
 const PAIRING: &str = "pair-A";
 const HOME: &str = "fed-computer:22222222222222222222222222222222";
@@ -352,6 +353,52 @@ fn signed_phone_approval_applies_enrollment_and_grants_once_as_the_phone_actor()
 }
 
 #[test]
+fn phone_approval_replays_identical_envelope_after_issue_window() {
+    let (_root, store) = rig("access-phone-replay", 165);
+    let signer = SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
+    register_key(&store, &signer);
+    let request = request(&store, &grant_op("reserved", "agent"), "phone-replay-key");
+    let deciding_envelope = bytes(envelope(&request, FP, NOW));
+    let approval = signed(deciding_envelope.clone(), &signer);
+    let reply = phone(&store, Some(PAIRING), true, &approval).unwrap();
+    assert_eq!(
+        reply,
+        json!({"state":"approved","request_id":request.request_id,"result":{"grant_created":true}})
+    );
+
+    let later = NOW + TEN_MINUTES_MS;
+    let resend = |op: &PhoneOperation| {
+        store.secret_phone_operation(FP, Some(PAIRING), later, op, || true, || later)
+    };
+    assert_eq!(resend(&approval), Ok(reply));
+    let wrong_key = SigningKey::from_bytes((&[8u8; 32]).into()).unwrap();
+    assert_eq!(
+        resend(&signed(deciding_envelope, &wrong_key)),
+        Err(SecretError::ApprovalInvalid)
+    );
+    let different = signed(bytes(envelope(&request, FP, NOW + 1)), &signer);
+    assert_eq!(resend(&different), Err(SecretError::ApprovalInvalid));
+    assert_eq!(audit_count(&store), 1);
+}
+
+#[test]
+fn stale_envelope_cannot_make_a_first_decision() {
+    let (_root, store) = rig("access-first-stale", 165);
+    enable_dev(&store);
+    let request = request(&store, &grant_op("reserved", "agent"), "first-stale-key1");
+    let later = NOW + TEN_MINUTES_MS;
+    assert_eq!(
+        store.access_dev_desktop_approval(&dev_envelope(&request, NOW), || later),
+        Err(SecretError::ApprovalInvalid)
+    );
+    assert_eq!(
+        store.access_request_status(&request.request_id, || later),
+        Ok(json!({"state":"pending", "expires_at_ms":request.expires_at_ms}))
+    );
+    assert_no_apply(&store);
+}
+
+#[test]
 fn development_approval_without_phone_keys_extends_the_token_window() {
     let (_root, store) = rig("access-dev-enroll", 165);
     enable_dev(&store);
@@ -580,6 +627,10 @@ fn assert_failed_decision(store: &EncryptedStore, request: &AccessRequestFiling,
     );
     assert_eq!(
         store.access_dev_desktop_approval(&envelope, || NOW + 1),
+        Ok(reply.clone())
+    );
+    assert_eq!(
+        store.access_dev_desktop_approval(&envelope, || NOW + TEN_MINUTES_MS),
         Ok(reply)
     );
     assert_eq!(

@@ -215,7 +215,7 @@ impl Rig {
         reply
     }
 
-    async fn signed_admin_params(&self, op: &Value) -> Value {
+    pub(super) async fn signed_admin_params(&self, op: &Value) -> Value {
         let challenge = self.request(OP_ADMIN_CHALLENGE, json!({})).await;
         let challenge: Value = serde_json::from_slice(&challenge.body).unwrap();
         let nonce =

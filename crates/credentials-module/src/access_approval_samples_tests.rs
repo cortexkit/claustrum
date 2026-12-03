@@ -888,7 +888,12 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
     assert_eq!(approved["result"], json!({"grant_created":true}));
     s.statement("grant_with_computer", required, Some(&valid));
     let resend = s
-        .approve(rig, "approve_phone_identical_resend", valid, Expect::Ok)
+        .approve(
+            rig,
+            "approve_phone_identical_resend",
+            valid.clone(),
+            Expect::Ok,
+        )
         .await;
     assert_eq!(resend, approved);
     s.approve(
@@ -950,15 +955,38 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
         invalid,
     )
     .await;
-    s.desktop(
-        rig,
-        "approve_development_route",
-        APPROVE,
-        development.clone(),
-        Expect::Ok,
-    )
-    .await;
+    let development_approved = s
+        .desktop(
+            rig,
+            "approve_development_route",
+            APPROVE,
+            development.clone(),
+            Expect::Ok,
+        )
+        .await;
     s.statement("grant_unusual_strings", unusual, Some(&development));
+
+    s.at(NOW + 10 * MINUTE);
+    let resend = s
+        .approve(
+            rig,
+            "approve_phone_identical_resend_after_window",
+            valid,
+            Expect::Ok,
+        )
+        .await;
+    assert_eq!(resend, approved);
+    let resend = s
+        .desktop(
+            rig,
+            "approve_development_identical_resend_after_window",
+            APPROVE,
+            development,
+            Expect::Ok,
+        )
+        .await;
+    assert_eq!(resend, development_approved);
+    s.at(NOW);
 }
 
 /// Decisions that fail because the vault changed between request and approval.
@@ -1407,6 +1435,47 @@ async fn timing_cases(s: &mut Samples, v: &Vault) {
     s.at(NOW);
 }
 
+async fn grant_created_before_approval(s: &mut Samples, v: &Vault) {
+    let rig = &v.rig;
+    let op = grant_op(
+        "reserved",
+        "sample-module",
+        "exact",
+        "apikey:late-grant",
+        "read",
+    );
+    let filed = s
+        .desktop(
+            rig,
+            "request_grant_created_before_approval",
+            REQUEST,
+            request("grant-created-before-approval", &op),
+            Expect::Ok,
+        )
+        .await;
+    let required = &filed["approval_required"];
+
+    let params = wait_for_signal(rig.signed_admin_params(&op)).await;
+    let created = wait_for_signal(rig.request(OP_ADMIN_OP, params)).await;
+    assert_eq!(created.header.ty, FrameType::Response);
+    let created: Value = serde_json::from_slice(&created.body).unwrap();
+    assert_eq!(created["result"], json!({"grant_created":true}));
+
+    let approved = s
+        .approve(
+            rig,
+            "approve_grant_already_granted_at_apply",
+            phone_params(envelope(required, PHONE, NOW), &signer()),
+            Expect::Ok,
+        )
+        .await;
+    assert_eq!(
+        approved,
+        json!({"state":"approved","request_id":required["request_id"],
+            "result":{"grant_created":false,"already_granted":true}})
+    );
+}
+
 /// A vault with no recorded member id: the statement carries no `computer`.
 async fn no_computer_cases(s: &mut Samples) {
     let v = Vault::new("nomember").await;
@@ -1704,6 +1773,7 @@ async fn generate() -> (Samples, Value) {
     failed_decision_cases(&mut s, &main).await;
     feed_cases(&mut s, &main, &cards).await;
     timing_cases(&mut s, &main).await;
+    grant_created_before_approval(&mut s, &main).await;
     no_computer_cases(&mut s).await;
     role_cases(&mut s).await;
     limit_cases(&mut s).await;

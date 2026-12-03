@@ -27,25 +27,22 @@ impl ApprovalAuthority<'_> {
         &self,
         bytes: &[u8],
         fingerprint: &str,
-        now: i64,
     ) -> Result<BrokerActionEnvelope, SecretError> {
         match self {
             Self::Phone {
                 public_key,
                 signature,
-            } => BrokerActionEnvelope::verify(
+            } => BrokerActionEnvelope::verify_for_replay(
                 bytes,
                 signature,
                 public_key,
                 fingerprint,
-                now,
                 ACCESS_ENVELOPE_VERSION,
                 is_lower_hex_32,
             ),
-            Self::DevelopmentDesktop => BrokerActionEnvelope::parse_canonical(
+            Self::DevelopmentDesktop => BrokerActionEnvelope::parse_for_replay(
                 bytes,
                 DEV_DESKTOP_FINGERPRINT,
-                now,
                 ACCESS_ENVELOPE_VERSION,
                 is_lower_hex_32,
             ),
@@ -99,12 +96,13 @@ impl StoredRequest {
         .optional()
     }
 
-    fn replay(&self, decision: &Decision<'_>) -> ApprovalResult {
-        if self.envelope_sha256.as_deref() != Some(&decision.envelope_sha256)
-            || self.approver_fingerprint.as_deref() != Some(decision.fingerprint)
-        {
-            return Ok(Err(SecretError::AlreadyDecided));
-        }
+    fn was_decided_by(&self, decision: &Decision<'_>) -> bool {
+        matches!(self.state.as_str(), "approved" | "failed")
+            && self.envelope_sha256.as_deref() == Some(&decision.envelope_sha256)
+            && self.approver_fingerprint.as_deref() == Some(decision.fingerprint)
+    }
+
+    fn replay(&self) -> ApprovalResult {
         let reply = self
             .reply_json
             .as_deref()
@@ -154,12 +152,29 @@ impl EncryptedStore {
         bytes: &[u8],
         now: i64,
     ) -> ApprovalResult {
-        let envelope = match authority.access_envelope(bytes, fingerprint, now) {
+        let envelope = match authority.access_envelope(bytes, fingerprint) {
             Ok(envelope) => envelope,
             Err(error) => return Ok(Err(error)),
         };
         let request_id = &envelope.request_id;
-        let Some(stored) = StoredRequest::load(tx, request_id, now)? else {
+        let stored = StoredRequest::load(tx, request_id, now);
+        let decision = Decision {
+            request_id,
+            fingerprint,
+            envelope_sha256: sha256_hex(bytes),
+            now,
+        };
+        let identical_resend = stored.as_ref().is_ok_and(|stored| {
+            stored
+                .as_ref()
+                .is_some_and(|stored| stored.was_decided_by(&decision))
+        });
+        // Only the envelope that made the decision can bypass the issue-time window.
+        // For all others, refuse an out-of-window envelope before using the lookup result.
+        if !identical_resend && !envelope.within_issue_window(now) {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        }
+        let Some(stored) = stored? else {
             return Ok(Err(SecretError::ApprovalInvalid));
         };
         let issued = envelope.issued_at_ms as i64;
@@ -168,15 +183,11 @@ impl EncryptedStore {
         {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
-        let decision = Decision {
-            request_id,
-            fingerprint,
-            envelope_sha256: sha256_hex(bytes),
-            now,
-        };
+        if identical_resend {
+            return stored.replay();
+        }
         match stored.state.as_str() {
-            "approved" | "failed" => return stored.replay(&decision),
-            "refused" => return Ok(Err(SecretError::AlreadyDecided)),
+            "approved" | "failed" | "refused" => return Ok(Err(SecretError::AlreadyDecided)),
             "expired" => return Ok(Err(SecretError::Expired)),
             "pending" => {}
             _ => return Err(rusqlite_err("unknown access request state")),

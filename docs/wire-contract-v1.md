@@ -7205,9 +7205,9 @@ The app signs the canonical bytes of:
 The vault refuses with `approval_invalid` a non-canonical or malformed envelope,
 another tag (including `ck-broker-action-envelope/v1`), a `request_id` that is not
 64 lowercase hex (a ULID or uppercase hex is refused), a `decision` other than
-`allow`, a fingerprint that is not the caller's, `|now − issued_at_ms|` over
-120 000 ms, or (phone) a signature that is not a valid P-256 DER signature over the
-envelope bytes by the phone's registered approval key.
+`allow`, a fingerprint that is not the caller's, or (phone) a signature that is not
+a valid P-256 DER signature over the envelope bytes by the phone's registered
+approval key. The 120 000 ms issue-time window applies as described below.
 
 ### `access.approve`
 
@@ -7234,26 +7234,32 @@ pairing and no signature. It works with no phone key registered. See also
 
 Then, on both routes, in one transaction:
 
-1. The envelope checks above.
-2. The request by `request_id`: unknown or pruned, a `statement_sha256` that is not
+1. The envelope checks above, including the phone signature, run before the
+   vault looks up the request by `request_id`.
+2. The vault checks the issue-time window before processing the lookup result:
+   `|now − issued_at_ms|` over 120 000 ms is `approval_invalid` for every envelope
+   except an identical resend of the deciding envelope on an `approved` or
+   `failed` request.
+3. An unknown or pruned request, a `statement_sha256` that is not
    the stored statement's, or an `issued_at_ms` before the request's creation is
    `approval_invalid`.
-3. A decided request: the same envelope bytes from the same fingerprint as the
-   deciding envelope return the stored reply (an identical resend; signatures are
-   verified, not compared). Any other envelope is `already_decided`. A declined
-   request is `already_decided`; an expired one is `expired`.
-4. A pending request past its expiry is marked `expired` and refused `expired`. A
+4. An identical resend (the same envelope bytes and approver fingerprint) returns
+   the stored reply at any time while the request is still stored. The phone
+   signature is verified, not compared. Any other envelope that reaches an
+   `approved`, `failed`, or declined request is `already_decided`; an expired one
+   is `expired`.
+5. A pending request past its expiry is marked `expired` and refused `expired`. A
    live request with an envelope issued at or after its expiry is
    `approval_invalid` and stays pending.
-5. The preflight of `operator.request` runs again, including
+6. The preflight of `operator.request` runs again, including
    `principal_not_enrolled`. For a grant to `enrolled:<name>`, a live plugin of
    that name that is not the one reviewed (revoked and enrolled again) is
    `statement_changed`. The vault then rebuilds the statement from current rows;
    different bytes are `statement_changed`. Each of these ends the request
    `failed` with that code and applies nothing.
-6. The request is marked `approved` and the stored op is applied. If the apply
+7. The request is marked `approved` and the stored op is applied. If the apply
    refuses, the request ends `failed` with the apply's code and nothing is applied.
-7. After an approved enrollment, the pending enrollment's expiry becomes at least
+8. After an approved enrollment, the pending enrollment's expiry becomes at least
    now plus 15 minutes, so the plugin has time to collect its token with
    `auth.enroll_poll`.
 
@@ -7264,9 +7270,11 @@ Approved:
 ```
 
 `result` is exactly the reply `admin.op` gives for the op: for an enrollment
-`{"enrollment_id","name","display_name"?}`, for a grant `{"grant_created":true}`
-plus `"declared_covers":true` when declared grants cover it (omitted when the
-declared sets cannot be read). A failed decision answers its refusal
+`{"enrollment_id","name","display_name"?}`; for a grant, `{"grant_created":true}`
+when the approval wrote the grant, or `{"grant_created":false,"already_granted":true}`
+when the exact grant already existed at apply time. A grant result also includes
+`"declared_covers":true` when declared grants cover it (omitted when the declared
+sets cannot be read). A failed decision answers its refusal
 `{"error":{"code","class"}}`; an identical resend gets the same reply and writes no
 second audit row. Every decision stores the envelope's SHA-256, the fingerprint,
 the decision time and the reply.

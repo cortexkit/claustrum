@@ -41,6 +41,31 @@ impl BrokerActionEnvelope {
         expected_tag: impl AsRef<[u8]>,
         valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
+        Self::parse(
+            bytes,
+            fingerprint,
+            Some(now),
+            expected_tag,
+            valid_request_id,
+        )
+    }
+
+    pub(crate) fn parse_for_replay(
+        bytes: &[u8],
+        fingerprint: &str,
+        expected_tag: impl AsRef<[u8]>,
+        valid_request_id: fn(&str) -> bool,
+    ) -> Result<Self, SecretError> {
+        Self::parse(bytes, fingerprint, None, expected_tag, valid_request_id)
+    }
+
+    fn parse(
+        bytes: &[u8],
+        fingerprint: &str,
+        now: Option<i64>,
+        expected_tag: impl AsRef<[u8]>,
+        valid_request_id: fn(&str) -> bool,
+    ) -> Result<Self, SecretError> {
         let invalid = SecretError::ApprovalInvalid;
         let envelope: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
         if envelope.v.as_bytes() != expected_tag.as_ref()
@@ -49,7 +74,7 @@ impl BrokerActionEnvelope {
             || !valid_request_id(&envelope.request_id)
             || !is_lower_hex_sha256(&envelope.statement_sha256)
             || envelope.issued_at_ms > MAX_SAFE_INTEGER as u64
-            || now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64
+            || now.is_some_and(|now| !envelope.within_issue_window(now))
         {
             return Err(invalid);
         }
@@ -60,6 +85,10 @@ impl BrokerActionEnvelope {
             return Err(invalid);
         }
         Ok(envelope)
+    }
+
+    pub(crate) fn within_issue_window(&self, now: i64) -> bool {
+        now.abs_diff(self.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64
     }
 
     pub(crate) fn verify(
@@ -73,11 +102,32 @@ impl BrokerActionEnvelope {
     ) -> Result<Self, SecretError> {
         let envelope =
             Self::parse_canonical(bytes, fingerprint, now, expected_tag, valid_request_id)?;
+        Self::verify_signature(bytes, signature, public_key)?;
+        Ok(envelope)
+    }
+
+    pub(crate) fn verify_for_replay(
+        bytes: &[u8],
+        signature: &[u8],
+        public_key: &[u8],
+        fingerprint: &str,
+        expected_tag: impl AsRef<[u8]>,
+        valid_request_id: fn(&str) -> bool,
+    ) -> Result<Self, SecretError> {
+        let envelope = Self::parse_for_replay(bytes, fingerprint, expected_tag, valid_request_id)?;
+        Self::verify_signature(bytes, signature, public_key)?;
+        Ok(envelope)
+    }
+
+    fn verify_signature(
+        bytes: &[u8],
+        signature: &[u8],
+        public_key: &[u8],
+    ) -> Result<(), SecretError> {
         let invalid = SecretError::ApprovalInvalid;
         let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| invalid)?;
         let signature = Signature::from_der(signature).map_err(|_| invalid)?;
-        key.verify(bytes, &signature).map_err(|_| invalid)?;
-        Ok(envelope)
+        key.verify(bytes, &signature).map_err(|_| invalid)
     }
 }
 

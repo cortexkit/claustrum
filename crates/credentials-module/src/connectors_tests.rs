@@ -1255,7 +1255,7 @@ mod connectors_contract {
                 }
                 // An approval is authorized by the approving device's registered key on its
                 // route, not by any grant, so it has no grant selector.
-                "policy.approve_action" => None,
+                "policy.approve_action" | "access.approve" => None,
                 OP_SIGN => Some((GrantOperation::Sign, "credential_id (not handle)", false)),
                 OP_OPEN => Some((GrantOperation::Open, "credential_id", false)),
                 OP_SEAL => Some((GrantOperation::Seal, "exact credential_id", false)),
@@ -1289,6 +1289,11 @@ mod connectors_contract {
                 | OP_ADMIN_OP
                 // The trusted desktop is admitted by the daemon's signed-app stamp, not a grant.
                 | OP_OPERATOR_OP
+                | "operator.request"
+                | "operator.request_status"
+                // Read on the same routes as `connectors.list`: names and states only, no grant.
+                | "enrollment.list"
+                | "login.providers"
                 | OP_ENROLL_PROPOSE
                 | OP_ENROLL_POLL
                 | OP_ENROLL_ROTATE
@@ -2354,6 +2359,20 @@ mod connectors_contract {
                 .unwrap();
             assert_eq!(row["status"]["state"], status);
             assert_eq!(row["setup"][1]["state"], home);
+            assert_eq!(
+                row["home_computer"],
+                "fed-computer:22222222222222222222222222222222"
+            );
+            let local: Vec<_> = body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["setup"].as_array().unwrap().len() == 1)
+                .collect();
+            assert!(!local.is_empty());
+            for local in local {
+                assert!(local.get("home_computer").is_none(), "{local}");
+            }
         }
         store
             .set_federation_member_mapping_audited(

@@ -19,6 +19,36 @@ MAX_HOLDERS crates/credentials-core/src/fleet.rs fleet_holder_cap_checks_unions_
 MAX_EPOCHS crates/credentials-core/src/fleet.rs fleet_history_cap_and_full_join_round_trip
 MIN_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
 MAX_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
+MAX_ACCESS_REQUEST_AGE_MS crates/credentials-core/src/store_access_request.rs access_request_expires_at_one_hour_and_frees_its_target
+MAX_LIVE_ACCESS_REQUESTS crates/credentials-core/src/store_access_request.rs access_request_cap_accepts_sixteenth_and_refuses_seventeenth_under_concurrency
+MIN_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
+MAX_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
+ACCESS_REQUEST_RETENTION_LIMIT_MS crates/credentials-core/src/store_access_card.rs terminal_access_requests_and_extra_cards_are_pruned_at_twenty_four_hours
+#
+# Desktop access approvals (wire contract section 20a) use ten limits. Seven are
+# checked rows in this file:
+#   1 hour request lifetime   MAX_ACCESS_REQUEST_AGE_MS (above)
+#   16 live requests          MAX_LIVE_ACCESS_REQUESTS (above)
+#   request-key length 16-64  MIN_ACCESS_REQUEST_KEY_BYTES, MAX_ACCESS_REQUEST_KEY_BYTES (above)
+#   24 h retention            ACCESS_REQUEST_RETENTION_LIMIT_MS (above)
+#   4 grants per enrollment   REQUESTED_GRANTS_LIMIT (below)
+#   60 s last-use rewrite     ENROLLMENT_LAST_USED_MIN_INTERVAL_MS (below)
+#   120 s issue window        SECRET_ISSUE_SKEW_LIMIT_MS (below; shared with secret
+#                             approvals, and the access envelope is refused one
+#                             millisecond past it in
+#                             envelope_and_request_mismatches_do_not_change_a_pending_request)
+# The other three have names without CAP, CEILING, LIMIT, MIN or MAX, so
+# scripts/threshold-controls.py does not find them in the source and they cannot
+# be checked rows. They are recorded here with the tests that
+# exercise them; none of these is an exact two-sided boundary test.
+#   15 min token window and enrollment hold  ENROLLMENT_PENDING_TTL_MS crates/credentials-core/src/enrollment.rs
+#       development_approval_without_phone_keys_extends_the_token_window
+#       access_request_enrollment_hold_stops_at_original_expiry_without_shortening_the_hold
+#   20 s Cingulate call deadline  CALL_TIMEOUT crates/credentials-module/src/access_cingulate.rs
+#       answers_timeout_still_sweeps_files_and_withdraws
+#   10 s answers poll             PASS_INTERVAL crates/credentials-module/src/access_cingulate.rs
+#       idle_does_not_poll_and_an_operator_request_restarts_passes
+#
 #
 # Hand-maintained, and checked by scripts/threshold-controls.py. Unlike the
 # endpoint and domain-separator manifests this one is NOT derived: the mapping
@@ -89,6 +119,7 @@ DEFAULT_RATE_CEILING crates/credentials-module/src/limiter.rs rapid_refetch_over
 AUTH_EVENTS_PER_CREDENTIAL crates/credentials-core/src/store.rs events_discloses_that_the_retention_cap_discarded_older_rows
 ENROLLMENT_LIVE_LIMIT crates/credentials-core/src/enrollment.rs pending_queue_is_bounded_without_eviction_and_ttl_reclaims_approved_capacity
 REQUESTED_GRANTS_LIMIT crates/credentials-core/src/enrollment.rs enrollment_requested_grants_validates_shapes_and_four_entry_boundary
+ENROLLMENT_LAST_USED_MIN_INTERVAL_MS crates/credentials-core/src/store_enrollment.rs enrollment_last_used_rewrites_at_sixty_seconds_not_before
 MAX_DECLARED_GRANTS crates/credentials-core/src/store_declared_grants.rs declaration_accepts_32_raw_entries_and_rejects_33_before_deduplication
 MAX_SETTINGS_REFS crates/credentials-core/src/store_settings_refs.rs settings_refs_accept_boundary_counts_and_id_lengths
 MAX_SETTINGS_REF_BYTES crates/credentials-core/src/store_settings_refs.rs settings_refs_accept_boundary_counts_and_id_lengths

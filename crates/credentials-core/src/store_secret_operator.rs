@@ -87,7 +87,9 @@ impl SecretHomeRole {
     /// The phone channel's refusal body for a deposit on a vault that may not hold
     /// secrets, or `None` when the deposit may go ahead. The body has the same
     /// `{"error":{code,class,remedy_member?}}` shape as every other phone refusal.
-    pub(super) fn phone_deposit_refusal(&self) -> Option<Result<serde_json::Value, SecretError>> {
+    pub(in crate::store) fn phone_deposit_refusal(
+        &self,
+    ) -> Option<Result<serde_json::Value, SecretError>> {
         match self {
             SecretHomeRole::Single | SecretHomeRole::Home { .. } => None,
             SecretHomeRole::Remote { home_member } => Some(Ok(serde_json::json!({"error":{

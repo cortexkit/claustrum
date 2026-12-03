@@ -1,0 +1,3641 @@
+{
+  "cases": [
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_approval_required",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-grant-read"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_identical_resend",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-grant-read"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "request_key_reused"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_key_reused",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:google",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-grant-read"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "access_request_pending"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_access_request_pending",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-grant-read-again"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "op_not_requestable"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_op_not_requestable_sign_grant",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "sign",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-sign-grant"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "op_not_requestable"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_op_not_requestable_keep_grants",
+      "params": {
+        "op": {
+          "final_name": "sample-keep",
+          "keep_grants": true,
+          "op": "admin.enroll_approve",
+          "request_id": "12904835aecaa4113aaa8ff194bb168ce984f8287cefb8da9c1d55a086e7af7f",
+          "v": 2
+        },
+        "request_key": "vault-sample-keep-grants"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "principal_not_enrolled"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_principal_not_enrolled",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-not-enrolled",
+          "principal_kind": "enrolled",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-not-enrolled"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "enrollment_name_in_use"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enrollment_name_in_use",
+      "params": {
+        "op": {
+          "final_name": "sample-taken",
+          "op": "admin.enroll_approve",
+          "request_id": "c666f558f21a3a7717593689e0c6cb7cf646fba12fad5f6ab08da46ec51f9960",
+          "v": 2
+        },
+        "request_key": "vault-sample-name-in-use"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "37489262166fd1f3c42f947cbc38e1f22d8ee120e49917eb1a7ab97f025d9710",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtemVybyIsImdyYW50cyI6W10sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6IjNjNjRlYTdmZmJkYTU2MjE2OWRhN2Q4ZWI4ZGQ1ZGEyZmQ4MjlhMTI5M2VkNWI0N2VjZjRhNjA4OTgzNTU0MTQiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtemVybyIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtemVybyIsInJlcXVlc3RfaWQiOiIzNzQ4OTI2MjE2NmZkMWYzYzQyZjk0N2NiYzM4ZTFmMjJkOGVlMTIwZTQ5OTE3ZWIxYTdhYjk3ZjAyNWQ5NzEwIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_zero_grants",
+      "params": {
+        "op": {
+          "final_name": "sample-zero",
+          "op": "admin.enroll_approve",
+          "request_id": "ff01bfca5c73db13f83f791e67753b8b911b8873547c1ca7f75d408d486808f3",
+          "v": 2
+        },
+        "request_key": "vault-sample-enroll-zero"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "b0c9e84102eb248a2d68c8ac206ceb60c931a4f4c0556fdd606e2834bb031315",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImRpc3BsYXlfbmFtZSI6IkZvdXIgR3JhbnRzIFBsdWdpbiIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtZm91ci1ncmFudHMiLCJncmFudHMiOlt7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImFwaWtleTpvcGVuYWkiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6Imxpc3QiLCJzZWxlY3RvciI6ImFwaWtleTphbnRocm9waWMiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImxsbS1wcm92aWRlciIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9LHsib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoid2ViLXNlYXJjaCIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZW5yb2xsIiwib3Bfc2hhMjU2IjoiYjdkM2Y4ZDM4NGRhZmZmYTFiNDQ4NDI1YmEwMmY4NWUwODllNDU3MTUxYzdjMDg1MDY5NmI4ZDBlMGI0OWJkZCIsInByaW5jaXBhbCI6ImVucm9sbGVkOnNhbXBsZS1mb3VyLWdyYW50cyIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtZm91ciIsInJlcXVlc3RfaWQiOiJiMGM5ZTg0MTAyZWIyNDhhMmQ2OGM4YWMyMDZjZWI2MGM5MzFhNGY0YzA1NTZmZGQ2MDZlMjgzNGJiMDMxMzE1IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_four_grants",
+      "params": {
+        "op": {
+          "display_name": "  Four Grants Plugin  ",
+          "final_name": "sample-four-grants",
+          "grant_requested": true,
+          "op": "admin.enroll_approve",
+          "request_id": "a869c4405b2cbae2ba6b0e571fdcde3a5f366e73efd058e7339a1bfc212676cf",
+          "v": 2
+        },
+        "request_key": "vault-sample-enroll-four"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "00be14c7eb449a4834150baabe9df875f3f18cacfda6f1752489ac12a46ca039",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoiYXBpa2V5OmNhZsOpLeKYlS_DvGJlci5wcm9kIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsImtpbmQiOiJncmFudCIsIm9wX3NoYTI1NiI6ImM4N2JjYzUzOGIwZGNmOTA0OWMyMDY3ZjQ5YTY4ZmM4ZWQ3ZGUyM2I3MzA0ZTg3OTU4YjA0MTExNDIxMjk3YzAiLCJwcmluY2lwYWwiOiJyZXNlcnZlZDptw7NkdWxvLsOxL86yOjEgKHRlc3QpIiwicmVxdWVzdF9pZCI6IjAwYmUxNGM3ZWI0NDlhNDgzNDE1MGJhYWJlOWRmODc1ZjNmMThjYWNmZGE2ZjE3NTI0ODlhYzEyYTQ2Y2EwMzkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_unusual_strings",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "list",
+          "principal_id": "módulo.ñ/β:1 (test)",
+          "principal_kind": "reserved",
+          "selector": "apikey:café-☕/über.prod",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-unusual-strings"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "already_granted": true,
+          "grant_created": false
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_already_granted",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:existing",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-already-granted"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "already_granted": true,
+          "declared_covers": true,
+          "grant_created": false
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_already_granted_declared",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "agent",
+          "principal_kind": "reserved",
+          "selector": "llm-provider",
+          "selector_kind": "category",
+          "v": 2
+        },
+        "request_key": "vault-sample-already-declared"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4000003600000,
+          "state": "pending"
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_pending",
+      "params": {
+        "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_unknown",
+      "params": {
+        "request_id": "ecb4a15aa7e779ac051e9466e41de892dc2ed1f36a6dcfea6602303c990a1b7d"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_attested"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_simulator_build",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (simulator)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_attested"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_development_build",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (development)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "error",
+      "method": "access.approve",
+      "name": "approve_phone_missing_signature",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "pairing_unavailable"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_pairing_unavailable",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_not_registered",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_wrong_signature",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCICfuzhix8n9tJGZpX-ybeljoiyfjsRpnqqDNTyYuRarQAiEAwRzw2J1neGkM2Uy-aL_XZeIqV8N4tWzLLrIfK5wJC-s"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_wrong_tag",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stYnJva2VyLWFjdGlvbi1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "MEUCIQD8kZKS5h1posjTIzXYBvnAa5QX1JsjLU_rtGy7GLIBDgIgZ2_P1vznq4N8FHYdDTypVMMKoDYn0mGXshD05YEmtp8"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_decision_not_allow",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlY2xpbmUiLCJkZXZpY2VfZmluZ2VycHJpbnQiOiIxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6IjIwYWJkYzVlMjFjOWE2MjIyNGYwZmJjYzdiNzcyYjFkNGU4MWI2ZjdkMjEyNDJmOTQxZDFkN2JiNmZiZjExODQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZDE2ODQ1ODM0ZmQzNDJhMjU2YmQ1NWI1ODJhMjA0MWE1Zjg1M2EyZjMyZWMyYmU3NThjYmNiMjUwOTQ4YTBmOCIsInYiOiJjay12YXVsdC1hY2Nlc3MtZW52ZWxvcGUvdjEifQ",
+        "signature_b64url": "MEQCICqu_84e5C0BgQI7QegJ15M41lgV5BkSb-2NL1o43GhnAiAbzQvjEVzfHldDB0Kqas-VCdOQiFoEn-rIQyCzU7Pq0A"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_statement_mismatch",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6IjMyMmQ5ODkyZWFmY2JkZTQ5YjFkMTA4Mjc2YzNjYzNiNjg2NGQzZWNlZDk5MzYxMzUzZjU4OWJiNGExZTczYzMiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIQDzf3uIpoDn8CmjbEUc1HL0uD9_hPXQ_L1Z745IdSUoTQIgA-6BSTp_w5TJB1Ko3G5TVaFeBv0kNGU1FXL29-s1wpw"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_stale_issue_time",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjM5OTk5OTk4Nzk5OTksInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIQD63wQz4BvpxWbWWiVu2_Nx5bXCL0Ahy3_wVvmSAnkdqgIgCIOW5QiNECnqM2RJKNadfF67bPNXGwREEjgHYTobP7g"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_future_issue_time",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAxMjAwMDEsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCIAeR-dKCwK4An8zdej0BQOrgjxj4HN3JCKtr9f0_nqylAiAlGxV3yDUJF9OH6iH5ZqxRCMiqw1qCg8RBKw3q-I1vDg"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_issued_before_request",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjM5OTk5OTk5OTk5OTksInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIF_otnwdoR8__iS3LClJjmlqAa4YuWIxuNlJAu2n2YqSAiEA7Y1BUv3wJSv6KJzd_p6BV4krXQ3DLL-ia9LoxC5f47A"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_wrong_fingerprint",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQC-d5YCJC2EK9vYTQDj17ya3tjkS_T7EiobaJTWGzHxAAIhAOER-bWFkdMGPg7zc29F9ud-xBQP-1iCCt6gGrh2Jcvw"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_ulid_request_id",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMUFSWjNOREVLVFNWNFJSRkZRNjlHNUZBViIsInN0YXRlbWVudF9zaGEyNTYiOiJkMTY4NDU4MzRmZDM0MmEyNTZiZDU1YjU4MmEyMDQxYTVmODUzYTJmMzJlYzJiZTc1OGNiY2IyNTA5NDhhMGY4IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "MEUCIQC4MWXCRp5iJ-xLcYbc8zzRwfpHYbM9O7r150CBxbJ1qAIgAK8mSxo2pWAOo6qfVIaATA42UAoSKdWectafnsfQh6Y"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_uppercase_request_id",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMEFCREM1RTIxQzlBNjIyMjRGMEZCQ0M3Qjc3MkIxRDRFODFCNkY3RDIxMjQyRjk0MUQxRDdCQjZGQkYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQDhnWK6I5EKFl06vqUXETJnkcQ36ZCAL-GJ_6RGunS12gIhAKwtyx_y-QlBgVZJzngL_PkqFxkjV-QKCqBLK_TaSsU0"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_unknown_request",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJlY2I0YTE1YWE3ZTc3OWFjMDUxZTk0NjZlNDFkZTg5MmRjMmVkMWYzNmE2ZGNmZWE2NjAyMzAzYzk5MGExYjdkIiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQD4z2iQy3czhs2cL_ck-QjQ20TrcrOJksKwv8fxiH6zKgIhAJcmc1Dep7uLEJKcZFfxfe2GgDTL5ZM-oMdLxbXgRxNS"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_allow",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_phone_identical_resend",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "already_decided"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_already_decided",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDEsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCICGdc7zWinsTbFPlO54Q4ZnJOVfMGuqjURUE2OPAjbgcAiAFTXynANDlmHHa9NYIPzOoFaapxVFTGtD0C5sgCI3jLw"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4000003600000,
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_approved",
+      "params": {
+        "request_id": "20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "37489262166fd1f3c42f947cbc38e1f22d8ee120e49917eb1a7ab97f025d9710",
+          "result": {
+            "enrollment_id": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "sample-zero"
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_enroll_zero_grants",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIzNzQ4OTI2MjE2NmZkMWYzYzQyZjk0N2NiYzM4ZTFmMjJkOGVlMTIwZTQ5OTE3ZWIxYTdhYjk3ZjAyNWQ5NzEwIiwic3RhdGVtZW50X3NoYTI1NiI6IjIzN2Q4YjRlNWIxNjk3OWY1YjRlOTZkMWExY2I0Y2FmNGEwMzRjNjAxNDBkMWY2ZmM2Zjc2ODFjZDNiODY0MTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCICcFQBkvoXyjTyA8E_fnvpTA66RzR8NogD0AEe9eJGgTAiEAnbcwZ_iW7CpUWQtuKwMAUg38LL1mNrUvOY9yEsIkDTk"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "b0c9e84102eb248a2d68c8ac206ceb60c931a4f4c0556fdd606e2834bb031315",
+          "result": {
+            "display_name": "Four Grants Plugin",
+            "enrollment_id": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "sample-four-grants"
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_enroll_four_grants",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiMGM5ZTg0MTAyZWIyNDhhMmQ2OGM4YWMyMDZjZWI2MGM5MzFhNGY0YzA1NTZmZGQ2MDZlMjgzNGJiMDMxMzE1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImVkY2Y0NjIxM2FkYzM4NjMyNTJlZGUwNThiYTlkZGVkN2M2OWNmMmM3NGFmZDA2NmZmYzFlYTM3Yjc4MDFkNzYiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQD0_-bBuz7vFpI5n7h4peD4qcJ29KVlsZUcAihCD85i7gIhAN0aOM60LrH3uvWENOb2oZcl4YExvPoPlsOOwXDU7A5N"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "error",
+      "method": "access.approve",
+      "name": "approve_development_card_ref",
+      "params": {
+        "card_ref": "desktop-card",
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMGJlMTRjN2ViNDQ5YTQ4MzQxNTBiYWFiZTlkZjg3NWYzZjE4Y2FjZmRhNmYxNzUyNDg5YWMxMmE0NmNhMDM5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjJiNmMxM2MwM2EzODY3MDg1ZGFlNmQwZmM2YjViMmE2MmM5NjI5ZTZhZWZhZDEyOTE3MjdmMTVhNWUwNTc3MDkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_development_phone_fingerprint",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMGJlMTRjN2ViNDQ5YTQ4MzQxNTBiYWFiZTlkZjg3NWYzZjE4Y2FjZmRhNmYxNzUyNDg5YWMxMmE0NmNhMDM5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjJiNmMxM2MwM2EzODY3MDg1ZGFlNmQwZmM2YjViMmE2MmM5NjI5ZTZhZWZhZDEyOTE3MjdmMTVhNWUwNTc3MDkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "00be14c7eb449a4834150baabe9df875f3f18cacfda6f1752489ac12a46ca039",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_development_route",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMGJlMTRjN2ViNDQ5YTQ4MzQxNTBiYWFiZTlkZjg3NWYzZjE4Y2FjZmRhNmYxNzUyNDg5YWMxMmE0NmNhMDM5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjJiNmMxM2MwM2EzODY3MDg1ZGFlNmQwZmM2YjViMmE2MmM5NjI5ZTZhZWZhZDEyOTE3MjdmMTVhNWUwNTc3MDkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "70c41286d29a4f6b2ed9c8d8eeeb7af94299e76ef0246fa96ee9d142e9cce358",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtY2hhbmdlZCIsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZW5yb2xsIiwib3Bfc2hhMjU2IjoiMzY3MWNkOTM2MmExOGJiYmRmYjAzZjlkOGJkYWUwODhjNTNiM2M5MThiZmVhYjU5YzEwM2I2MDIwODYwNWRmOSIsInByaW5jaXBhbCI6ImVucm9sbGVkOnNhbXBsZS1jaGFuZ2VkIiwicHJvcG9zZWRfbmFtZSI6InNhbXBsZS1jaGFuZ2VkIiwicmVxdWVzdF9pZCI6IjcwYzQxMjg2ZDI5YTRmNmIyZWQ5YzhkOGVlZWI3YWY5NDI5OWU3NmVmMDI0NmZhOTZlZTlkMTQyZTljY2UzNTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_requested_grant",
+      "params": {
+        "op": {
+          "final_name": "sample-changed",
+          "grant_requested": true,
+          "op": "admin.enroll_approve",
+          "request_id": "b5b03b8996261a512a9aafaed85783e2e7fcfd04adec7e45d85a4916645e934b",
+          "v": 2
+        },
+        "request_key": "vault-sample-statement-changed"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_changed"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_statement_changed",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI3MGM0MTI4NmQyOWE0ZjZiMmVkOWM4ZDhlZWViN2FmOTQyOTllNzZlZjAyNDZmYTk2ZWU5ZDE0MmU5Y2NlMzU4Iiwic3RhdGVtZW50X3NoYTI1NiI6Ijc2MGJiZWNjZWZmMTU5ZWVlMTg4MDYzOWE1OWQ5MDNmZDg0OTAyZTgxNzM2MjRmOTgzODBhMTY2OWM3ZDEyNDgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIBUzuQNrkV0iV1Sge2eYAb_s1q6-VsxpH76uwjDFnqFMAiEA1xAhmuwqebN-Senzs7b7n8Qd4q1nPjK4doogOwdPNKQ"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4000003600000,
+          "refusal": "statement_changed",
+          "state": "failed"
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_failed",
+      "params": {
+        "request_id": "70c41286d29a4f6b2ed9c8d8eeeb7af94299e76ef0246fa96ee9d142e9cce358"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "5e90bb33febba9407e5204592b52d3405100beb5a7535f1f1ef44bd3f9b1d3c5",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtbGF0ZSIsImdyYW50cyI6W10sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6ImM2MmY3OTNiYzZiYzc1MDQwYjI5ZWQ1YzA3MzY4OGUwZDU1MTkyY2U3NjNhMjc0ZTRiNWM1OThhYzVmNzNhYjMiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtbGF0ZSIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtbGF0ZS1wcm9wb3NhbCIsInJlcXVlc3RfaWQiOiI1ZTkwYmIzM2ZlYmJhOTQwN2U1MjA0NTkyYjUyZDM0MDUxMDBiZWI1YTc1MzVmMWYxZWY0NGJkM2Y5YjFkM2M1IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_name_taken_later",
+      "params": {
+        "op": {
+          "final_name": "sample-late",
+          "op": "admin.enroll_approve",
+          "request_id": "3ec2ebf168f0d8f41a99d1925b1eb5446e921594636dd752c2926fb0ba9abb54",
+          "v": 2
+        },
+        "request_key": "vault-sample-late-taken"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "enrollment_name_in_use"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_name_in_use",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1ZTkwYmIzM2ZlYmJhOTQwN2U1MjA0NTkyYjUyZDM0MDUxMDBiZWI1YTc1MzVmMWYxZWY0NGJkM2Y5YjFkM2M1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImM3YzhiY2E0ZWU4ZTgxNmUwMjIzNmRlN2JjNjcxNDUyMDI5NTJkMTM2YjA2N2UxMTkyMjg2NzcxNmYxNGRiYzciLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCIHniENvBR_1-Hu5t7aBAmpr8rXhPQn-OXuSCHmK-a99VAiBHDt1PWu0RJnguzD3eBMWsWHeiaf2hqiSnsGW4_eylug"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "enrollment_name_in_use"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_identical_resend",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1ZTkwYmIzM2ZlYmJhOTQwN2U1MjA0NTkyYjUyZDM0MDUxMDBiZWI1YTc1MzVmMWYxZWY0NGJkM2Y5YjFkM2M1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImM3YzhiY2E0ZWU4ZTgxNmUwMjIzNmRlN2JjNjcxNDUyMDI5NTJkMTM2YjA2N2UxMTkyMjg2NzcxNmYxNGRiYzciLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCIHniENvBR_1-Hu5t7aBAmpr8rXhPQn-OXuSCHmK-a99VAiBHDt1PWu0RJnguzD3eBMWsWHeiaf2hqiSnsGW4_eylug"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "92d67fb10fab66cea6fc2f0af298e84f67511496854ac783c61b5cdfa3a5d4ae",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtaGFzLWdyYW50cyIsImdyYW50cyI6W10sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6ImJjYjg3YmZkYzdmODBiZDM3ZTRmYTc3ODM3NjliNGM5YmMzOWUzZjJhMDE0YWE2YTRhMTkxZmI4OGRiMzgxZDAiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtaGFzLWdyYW50cyIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtaGFzLWdyYW50cyIsInJlcXVlc3RfaWQiOiI5MmQ2N2ZiMTBmYWI2NmNlYTZmYzJmMGFmMjk4ZTg0ZjY3NTExNDk2ODU0YWM3ODNjNjFiNWNkZmEzYTVkNGFlIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_name_given_grants_later",
+      "params": {
+        "op": {
+          "final_name": "sample-has-grants",
+          "op": "admin.enroll_approve",
+          "request_id": "2f94510a6d1babeb242c0d69ab272b69f3325e29306227082994414ef00620e3",
+          "v": 2
+        },
+        "request_key": "vault-sample-has-grants"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "enrollment_name_has_grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_name_has_grants",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI5MmQ2N2ZiMTBmYWI2NmNlYTZmYzJmMGFmMjk4ZTg0ZjY3NTExNDk2ODU0YWM3ODNjNjFiNWNkZmEzYTVkNGFlIiwic3RhdGVtZW50X3NoYTI1NiI6ImQ4NjU5NmMzYjI5ZDQyMDI2ZTQ1YjI0MzYwNDZhMmIyYjhjYmE0YWYxMTAzZGI4NTk2OTM4YzljZmU4ZDAwZGQiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQDXSQ3PtHLKBUtsQny_KHapXvlP9xHul3Va3LimKwDz1AIhAIHFmk5tax3KDyJQJ7_W9YevAi8xJCio6JFqiVC_tMft"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "fd3e5e2cd2d3ba5d9157f0e1c4c20616a24748442b2ca93d680ae3f8e27cc3d9",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiJkY2U2MDFlYzg5ZDNjNGM4YzVjODcxNjFjMGI3M2UyMTJmODlkY2IzZTU3OWMzNmUwZTZjOTlkMDczMDVhYmFhIiwicHJpbmNpcGFsIjoiZW5yb2xsZWQ6c2FtcGxlLXJldm9rZWQiLCJyZXF1ZXN0X2lkIjoiZmQzZTVlMmNkMmQzYmE1ZDkxNTdmMGUxYzRjMjA2MTZhMjQ3NDg0NDJiMmNhOTNkNjgwYWUzZjhlMjdjYzNkOSIsInYiOiJjay12YXVsdC1hY2Nlc3Mtc3RhdGVtZW50L3YxIn0"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_to_enrolled_plugin",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-revoked",
+          "principal_kind": "enrolled",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-revoked"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "principal_not_enrolled"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_principal_not_enrolled",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJmZDNlNWUyY2QyZDNiYTVkOTE1N2YwZTFjNGMyMDYxNmEyNDc0ODQ0MmIyY2E5M2Q2ODBhZTNmOGUyN2NjM2Q5Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQzYTBlMGI3M2NkYzhkYzVkNjNiMWI3NjQwY2MyOGY5NzIwZmU3ZjA4MGRjMjk0ZTQ1ODQzMWY3MWExMmMzYTIiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCICFjN8ZSZNzcQvpGPB_YJuvwRHQ7qVghHrHH3P-w_NLFAiAGj6hZz-s9qkdAAo0B1wVFuIxsqxxl5lWWBQtY1cuNqA"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "3efb13e5a204a15b40e78005d4a4e22a8d8b7451756571078c576f0978930d09",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtYXBwbHkiLCJncmFudHMiOltdLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsImtpbmQiOiJlbnJvbGwiLCJvcF9zaGEyNTYiOiJkOTI2YzcyYTA0YzBhNDQ1ZWZkZjhmNmM1YzAzMjUxMmRiNmI2YTYzZjhhY2FhN2U1MWNjM2IzMzBlNWIzZGNlIiwicHJpbmNpcGFsIjoiZW5yb2xsZWQ6c2FtcGxlLWFwcGx5IiwicHJvcG9zZWRfbmFtZSI6InNhbXBsZS1hcHBseSIsInJlcXVlc3RfaWQiOiIzZWZiMTNlNWEyMDRhMTViNDBlNzgwMDVkNGE0ZTIyYThkOGI3NDUxNzU2NTcxMDc4YzU3NmYwOTc4OTMwZDA5IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_refused_at_apply",
+      "params": {
+        "op": {
+          "final_name": "sample-apply",
+          "op": "admin.enroll_approve",
+          "request_id": "6607cac9361a71bfbbd511a4261973bd3e5335a9b1217e04c33f4039d5453234",
+          "v": 2
+        },
+        "request_key": "vault-sample-refused-at-apply"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_failed_at_apply",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIzZWZiMTNlNWEyMDRhMTViNDBlNzgwMDVkNGE0ZTIyYThkOGI3NDUxNzU2NTcxMDc4YzU3NmYwOTc4OTMwZDA5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjRmZDY0OWQ2ZGI4MmJmNTk3OWQ3N2NkYjA1NDVjNjM5OWE1NjNhNWY3MTk4MjVlNDE3YmJjZjc5MjQyY2MwMTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIGTDxJ-evUkd7W3K6v2ZN-J5A7VtzEMpEsZxtIjY58mLAiEAvpjCngYzhu5-4VgsrqrJmS9FhnP4Hfbi5rrh4f8PH5A"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "655beb514705d4c3d8b1bebd52f23cdf7bfc6d058cd330d647293319b2fcce5a",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoid2ViLXNlYXJjaCIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyODcyMGExNWJiYzIzYmMwM2M3MTczMjk1ZDRlMzBhM2RmZmU3Mzk3ODFhZWNhMTAxMTBlZDBjMTkyOGE3ZWViIiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiI2NTViZWI1MTQ3MDVkNGMzZDhiMWJlYmQ1MmYyM2NkZjdiZmM2ZDA1OGNkMzMwZDY0NzI5MzMxOWIyZmNjZTVhIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_declined_later",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "list",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "web-search",
+          "selector_kind": "category",
+          "v": 2
+        },
+        "request_key": "vault-sample-declined"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4000003600000,
+          "state": "refused"
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_refused",
+      "params": {
+        "request_id": "655beb514705d4c3d8b1bebd52f23cdf7bfc6d058cd330d647293319b2fcce5a"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "already_decided"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_after_decline",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI2NTViZWI1MTQ3MDVkNGMzZDhiMWJlYmQ1MmYyM2NkZjdiZmM2ZDA1OGNkMzMwZDY0NzI5MzMxOWIyZmNjZTVhIiwic3RhdGVtZW50X3NoYTI1NiI6IjgzOTU2YmIyNjA1Nzk5MzMyMmRjMzljMjJhZmNiNzUxYmJhZDFiNTRlYWQzMTg4OTNlYTcxZWI4NDU4ZDUzYzIiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEYCIQCTP93c-xTkTl1GRX2CPecGaI4QbzJG7sZ4hCwYzGojNwIhALVcGHgU4uEWFwVRpo111frjqqfuiyExAvViPoozVqvq"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "f42d79f86ca5a274700f26ae2d73ad5cbb5e6c535c73f94c666b5fc612cabaee",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtaGVsZCIsImdyYW50cyI6W10sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6IjQzYzczNGQ2OTk5ZjBmZWVkM2Y2ODc0YWE4Njk5MjQzNmZiNDJmYjIzNzM3YmRlNjI1MWZhOGJlNmMzNDdmZjEiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtaGVsZCIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtaGVsZCIsInJlcXVlc3RfaWQiOiJmNDJkNzlmODZjYTVhMjc0NzAwZjI2YWUyZDczYWQ1Y2JiNWU2YzUzNWM3M2Y5NGM2NjZiNWZjNjEyY2FiYWVlIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_holds_enrollment_open",
+      "params": {
+        "op": {
+          "final_name": "sample-held",
+          "op": "admin.enroll_approve",
+          "request_id": "e48d86b4d8d2f1bc2dbdbf1369e6e1cc68fbb295b5b7cd2f8fbe8f74f679d3a3",
+          "v": 2
+        },
+        "request_key": "vault-sample-held-first"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000120000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "enrollment_hold_exhausted"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enrollment_hold_exhausted",
+      "params": {
+        "op": {
+          "final_name": "sample-held",
+          "op": "admin.enroll_approve",
+          "request_id": "e48d86b4d8d2f1bc2dbdbf1369e6e1cc68fbb295b5b7cd2f8fbe8f74f679d3a3",
+          "v": 2
+        },
+        "request_key": "vault-sample-held-second"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "0de82adb7b52a8c7cf3a6425ea6c6a79100281e176560b4df3c8c89e1f183fd2",
+            "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5OmV4cGlyaW5nIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsImtpbmQiOiJncmFudCIsIm9wX3NoYTI1NiI6ImE5ZTQ3YTRlZTdhZmJjNmU2MjJkZWZkY2IyZTJmZWVjODMwY2RiNzQwYjVkMDRmYTE0M2E0NDY4ZWQ5NzU4N2MiLCJwcmluY2lwYWwiOiJyZXNlcnZlZDpzYW1wbGUtbW9kdWxlIiwicmVxdWVzdF9pZCI6IjBkZTgyYWRiN2I1MmE4YzdjZjNhNjQyNWVhNmM2YTc5MTAwMjgxZTE3NjU2MGI0ZGYzYzhjODllMWYxODNmZDIiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_left_unanswered",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:expiring",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-unanswered"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000003540000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_issued_at_expiry",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDM2MDAwMDAsInJlcXVlc3RfaWQiOiIwZGU4MmFkYjdiNTJhOGM3Y2YzYTY0MjVlYTZjNmE3OTEwMDI4MWUxNzY1NjBiNGRmM2M4Yzg5ZTFmMTgzZmQyIiwic3RhdGVtZW50X3NoYTI1NiI6Ijc3NDY3NjE1NzZjMzIwZTg5MTUzNDMwYWM3ZTVhYjA5YTFkNmZhN2JlYTViN2JiNmZmMWUxOWQwM2ZlMzIyYzQiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIHc1UROb6vEwH_wIxUp3OcoZ-31cLFfFMKj7sTnite4MAiEAgpCbd26q0SOMcobVbQzivnYMXS62RKCzVmDt4tr75So"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000003660000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "expired"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_expired",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDM2NjAwMDAsInJlcXVlc3RfaWQiOiIwZGU4MmFkYjdiNTJhOGM3Y2YzYTY0MjVlYTZjNmE3OTEwMDI4MWUxNzY1NjBiNGRmM2M4Yzg5ZTFmMTgzZmQyIiwic3RhdGVtZW50X3NoYTI1NiI6Ijc3NDY3NjE1NzZjMzIwZTg5MTUzNDMwYWM3ZTVhYjA5YTFkNmZhN2JlYTViN2JiNmZmMWUxOWQwM2ZlMzIyYzQiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCICFiMcgs9cTI3bZJfXotFqXURpgX6OO5S9CBvPvPhBMuAiEAncRRKqBO0CHWeG4WJ6i_EEF7SYpgvWpLiF1c_u8sXEo"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000003660000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4000003600000,
+          "state": "expired"
+        }
+      },
+      "frame": "response",
+      "method": "operator.request_status",
+      "name": "status_expired",
+      "params": {
+        "request_id": "0de82adb7b52a8c7cf3a6425ea6c6a79100281e176560b4df3c8c89e1f183fd2"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "da4d23888d31f29de537b6d464f42d9c8709e9bc553caa4ebe4622f64f5d5923",
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjo0MDAwMDAzNjAwMDAwLCJncmFudHMiOlt7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImFwaWtleTpvcGVuYWkiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImdyYW50Iiwib3Bfc2hhMjU2IjoiMjQxOWM0ZTEzYmM3OTc5YjFjYzU4MjAzM2NkZTY3ODRiYTEzMWE3MDkyMTAxYzllOGMzNTFmMTRhYzRjNTZlNCIsInByaW5jaXBhbCI6InJlc2VydmVkOnNhbXBsZS1tb2R1bGUiLCJyZXF1ZXN0X2lkIjoiZGE0ZDIzODg4ZDMxZjI5ZGU1MzdiNmQ0NjRmNDJkOWM4NzA5ZTliYzU1M2NhYTRlYmU0NjIyZjY0ZjVkNTkyMyIsInYiOiJjay12YXVsdC1hY2Nlc3Mtc3RhdGVtZW50L3YxIn0"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_grant_without_computer",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-no-computer"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "request_id": "da4d23888d31f29de537b6d464f42d9c8709e9bc553caa4ebe4622f64f5d5923",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_development_without_computer",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJkYTRkMjM4ODhkMzFmMjlkZTUzN2I2ZDQ2NGY0MmQ5Yzg3MDllOWJjNTUzY2FhNGViZTQ2MjJmNjRmNWQ1OTIzIiwic3RhdGVtZW50X3NoYTI1NiI6IjFkMDRiYzYzNjFkZDM4NzNiN2RiMjNjYmIzYTVmZGMxNjJkYTdiNDdlMjQxNGJkMGFmNzkxZDczNzk1YmZhMTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "secret_home_elsewhere",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_secret_home_elsewhere",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-secret-home-elsewhere"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "secret_home_elsewhere",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_secret_home_elsewhere",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1NTBiMDQ4ZmMwNGZiMjc3ZTMxOTE5MjI5M2Q5ZmE1MTQ4OWVhMjE3MjMzMjNkYWE0ODRjOGE1ZjY5YmVkMzY5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIQDzck5SUQbXBrqKqA4xKaO0SlVQJ9ejsygcURzWlWcq-QIgLs7PvkaRTI3_fsYb05FnkBG7LZpfXZkTCGFkpSzkpKI"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "secret_home_elsewhere",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_development_secret_home_elsewhere",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1NTBiMDQ4ZmMwNGZiMjc3ZTMxOTE5MjI5M2Q5ZmE1MTQ4OWVhMjE3MjMzMjNkYWE0ODRjOGE1ZjY5YmVkMzY5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "remote_setup_incomplete",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_remote_setup_incomplete",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:openai",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-remote-setup-incomplete"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "remote_setup_incomplete",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_remote_setup_incomplete",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1NTBiMDQ4ZmMwNGZiMjc3ZTMxOTE5MjI5M2Q5ZmE1MTQ4OWVhMjE3MjMzMjNkYWE0ODRjOGE1ZjY5YmVkMzY5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEUCIQDzck5SUQbXBrqKqA4xKaO0SlVQJ9ejsygcURzWlWcq-QIgLs7PvkaRTI3_fsYb05FnkBG7LZpfXZkTCGFkpSzkpKI"
+      },
+      "route": "fed-phone:11111111111111111111111111111111 (production)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "remote_setup_incomplete",
+            "remedy_member": "fed-computer:22222222222222222222222222222222"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "approve_development_remote_setup_incomplete",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiI1NTBiMDQ4ZmMwNGZiMjc3ZTMxOTE5MjI5M2Q5ZmE1MTQ4OWVhMjE3MjMzMjNkYWE0ODRjOGE1ZjY5YmVkMzY5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+      },
+      "route": "alfonso-desktop (development approvals on)"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "no_approver"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_no_approver",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:limit-01",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-no-approver"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "card_unavailable"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_card_unavailable",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:limit-01",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-limit-01"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "too_many_pending"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_too_many_pending",
+      "params": {
+        "op": {
+          "op": "admin.grant_create_v2",
+          "operation": "read",
+          "principal_id": "sample-module",
+          "principal_kind": "reserved",
+          "selector": "apikey:limit-17",
+          "selector_kind": "exact",
+          "v": 2
+        },
+        "request_key": "vault-sample-limit-17"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "approval_required": {
+            "expires_at_ms": 4000003600000,
+            "request_id": "14448fc7fd3de6a24b952864ebd1935ddda0280a26049c34d78075e46a3319e4",
+            "statement_b64url": "eyJkaXNwbGF5X25hbWUiOiJXZWF0aGVyIE5vdGVzIiwiZXhwaXJlc19hdF9tcyI6NDAwMDAwMzYwMDAwMCwiZmluYWxfbmFtZSI6InNhbXBsZS13ZWF0aGVyIiwiZ3JhbnRzIjpbeyJvcGVyYXRpb24iOiJyZWFkIiwic2VsZWN0b3IiOiJhcGlrZXk6b3BlbndlYXRoZXJtYXAiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6Imxpc3QiLCJzZWxlY3RvciI6IndlYi1zZWFyY2giLCJzZWxlY3Rvcl9raW5kIjoiY2F0ZWdvcnkifV0sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6IjA3ZjNjNDA2ZGM3ODY2OGQwNzAwY2M3ZGE5YTFhOWIyMDk1YjZjYmNmOGNkYTUzZDY4MmY1Y2I4ZGNlYjMyYjEiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtd2VhdGhlciIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtd2VhdGhlciIsInJlcXVlc3RfaWQiOiIxNDQ0OGZjN2ZkM2RlNmEyNGI5NTI4NjRlYmQxOTM1ZGRkYTAyODBhMjYwNDljMzRkNzgwNzVlNDZhMzMxOWU0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "operator.request",
+      "name": "request_enroll_listed_plugin",
+      "params": {
+        "op": {
+          "final_name": "sample-weather",
+          "grant_requested": true,
+          "op": "admin.enroll_approve",
+          "request_id": "2d8db74e4b944b80ecf78615265892bb574ce8e709b57d65a49e31d0ba8f4adf",
+          "v": 2
+        },
+        "request_key": "vault-sample-plugins-weather"
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "enrolled": [
+            {
+              "approved_at_ms": 3999992800000,
+              "last_used_ms": 3999999700000,
+              "name": "sample-mail"
+            },
+            {
+              "approved_at_ms": 3999996400000,
+              "last_used_ms": null,
+              "name": "sample-notes"
+            }
+          ],
+          "pending": [
+            {
+              "access_request": {
+                "card": "open",
+                "request_id": "14448fc7fd3de6a24b952864ebd1935ddda0280a26049c34d78075e46a3319e4"
+              },
+              "created_at_ms": 3999999880000,
+              "display_name": "Weather Notes",
+              "expires_at_ms": 4000003600000,
+              "proposed_name": "sample-weather",
+              "request_id": "2d8db74e4b944b80ecf78615265892bb574ce8e709b57d65a49e31d0ba8f4adf",
+              "requested_grants": [
+                {
+                  "operation": "read",
+                  "selector": "apikey:openweathermap",
+                  "selector_kind": "exact"
+                },
+                {
+                  "operation": "list",
+                  "selector": "web-search",
+                  "selector_kind": "category"
+                }
+              ]
+            },
+            {
+              "access_request": null,
+              "created_at_ms": 3999999940000,
+              "expires_at_ms": 4000000840000,
+              "proposed_name": "sample-calendar",
+              "request_id": "4367c9df2216126b6d358182b53a56f24ee18c8aa30eec40a724bffe2ad9036f",
+              "requested_grants": []
+            }
+          ]
+        }
+      },
+      "frame": "response",
+      "method": "enrollment.list",
+      "name": "plugins_list",
+      "params": {},
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "providers": [
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "302.AI",
+              "id": "apikey:302ai",
+              "mode": "key",
+              "provider": "302ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Abacus",
+              "id": "apikey:abacus",
+              "mode": "key",
+              "provider": "abacus"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Abliteration",
+              "id": "apikey:abliteration",
+              "mode": "key",
+              "provider": "abliteration"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "above.dev",
+              "id": "apikey:above",
+              "mode": "key",
+              "provider": "above"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AgentRouter",
+              "id": "apikey:agentrouter",
+              "mode": "key",
+              "provider": "agentrouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Agnes AI",
+              "id": "apikey:agnes",
+              "mode": "key",
+              "provider": "agnes"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AI-ROUTER",
+              "id": "apikey:ai-router",
+              "mode": "key",
+              "provider": "ai-router"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AI21 Labs",
+              "id": "apikey:ai21",
+              "mode": "key",
+              "provider": "ai21"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ai&",
+              "id": "apikey:aiand",
+              "mode": "key",
+              "provider": "aiand"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AIHubMix",
+              "id": "apikey:aihubmix",
+              "mode": "key",
+              "provider": "aihubmix"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AI/ML API",
+              "id": "apikey:aimlapi",
+              "mode": "key",
+              "provider": "aimlapi"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ainetcafe",
+              "id": "apikey:ainetcafe",
+              "mode": "key",
+              "provider": "ainetcafe"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Aixy",
+              "id": "apikey:aixy",
+              "mode": "key",
+              "provider": "aixy"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AKI.IO",
+              "id": "apikey:aki-io",
+              "mode": "key",
+              "provider": "aki-io"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba",
+              "id": "apikey:alibaba",
+              "mode": "key",
+              "provider": "alibaba"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba (China)",
+              "id": "apikey:alibaba-cn",
+              "mode": "key",
+              "provider": "alibaba-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba Coding Plan",
+              "id": "apikey:alibaba-coding-plan",
+              "mode": "key",
+              "provider": "alibaba-coding-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba Coding Plan (China)",
+              "id": "apikey:alibaba-coding-plan-cn",
+              "mode": "key",
+              "provider": "alibaba-coding-plan-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba Token Plan",
+              "id": "apikey:alibaba-token-plan",
+              "mode": "key",
+              "provider": "alibaba-token-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Alibaba Token Plan (China)",
+              "id": "apikey:alibaba-token-plan-cn",
+              "mode": "key",
+              "provider": "alibaba-token-plan-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Ambient",
+              "id": "apikey:ambient",
+              "mode": "key",
+              "provider": "ambient"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AMD",
+              "id": "apikey:amd",
+              "mode": "key",
+              "provider": "amd"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Anthropic (API Key)",
+              "id": "apikey:anthropic",
+              "mode": "key",
+              "provider": "anthropic"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "AnyAPI",
+              "id": "apikey:anyapi",
+              "mode": "key",
+              "provider": "anyapi"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Arcee",
+              "id": "apikey:arcee",
+              "mode": "key",
+              "provider": "arcee"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Auriko",
+              "id": "apikey:auriko",
+              "mode": "key",
+              "provider": "auriko"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Bailing",
+              "id": "apikey:bailing",
+              "mode": "key",
+              "provider": "bailing"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Baseten",
+              "id": "apikey:baseten",
+              "mode": "key",
+              "provider": "baseten"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Bee by HEOSSI",
+              "id": "apikey:bee",
+              "mode": "key",
+              "provider": "bee"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Berget.AI",
+              "id": "apikey:berget",
+              "mode": "key",
+              "provider": "berget"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Blue Claw",
+              "id": "apikey:blueclaw",
+              "mode": "key",
+              "provider": "blueclaw"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Bothub",
+              "id": "apikey:bothub",
+              "mode": "key",
+              "provider": "bothub"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Boundless",
+              "id": "apikey:boundless",
+              "mode": "key",
+              "provider": "boundless"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Brave Search",
+              "id": "apikey:brave",
+              "mode": "key",
+              "provider": "brave"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "BytePlus ModelArk",
+              "id": "apikey:byteplus",
+              "mode": "key",
+              "provider": "byteplus"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Cerebras",
+              "id": "apikey:cerebras",
+              "mode": "key",
+              "provider": "cerebras"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Charm Hyper",
+              "id": "apikey:charm-hyper",
+              "mode": "key",
+              "provider": "charm-hyper"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Chutes",
+              "id": "apikey:chutes",
+              "mode": "key",
+              "provider": "chutes"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Claudinio",
+              "id": "apikey:claudinio",
+              "mode": "key",
+              "provider": "claudinio"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ClinePass",
+              "id": "apikey:cline-pass",
+              "mode": "key",
+              "provider": "cline-pass"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "CloudFerro Sherlock",
+              "id": "apikey:cloudferro-sherlock",
+              "mode": "key",
+              "provider": "cloudferro-sherlock"
+            },
+            {
+              "account_id": "required",
+              "device_option": false,
+              "display_name": "Cloudflare Workers AI",
+              "id": "apikey:cloudflare-workers-ai",
+              "mode": "key",
+              "provider": "cloudflare-workers-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Cohere",
+              "id": "apikey:cohere",
+              "mode": "key",
+              "provider": "cohere"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Command Code",
+              "id": "apikey:commandcode",
+              "mode": "key",
+              "provider": "commandcode"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "CoralBricks",
+              "id": "apikey:coralbricks",
+              "mode": "key",
+              "provider": "coralbricks"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Cortecs",
+              "id": "apikey:cortecs",
+              "mode": "key",
+              "provider": "cortecs"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "CrossModel",
+              "id": "apikey:crossmodel",
+              "mode": "key",
+              "provider": "crossmodel"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Crusoe",
+              "id": "apikey:crusoe",
+              "mode": "key",
+              "provider": "crusoe"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "DaoXE",
+              "id": "apikey:daoxe",
+              "mode": "key",
+              "provider": "daoxe"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "DeepInfra",
+              "id": "apikey:deepinfra",
+              "mode": "key",
+              "provider": "deepinfra"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "DeepSeek",
+              "id": "apikey:deepseek",
+              "mode": "key",
+              "provider": "deepseek"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "DInference",
+              "id": "apikey:dinference",
+              "mode": "key",
+              "provider": "dinference"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "D.Run (China)",
+              "id": "apikey:drun",
+              "mode": "key",
+              "provider": "drun"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Echo",
+              "id": "apikey:echo",
+              "mode": "key",
+              "provider": "echo"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Eden AI",
+              "id": "apikey:edenai",
+              "mode": "key",
+              "provider": "edenai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ElevenLabs",
+              "id": "apikey:elevenlabs",
+              "mode": "key",
+              "provider": "elevenlabs"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "EmpirioLabs AI",
+              "id": "apikey:empiriolabs",
+              "mode": "key",
+              "provider": "empiriolabs"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "engy",
+              "id": "apikey:engy",
+              "mode": "key",
+              "provider": "engy"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "evroc",
+              "id": "apikey:evroc",
+              "mode": "key",
+              "provider": "evroc"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Exa",
+              "id": "apikey:exa",
+              "mode": "key",
+              "provider": "exa"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "FastRouter",
+              "id": "apikey:fastrouter",
+              "mode": "key",
+              "provider": "fastrouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Firecrawl",
+              "id": "apikey:firecrawl",
+              "mode": "key",
+              "provider": "firecrawl"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Fire Pass (Fireworks subscription)",
+              "id": "apikey:firepass",
+              "mode": "key",
+              "provider": "firepass"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Fireworks AI",
+              "id": "apikey:fireworks-ai",
+              "mode": "key",
+              "provider": "fireworks-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "FreeModel",
+              "id": "apikey:freemodel",
+              "mode": "key",
+              "provider": "freemodel"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Friendli",
+              "id": "apikey:friendli",
+              "mode": "key",
+              "provider": "friendli"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "FrogBot",
+              "id": "apikey:frogbot",
+              "mode": "key",
+              "provider": "frogbot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "GMI Cloud",
+              "id": "apikey:gmi-cloud",
+              "mode": "key",
+              "provider": "gmi-cloud"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Google AI Studio (API Key)",
+              "id": "apikey:google",
+              "mode": "key",
+              "provider": "google"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Vertex (express mode)",
+              "id": "apikey:google-vertex",
+              "mode": "key",
+              "provider": "google-vertex"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "GreenPT",
+              "id": "apikey:greenpt",
+              "mode": "key",
+              "provider": "greenpt"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Groq",
+              "id": "apikey:groq",
+              "mode": "key",
+              "provider": "groq"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Helicone",
+              "id": "apikey:helicone",
+              "mode": "key",
+              "provider": "helicone"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Hopper",
+              "id": "apikey:hopper",
+              "mode": "key",
+              "provider": "hopper"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "HPC-AI",
+              "id": "apikey:hpc-ai",
+              "mode": "key",
+              "provider": "hpc-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Hugging Face",
+              "id": "apikey:huggingface",
+              "mode": "key",
+              "provider": "huggingface"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Impossibl",
+              "id": "apikey:impossibl",
+              "mode": "key",
+              "provider": "impossibl"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Inception (Mercury)",
+              "id": "apikey:inception",
+              "mode": "key",
+              "provider": "inception"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Inceptron",
+              "id": "apikey:inceptron",
+              "mode": "key",
+              "provider": "inceptron"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Inco",
+              "id": "apikey:inco",
+              "mode": "key",
+              "provider": "inco"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Infer by Flow7",
+              "id": "apikey:infer",
+              "mode": "key",
+              "provider": "infer"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Inference",
+              "id": "apikey:inference",
+              "mode": "key",
+              "provider": "inference"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "InferX",
+              "id": "apikey:inferx",
+              "mode": "key",
+              "provider": "inferx"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Infomaniak",
+              "id": "apikey:infomaniak",
+              "mode": "key",
+              "provider": "infomaniak"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "IO.NET",
+              "id": "apikey:io-net",
+              "mode": "key",
+              "provider": "io-net"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "IteraCompute",
+              "id": "apikey:iteracompute",
+              "mode": "key",
+              "provider": "iteracompute"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Jalapeno Cloud",
+              "id": "apikey:jalapeno",
+              "mode": "key",
+              "provider": "jalapeno"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Jiekou.AI",
+              "id": "apikey:jiekou",
+              "mode": "key",
+              "provider": "jiekou"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Jina AI",
+              "id": "apikey:jina",
+              "mode": "key",
+              "provider": "jina"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kagi",
+              "id": "apikey:kagi",
+              "mode": "key",
+              "provider": "kagi"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kenari",
+              "id": "apikey:kenari",
+              "mode": "key",
+              "provider": "kenari"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kilo Gateway",
+              "id": "apikey:kilo",
+              "mode": "key",
+              "provider": "kilo"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kimi For Coding (kimi.com)",
+              "id": "apikey:kimi-code-plan-cn",
+              "mode": "key",
+              "provider": "kimi-code-plan-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kimi for Coding",
+              "id": "apikey:kimi-for-coding",
+              "mode": "key",
+              "provider": "kimi-for-coding"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kiro",
+              "id": "apikey:kiro",
+              "mode": "key",
+              "provider": "kiro"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "klokintegration.se",
+              "id": "apikey:klokintegration",
+              "mode": "key",
+              "provider": "klokintegration"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kosmik Compute",
+              "id": "apikey:kosmik",
+              "mode": "key",
+              "provider": "kosmik"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Liquid Inference",
+              "id": "apikey:liquid",
+              "mode": "key",
+              "provider": "liquid"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "DevPass (LLM Gateway)",
+              "id": "apikey:llmgateway",
+              "mode": "key",
+              "provider": "llmgateway"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "LLM Gateway",
+              "id": "apikey:llmgateway-providers",
+              "mode": "key",
+              "provider": "llmgateway-providers"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "LLMTR",
+              "id": "apikey:llmtr",
+              "mode": "key",
+              "provider": "llmtr"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "LongCat",
+              "id": "apikey:longcat",
+              "mode": "key",
+              "provider": "longcat"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "LowRouter",
+              "id": "apikey:lowrouter",
+              "mode": "key",
+              "provider": "lowrouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "LucidQuery",
+              "id": "apikey:lucidquery",
+              "mode": "key",
+              "provider": "lucidquery"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Meganova",
+              "id": "apikey:meganova",
+              "mode": "key",
+              "provider": "meganova"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Melious",
+              "id": "apikey:melious",
+              "mode": "key",
+              "provider": "melious"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Merge Gateway",
+              "id": "apikey:merge-gateway",
+              "mode": "key",
+              "provider": "merge-gateway"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Meta Model API",
+              "id": "apikey:meta",
+              "mode": "key",
+              "provider": "meta"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "MiniMax (minimax.io)",
+              "id": "apikey:minimax",
+              "mode": "key",
+              "provider": "minimax"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "MiniMax (minimax.cn)",
+              "id": "apikey:minimax-cn",
+              "mode": "key",
+              "provider": "minimax-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "MiniMax Token Plan (International)",
+              "id": "apikey:minimax-code",
+              "mode": "key",
+              "provider": "minimax-code"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "MiniMax Token Plan (China)",
+              "id": "apikey:minimax-code-cn",
+              "mode": "key",
+              "provider": "minimax-code-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Mistral",
+              "id": "apikey:mistral",
+              "mode": "key",
+              "provider": "mistral"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Mixlayer",
+              "id": "apikey:mixlayer",
+              "mode": "key",
+              "provider": "mixlayer"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Moark",
+              "id": "apikey:moark",
+              "mode": "key",
+              "provider": "moark"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Model Oracle AI",
+              "id": "apikey:model-oracle-ai",
+              "mode": "key",
+              "provider": "model-oracle-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Modelis",
+              "id": "apikey:modelis",
+              "mode": "key",
+              "provider": "modelis"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ModelScope",
+              "id": "apikey:modelscope",
+              "mode": "key",
+              "provider": "modelscope"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Modular",
+              "id": "apikey:modular",
+              "mode": "key",
+              "provider": "modular"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Moonshot",
+              "id": "apikey:moonshot",
+              "mode": "key",
+              "provider": "moonshot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Moonshot AI (China)",
+              "id": "apikey:moonshotai-cn",
+              "mode": "key",
+              "provider": "moonshotai-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Morph",
+              "id": "apikey:morph",
+              "mode": "key",
+              "provider": "morph"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Munito AI",
+              "id": "apikey:munito",
+              "mode": "key",
+              "provider": "munito"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Munito AI (EU)",
+              "id": "apikey:munito-eu",
+              "mode": "key",
+              "provider": "munito-eu"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "NaN",
+              "id": "apikey:nan",
+              "mode": "key",
+              "provider": "nan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "NanoGPT",
+              "id": "apikey:nanogpt",
+              "mode": "key",
+              "provider": "nanogpt"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "NEAR AI Cloud",
+              "id": "apikey:nearai",
+              "mode": "key",
+              "provider": "nearai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Nebius Token Factory",
+              "id": "apikey:nebius",
+              "mode": "key",
+              "provider": "nebius"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Neuralwatt",
+              "id": "apikey:neuralwatt",
+              "mode": "key",
+              "provider": "neuralwatt"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Novita",
+              "id": "apikey:novita",
+              "mode": "key",
+              "provider": "novita"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "NVIDIA",
+              "id": "apikey:nvidia",
+              "mode": "key",
+              "provider": "nvidia"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Ofox",
+              "id": "apikey:ofox",
+              "mode": "key",
+              "provider": "ofox"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Ollama Cloud",
+              "id": "apikey:ollama-cloud",
+              "mode": "key",
+              "provider": "ollama-cloud"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OpenAI (API Key)",
+              "id": "apikey:openai",
+              "mode": "key",
+              "provider": "openai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OpenCode Go",
+              "id": "apikey:opencode-go",
+              "mode": "key",
+              "provider": "opencode-go"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OpenCode Zen",
+              "id": "apikey:opencode-zen",
+              "mode": "key",
+              "provider": "opencode-zen"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OpenRouter",
+              "id": "apikey:openrouter",
+              "mode": "key",
+              "provider": "openrouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Opper",
+              "id": "apikey:opper",
+              "mode": "key",
+              "provider": "opper"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OrcaRouter",
+              "id": "apikey:orcarouter",
+              "mode": "key",
+              "provider": "orcarouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "OVHcloud AI Endpoints",
+              "id": "apikey:ovhcloud",
+              "mode": "key",
+              "provider": "ovhcloud"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Parallel",
+              "id": "apikey:parallel",
+              "mode": "key",
+              "provider": "parallel"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Pareto Inference",
+              "id": "apikey:pareto",
+              "mode": "key",
+              "provider": "pareto"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Pendra",
+              "id": "apikey:pendra",
+              "mode": "key",
+              "provider": "pendra"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Perplexity",
+              "id": "apikey:perplexity",
+              "mode": "key",
+              "provider": "perplexity"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Perplexity Agent",
+              "id": "apikey:perplexity-agent",
+              "mode": "key",
+              "provider": "perplexity-agent"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Pioneer",
+              "id": "apikey:pioneer",
+              "mode": "key",
+              "provider": "pioneer"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Poe",
+              "id": "apikey:poe",
+              "mode": "key",
+              "provider": "poe"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Poolside",
+              "id": "apikey:poolside",
+              "mode": "key",
+              "provider": "poolside"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Prime Inference",
+              "id": "apikey:prime",
+              "mode": "key",
+              "provider": "prime"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Privatemode AI",
+              "id": "apikey:privatemode-ai",
+              "mode": "key",
+              "provider": "privatemode-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Qianfan",
+              "id": "apikey:qianfan",
+              "mode": "key",
+              "provider": "qianfan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Qiniu",
+              "id": "apikey:qiniu-ai",
+              "mode": "key",
+              "provider": "qiniu-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Qwen Portal",
+              "id": "apikey:qwen-portal",
+              "mode": "key",
+              "provider": "qwen-portal"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Reflection",
+              "id": "apikey:reflection",
+              "mode": "key",
+              "provider": "reflection"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Regolo AI",
+              "id": "apikey:regolo-ai",
+              "mode": "key",
+              "provider": "regolo-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Requesty",
+              "id": "apikey:requesty",
+              "mode": "key",
+              "provider": "requesty"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "RunInfra",
+              "id": "apikey:runinfra",
+              "mode": "key",
+              "provider": "runinfra"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Sakana AI",
+              "id": "apikey:sakana",
+              "mode": "key",
+              "provider": "sakana"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SaladCloud AI Gateway",
+              "id": "apikey:salad-cloud",
+              "mode": "key",
+              "provider": "salad-cloud"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SambaNova",
+              "id": "apikey:sambanova",
+              "mode": "key",
+              "provider": "sambanova"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Sarvam AI",
+              "id": "apikey:sarvam",
+              "mode": "key",
+              "provider": "sarvam"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Scaleway",
+              "id": "apikey:scaleway",
+              "mode": "key",
+              "provider": "scaleway"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SearXNG",
+              "id": "apikey:searxng",
+              "mode": "key",
+              "provider": "searxng"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SenseNova (China)",
+              "id": "apikey:sensenova",
+              "mode": "key",
+              "provider": "sensenova"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SiliconFlow",
+              "id": "apikey:siliconflow",
+              "mode": "key",
+              "provider": "siliconflow"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SiliconFlow (China)",
+              "id": "apikey:siliconflow-cn",
+              "mode": "key",
+              "provider": "siliconflow-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SingularityAPI",
+              "id": "apikey:singularityapi-dev",
+              "mode": "key",
+              "provider": "singularityapi-dev"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "SingularityAPI Reserved Lanes",
+              "id": "apikey:singularityapi-tech",
+              "mode": "key",
+              "provider": "singularityapi-tech"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "STACKIT",
+              "id": "apikey:stackit",
+              "mode": "key",
+              "provider": "stackit"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Standard Compute",
+              "id": "apikey:standardcompute",
+              "mode": "key",
+              "provider": "standardcompute"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "StepFun",
+              "id": "apikey:stepfun",
+              "mode": "key",
+              "provider": "stepfun"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "StepFun Step Plan (Global)",
+              "id": "apikey:stepfun-ai-step-plan",
+              "mode": "key",
+              "provider": "stepfun-ai-step-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "StepFun (China)",
+              "id": "apikey:stepfun-cn",
+              "mode": "key",
+              "provider": "stepfun-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "StepFun Step Plan (China)",
+              "id": "apikey:stepfun-step-plan",
+              "mode": "key",
+              "provider": "stepfun-step-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Subconscious",
+              "id": "apikey:subconscious",
+              "mode": "key",
+              "provider": "subconscious"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "submodel",
+              "id": "apikey:submodel",
+              "mode": "key",
+              "provider": "submodel"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Synthetic",
+              "id": "apikey:synthetic",
+              "mode": "key",
+              "provider": "synthetic"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Tavily",
+              "id": "apikey:tavily",
+              "mode": "key",
+              "provider": "tavily"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Tempr Gateway",
+              "id": "apikey:tempr",
+              "mode": "key",
+              "provider": "tempr"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "TensorX",
+              "id": "apikey:tensorx",
+              "mode": "key",
+              "provider": "tensorx"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "The Grid AI",
+              "id": "apikey:the-grid-ai",
+              "mode": "key",
+              "provider": "the-grid-ai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Thinking Machines",
+              "id": "apikey:thinkingmachines",
+              "mode": "key",
+              "provider": "thinkingmachines"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Tinfoil",
+              "id": "apikey:tinfoil",
+              "mode": "key",
+              "provider": "tinfoil"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "TinyFish",
+              "id": "apikey:tinyfish",
+              "mode": "key",
+              "provider": "tinyfish"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Together AI",
+              "id": "apikey:together",
+              "mode": "key",
+              "provider": "together"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "TokenGo",
+              "id": "apikey:tokengo",
+              "mode": "key",
+              "provider": "tokengo"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "TrustedRouter",
+              "id": "apikey:trustedrouter",
+              "mode": "key",
+              "provider": "trustedrouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "TypeSafe",
+              "id": "apikey:typesafe",
+              "mode": "key",
+              "provider": "typesafe"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Umans AI Coding Plan",
+              "id": "apikey:umans",
+              "mode": "key",
+              "provider": "umans"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "UnoRouter",
+              "id": "apikey:unorouter",
+              "mode": "key",
+              "provider": "unorouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Upstage",
+              "id": "apikey:upstage",
+              "mode": "key",
+              "provider": "upstage"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Vancine",
+              "id": "apikey:vancine",
+              "mode": "key",
+              "provider": "vancine"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Venice",
+              "id": "apikey:venice",
+              "mode": "key",
+              "provider": "venice"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Vercel AI Gateway",
+              "id": "apikey:vercel-ai-gateway",
+              "mode": "key",
+              "provider": "vercel-ai-gateway"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Vivgrid",
+              "id": "apikey:vivgrid",
+              "mode": "key",
+              "provider": "vivgrid"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Volcengine Ark",
+              "id": "apikey:volcengine",
+              "mode": "key",
+              "provider": "volcengine"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Volcengine Ark Coding Plan",
+              "id": "apikey:volcengine-coding-plan",
+              "mode": "key",
+              "provider": "volcengine-coding-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Vultr",
+              "id": "apikey:vultr",
+              "mode": "key",
+              "provider": "vultr"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Wafer Serverless (pay-as-you-go)",
+              "id": "apikey:wafer-serverless",
+              "mode": "key",
+              "provider": "wafer-serverless"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Wallaby",
+              "id": "apikey:wallaby",
+              "mode": "key",
+              "provider": "wallaby"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Wally",
+              "id": "apikey:wally",
+              "mode": "key",
+              "provider": "wally"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "CoreWeave",
+              "id": "apikey:wandb",
+              "mode": "key",
+              "provider": "wandb"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "xAI (API Key)",
+              "id": "apikey:xai",
+              "mode": "key",
+              "provider": "xai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Xiaomi (Standard API)",
+              "id": "apikey:xiaomi",
+              "mode": "key",
+              "provider": "xiaomi"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Xiaomi Token Plan (Europe)",
+              "id": "apikey:xiaomi-token-plan-ams",
+              "mode": "key",
+              "provider": "xiaomi-token-plan-ams"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Xiaomi Token Plan (China)",
+              "id": "apikey:xiaomi-token-plan-cn",
+              "mode": "key",
+              "provider": "xiaomi-token-plan-cn"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Xiaomi Token Plan (Singapore)",
+              "id": "apikey:xiaomi-token-plan-sgp",
+              "mode": "key",
+              "provider": "xiaomi-token-plan-sgp"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Xpersona",
+              "id": "apikey:xpersona",
+              "mode": "key",
+              "provider": "xpersona"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Yolo-Auto",
+              "id": "apikey:yolo-auto",
+              "mode": "key",
+              "provider": "yolo-auto"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Z.AI (GLM Coding Plan)",
+              "id": "apikey:zai",
+              "mode": "key",
+              "provider": "zai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Z.AI (Standard API)",
+              "id": "apikey:zai-api",
+              "mode": "key",
+              "provider": "zai-api"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Zeldoc",
+              "id": "apikey:zeldoc",
+              "mode": "key",
+              "provider": "zeldoc"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Zenifra",
+              "id": "apikey:zenifra",
+              "mode": "key",
+              "provider": "zenifra"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "ZenMux",
+              "id": "apikey:zenmux",
+              "mode": "key",
+              "provider": "zenmux"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Zhipu Coding Plan (智谱)",
+              "id": "apikey:zhipu-coding-plan",
+              "mode": "key",
+              "provider": "zhipu-coding-plan"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Zhipu AI (Standard API)",
+              "id": "apikey:zhipuai",
+              "mode": "key",
+              "provider": "zhipuai"
+            },
+            {
+              "account_id": "none",
+              "device_option": true,
+              "display_name": "ChatGPT",
+              "id": "chatgpt:openai",
+              "mode": "browser",
+              "provider": "openai"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "GitHub Copilot",
+              "id": "copilot:github",
+              "mode": "device",
+              "provider": "github-copilot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Claude",
+              "id": "oauth:anthropic",
+              "mode": "browser",
+              "provider": "anthropic"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Kimi",
+              "id": "oauth:kimi",
+              "mode": "device",
+              "provider": "kimi"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Meta AI",
+              "id": "oauth:meta",
+              "mode": "device",
+              "provider": "meta"
+            },
+            {
+              "account_id": "none",
+              "device_option": true,
+              "display_name": "xAI Grok",
+              "id": "oauth:xai",
+              "mode": "browser",
+              "provider": "xai"
+            }
+          ]
+        }
+      },
+      "frame": "response",
+      "method": "login.providers",
+      "name": "login_providers",
+      "params": {},
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "mode": "key",
+          "session": "00000000000000000000000000000000"
+        }
+      },
+      "frame": "response",
+      "method": "login.start",
+      "name": "login_start_by_id",
+      "params": {
+        "id": "apikey:google",
+        "replace": true
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "provider_required",
+            "message": "The vault cannot tell which provider signs in to this id; name the provider."
+          }
+        }
+      },
+      "frame": "response",
+      "method": "login.start",
+      "name": "login_start_by_id_provider_required",
+      "params": {
+        "id": "oauth:google",
+        "replace": true
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "provider_required",
+            "message": "The vault cannot tell which provider signs in to this id; name the provider."
+          }
+        }
+      },
+      "frame": "response",
+      "method": "login.start",
+      "name": "login_start_by_id_unsupported_provider",
+      "params": {
+        "id": "oauth:snowflake",
+        "replace": true
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "login.start",
+      "name": "login_start_by_id_no_record",
+      "params": {
+        "id": "oauth:anthropic",
+        "replace": true
+      },
+      "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "response",
+      "method": "login.start",
+      "name": "login_start_by_id_without_replace",
+      "params": {
+        "id": "apikey:google",
+        "replace": false
+      },
+      "route": "alfonso-desktop"
+    }
+  ],
+  "now_ms": 4000000000000,
+  "outgoing": [
+    {
+      "method": "consent.request",
+      "name": "consent_request_grant",
+      "params": {
+        "kind": "vault_access",
+        "vault_access": {
+          "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+        }
+      }
+    },
+    {
+      "method": "consent.answers",
+      "name": "consent_answers_first_poll",
+      "params": {
+        "since": 0
+      }
+    },
+    {
+      "method": "consent.answers",
+      "name": "consent_answers_continuation",
+      "params": {
+        "since": 3
+      }
+    },
+    {
+      "method": "consent.ack",
+      "name": "consent_ack_1",
+      "params": {
+        "cursor": 3
+      }
+    },
+    {
+      "method": "consent.ack",
+      "name": "consent_ack_2",
+      "params": {
+        "cursor": 7
+      }
+    },
+    {
+      "method": "consent.withdraw",
+      "name": "consent_withdraw",
+      "params": {
+        "elicitation_id": "el-main-4"
+      }
+    }
+  ],
+  "phone_approval_pub_sec1_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+  "phone_fingerprint": "11111111111111111111111111111111",
+  "recorded": "from the vault's real handlers; see README.md",
+  "samples": "vault-access-approval-vectors-v1",
+  "statements": [
+    {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+      "envelope_sha256": "cd5641028b4e9e1c18516dfb42a35ff8c336017d6a1f3a025970ae81fb0b6b6a",
+      "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"11111111111111111111111111111111\",\"issued_at_ms\":4000000000000,\"request_id\":\"20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184\",\"statement_sha256\":\"d16845834fd342a256bd55b582a2041a5f853a2f32ec2be758cbcb250948a0f8\",\"v\":\"ck-vault-access-envelope/v1\"}",
+      "name": "grant_with_computer",
+      "signature_der_b64url": "MEYCIQCI1xPmA4uf9r-CHyzGmKK6yRlw1bqQAxsCrVaY4-sI1wIhALgQ_l49PW_RkkUR1q6nFrM901bTTJ5CoBBi-51XycVQ",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ",
+      "statement_sha256": "d16845834fd342a256bd55b582a2041a5f853a2f32ec2be758cbcb250948a0f8",
+      "statement_utf8": "{\"computer\":\"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"expires_at_ms\":4000003600000,\"grants\":[{\"operation\":\"read\",\"selector\":\"apikey:openai\",\"selector_kind\":\"exact\"}],\"issued_at_ms\":4000000000000,\"kind\":\"grant\",\"op_sha256\":\"2419c4e13bc7979b1cc582033cde6784ba131a7092101c9e8c351f14ac4c56e4\",\"principal\":\"reserved:sample-module\",\"request_id\":\"20abdc5e21c9a62224f0fbcc7b772b1d4e81b6f7d21242f941d1d7bb6fbf1184\",\"v\":\"ck-vault-access-statement/v1\"}"
+    },
+    {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIzNzQ4OTI2MjE2NmZkMWYzYzQyZjk0N2NiYzM4ZTFmMjJkOGVlMTIwZTQ5OTE3ZWIxYTdhYjk3ZjAyNWQ5NzEwIiwic3RhdGVtZW50X3NoYTI1NiI6IjIzN2Q4YjRlNWIxNjk3OWY1YjRlOTZkMWExY2I0Y2FmNGEwMzRjNjAxNDBkMWY2ZmM2Zjc2ODFjZDNiODY0MTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+      "envelope_sha256": "c6139aaee14103f1865734504bd12d3769f2e5e5aff0d17bd54b97b7d34b4790",
+      "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"11111111111111111111111111111111\",\"issued_at_ms\":4000000000000,\"request_id\":\"37489262166fd1f3c42f947cbc38e1f22d8ee120e49917eb1a7ab97f025d9710\",\"statement_sha256\":\"237d8b4e5b16979f5b4e96d1a1cb4caf4a034c60140d1f6fc6f7681cd3b86418\",\"v\":\"ck-vault-access-envelope/v1\"}",
+      "name": "enroll_zero_grants",
+      "signature_der_b64url": "MEUCICcFQBkvoXyjTyA8E_fnvpTA66RzR8NogD0AEe9eJGgTAiEAnbcwZ_iW7CpUWQtuKwMAUg38LL1mNrUvOY9yEsIkDTk",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtemVybyIsImdyYW50cyI6W10sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6IjNjNjRlYTdmZmJkYTU2MjE2OWRhN2Q4ZWI4ZGQ1ZGEyZmQ4MjlhMTI5M2VkNWI0N2VjZjRhNjA4OTgzNTU0MTQiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpzYW1wbGUtemVybyIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtemVybyIsInJlcXVlc3RfaWQiOiIzNzQ4OTI2MjE2NmZkMWYzYzQyZjk0N2NiYzM4ZTFmMjJkOGVlMTIwZTQ5OTE3ZWIxYTdhYjk3ZjAyNWQ5NzEwIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ",
+      "statement_sha256": "237d8b4e5b16979f5b4e96d1a1cb4caf4a034c60140d1f6fc6f7681cd3b86418",
+      "statement_utf8": "{\"computer\":\"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"expires_at_ms\":4000003600000,\"final_name\":\"sample-zero\",\"grants\":[],\"issued_at_ms\":4000000000000,\"kind\":\"enroll\",\"op_sha256\":\"3c64ea7ffbda562169da7d8eb8dd5da2fd829a1293ed5b47ecf4a60898355414\",\"principal\":\"enrolled:sample-zero\",\"proposed_name\":\"sample-zero\",\"request_id\":\"37489262166fd1f3c42f947cbc38e1f22d8ee120e49917eb1a7ab97f025d9710\",\"v\":\"ck-vault-access-statement/v1\"}"
+    },
+    {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiMGM5ZTg0MTAyZWIyNDhhMmQ2OGM4YWMyMDZjZWI2MGM5MzFhNGY0YzA1NTZmZGQ2MDZlMjgzNGJiMDMxMzE1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImVkY2Y0NjIxM2FkYzM4NjMyNTJlZGUwNThiYTlkZGVkN2M2OWNmMmM3NGFmZDA2NmZmYzFlYTM3Yjc4MDFkNzYiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+      "envelope_sha256": "db885bd8486a7fcc066a1cd8c58367276631349dcc3fe9bbfdf9f01a3a8a2d2d",
+      "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"11111111111111111111111111111111\",\"issued_at_ms\":4000000000000,\"request_id\":\"b0c9e84102eb248a2d68c8ac206ceb60c931a4f4c0556fdd606e2834bb031315\",\"statement_sha256\":\"edcf46213adc3863252ede058ba9dded7c69cf2c74afd066ffc1ea37b7801d76\",\"v\":\"ck-vault-access-envelope/v1\"}",
+      "name": "enroll_four_grants",
+      "signature_der_b64url": "MEYCIQD0_-bBuz7vFpI5n7h4peD4qcJ29KVlsZUcAihCD85i7gIhAN0aOM60LrH3uvWENOb2oZcl4YExvPoPlsOOwXDU7A5N",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImRpc3BsYXlfbmFtZSI6IkZvdXIgR3JhbnRzIFBsdWdpbiIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJzYW1wbGUtZm91ci1ncmFudHMiLCJncmFudHMiOlt7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImFwaWtleTpvcGVuYWkiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6Imxpc3QiLCJzZWxlY3RvciI6ImFwaWtleTphbnRocm9waWMiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImxsbS1wcm92aWRlciIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9LHsib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoid2ViLXNlYXJjaCIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZW5yb2xsIiwib3Bfc2hhMjU2IjoiYjdkM2Y4ZDM4NGRhZmZmYTFiNDQ4NDI1YmEwMmY4NWUwODllNDU3MTUxYzdjMDg1MDY5NmI4ZDBlMGI0OWJkZCIsInByaW5jaXBhbCI6ImVucm9sbGVkOnNhbXBsZS1mb3VyLWdyYW50cyIsInByb3Bvc2VkX25hbWUiOiJzYW1wbGUtZm91ciIsInJlcXVlc3RfaWQiOiJiMGM5ZTg0MTAyZWIyNDhhMmQ2OGM4YWMyMDZjZWI2MGM5MzFhNGY0YzA1NTZmZGQ2MDZlMjgzNGJiMDMxMzE1IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ",
+      "statement_sha256": "edcf46213adc3863252ede058ba9dded7c69cf2c74afd066ffc1ea37b7801d76",
+      "statement_utf8": "{\"computer\":\"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"display_name\":\"Four Grants Plugin\",\"expires_at_ms\":4000003600000,\"final_name\":\"sample-four-grants\",\"grants\":[{\"operation\":\"read\",\"selector\":\"apikey:openai\",\"selector_kind\":\"exact\"},{\"operation\":\"list\",\"selector\":\"apikey:anthropic\",\"selector_kind\":\"exact\"},{\"operation\":\"read\",\"selector\":\"llm-provider\",\"selector_kind\":\"category\"},{\"operation\":\"list\",\"selector\":\"web-search\",\"selector_kind\":\"category\"}],\"issued_at_ms\":4000000000000,\"kind\":\"enroll\",\"op_sha256\":\"b7d3f8d384dafffa1b448425ba02f85e089e457151c7c0850696b8d0e0b49bdd\",\"principal\":\"enrolled:sample-four-grants\",\"proposed_name\":\"sample-four\",\"request_id\":\"b0c9e84102eb248a2d68c8ac206ceb60c931a4f4c0556fdd606e2834bb031315\",\"v\":\"ck-vault-access-statement/v1\"}"
+    },
+    {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMGJlMTRjN2ViNDQ5YTQ4MzQxNTBiYWFiZTlkZjg3NWYzZjE4Y2FjZmRhNmYxNzUyNDg5YWMxMmE0NmNhMDM5Iiwic3RhdGVtZW50X3NoYTI1NiI6IjJiNmMxM2MwM2EzODY3MDg1ZGFlNmQwZmM2YjViMmE2MmM5NjI5ZTZhZWZhZDEyOTE3MjdmMTVhNWUwNTc3MDkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+      "envelope_sha256": "ac18da1736f411edd96b9be745582cc5dc3580015a18322eb8639b615b4cecb5",
+      "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"00000000000000000000000000000000\",\"issued_at_ms\":4000000000000,\"request_id\":\"00be14c7eb449a4834150baabe9df875f3f18cacfda6f1752489ac12a46ca039\",\"statement_sha256\":\"2b6c13c03a3867085dae6d0fc6b5b2a62c9629e6aefad1291727f15a5e057709\",\"v\":\"ck-vault-access-envelope/v1\"}",
+      "name": "grant_unusual_strings",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoiYXBpa2V5OmNhZsOpLeKYlS_DvGJlci5wcm9kIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsImtpbmQiOiJncmFudCIsIm9wX3NoYTI1NiI6ImM4N2JjYzUzOGIwZGNmOTA0OWMyMDY3ZjQ5YTY4ZmM4ZWQ3ZGUyM2I3MzA0ZTg3OTU4YjA0MTExNDIxMjk3YzAiLCJwcmluY2lwYWwiOiJyZXNlcnZlZDptw7NkdWxvLsOxL86yOjEgKHRlc3QpIiwicmVxdWVzdF9pZCI6IjAwYmUxNGM3ZWI0NDlhNDgzNDE1MGJhYWJlOWRmODc1ZjNmMThjYWNmZGE2ZjE3NTI0ODlhYzEyYTQ2Y2EwMzkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9",
+      "statement_sha256": "2b6c13c03a3867085dae6d0fc6b5b2a62c9629e6aefad1291727f15a5e057709",
+      "statement_utf8": "{\"computer\":\"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"expires_at_ms\":4000003600000,\"grants\":[{\"operation\":\"list\",\"selector\":\"apikey:café-☕/über.prod\",\"selector_kind\":\"exact\"}],\"issued_at_ms\":4000000000000,\"kind\":\"grant\",\"op_sha256\":\"c87bcc538b0dcf9049c2067f49a68fc8ed7de23b7304e87958b04111421297c0\",\"principal\":\"reserved:módulo.ñ/β:1 (test)\",\"request_id\":\"00be14c7eb449a4834150baabe9df875f3f18cacfda6f1752489ac12a46ca039\",\"v\":\"ck-vault-access-statement/v1\"}"
+    },
+    {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJkYTRkMjM4ODhkMzFmMjlkZTUzN2I2ZDQ2NGY0MmQ5Yzg3MDllOWJjNTUzY2FhNGViZTQ2MjJmNjRmNWQ1OTIzIiwic3RhdGVtZW50X3NoYTI1NiI6IjFkMDRiYzYzNjFkZDM4NzNiN2RiMjNjYmIzYTVmZGMxNjJkYTdiNDdlMjQxNGJkMGFmNzkxZDczNzk1YmZhMTgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+      "envelope_sha256": "e8cc36c7606f0ac6e020fa607775905bd2a061e07f6a15199389810b6f0a6c61",
+      "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"00000000000000000000000000000000\",\"issued_at_ms\":4000000000000,\"request_id\":\"da4d23888d31f29de537b6d464f42d9c8709e9bc553caa4ebe4622f64f5d5923\",\"statement_sha256\":\"1d04bc6361dd3873b7db23cbb3a5fdc162da7b47e2414bd0af791d73795bfa18\",\"v\":\"ck-vault-access-envelope/v1\"}",
+      "name": "grant_without_computer",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjo0MDAwMDAzNjAwMDAwLCJncmFudHMiOlt7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImFwaWtleTpvcGVuYWkiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImdyYW50Iiwib3Bfc2hhMjU2IjoiMjQxOWM0ZTEzYmM3OTc5YjFjYzU4MjAzM2NkZTY3ODRiYTEzMWE3MDkyMTAxYzllOGMzNTFmMTRhYzRjNTZlNCIsInByaW5jaXBhbCI6InJlc2VydmVkOnNhbXBsZS1tb2R1bGUiLCJyZXF1ZXN0X2lkIjoiZGE0ZDIzODg4ZDMxZjI5ZGU1MzdiNmQ0NjRmNDJkOWM4NzA5ZTliYzU1M2NhYTRlYmU0NjIyZjY0ZjVkNTkyMyIsInYiOiJjay12YXVsdC1hY2Nlc3Mtc3RhdGVtZW50L3YxIn0",
+      "statement_sha256": "1d04bc6361dd3873b7db23cbb3a5fdc162da7b47e2414bd0af791d73795bfa18",
+      "statement_utf8": "{\"expires_at_ms\":4000003600000,\"grants\":[{\"operation\":\"read\",\"selector\":\"apikey:openai\",\"selector_kind\":\"exact\"}],\"issued_at_ms\":4000000000000,\"kind\":\"grant\",\"op_sha256\":\"2419c4e13bc7979b1cc582033cde6784ba131a7092101c9e8c351f14ac4c56e4\",\"principal\":\"reserved:sample-module\",\"request_id\":\"da4d23888d31f29de537b6d464f42d9c8709e9bc553caa4ebe4622f64f5d5923\",\"v\":\"ck-vault-access-statement/v1\"}"
+    }
+  ]
+}

@@ -145,6 +145,32 @@ use migrations::{
 };
 use refresh::clear_intent_tx;
 
+/// Identifies what authorizes an enrollment or grant: an operator admin op (authenticated
+/// by its message authentication code over the op bytes) or an approved access request.
+pub(crate) enum ApplyAuthority<'a> {
+    AdminMac,
+    #[allow(dead_code, reason = "Constructed by the access approval handler")]
+    AccessRequest(&'a str),
+}
+
+impl ApplyAuthority<'_> {
+    fn assert_approved(self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        if let Self::AccessRequest(request_id) = self {
+            let approved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM access_requests \
+                 WHERE request_id = ?1 AND state = 'approved')",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            if !approved {
+                // Roll back the transaction if the caller has not recorded approval yet.
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The schema namespace for the credential vault's migrations (independent of any
 /// other domain chain in the same database).
 const SCHEMA_NAMESPACE: &str = "credentials";
@@ -207,6 +233,7 @@ const CREDENTIAL_ORG_SCHEMA_VERSION: u32 = 54;
 const SETTINGS_REFS_SCHEMA_VERSION: u32 = 55;
 const REPEATED_AUTH_EVENTS_SCHEMA_VERSION: u32 = 56;
 const FLEET_SCOPE_SCHEMA_VERSION: u32 = 57;
+const ACCESS_REQUEST_SCHEMA_VERSION: u32 = 58;
 
 /// Operator defaults for API-key services absent from the fixed catalog.
 pub const REGISTERED_PROVIDERS_SCHEMA_VERSION: u32 = 37;
@@ -1707,6 +1734,26 @@ mod migration_10_tests;
 #[cfg(test)]
 #[path = "store_broker_action_storage_tests.rs"]
 mod broker_action_storage_tests;
+
+#[path = "store_access_request_id.rs"]
+mod access_request_id;
+
+#[path = "store_access_request.rs"]
+mod access_request;
+pub use access_request::{AccessRequestFiling, AccessRequestOutcome};
+#[path = "store_access_approval.rs"]
+mod access_approval;
+#[path = "store_access_card.rs"]
+mod access_card;
+pub use access_card::{AccessAnswer, AccessWithdrawal};
+
+#[cfg(test)]
+#[path = "store_access_request_storage_tests.rs"]
+mod access_request_storage_tests;
+
+#[cfg(test)]
+#[path = "store_shared_apply_tests.rs"]
+mod shared_apply_tests;
 
 #[cfg(test)]
 #[path = "deposit_cookie_tests.rs"]

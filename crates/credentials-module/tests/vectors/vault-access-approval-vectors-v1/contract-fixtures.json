@@ -1,0 +1,135 @@
+{
+  "fixtures": [
+    {
+      "description": "consent.request success: the card id, the same for byte-identical statement bytes while that card is pending",
+      "method": "consent.request",
+      "name": "filing_reply",
+      "reply": {
+        "elicitation_id": "el-main-1"
+      }
+    },
+    {
+      "description": "An answered allow record. The vault changes nothing for it; only access.approve approves.",
+      "method": "consent.answers",
+      "name": "allow_record",
+      "reply": {
+        "answered_at_ms": 4000000060000,
+        "answered_choice_id": "allow",
+        "created_at_ms": 4000000000000,
+        "default": "decline",
+        "elicitation_id": "el-main-1",
+        "expires_at_ms": 4000003600000,
+        "kind": "vault_access",
+        "state": "answered",
+        "vault_access": {
+          "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+        }
+      }
+    },
+    {
+      "description": "An answered decline record: answered_choice_id is the decline value the vault reads",
+      "method": "consent.answers",
+      "name": "decline_record",
+      "reply": {
+        "answered_at_ms": 4000000060000,
+        "answered_choice_id": "decline",
+        "created_at_ms": 4000000000000,
+        "default": "decline",
+        "elicitation_id": "el-main-10",
+        "expires_at_ms": 4000003600000,
+        "kind": "vault_access",
+        "state": "answered",
+        "vault_access": {
+          "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoid2ViLXNlYXJjaCIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyODcyMGExNWJiYzIzYmMwM2M3MTczMjk1ZDRlMzBhM2RmZmU3Mzk3ODFhZWNhMTAxMTBlZDBjMTkyOGE3ZWViIiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiI2NTViZWI1MTQ3MDVkNGMzZDhiMWJlYmQ1MmYyM2NkZjdiZmM2ZDA1OGNkMzMwZDY0NzI5MzMxOWIyZmNjZTVhIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+        }
+      }
+    },
+    {
+      "description": "An unacknowledged row 24 hours after settlement: no body, matched by elicitation_id or skipped",
+      "method": "consent.answers",
+      "name": "tombstone",
+      "reply": {
+        "elicitation_id": "el-retired-1",
+        "settled_at": 3999910000000,
+        "state": "expired"
+      }
+    },
+    {
+      "description": "consent.withdraw success for a pending card: the card's record, now withdrawn",
+      "method": "consent.withdraw",
+      "name": "withdraw_result",
+      "reply": {
+        "created_at_ms": 4000000000000,
+        "default": "decline",
+        "elicitation_id": "el-main-4",
+        "expires_at_ms": 4000003600000,
+        "kind": "vault_access",
+        "state": "withdrawn",
+        "vault_access": {
+          "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoiYXBpa2V5OmNhZsOpLeKYlS_DvGJlci5wcm9kIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsImtpbmQiOiJncmFudCIsIm9wX3NoYTI1NiI6ImM4N2JjYzUzOGIwZGNmOTA0OWMyMDY3ZjQ5YTY4ZmM4ZWQ3ZGUyM2I3MzA0ZTg3OTU4YjA0MTExNDIxMjk3YzAiLCJwcmluY2lwYWwiOiJyZXNlcnZlZDptw7NkdWxvLsOxL86yOjEgKHRlc3QpIiwicmVxdWVzdF9pZCI6IjAwYmUxNGM3ZWI0NDlhNDgzNDE1MGJhYWJlOWRmODc1ZjNmMThjYWNmZGE2ZjE3NTI0ODlhYzEyYTQ2Y2EwMzkiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9"
+        }
+      }
+    },
+    {
+      "description": "The first page of a two-page feed: continuation equals cursor, the last returned row's position",
+      "method": "consent.answers",
+      "name": "answers_partial_page",
+      "reply": {
+        "continuation": 3,
+        "cursor": 3,
+        "records": [
+          {
+            "answered_at_ms": 4000000060000,
+            "answered_choice_id": "allow",
+            "created_at_ms": 4000000000000,
+            "default": "decline",
+            "elicitation_id": "el-main-1",
+            "expires_at_ms": 4000003600000,
+            "kind": "vault_access",
+            "state": "answered",
+            "vault_access": {
+              "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5Om9wZW5haSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyNDE5YzRlMTNiYzc5NzliMWNjNTgyMDMzY2RlNjc4NGJhMTMxYTcwOTIxMDFjOWU4YzM1MWYxNGFjNGM1NmU0IiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0IiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "description": "The second and final page: no continuation, cursor is the global high-water position",
+      "method": "consent.answers",
+      "name": "answers_final_page",
+      "reply": {
+        "cursor": 7,
+        "records": [
+          {
+            "answered_at_ms": 4000000060000,
+            "answered_choice_id": "decline",
+            "created_at_ms": 4000000000000,
+            "default": "decline",
+            "elicitation_id": "el-main-10",
+            "expires_at_ms": 4000003600000,
+            "kind": "vault_access",
+            "state": "answered",
+            "vault_access": {
+              "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjo1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoid2ViLXNlYXJjaCIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9XSwiaXNzdWVkX2F0X21zIjo0MDAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiIyODcyMGExNWJiYzIzYmMwM2M3MTczMjk1ZDRlMzBhM2RmZmU3Mzk3ODFhZWNhMTAxMTBlZDBjMTkyOGE3ZWViIiwicHJpbmNpcGFsIjoicmVzZXJ2ZWQ6c2FtcGxlLW1vZHVsZSIsInJlcXVlc3RfaWQiOiI2NTViZWI1MTQ3MDVkNGMzZDhiMWJlYmQ1MmYyM2NkZjdiZmM2ZDA1OGNkMzMwZDY0NzI5MzMxOWIyZmNjZTVhIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ"
+            }
+          },
+          {
+            "elicitation_id": "el-retired-1",
+            "settled_at": 3999910000000,
+            "state": "expired"
+          }
+        ]
+      }
+    },
+    {
+      "description": "consent.ack success, cumulative for this owner through the cursor",
+      "method": "consent.ack",
+      "name": "ack_result",
+      "reply": {
+        "ok": true
+      }
+    }
+  ],
+  "label": "contract fixtures, not recordings: the Cingulate replies the vault's stand-in serves, written from Cingulate's requester contract"
+}

@@ -2047,17 +2047,11 @@ fn apply_inner(
                 grant_requested,
                 actor,
             )?;
-            // The token is deliberately absent: approval admits a NAME, and only the
-            // consumer's own poll -- authenticated by the request secret it minted --
-            // turns that into bearer material.
-            let mut reply = serde_json::json!({
-                "enrollment_id": enrollment_id,
-                "name": final_name,
-            });
-            if let Some(name) = display_name {
-                reply["display_name"] = serde_json::json!(name);
-            }
-            Ok(reply)
+            Ok(enrollment_approve_result(
+                &enrollment_id,
+                &final_name,
+                display_name.as_deref(),
+            ))
         }
         AdminOpBody::EnrollLabel {
             name, display_name, ..
@@ -2324,57 +2318,14 @@ fn apply_inner(
             selector,
             operation,
             ..
-        } => {
-            if selector_kind == SelectorKind::Category
-                && !crate::catalog::valid_category_name(&selector)
-            {
-                return Err(StoreOpError::InvalidCategoryName);
-            }
-            // The transfer key's fence answers here, before the store's identical check,
-            // so a grant on it is refused with `transfer_key_reserved` rather than a
-            // generic write error, and the `already_granted` shortcut below can never
-            // swallow it.
-            if selector_kind == SelectorKind::Exact {
-                crate::federation::transfer_key_admits_grant(
-                    &selector,
-                    &format!("{principal_kind}:{principal_id}"),
-                    operation,
-                )
-                .map_err(|_| crate::federation::key_grant_refusal(&selector))?;
-            }
-            let stored_selector = selector;
-            // Re-granting an identical row is a no-op, not a failure: setup scripts re-run
-            // the same grant, and the store's create-only `AlreadyExists` reads as "the
-            // credential already exists" to every caller. The store writes no audit row
-            // and doesn't bump the grants generation when the row is already there, so
-            // reporting success changes nothing durable.
-            let mut result = match store.create_read_grant_audited(
-                &principal_kind,
-                &principal_id,
-                selector_kind,
-                &stored_selector,
-                operation,
-                AuditCtx::route_admin(AuditOp::GrantCreate, actor),
-            ) {
-                Ok(()) => Ok(serde_json::json!({ "grant_created": true })),
-                Err(StoreOpError::AlreadyExists) => Ok(serde_json::json!({
-                    "grant_created": false,
-                    "already_granted": true
-                })),
-                Err(e) => Err(e),
-            }?;
-            if declared_covers(
-                store,
-                &principal_kind,
-                &principal_id,
-                selector_kind,
-                &stored_selector,
-                operation,
-            ) {
-                result["declared_covers"] = serde_json::json!(true);
-            }
-            Ok(result)
-        }
+        } => store.grant_create_v2(
+            &principal_kind,
+            &principal_id,
+            selector_kind,
+            &selector,
+            operation,
+            actor,
+        ),
         AdminOpBody::GrantRevokeV2 {
             principal_kind,
             principal_id,
@@ -2848,6 +2799,19 @@ fn recover_transfer_key(
     }))
 }
 
+pub(crate) fn enrollment_approve_result(
+    enrollment_id: &str,
+    final_name: &str,
+    display_name: Option<&str>,
+) -> serde_json::Value {
+    // Only the consumer's poll, authenticated by its request secret, can collect the token.
+    let mut reply = serde_json::json!({"enrollment_id": enrollment_id, "name": final_name});
+    if let Some(name) = display_name {
+        reply["display_name"] = serde_json::json!(name);
+    }
+    reply
+}
+
 fn declared_covers(
     store: &EncryptedStore,
     principal_kind: &str,
@@ -2857,16 +2821,9 @@ fn declared_covers(
     operation: GrantOperation,
 ) -> bool {
     principal_kind == "reserved"
-        && store.list_declared_grant_sets().is_ok_and(|listing| {
-            listing.rows.iter().any(|row| {
-                row.module_id == principal_id
-                    && row.grants.grants().iter().any(|grant| {
-                        grant.selector_kind == selector_kind
-                            && grant.selector == selector
-                            && grant.operation == operation
-                    })
-            })
-        })
+        && store
+            .list_declared_grant_sets()
+            .is_ok_and(|listing| listing.covers(principal_id, selector_kind, selector, operation))
 }
 
 /// Add last-seen declaration inventory without changing any existing status field.

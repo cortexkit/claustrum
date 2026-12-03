@@ -1730,6 +1730,9 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret.rs",
         "module_secret_tests.rs",
         "operator_admission.rs",
+        "access_request.rs",
+        "access_cingulate.rs", // Talks to the consent service, not the vault transfer sender.
+        "access_approval_samples_tests.rs",
         "login_shared.rs",
         "login_daemon.rs",
         "config_gate.rs",
@@ -1752,6 +1755,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "policy_token.rs",
         "policy_token_tests.rs",
         "plan_warnings.rs",
+        "plugin_reads.rs",
         "org_learner.rs",
         "watch_scoped.rs",
         "watch_scoped_tests.rs",

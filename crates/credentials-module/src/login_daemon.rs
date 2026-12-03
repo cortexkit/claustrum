@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
 use credentials_core::catalog::{
-    api_key_provider, login_provider, ApiKeyProvider, DeviceKind, KeyValidation, LoginProvider,
+    api_key_provider, login_provider, AccountIdFormat, ApiKeyProvider, DeviceKind, KeyValidation,
+    LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -83,6 +84,8 @@ enum Refusal {
     StartFailed,
     CallbackInvalid,
     Retired,
+    NotFound,
+    ProviderRequired,
 }
 
 impl Refusal {
@@ -143,7 +146,12 @@ impl Refusal {
                 "permanent",
                 "The login callback is invalid.",
             ),
-            Self::Retired => return uniform_not_found(),
+            Self::ProviderRequired => (
+                "provider_required",
+                "permanent",
+                "The vault cannot tell which provider signs in to this id; name the provider.",
+            ),
+            Self::Retired | Self::NotFound => return uniform_not_found(),
         };
         wrap_result(json!({"error": {"code": code, "class": class, "message": message}}))
     }
@@ -152,7 +160,9 @@ impl Refusal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartParams {
-    provider: String,
+    /// Omitted to sign in again to an existing record: the vault then derives the
+    /// provider from `id` (see [`provider_for_record`]).
+    provider: Option<String>,
     id: Option<String>,
     replace: bool,
     device: Option<bool>,
@@ -191,14 +201,11 @@ impl StartParams {
         actor: &'static str,
         sessions: &LoginSessions,
     ) -> Result<(Target, Selection), Refusal> {
-        let wire = login_provider(&self.provider);
-        let google_id =
-            GoogleLoginProvider::parse(&self.provider).map(GoogleLoginProvider::default_id);
-        let key = sessions.key_row(&self.provider);
-        let proprietary = matches!(
-            self.provider.as_str(),
-            "cursor" | "devin" | "snowflake" | "digitalocean"
-        );
+        let provider = self.provider.as_deref().ok_or(Refusal::InvalidParams)?;
+        let wire = login_provider(provider);
+        let google_id = GoogleLoginProvider::parse(provider).map(GoogleLoginProvider::default_id);
+        let key = sessions.key_row(provider);
+        let proprietary = matches!(provider, "cursor" | "devin" | "snowflake" | "digitalocean");
         let default = wire
             .map(|p| p.default_id)
             .or(google_id)
@@ -818,6 +825,106 @@ fn decode<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, Refusal> {
     serde_json::from_value(params).map_err(|_| Refusal::InvalidParams)
 }
 
+/// The provider for `login.start` without one: signing in again to the existing
+/// record `id`. Only a replacing start may omit the provider, and the record must
+/// exist. The provider is the key of the one catalog entry, among login and API-key
+/// entries, that `id` belongs to; no match or several matches cannot be resolved.
+async fn provider_for_record(
+    params: &StartParams,
+    admin: &Arc<AdminSurface>,
+) -> Result<String, Refusal> {
+    let (Some(id), true) = (params.id.clone(), params.replace) else {
+        return Err(Refusal::InvalidParams);
+    };
+    let store = Arc::clone(admin.login_engine().store());
+    let lookup = id.clone();
+    match tokio::task::spawn_blocking(move || store.meta(&lookup)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(StoreOpError::NotFound)) => return Err(Refusal::NotFound),
+        _ => return Err(Refusal::StartFailed),
+    }
+    let mut keys = LOGIN_PROVIDERS
+        .iter()
+        .filter(|entry| login_id_is_valid(entry.default_id, &id))
+        .map(|entry| entry.key)
+        .chain(
+            API_KEY_PROVIDERS
+                .iter()
+                .filter(|entry| login_id_is_valid(entry.default_id, &id))
+                .map(|entry| entry.key),
+        );
+    match (keys.next(), keys.next()) {
+        (Some(key), None) => Ok(key.to_owned()),
+        _ => Err(Refusal::ProviderRequired),
+    }
+}
+
+/// The `login.providers` reply: every catalog entry `login.start` can start with its
+/// own provider key and default id, sorted by id.
+///
+/// Each entry is probed with the same `resolve` a start runs, so the list cannot offer
+/// an entry the start would refuse. An entry is listed only when the probe selects that
+/// entry itself in its own kind of session (a key session for an API-key entry, a
+/// browser or device login for a login entry); a provider key both tables share must
+/// not list one table's entry because the other table's resolved.
+pub(crate) fn providers() -> Value {
+    let sessions = LoginSessions::default();
+    let probe = |provider: &str, id: &str, account_id: Option<String>| {
+        StartParams {
+            provider: Some(provider.to_owned()),
+            id: Some(id.to_owned()),
+            replace: false,
+            device: None,
+            account_id,
+        }
+        .resolve("catalog", &sessions)
+        .ok()
+        .map(|(_, selection)| selection)
+    };
+    let mut rows = Vec::new();
+    // The tables are `const`s, so an entry's address is not a stable identity across
+    // crates; an entry is its key with its default id.
+    for entry in LOGIN_PROVIDERS {
+        let own = (entry.key, entry.default_id);
+        let mode = match probe(entry.key, entry.default_id, None) {
+            Some(Selection::Browser(wire)) if (wire.key, wire.default_id) == own => "browser",
+            Some(Selection::Device(wire, _)) if (wire.key, wire.default_id) == own => "device",
+            _ => continue,
+        };
+        rows.push(json!({
+            "id": entry.default_id,
+            "provider": entry.key,
+            "display_name": entry.connector_display_name.unwrap_or(entry.key),
+            "mode": mode,
+            "device_option": mode == "browser" && entry.device.is_some(),
+            "account_id": "none",
+        }));
+    }
+    for entry in API_KEY_PROVIDERS {
+        // The probe supplies an account id the prompt accepts; resolve refuses a
+        // prompted entry without one.
+        let account_id = entry.account_id_prompt.map(|prompt| match prompt.format {
+            AccountIdFormat::LowerHex32 => "0".repeat(32),
+        });
+        let required = account_id.is_some();
+        match probe(entry.key, entry.default_id, account_id) {
+            Some(Selection::Key(row, _))
+                if (row.key, row.default_id) == (entry.key, entry.default_id) => {}
+            _ => continue,
+        }
+        rows.push(json!({
+            "id": entry.default_id,
+            "provider": entry.key,
+            "display_name": entry.display_name,
+            "mode": "key",
+            "device_option": false,
+            "account_id": if required { "required" } else { "none" },
+        }));
+    }
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    json!({ "providers": rows })
+}
+
 async fn start(
     params: Value,
     admin: &Arc<AdminSurface>,
@@ -826,7 +933,22 @@ async fn start(
     route: Route,
 ) -> Result<Value, Refusal> {
     let sessions = &routes.3;
-    let (target, selection) = decode::<StartParams>(params)?.resolve(bind.actor(), sessions)?;
+    let mut params = decode::<StartParams>(params)?;
+    let by_id = params.provider.is_none();
+    if by_id {
+        params.provider = Some(provider_for_record(&params, admin).await?);
+    }
+    let (target, selection) =
+        params
+            .resolve(bind.actor(), sessions)
+            .map_err(|refusal| match refusal {
+                // An id whose only catalog entry the daemon cannot sign in to still needs
+                // the caller to name a provider it can.
+                Refusal::ProviderUnknown | Refusal::ProviderUnsupported if by_id => {
+                    Refusal::ProviderRequired
+                }
+                refusal => refusal,
+            })?;
     let (key, mut abort) = bind
         .while_live(&routes.0, || {
             sessions.registry().reserve(route, || sessions.draw())

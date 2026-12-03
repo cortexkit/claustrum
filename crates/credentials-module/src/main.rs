@@ -21,6 +21,13 @@
 //! store → reconcile any dangling refresh intents → ONLY THEN accept reads. A `get`
 //! is never served while a crash-left refresh intent is unresolved.
 
+#[cfg(test)]
+#[path = "../tests/support/access_admission.rs"]
+mod access_admission_tests;
+#[cfg(test)]
+mod access_approval_samples_tests;
+mod access_cingulate;
+mod access_request;
 mod account_token_mint;
 mod admin_surface;
 mod broker_action;
@@ -49,6 +56,7 @@ mod operator_admission;
 mod operator_op_tests;
 mod org_learner;
 mod plan_warnings;
+mod plugin_reads;
 mod policy_token;
 mod read_surface;
 mod secret_phone;
@@ -329,12 +337,17 @@ struct RouteEpochs(
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
     std::sync::Mutex<Option<WatchDrainTask>>,
     login_daemon::LoginSessions,
+    Arc<tokio::sync::Notify>,
 );
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
+        &self.4
+    }
+
     fn install(&self, channel: u16, epoch: u32) {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(previous) = map
@@ -670,6 +683,11 @@ where
         },
         Some(Arc::clone(&admin.home().manifest_watches)),
     );
+    let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
+        Arc::clone(surface.store()),
+        outbound.clone(),
+        Arc::clone(routes.access_card_wake()),
+    ));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
@@ -1451,17 +1469,19 @@ async fn handle_frame(
                 login_daemon::serve(method, request, route, admin, Arc::clone(routes));
                 return Ok(true);
             }
-            if request
-                .body
-                .as_ref()
-                .is_ok_and(|r| r.method == OP_OPERATOR_OP)
-            {
+            if request.body.as_ref().is_ok_and(|r| {
+                matches!(
+                    r.method.as_str(),
+                    OP_OPERATOR_OP | access_request::OP_REQUEST | access_request::OP_STATUS
+                )
+            }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
                 let routes = Arc::clone(routes);
+                let store = Arc::clone(surface.store());
                 tokio::spawn(async move {
-                    let _ =
-                        serve_operator_op(request, &route, &admin, bind.as_ref(), &routes).await;
+                    let _ = serve_operator(request, &route, &admin, &store, bind.as_ref(), &routes)
+                        .await;
                 });
                 return Ok(true);
             }
@@ -2012,12 +2032,14 @@ impl std::fmt::Debug for ReadRequest {
         if matches!(
             self.method.as_str(),
             OP_OPERATOR_OP
+                | access_request::OP_REQUEST
                 | OP_REPORT_CONDITION
                 | OP_CLEAR_CONDITION
                 | federation::ingress::OP_REPORT_CONDITION
                 | federation::ingress::OP_CLEAR_CONDITION
                 | broker_action::OP_REQUEST_ACTION
                 | secret_phone::OP_APPROVE_ACTION
+                | secret_phone::OP_ACCESS_APPROVE
                 | policy_token::OP_POLICY_TOKEN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
@@ -2130,10 +2152,9 @@ async fn dispatch_request(
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
-    if method
-        .as_ref()
-        .is_some_and(|request| connectors::is_op(&request.method))
-    {
+    if method.as_ref().is_some_and(|request| {
+        connectors::is_op(&request.method) || plugin_reads::is_op(&request.method)
+    }) {
         return serve_read_request(
             decoded,
             writer,
@@ -2201,7 +2222,10 @@ async fn dispatch_request(
             if let Some(request) = method.as_ref().filter(|request| {
                 matches!(
                     request.method.as_str(),
-                    "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION
+                    "secret.approve"
+                        | "manifest.approve"
+                        | secret_phone::OP_APPROVE_ACTION
+                        | secret_phone::OP_ACCESS_APPROVE
                 )
             }) {
                 return match admin
@@ -2213,26 +2237,13 @@ async fn dispatch_request(
                     )
                     .await
                 {
-                    secret_phone::PhoneAnswer::Reply(reply) => {
-                        send_route_result(writer, header, wrap_result(reply)).await
-                    }
-                    secret_phone::PhoneAnswer::InvalidParams(detail) => {
-                        invalid_params(
-                            writer,
-                            header.ver,
-                            header.channel,
-                            header.epoch,
-                            header.corr,
-                            &detail,
-                        )
-                        .await
-                    }
                     // Desktop approvals never route to the permissions ops, so this answer
                     // can't occur; refusing uniformly keeps a future change from panicking
                     // the route task instead.
                     secret_phone::PhoneAnswer::PermissionsOperatorRequired => {
                         send_route_result(writer, header, uniform_not_found()).await
                     }
+                    answer => send_phone_answer(writer, header, answer).await,
                 };
             }
             if method.as_ref().is_some_and(|request| {
@@ -2303,26 +2314,43 @@ async fn dispatch_request(
                 )
                 .await;
             };
-            match admin
+            let answer = admin
                 .serve_phone(&phone, &request.method, &request.params)
-                .await
-            {
-                secret_phone::PhoneAnswer::Reply(reply) => {
-                    send_route_result(writer, header, wrap_result(reply)).await
-                }
-                secret_phone::PhoneAnswer::PermissionsOperatorRequired => send_route_error(writer,header.ver,header.channel,header.epoch,header.corr,"permissions_operator_required","permissions operations need reserved:cingulate or the local operator's direct route").await,
-                secret_phone::PhoneAnswer::InvalidParams(detail) => {
-                    invalid_params(
-                        writer,
-                        header.ver,
-                        header.channel,
-                        header.epoch,
-                        header.corr,
-                        &detail,
-                    )
-                    .await
-                }
-            }
+                .await;
+            send_phone_answer(writer, header, answer).await
+        }
+    }
+}
+
+async fn send_phone_answer(
+    writer: &mpsc::Sender<Frame>,
+    header: subc_protocol::EnvelopeHeader,
+    answer: secret_phone::PhoneAnswer,
+) -> Result<(), ModuleError> {
+    match answer {
+        secret_phone::PhoneAnswer::Reply(reply) => {
+            send_route_result(writer, header, wrap_result(reply)).await
+        }
+        secret_phone::PhoneAnswer::PermissionsOperatorRequired => send_route_error(
+            writer,
+            header.ver,
+            header.channel,
+            header.epoch,
+            header.corr,
+            "permissions_operator_required",
+            "permissions operations need reserved:cingulate or the local operator's direct route",
+        )
+        .await,
+        secret_phone::PhoneAnswer::InvalidParams(detail) => {
+            invalid_params(
+                writer,
+                header.ver,
+                header.channel,
+                header.epoch,
+                header.corr,
+                &detail,
+            )
+            .await
         }
     }
 }
@@ -2362,17 +2390,30 @@ fn route_result_frame(
     .map_err(|e| ModuleError::Message(e.to_string()))
 }
 
-async fn serve_operator_op(
+async fn serve_operator(
     request: RouteRequest,
     writer: &mpsc::Sender<Frame>,
     admin: &admin_surface::AdminSurface,
+    store: &Arc<EncryptedStore>,
     bind: Option<&operator_admission::OperatorBind>,
-    routes: &RouteEpochs,
+    routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = request.header;
-    let params = request.body.map_err(ModuleError::Json)?.params;
-    let result =
-        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await;
+    let ReadRequest { method, params } = request.body.map_err(ModuleError::Json)?;
+    let result = if method == OP_OPERATOR_OP {
+        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
+    } else {
+        access_request::serve(
+            &method,
+            store,
+            admin.home().outbound(),
+            bind,
+            routes,
+            header,
+            params,
+        )
+        .await
+    };
     if !routes.matches(header.channel, header.epoch) {
         return Ok(());
     }
@@ -2481,6 +2522,7 @@ async fn serve_read_request(
         }
     };
 
+    let last_use = plugin_reads::LastUse::capture(&request.method, &request.params);
     let result = match request.method.as_str() {
         method if module_secret::is_op(method) => {
             let route = federation::RouteCaller::Principal(caller.clone());
@@ -2557,6 +2599,10 @@ async fn serve_read_request(
         }
         method @ ("connectors.list" | "connectors.watch") => {
             return connectors::serve(header, writer, surface, admin, method, &request.params)
+                .await;
+        }
+        method if plugin_reads::is_op(method) => {
+            return plugin_reads::serve(header, writer, surface, admin, method, &request.params)
                 .await;
         }
         method @ ("secret.use"
@@ -2989,6 +3035,9 @@ async fn serve_read_request(
             .await;
         }
     };
+    if let Some(last_use) = last_use {
+        last_use.record_if_succeeded(surface.store(), &result).await;
+    }
 
     let body = serde_json::to_vec(&result).map_err(ModuleError::Json)?;
     let response = Frame::build_with_version(
@@ -3502,6 +3551,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.deposit_keys".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "access.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: None, kind: ManagementOperationKind::Mutate },
@@ -3527,6 +3577,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "permissions.list".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "enrollment.list".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "login.providers".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.watch".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.revoke".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -3549,6 +3601,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Execute an allowed vault operation from the trusted desktop app.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
+            ManagementOperation { name: "operator.request".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "operator.request_status".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Deposit a consent-attested browser cookie under a reserved principal's deposit grant.".to_string()),
@@ -7521,6 +7575,10 @@ mod tests {
             ),
             (
                 secret_phone::OP_APPROVE_ACTION,
+                json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
+            ),
+            (
+                secret_phone::OP_ACCESS_APPROVE,
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
             ),
             ("secret.list", json!({})),
@@ -21720,6 +21778,8 @@ mod tests {
     ///             fixed admission name only, never request or credential fields
     ///   info!     admitted development desktop approval (including `policy.approve_action`):
     ///             fixed text only, no ids
+    ///   warn!     a plugin's last-use time could not be recorded: fixed text only, never
+    ///             the enrollment token, consumer name or store error
     ///   warn/debug! hub login reconciliation: fixed text and home/row ids only,
     ///               never a login value, condition or underlying error
     ///   warn!     manifest activation downgrade: member id and two version integers,
@@ -21843,6 +21903,7 @@ mod tests {
             include_str!("org_learner.rs"),
             login_daemon,
             login_shared,
+            include_str!("plugin_reads.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -21860,7 +21921,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 1, 40, 0),
+            (1, 2, 1, 41, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -21986,6 +22047,13 @@ mod tests {
         ]);
         assert_eq!(output_site_arguments(sources[8], &shapes), vec![("info".into(), "target: \"connectors\", \"unsigned_desktop_development_admission admitted connectors read\"".into())]);
         assert_eq!(account_sites, vec![("warn".into(), "\"account worker exchange refused permanently; signer or contract vector may be wrong\"".into())]);
+        assert_eq!(
+            output_site_arguments(include_str!("plugin_reads.rs"), &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"enrollment\", \"plugin last-use time not recorded\"".into()
+            )]
+        );
         let mut sites = 0;
         for source in sources {
             for (call, args) in output_site_arguments(source, &shapes) {

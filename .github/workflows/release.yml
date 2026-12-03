@@ -12,7 +12,9 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      # Version tags only (v0.4.0). A bare "v*" also matched sample tags such as
+      # vault-access-approval-vectors-v1 and started a release for them.
+      - "v[0-9]*"
   # Manual, so a release can be re-cut when a tag already exists (a dropped webhook, or
   # assets re-uploaded after a workflow fix) without inventing a throwaway tag.
   workflow_dispatch:

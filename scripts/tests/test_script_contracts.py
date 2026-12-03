@@ -3,6 +3,7 @@
 
 External commands run through scratch executables; no live vault or forge is changed.
 """
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -490,6 +491,18 @@ class ScriptContracts(unittest.TestCase):
         with patch.object(fast, 'ROOT', self.root), \
                 patch.object(fast, 'output', side_effect=['Cargo.lock\0', '']):
             self.assertEqual(fast.scope('base', metadata)[0], sorted(names))
+
+    def test_release_starts_only_on_version_tags(self):
+        # Sample tags (vault-access-approval-vectors-v1) also begin with "v"; a push of one
+        # must not start a release. GitHub's tag filter treats [0-9] and * like fnmatch here.
+        workflow = text('.github/workflows/release.yml')
+        trigger = workflow[workflow.index('\non:'):workflow.index('workflow_dispatch:')]
+        patterns = re.findall(r'^\s+- "([^"]+)"$', trigger, re.MULTILINE)
+        self.assertEqual(patterns, ['v[0-9]*'])
+        for tag in ('v0.4.0', 'v1.0.0-rc.1'):
+            self.assertTrue(fnmatch.fnmatchcase(tag, patterns[0]), tag)
+        for tag in ('vault-access-approval-vectors-v1', 'vectors-v1', 'agent-policy-vectors-v1'):
+            self.assertFalse(fnmatch.fnmatchcase(tag, patterns[0]), tag)
 
     def test_release_uses_committed_lock_without_updates(self):
         workflow = text('.github/workflows/release.yml')

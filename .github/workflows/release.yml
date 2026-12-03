@@ -130,6 +130,13 @@ jobs:
           echo "commit $(git rev-parse --short HEAD) is on master"
           echo "sha=$checked_sha" >> "$GITHUB_OUTPUT"
 
+      - name: Require the module documentation page
+        run: |
+          if [ ! -f docs/module/claustrum.md ]; then
+            echo "REFUSING: docs/module/claustrum.md is missing from the release checkout." >&2
+            exit 1
+          fi
+
       # Verify assets for the same platforms the matrix builds in either mode.
       - name: Define release platforms
         id: platforms
@@ -651,14 +658,51 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Wait for every matrix leg and verify the stored bytes, not the original build files.
+  module_page:
+    permissions:
+      contents: write
+    name: Package the module documentation page
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.checked_sha }}
+
+      - name: Package module page and checksum
+        run: |
+          set -euo pipefail
+          cp docs/module/claustrum.md module-claustrum.md
+          sha256sum module-claustrum.md > module-claustrum.md.sha256
+
+      - name: Upload module page to the release
+        if: ${{ !inputs.rehearse }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$TAG" module-claustrum.md module-claustrum.md.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Upload rehearsal module page
+        if: inputs.rehearse
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-module-page
+          path: |
+            module-claustrum.md
+            module-claustrum.md.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  # Verify the stored bytes, not the original build files.
   verify:
     permissions:
       # This job only reads. GitHub requires write access to view draft releases,
       # and job permissions cannot depend on the workflow input.
       contents: write
     name: Verify all uploaded assets
-    needs: [prepare, assets]
+    needs: [prepare, assets, module_page]
     runs-on: ubuntu-latest
     env:
       ASSET_DIR: verified-assets
@@ -670,7 +714,8 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$ASSET_DIR" \
-            --pattern '*.zip' --pattern '*.zip.sha256' --pattern release-manifest.json
+            --pattern '*.zip' --pattern '*.zip.sha256' --pattern release-manifest.json \
+            --pattern module-claustrum.md --pattern module-claustrum.md.sha256
 
       - name: Download rehearsal artifacts
         if: inputs.rehearse
@@ -695,23 +740,27 @@ jobs:
               exit 1
             fi
           }
+          checksummed_assets=(module-claustrum.md)
           while IFS= read -r platform; do
             for binary in ck-auth ck-claustrum; do
               archive="$binary-$platform.zip"
-              require_file "$archive"
-              require_file "$archive.sha256"
-              # A valid sidecar for a different zip must not satisfy this check.
-              checksum=$(< "$archive.sha256")
-              checksum=${checksum%$'\r'}
-              if [[ ! "$checksum" =~ $checksum_prefix"$archive"$ ]]; then
-                echo "REFUSING: $archive.sha256 must describe $archive." >&2
-                exit 1
-              fi
-              # Check the line just validated, without the CR a Windows leg may write.
-              # Not every sha256sum strips it, so the file itself is never passed to -c.
-              printf '%s\n' "$checksum" | sha256sum -c -
+              checksummed_assets+=("$archive")
             done
           done <<< "$platforms"
+          for file in "${checksummed_assets[@]}"; do
+            require_file "$file"
+            require_file "$file.sha256"
+            # A valid sidecar for a different file must not satisfy this check.
+            checksum=$(< "$file.sha256")
+            checksum=${checksum%$'\r'}
+            if [[ ! "$checksum" =~ $checksum_prefix"$file"$ ]]; then
+              echo "REFUSING: $file.sha256 must describe $file." >&2
+              exit 1
+            fi
+            # Check the line just validated, without the CR a Windows leg may write.
+            # Not every sha256sum strips it, so the file itself is never passed to -c.
+            printf '%s\n' "$checksum" | sha256sum -c -
+          done
           require_file release-manifest.json
           if ! jq -es --arg core "$REQUIRES_CORE" 'length == 1 and .[0].requires_core == $core' release-manifest.json >/dev/null; then
             echo "REFUSING: release-manifest.json does not match the minimum core version $REQUIRES_CORE." >&2

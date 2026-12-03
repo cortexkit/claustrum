@@ -147,6 +147,8 @@ For manual downloads, choose the suffix matching your system:
 
 Each target has `ck-claustrum-<suffix>.zip` and `ck-auth-<suffix>.zip` archives, each with
 a matching `.zip.sha256` sidecar. `ck setup` does not support Intel Macs.
+Each release also attaches the vault's documentation as `module-claustrum.md` with a
+matching `module-claustrum.md.sha256` sidecar.
 
 The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
 on Apple Silicon macOS, Linux x64, and Windows x64.
@@ -158,9 +160,9 @@ To rehearse the five-platform release without creating or modifying a GitHub rel
 gh workflow run release.yml --ref master -f rehearse=true
 ```
 
-Look for **Verify all uploaded assets** in the run. The archives, checksums and manifest
-are workflow artifacts, not release downloads. A rehearsal needs no tag and warns about
-development-only code that would block a public release.
+Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
+and manifest are workflow artifacts, not release downloads. A rehearsal needs no tag and
+warns about development-only code that would block a public release.
 
 ## 2. Bootstrap the master key
 

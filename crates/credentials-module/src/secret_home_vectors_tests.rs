@@ -511,9 +511,7 @@ mod secret_home_vectors {
             .join(folder);
         let pinned = dir.join(format!("{name}.json"));
         let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
-        // Only the trusted desktop Secrets set carries checksums; the secret-home
-        // desktop samples stay as they are.
-        let with_sums = folder == "desktop-secrets-v1";
+        let with_sums = matches!(folder, "desktop-secrets-v1" | "secret-home-desktop-v1");
         if name == "put.stored" {
             // Each put mints a fresh incarnation. Keep the recorded one so the
             // pinned bytes (and their sums) are stable across regenerations;

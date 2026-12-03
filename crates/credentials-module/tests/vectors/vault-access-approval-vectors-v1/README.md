@@ -36,7 +36,7 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
   signature. `grant_with_computer` and `grant_without_computer` are the same grant
   on a vault with and without a member id; `enroll_zero_grants`,
   `enroll_four_grants` and `grant_unusual_strings` (non-ASCII and punctuation in a
-  reserved id and an exact selector) are edge-case samples.
+  `reserved:<module>` principal name and an exact selector) are edge-case samples.
 - `cases`: one entry per call, in the order they ran, with `name`, `method`,
   `route`, `at_ms`, `params`, `frame` (`response` or the transport `error`) and the
   frame's JSON `body` exactly as sent. Routes are `alfonso-desktop` (the stamped

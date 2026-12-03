@@ -1,7 +1,5 @@
 # Credential Vault
 
-## Intro
-
 The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks you before an agent may use a secret.
 
 ## What it does
@@ -121,7 +119,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 - `degraded`: still serving, but a credential needs signing in again or can't be read, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`).
 - `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
 
-**`ck doctor`** names up to three logins that need signing in again and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
+**`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
 
 **Common problems:**
 

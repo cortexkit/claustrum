@@ -2,13 +2,17 @@
   "case": "home.remote.named",
   "reply": {
     "result": {
+      "desktop_approval": {
+        "device_fingerprint": null,
+        "mode": "off"
+      },
       "home": false,
       "home_member_id": "fed-computer:00000000000000000000000000000021"
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiaG9tZSI6ZmFsc2UsImhvbWVfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIxIn19",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZGVza3RvcF9hcHByb3ZhbCI6eyJkZXZpY2VfZmluZ2VycHJpbnQiOm51bGwsIm1vZGUiOiJvZmYifSwiaG9tZSI6ZmFsc2UsImhvbWVfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIxIn19",
   "reply_frame_type": "response",
-  "reply_sha256": "b321a3d2bbf12ba9c370810909f9fbd058b05baf2bb15dbc49f79fe6bd097ea2",
+  "reply_sha256": "8fbb27e35aa36e46583db53e986b8ac41f3698d24f041a432ae3c4ba3c762853",
   "request": {
     "method": "secret.home",
     "params": {}

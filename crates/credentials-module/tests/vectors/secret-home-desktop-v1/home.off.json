@@ -1,0 +1,20 @@
+{
+  "case": "home.off",
+  "reply": {
+    "result": {
+      "desktop_approval": {
+        "device_fingerprint": null,
+        "mode": "off"
+      },
+      "home": true,
+      "home_member_id": null
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZGVza3RvcF9hcHByb3ZhbCI6eyJkZXZpY2VfZmluZ2VycHJpbnQiOm51bGwsIm1vZGUiOiJvZmYifSwiaG9tZSI6dHJ1ZSwiaG9tZV9tZW1iZXJfaWQiOm51bGx9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "10ad0b27c104163df212240ec50b7aaa12f502a14f87efaf34bfa3b69d44962a",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

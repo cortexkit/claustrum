@@ -2,13 +2,17 @@
   "case": "home.self.named",
   "reply": {
     "result": {
+      "desktop_approval": {
+        "device_fingerprint": null,
+        "mode": "off"
+      },
       "home": true,
       "home_member_id": "fed-computer:00000000000000000000000000000011"
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiaG9tZSI6dHJ1ZSwiaG9tZV9tZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEifX0",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZGVza3RvcF9hcHByb3ZhbCI6eyJkZXZpY2VfZmluZ2VycHJpbnQiOm51bGwsIm1vZGUiOiJvZmYifSwiaG9tZSI6dHJ1ZSwiaG9tZV9tZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEifX0",
   "reply_frame_type": "response",
-  "reply_sha256": "3be70d5991b202f4a6f2eabc60cd8ab4f046628bc91931f56ed4605447ea5f2b",
+  "reply_sha256": "8c696902ca2f95ff224f76569b5097cbb7c0c9b36bc95baa4d37221f15dbb2ff",
   "request": {
     "method": "secret.home",
     "params": {}

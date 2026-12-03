@@ -3,7 +3,7 @@ use super::*;
 use crate::agent_secret::{ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::gh_manifest::ManifestBindingEnvelope;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub const DEV_DESKTOP_FINGERPRINT: &str = "00000000000000000000000000000000";
 
@@ -165,8 +165,34 @@ fn desktop_fingerprint(computer: &str) -> Result<&str, SecretError> {
         .ok_or(SecretError::SecretSetupIncomplete)
 }
 
+fn secret_desktop_confirm_enabled(conn: &rusqlite::Connection) -> bool {
+    phone::setting_enabled(conn, phone::DESKTOP_CONFIRM_SETTING)
+}
+
+fn desktop_approval_hint(conn: &rusqlite::Connection) -> Result<Value, SecretError> {
+    let confirm = secret_desktop_confirm_enabled(conn);
+    let development = phone::setting_enabled(conn, phone::DEV_DESKTOP_APPROVALS_SETTING);
+    let computer = phone::self_member(conn);
+    let (mode, fingerprint) = if confirm {
+        let fingerprint = match computer {
+            Ok(ref computer) => desktop_fingerprint(computer),
+            Err(error) => Err(error),
+        };
+        match fingerprint {
+            Ok(fingerprint) => ("confirm", Some(fingerprint)),
+            Err(SecretError::SecretSetupIncomplete) => ("off", None),
+            Err(error) => return Err(error),
+        }
+    } else if development {
+        ("development", Some(DEV_DESKTOP_FINGERPRINT))
+    } else {
+        ("off", None)
+    };
+    Ok(json!({"mode":mode,"device_fingerprint":fingerprint}))
+}
+
 fn desktop_computer(conn: &rusqlite::Connection) -> Result<String, Result<Value, SecretError>> {
-    if !phone::setting_enabled(conn, phone::DESKTOP_CONFIRM_SETTING) {
+    if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
     // Point callers at the remote secrets home before validating the envelope.
@@ -323,6 +349,22 @@ fn clean_label(label: &str) -> String {
 }
 
 impl EncryptedStore {
+    /// Discover the home and the configured approval path on a trusted desktop route.
+    pub fn secret_desktop_home_reply(&self) -> Result<Value, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let reply = phone::home_reply(operator::secret_home_role_conn(&read));
+                Ok(reply.and_then(|mut reply| {
+                    if reply.get("home").is_some() {
+                        reply["desktop_approval"] = desktop_approval_hint(&read)?;
+                    }
+                    Ok(reply)
+                }))
+            })
+            .map_err(|_| SecretError::StoreError)?
+    }
+
     /// Called only on a daemon-stamped desktop route. An exact resend returns its
     /// recorded reply; otherwise return the stored request's description for the prompt.
     pub fn check_desktop_approval(
@@ -458,7 +500,7 @@ impl EncryptedStore {
 
     pub fn secret_desktop_confirm_enabled(&self) -> Result<bool, SecretError> {
         self.store
-            .with_conn(|conn| Ok(phone::setting_enabled(conn, phone::DESKTOP_CONFIRM_SETTING)))
+            .with_conn(|conn| Ok(secret_desktop_confirm_enabled(conn)))
             .map_err(|_| SecretError::StoreError)
     }
 

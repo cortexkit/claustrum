@@ -137,7 +137,9 @@ fn sweep_pending_enrollments_tx(
     Ok(())
 }
 
-fn decode_requested_grants(json: &str) -> rusqlite::Result<Vec<crate::enrollment::RequestedGrant>> {
+pub(super) fn decode_requested_grants(
+    json: &str,
+) -> rusqlite::Result<Vec<crate::enrollment::RequestedGrant>> {
     let grants: Vec<crate::enrollment::RequestedGrant> =
         serde_json::from_str(json).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -381,6 +383,25 @@ impl EncryptedStore {
         now: i64,
     ) -> Result<EnrollmentProposal, EnrollmentError> {
         self.propose_enrollment_inner(proposed_name, request_secret_hash, now, None, None, None)
+    }
+
+    #[cfg(test)]
+    pub(super) fn propose_enrollment_with_requested_grants_at(
+        &self,
+        proposed_name: &str,
+        request_secret_hash: &str,
+        now: i64,
+        display_name: Option<&str>,
+        requested_grants: Option<&[crate::enrollment::RequestedGrant]>,
+    ) -> Result<EnrollmentProposal, EnrollmentError> {
+        self.propose_enrollment_inner(
+            proposed_name,
+            request_secret_hash,
+            now,
+            None,
+            display_name,
+            requested_grants,
+        )
     }
 
     fn propose_enrollment_inner(

@@ -302,6 +302,34 @@ pub(super) fn validate_read_grant(
     Ok(())
 }
 
+pub(super) fn validate_grant_create_v2(
+    principal_kind: &str,
+    principal_id: &str,
+    selector_kind: SelectorKind,
+    selector: &str,
+    operation: GrantOperation,
+) -> Result<(), StoreOpError> {
+    if selector_kind == SelectorKind::Category && !crate::catalog::valid_category_name(selector) {
+        return Err(StoreOpError::InvalidCategoryName);
+    }
+    // Give the transfer-key refusal precedence over the generic grant validator.
+    if selector_kind == SelectorKind::Exact {
+        crate::federation::transfer_key_admits_grant(
+            selector,
+            &format!("{principal_kind}:{principal_id}"),
+            operation,
+        )
+        .map_err(|_| crate::federation::key_grant_refusal(selector))?;
+    }
+    validate_read_grant(
+        principal_kind,
+        principal_id,
+        selector_kind,
+        selector,
+        operation,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_read_grant_audited_tx(
     tx: &rusqlite::Transaction,
@@ -634,22 +662,7 @@ impl EncryptedStore {
         now: i64,
     ) -> rusqlite::Result<Result<serde_json::Value, StoreOpError>> {
         authority.assert_approved(tx)?;
-        if selector_kind == SelectorKind::Category && !crate::catalog::valid_category_name(selector)
-        {
-            return Ok(Err(StoreOpError::InvalidCategoryName));
-        }
-        // Give the transfer-key refusal precedence over the generic grant validator.
-        if selector_kind == SelectorKind::Exact
-            && crate::federation::transfer_key_admits_grant(
-                selector,
-                &format!("{principal_kind}:{principal_id}"),
-                operation,
-            )
-            .is_err()
-        {
-            return Ok(Err(crate::federation::key_grant_refusal(selector)));
-        }
-        if let Err(error) = validate_read_grant(
+        if let Err(error) = validate_grant_create_v2(
             principal_kind,
             principal_id,
             selector_kind,

@@ -18,6 +18,10 @@ MAX_HOLDERS crates/credentials-core/src/fleet.rs fleet_holder_cap_checks_unions_
 MAX_EPOCHS crates/credentials-core/src/fleet.rs fleet_history_cap_and_full_join_round_trip
 MIN_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
 MAX_FLEET_ID_BYTES crates/credentials-core/src/fleet.rs fleet_id_accepts_32_through_64_lowercase_hex_bytes
+MAX_ACCESS_REQUEST_AGE_MS crates/credentials-core/src/store_access_request.rs access_request_expires_at_one_hour_and_frees_its_target
+MAX_LIVE_ACCESS_REQUESTS crates/credentials-core/src/store_access_request.rs access_request_cap_accepts_sixteenth_and_refuses_seventeenth_under_concurrency
+MIN_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
+MAX_ACCESS_REQUEST_KEY_BYTES crates/credentials-core/src/store_access_request.rs access_request_key_length_accepts_16_through_64_ascii_bytes
 #
 # Hand-maintained, and checked by scripts/threshold-controls.py. Unlike the
 # endpoint and domain-separator manifests this one is NOT derived: the mapping

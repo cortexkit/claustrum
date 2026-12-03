@@ -1738,6 +1738,10 @@ mod broker_action_storage_tests;
 #[path = "store_access_request_id.rs"]
 mod access_request_id;
 
+#[path = "store_access_request.rs"]
+mod access_request;
+pub use access_request::{AccessRequestFiling, AccessRequestOutcome};
+
 #[cfg(test)]
 #[path = "store_access_request_storage_tests.rs"]
 mod access_request_storage_tests;

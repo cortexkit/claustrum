@@ -164,6 +164,8 @@ pub enum AuditOp {
     GrantCreate,
     /// A principal-scoped operation grant was revoked.
     GrantRevoke,
+    /// The desktop requested an enrollment or grant approval.
+    AccessRequest,
     /// A module's last-seen declaration changed; payload_hash is SHA-256 of grants_json.
     DeclarationSeen,
     /// A module's last-seen settings refs changed; payload_hash is SHA-256 of refs_json.
@@ -334,6 +336,7 @@ impl AuditOp {
             AuditOp::Seal => "seal",
             AuditOp::GrantCreate => "grant_create",
             AuditOp::GrantRevoke => "grant_revoke",
+            AuditOp::AccessRequest => "access_request",
             AuditOp::DeclarationSeen => "declaration_seen",
             AuditOp::SettingsRefsSeen => "settings_refs_seen",
             AuditOp::SetCategory => "set_category",
@@ -1115,6 +1118,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::Seal => AuditOp::Seal.as_str(),
                 AuditOp::GrantCreate => AuditOp::GrantCreate.as_str(),
                 AuditOp::GrantRevoke => AuditOp::GrantRevoke.as_str(),
+                AuditOp::AccessRequest => AuditOp::AccessRequest.as_str(),
                 AuditOp::DeclarationSeen => AuditOp::DeclarationSeen.as_str(),
                 AuditOp::SettingsRefsSeen => AuditOp::SettingsRefsSeen.as_str(),
                 AuditOp::SetCategory => AuditOp::SetCategory.as_str(),

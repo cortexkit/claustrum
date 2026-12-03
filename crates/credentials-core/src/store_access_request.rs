@@ -509,9 +509,12 @@ impl AccessTarget<'_> {
 type RequestResult = Result<AccessRequestOutcome, SecretError>;
 
 impl EncryptedStore {
-    /// Call only after the daemon has verified the route's `alfonso-desktop` stamp.
-    /// This stores the request without granting access. The caller files the card
-    /// only when it receives `File`, which is returned after the transaction commits.
+    /// Call only after the module has checked the route's `alfonso-desktop` stamp: the
+    /// daemon sets it only on a connection from the trusted, code-signed desktop app, so
+    /// it establishes who is asking. This stores the request without granting access.
+    /// When it returns `File` (only after the transaction commits), the caller files the
+    /// approval card: the Cingulate consent card the person approves or declines in an
+    /// Alfonso app.
     pub fn request_access(
         &self,
         request_key: &str,

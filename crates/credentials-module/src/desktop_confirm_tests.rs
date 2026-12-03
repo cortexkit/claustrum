@@ -301,19 +301,24 @@ fn sample(name: &str, method: &str, params: Value, frame: &Frame, summary: Optio
     value["request"]["params"] = params;
     value["reply_frame_type"] = json!("response");
     value["summary"] = json!(summary);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/desktop-confirm-v1")
-        .join(format!("{name}.json"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/desktop-confirm-v1");
+    let path = dir.join(format!("{name}.json"));
     let bytes = serde_json::to_vec_pretty(&value).unwrap();
-    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
+    if emit {
+        let _guard = EMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, &bytes).unwrap();
+        pin_desktop_sums(&dir, true);
     }
     assert_eq!(
         std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
         bytes,
         "{name}"
     );
+    if !emit {
+        pin_desktop_sums(&dir, false);
+    }
 }
 
 #[tokio::test]

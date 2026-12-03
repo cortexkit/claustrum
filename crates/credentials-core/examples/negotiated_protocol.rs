@@ -18,7 +18,7 @@
 //!
 //! Run with: cargo run -p credentials-core --example negotiated_protocol
 
-use credentials_core::http::ReqwestTransport;
+use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::refresh_adapters::{
     anthropic, antigravity, cursor, devin, github_app, github_copilot, google, kimi, meta, openai,
     snowflake, xai, HttpTransport,
@@ -65,6 +65,7 @@ fn refresh_endpoints() -> Vec<(&'static str, String)> {
 
 #[tokio::main]
 async fn main() {
+    ensure_tls_provider();
     // An UNPINNED client, built here rather than taken from the library.
     //
     // This used to be described as the construction the daemon ships, and that stopped

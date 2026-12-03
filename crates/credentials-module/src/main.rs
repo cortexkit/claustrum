@@ -74,7 +74,7 @@ use cortexkit_store::{open_sqlite, StorageDescriptor, StoreError};
 use credentials_core::audit::AuthEventKind;
 use credentials_core::engine::RefreshEngine;
 use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, EnrollmentRefusal};
-use credentials_core::http::ReqwestTransport;
+use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::refresh_adapters::registered_refresh_adapters;
 use credentials_core::resolver::{self, ResolverConfig};
 use credentials_core::store::EncryptedStore;
@@ -169,6 +169,7 @@ pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
 }
 
 fn main() -> Result<(), ModuleError> {
+    ensure_tls_provider();
     subc_os::protect_current_thread()
         .map_err(|error| ModuleError::Message(format!("main thread protection failed: {error}")))?;
     credentials_core::harden_process()

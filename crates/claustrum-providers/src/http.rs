@@ -19,6 +19,12 @@ const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
 /// The total timeout for a single provider HTTP request.
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Reqwest's no-provider feature needs a process-default rustls provider.
+/// Installing AWS-LC is idempotent, so startup and client constructors can both call this.
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// A reqwest-backed [`HttpTransport`]. Holds one shared client (connection pooling).
 pub struct ReqwestTransport {
     client: reqwest::Client,
@@ -50,6 +56,7 @@ impl ReqwestTransport {
     /// eventually is the mirror of the one it guards: a provider that someday drops
     /// HTTP/1.1 would break refresh while this pin stands.
     pub fn new() -> Result<Self, RefreshError> {
+        ensure_tls_provider();
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             // Token-exchange bodies contain secrets; redirects must be surfaced, never followed.
@@ -255,6 +262,22 @@ async fn read_bounded_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_check_prefers_hybrid_tls_with_x25519_fallback() {
+        let _transport = ReqwestTransport::new().expect("build the vault's HTTP transport");
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let groups = &config.crypto_provider().kx_groups;
+        assert_eq!(
+            groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+        );
+        assert!(groups
+            .iter()
+            .any(|group| group.name() == rustls::NamedGroup::X25519));
+    }
 
     #[tokio::test]
     async fn probe_get_captures_only_the_named_header_without_reading_the_body() {

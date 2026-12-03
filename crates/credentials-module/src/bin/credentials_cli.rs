@@ -157,6 +157,7 @@ use credentials_core::catalog::{
 };
 use credentials_core::contract::{MODULE_ID, STORAGE_NAMESPACE};
 use credentials_core::credential_id::{default_refresh_adapter, parse_credential_id, AuthMethod};
+use credentials_core::http::ensure_tls_provider;
 use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig};
@@ -168,6 +169,7 @@ use ring::rand::SystemRandom;
 use ring::signature::Ed25519KeyPair;
 
 fn main() -> ExitCode {
+    ensure_tls_provider();
     if let Err(error) = credentials_core::harden_process() {
         return finish(Err(CliError::Io(format!(
             "process hardening failed: {error}"

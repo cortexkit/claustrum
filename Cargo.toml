@@ -85,11 +85,15 @@ async-trait = "0.1"
 # are in its doc comment. `cargo run -p credentials-core --example
 # negotiated_protocol` measures what each provider token endpoint would negotiate
 # without the pin.
+#
+# Keep reqwest's WebPKI roots and install the AWS-LC provider in our code.
+# The Message Bus dependency also enables ring, so rustls cannot pick automatically.
 reqwest = { version = "0.12", default-features = false, features = [
-  "rustls-tls",
+  "rustls-tls-webpki-roots-no-provider",
   "json",
   "http2",
 ] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 url = "2"
 
@@ -113,8 +117,8 @@ subtle = "2.6"
 # ECDSA signature that APNs rejects, so the encoding is part of the contract.
 p256 = { version = "0.13", features = ["ecdsa", "pem"] }
 base64 = "0.22"
-# RS256 GitHub App assertions. `ring` is already linked through rustls; declaring it
-# directly avoids adding RustCrypto's `rsa` crate and its open timing advisory.
+# RS256 GitHub App assertions. This avoids RustCrypto's `rsa` crate and its
+# private-key timing advisory (RUSTSEC-2023-0071).
 ring = "0.17.14"
 # RFC 9180 base-mode HPKE keeps the X25519 KEM, HKDF-SHA256 key schedule and
 # ChaCha20-Poly1305 AEAD together; ring cannot import a static X25519 recipient

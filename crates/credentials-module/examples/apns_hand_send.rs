@@ -72,6 +72,7 @@ use credentials_core::apns_submit::{
     compose_envelope, submit, RefusalKind, SubmitOutcome, SubmitRequest, MUTABLE_CONTENT_KEY,
     SEALED_BLOB_KEY,
 };
+use credentials_core::http::ensure_tls_provider;
 
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -250,6 +251,7 @@ fn parse_priority(raw: Option<&str>) -> Result<u8, String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    ensure_tls_provider();
     let key_file = require("--key-file");
     let key_id = require("--key-id");
     let team_id = require("--team-id");

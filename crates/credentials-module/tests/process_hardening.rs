@@ -118,14 +118,17 @@ fn main_body<'a>(source: &'a str, signature: &str) -> &'a str {
 }
 
 #[test]
-fn ck_auth_hardens_before_any_other_main_statement() {
+fn ck_auth_hardens_immediately_after_tls_setup() {
     assert!(
         main_body(
             include_str!("../src/bin/credentials_cli.rs"),
             "fn main() -> ExitCode {",
         )
+        .strip_prefix("ensure_tls_provider();")
+        .expect("ck-auth must install the TLS provider first")
+        .trim_start()
         .starts_with("if let Err(error) = credentials_core::harden_process() {"),
-        "ck-auth must fail closed on process hardening as main's first statement",
+        "ck-auth must fail closed on process hardening immediately after TLS setup",
     );
 }
 
@@ -135,12 +138,15 @@ fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
         include_str!("../src/main.rs"),
         "fn main() -> Result<(), ModuleError> {",
     );
+    let main = main
+        .strip_prefix("ensure_tls_provider();")
+        .expect("ck-claustrum must install the TLS provider first");
     let mut statements = main.splitn(3, ';').map(str::trim_start);
     assert!(
         statements.next().is_some_and(
             |stmt| stmt.starts_with("subc_os::protect_current_thread()") && stmt.ends_with('?')
         ),
-        "ck-claustrum must protect the main thread first and fail closed on error",
+        "ck-claustrum must protect the main thread immediately after TLS setup and fail closed on error",
     );
     assert!(
         statements.next().is_some_and(|stmt| stmt

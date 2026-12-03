@@ -34,6 +34,7 @@ use std::{
     time::Duration,
 };
 
+use credentials_core::http::ensure_tls_provider;
 use serde_json::{json, Value};
 use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget};
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
@@ -134,6 +135,7 @@ fn enrollment_poll_output(mut reply: Value, path: Option<&Path>) -> Result<Strin
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    ensure_tls_provider();
     let mut subc: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut handle_file: Option<PathBuf> = None;
@@ -1680,6 +1682,7 @@ fn shown_header_value(name: &str) -> bool {
 }
 
 async fn print_anthropic_headers(key: &[u8]) {
+    ensure_tls_provider();
     let Ok(key) = std::str::from_utf8(key) else {
         println!("   anthropic-headers: payload is not UTF-8, nothing sent");
         return;
@@ -1715,6 +1718,7 @@ async fn print_anthropic_headers(key: &[u8]) {
 }
 
 async fn probe_meta_cache(key: &[u8], model: &str) {
+    ensure_tls_provider();
     let Ok(key) = std::str::from_utf8(key) else {
         println!("   meta-cache: payload is not UTF-8, nothing sent");
         return;
@@ -1775,6 +1779,7 @@ fn chrono_free_now() -> u64 {
 }
 
 async fn print_meta_models(key: &[u8], model: &str) {
+    ensure_tls_provider();
     let Ok(key) = std::str::from_utf8(key) else {
         println!("   meta-models: payload is not UTF-8, nothing sent");
         return;

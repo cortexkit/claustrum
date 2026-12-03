@@ -1,0 +1,22 @@
+{
+  "case": "access.confirmed",
+  "reply": {
+    "result": {
+      "request_id": "b000000000000000000000000000000000000000000000000000000000000001",
+      "result": {
+        "grant_created": true
+      },
+      "state": "approved"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsicmVxdWVzdF9pZCI6ImIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXN1bHQiOnsiZ3JhbnRfY3JlYXRlZCI6dHJ1ZX0sInN0YXRlIjoiYXBwcm92ZWQifX0",
+  "reply_frame_type": "response",
+  "reply_sha256": "75496b0d01735d45423c2c4dec3c55839d118b9d693df7cbc01fc3d1f8e6d9c9",
+  "request": {
+    "method": "access.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6IjJhODNlZTAzYzU1ODMxM2ZiNDU0NzEwMWUyMjY5ODlmMDI5YTMyZmI4OTAxNzAyOGEyYzM3MDlmYmViYWRmY2YiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0"
+    }
+  },
+  "summary": "Give sample-module read access to apikey:openai."
+}

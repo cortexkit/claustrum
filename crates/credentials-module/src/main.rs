@@ -32,6 +32,7 @@ mod account_token_mint;
 mod admin_surface;
 mod broker_action;
 mod connectors;
+mod desktop_confirm;
 mod error_class;
 mod federation;
 mod fleet_ops;
@@ -571,11 +572,12 @@ where
     // HELLO is a channel-0 control frame — send it on the control lane.
     send_hello(&egress.control, config).await?;
     let ack = expect_hello_ack(&mut read_half).await?;
+    let daemon_control = federation::outbound::RegistrationClaims::new(egress.control.clone());
     let claims = config
         .registration
         .is_channel()
-        .then(|| federation::outbound::RegistrationClaims::new(egress.control.clone()));
-    let _claim_guard = claims.as_ref().cloned().map(CloseClaimsOnDrop);
+        .then(|| daemon_control.clone());
+    let _claim_guard = CloseClaimsOnDrop(daemon_control.clone());
     if let Some(claims) = &claims {
         install_claim_minter(Arc::new(claims.clone()))
             .map_err(|e| ModuleError::Message(format!("registration claim minter: {e}")))?;
@@ -609,6 +611,9 @@ where
         build_surface(&ack, &config.module_id, config_path.clone()).await?;
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
+    if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
+        admin.attach_desktop_confirmation(Arc::new(daemon_control.clone()));
+    }
     let routes = Arc::new(RouteEpochs::default());
     let _close_logins = login_daemon::CloseLogins(Arc::clone(&routes));
     surface.set_live_routes(Arc::clone(&routes));
@@ -771,10 +776,7 @@ where
         let Some(frame) = frame else {
             return Ok(()); // clean EOF: subc closed the connection.
         };
-        if claims
-            .as_ref()
-            .is_some_and(|claims| claims.dispatch(&frame))
-        {
+        if daemon_control.dispatch(&frame) {
             continue;
         }
         if let Some(gate) = &gate {
@@ -1494,7 +1496,7 @@ async fn handle_frame(
                 matches!(
                     body.method.as_str(),
                     secret_phone::HOME_OP | secret_phone::LIST_OP | secret_phone::DELETE_OP
-                )
+                ) || desktop_confirm::operation(&body.method, &body.params).is_some()
             }) && admin
                 .capture_operator_bind(request.header.channel, request.header.epoch)
                 .is_some();
@@ -2256,6 +2258,19 @@ async fn dispatch_request(
                 )
                 .await;
                 return send_phone_answer(writer, header, answer).await;
+            }
+            if let Some(request) = method.filter(|_| trusted_desktop_secrets) {
+                if let Some(answer) = desktop_confirm::serve(
+                    Arc::clone(surface.store()),
+                    admin.desktop_confirmation(),
+                    header,
+                    &request.method,
+                    &request.params,
+                )
+                .await
+                {
+                    return send_phone_answer(writer, header, answer).await;
+                }
             }
             if let Some(request) = method.as_ref().filter(|request| {
                 matches!(

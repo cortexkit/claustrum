@@ -1,0 +1,22 @@
+{
+  "case": "allow.unavailable",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "transient",
+        "code": "approval_unavailable",
+        "reason": "no_presence"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJ0cmFuc2llbnQiLCJjb2RlIjoiYXBwcm92YWxfdW5hdmFpbGFibGUiLCJyZWFzb24iOiJub19wcmVzZW5jZSJ9fX0",
+  "reply_frame_type": "response",
+  "reply_sha256": "76ba958bbed42df8fdf97791ff32b64bc125271be46cc95717ebbf4fdd9ee2c4",
+  "request": {
+    "method": "secret.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6ImhvdXIiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMzdjYWE5YzA0OTdjNjk2MzM2ODI3ZjUxYWQ5NWIxN2MxYzBmYmZlMjEzOTdmMTc0MWRjNTc0MDhhOTJjZTdhYiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+    }
+  },
+  "summary": "Allow agent_4444444444444444 to use the secret operations-key for an hour."
+}

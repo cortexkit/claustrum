@@ -1067,17 +1067,19 @@ Limits to know:
   naming the home (`remote_setup_incomplete` while that setup is unfinished),
   because the phone's approval key is registered only on the home. Approve a plugin
   that enrolls on such a computer with `ck auth enroll approve` there.
-- **An approver must exist**: a paired phone approval key, or the development switch
-  below. Without one, the desktop gets `no_approver` and nothing is stored.
+- **An approver must exist**: a paired phone approval key, or one of the desktop
+  approval switches below. Without one, the desktop gets `no_approver` and nothing
+  is stored.
 - A request stays open **one hour**. A decline in the app refuses it; an unanswered
   one expires. At most 16 requests are pending at a time. Approving an enrollment
   gives the plugin at least 15 minutes to collect its token.
 
 Every request writes an `access_request` audit row with the actor
 `operator_app:alfonso-desktop`. Every approval writes an `access_approval` row whose
-actor is the approver: `fed-phone:<fingerprint>` for a paired phone, or
-`desktop-development` for the development route. The enrollment and grant rows the
-approval writes, and the new enrollment's `approved_by`, carry the same approver.
+actor is the approver: `fed-phone:<fingerprint>` for a paired phone,
+`desktop_confirmed:fed-computer:<32 hex>` for local daemon confirmation, or
+`desktop-development` for the development route. The enrollment or grant audit row
+and the new enrollment's `approved_by` carry the same actor.
 `ck auth enroll list`, `ck auth grants` and `ck auth audit` show the result as for a
 terminal approval.
 
@@ -1370,7 +1372,7 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `grant_create` | Create a principal-scoped exact or category operation grant. |
 | `grant_revoke` | Revoke a principal-scoped exact or category operation grant. |
 | `access_request` | Store a desktop access request (`operator.request`): a plugin enrollment or a `read`/`list` grant awaiting a signed approval, or an already-live grant answered at once. The target is the vault-minted request id and the actor is `operator_app:alfonso-desktop`. Nothing is granted. |
-| `access_approval` | Record the approval of a desktop access request (`access.approve`). The target is the request id and the actor is the approver, `fed-phone:<fingerprint>` or `desktop-development`; the op's own `enroll_approve` or `grant_create` rows, and the new enrollment's `approved_by`, carry the same actor. A refused or failed decision, an identical resend and a decline add no row. |
+| `access_approval` | Record the approval of a desktop access request (`access.approve`). The target is the request id and the actor is the approver, `fed-phone:<fingerprint>`, `desktop_confirmed:fed-computer:<32 hex>` or `desktop-development`; the op's own `enroll_approve` or `grant_create` audit rows, and the new enrollment's `approved_by`, carry the same actor. A refused or failed decision, an identical resend and a decline add no row. |
 | `declaration_seen` | Replace a module's last-seen declaration; `payload_hash` is lowercase-hex SHA-256 of the stored `grants_json` bytes. |
 | `settings_refs_seen` | Replace a module's last-seen settings revision or reference list; `payload_hash` is lowercase-hex SHA-256 of the stored `refs_json` bytes. |
 | `enroll.approve` | Approve a pending enrolled-consumer incarnation. |
@@ -2198,10 +2200,37 @@ operator re-login. Periodic mints are in-memory only; first uses and mint refusa
 are trimmable `auth_events`, not repeated HMAC-chain appends. Full wire and retry
 semantics are in [the account-token wire contract](wire-contract-v1.md#12-account-worker-token-credentialaccount_token).
 
+## Desktop confirmation
+
+On the vault's own computer, the signed CortexKit desktop app can answer a vault
+card without a phone signature. The vault builds the prompt from the stored card;
+the daemon asks for Touch ID or the computer's password. The vault applies the
+answer only after confirmation and only if the card is still valid. A decline or
+unavailable prompt leaves the card unchanged and answerable. Only the secrets
+home can approve. The vault must have its own federation member id.
+
+```sh
+ck auth secret desktop-confirm status
+ck auth secret desktop-confirm on
+ck auth secret desktop-confirm off
+```
+
+The persisted `secret.desktop_confirm` switch defaults to off. A change runs
+through the usual authenticated admin path and is audited as
+`secret_desktop_confirm_set`; `status` takes no writer lease and repeating the
+current state writes nothing. Turning the switch off stops new confirmations
+and prevents an open prompt from committing while the switch is off. It does not
+revoke grants. If the development switch is also on, a new answer falls through
+to that route's existing behavior when desktop confirmation is off. Leave the
+development switch off on a production vault.
+
+Approval audit rows use `desktop_confirmed:fed-computer:<32 hex>` as the actor.
+For secret grants, the grant row keeps the same approval-envelope hash as the
+audit row that names the approver. No prompt text is logged.
+
 ## Development desktop approvals
 
-A development route with no device key. Alpha releases keep it, switched off by
-default, until signed desktop approvals ship; it is removed then. Keep the switch
+A development route with no device key or person prompt. Keep the switch
 off except while approving cards from the development desktop:
 
 ```sh

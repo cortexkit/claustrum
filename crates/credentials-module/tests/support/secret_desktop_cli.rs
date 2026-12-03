@@ -2,7 +2,16 @@ use super::*;
 
 #[test]
 fn dev_desktop_approvals_cli_setting_is_persisted_and_audited() {
-    let vault = GrantCliVault::new("desktop-approvals-setting");
+    check_setting("dev-desktop-approvals", "secret_dev_desktop_approvals_set");
+}
+
+#[test]
+fn desktop_confirm_cli_setting_is_persisted_and_audited() {
+    check_setting("desktop-confirm", "secret_desktop_confirm_set");
+}
+
+fn check_setting(verb: &str, audit_op: &str) {
+    let vault = GrantCliVault::new(verb);
     let ok = |args: &[&str]| {
         let out = vault.run(args);
         assert!(
@@ -13,25 +22,25 @@ fn dev_desktop_approvals_cli_setting_is_persisted_and_audited() {
         String::from_utf8(out.stdout).unwrap()
     };
     assert_eq!(
-        ok(&["secret", "dev-desktop-approvals", "status"]),
-        "dev-desktop-approvals setting off\n"
+        ok(&["secret", verb, "status"]),
+        format!("{verb} setting off\n")
     );
     vault.bootstrap();
     for action in ["off", "on", "on", "off", "off"] {
         assert_eq!(
-            ok(&["secret", "dev-desktop-approvals", action]),
-            format!("dev-desktop-approvals setting {action}\n")
+            ok(&["secret", verb, action]),
+            format!("{verb} setting {action}\n")
         );
         assert_eq!(
-            ok(&["secret", "dev-desktop-approvals", "status"]),
-            format!("dev-desktop-approvals setting {action}\n")
+            ok(&["secret", verb, "status"]),
+            format!("{verb} setting {action}\n")
         );
     }
     let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
     let changes: i64 = conn
         .query_row(
-            "SELECT count(*) FROM audit_log WHERE op='secret_dev_desktop_approvals_set'",
-            [],
+            "SELECT count(*) FROM audit_log WHERE op=?1",
+            [audit_op],
             |r| r.get(0),
         )
         .unwrap();
@@ -39,7 +48,7 @@ fn dev_desktop_approvals_cli_setting_is_persisted_and_audited() {
     if std::env::var_os(CLI_BIN_ENV).is_none() {
         let peer = ProviderRoutePeer::start(&vault);
         let out = cli()
-            .args(["secret", "dev-desktop-approvals", "on", "--data-dir"])
+            .args(["secret", verb, "on", "--data-dir"])
             .arg(&vault.data_dir)
             .arg("--key-path")
             .arg(&vault.key_path)
@@ -54,21 +63,18 @@ fn dev_desktop_approvals_cli_setting_is_persisted_and_audited() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(
-            ok(&["secret", "dev-desktop-approvals", "status"]),
-            "dev-desktop-approvals setting on\n"
+            ok(&["secret", verb, "status"]),
+            format!("{verb} setting on\n")
         );
         assert_eq!(
             peer.observed
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|v| v["op"] == "admin.secret_dev_desktop_approvals_set")
+                .filter(|v| v["op"] == format!("admin.{audit_op}"))
                 .count(),
             1
         );
     }
-    assert!(!vault
-        .run(&["secret", "dev-desktop-approvals", "bogus"])
-        .status
-        .success());
+    assert!(!vault.run(&["secret", verb, "bogus"]).status.success());
 }

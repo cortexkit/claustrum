@@ -1,0 +1,22 @@
+{
+  "case": "allow.not-home",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_home_elsewhere",
+        "remedy_member": "fed-computer:00000000000000000000000000000021"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2hvbWVfZWxzZXdoZXJlIiwicmVtZWR5X21lbWJlciI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyMSJ9fX0",
+  "reply_frame_type": "response",
+  "reply_sha256": "4bf210aa4d7faa051f269190ad08dc44cd7a3ac152f71db7e2e66437f9de73e1",
+  "request": {
+    "method": "secret.approve",
+    "params": {
+      "envelope_b64url": "e30"
+    }
+  },
+  "summary": null
+}

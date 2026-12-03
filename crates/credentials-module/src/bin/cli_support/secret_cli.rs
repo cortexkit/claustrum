@@ -33,6 +33,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "basic-auth" => basic_auth(global, rest),
         "local-programs" => local_programs(global, rest),
         "dev-desktop-approvals" => super::dev_desktop_cli::setting(global, rest),
+        "desktop-confirm" => super::dev_desktop_cli::confirm_setting(global, rest),
         "put" => put(global, rest),
         "list" => list(global, rest),
         "grants" => grants(global, rest),
@@ -72,9 +73,12 @@ const DELETE_FLAGS: &[&str] = &["--name"];
 
 pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
     Some(match verb {
-        "phone-gate" | "multi-host" | "basic-auth" | "local-programs" | "dev-desktop-approvals" => {
-            (&[], true)
-        }
+        "phone-gate"
+        | "multi-host"
+        | "basic-auth"
+        | "local-programs"
+        | "dev-desktop-approvals"
+        | "desktop-confirm" => (&[], true),
         "delete" => (DELETE_FLAGS, true),
         "put" => (put_flags(), true),
         "revoke" => (REVOKE_FLAGS, false),
@@ -173,7 +177,9 @@ pub fn help_text() -> &'static str {
       basic-auth on|off|status controls authorization_basic:<user> creation.\n\
       Keep basic-auth off until the phone can show Basic sign-in cards.\n\
       dev-desktop-approvals on|off|status admits unsigned desktop approvals.\n\
-      Development route until desktop approvals are signed. Default: off.\n\
+      Development route. Default: off.\n\
+      desktop-confirm on|off|status admits trusted desktop answers on this vault\n\
+      after the daemon confirms with the person. Default: off.\n\
       \n\
       NOTES\n\
       The material is never read from a flag. Without --material-file, a site login\n\

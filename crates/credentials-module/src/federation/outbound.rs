@@ -73,9 +73,8 @@ const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
 /// caller reopens a lost subscription with a full read, so nothing is missed.
 pub(super) const SUBSCRIPTION_BUFFER: usize = 64;
 
-/// Mints consumer claims over the owner's registration egress while the daemon's
-/// frame loop continues answering probes and configuration traffic. Claims are
-/// held only by the call that presents them, never cached or logged.
+/// Sends claim mints and operator confirmations on the module's own control lane
+/// while the frame loop continues answering probes and configuration traffic.
 #[derive(Clone)]
 pub struct RegistrationClaims(Arc<RegistrationClaimsInner>);
 
@@ -112,7 +111,7 @@ impl RegistrationClaims {
         self.0.closed.notify_waiters();
     }
 
-    /// Consume only a reply to an outstanding mint, not another control operation.
+    /// Consume only replies to requests sent on this lane, not config traffic.
     pub fn dispatch(&self, frame: &Frame) -> bool {
         if frame.header.channel != 0
             || frame.header.epoch != 0
@@ -135,7 +134,7 @@ impl RegistrationClaims {
         }
     }
 
-    async fn claim_call(&self, body: &Value) -> Result<Frame, ClaimError> {
+    async fn control_call(&self, body: &Value, cancel_on_drop: bool) -> Result<Frame, ClaimError> {
         let corr = self.0.next_corr.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = oneshot::channel();
         let writer = {
@@ -144,11 +143,18 @@ impl RegistrationClaims {
             session.pending.insert(corr, tx);
             writer
         };
-        let _waiter = ClaimWaiter { claims: self, corr };
+        let mut waiter = ClaimWaiter {
+            claims: self,
+            corr,
+            cancel: None,
+        };
         tokio::select! {
             biased;
             reply = &mut rx => return reply.map_err(|_| ClaimError::Unavailable),
             sent = writer.send(control_frame(corr, body)) => sent.map_err(|_| ClaimError::Unavailable)?,
+        }
+        if cancel_on_drop {
+            waiter.cancel = Some(writer.clone());
         }
         tokio::select! {
             biased;
@@ -220,7 +226,7 @@ impl ClaimMinter for RegistrationClaims {
         // Both the SDK and the vault's outbound client bound the entire mint,
         // including any delay the daemon requests before a retry.
         loop {
-            let reply = self.claim_call(&body).await?;
+            let reply = self.control_call(&body, false).await?;
             if reply.header.ty == FrameType::Response {
                 return serde_json::from_slice(&reply.body).map_err(|_| ClaimError::Protocol);
             }
@@ -238,6 +244,36 @@ impl ClaimMinter for RegistrationClaims {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::desktop_confirm::OperatorConfirmation for RegistrationClaims {
+    async fn confirm(
+        &self,
+        request: subc_protocol::session::OperatorConfirmRequest,
+    ) -> Result<subc_protocol::session::OperatorConfirmReply, crate::desktop_confirm::ConfirmFailure>
+    {
+        use crate::desktop_confirm::ConfirmFailure;
+        // Match the SDK's deadline for the daemon prompt, including queueing the request.
+        let body = serde_json::to_value(request)
+            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        let reply = tokio::time::timeout(Duration::from_secs(290), self.control_call(&body, true))
+            .await
+            .map_err(|_| ConfirmFailure::Unavailable("timeout"))?
+            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        if reply.header.ty == FrameType::Error {
+            let refused = serde_json::from_slice::<ErrorBody>(&reply.body)
+                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+            return Err(ConfirmFailure::Refused(refused));
+        }
+        let parsed: subc_protocol::session::OperatorConfirmReply =
+            serde_json::from_slice(&reply.body)
+                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        if serde_json::from_slice::<Value>(&reply.body).ok() != serde_json::to_value(&parsed).ok() {
+            return Err(ConfirmFailure::Unavailable("provider_error"));
+        }
+        Ok(parsed)
+    }
+}
+
 fn claim_failure() -> OutboundError {
     // Do not include daemon-supplied bodies: they may contain the bearer claim.
     OutboundError::Unavailable("consumer claim binding unavailable".into())
@@ -246,17 +282,31 @@ fn claim_failure() -> OutboundError {
 struct ClaimWaiter<'a> {
     claims: &'a RegistrationClaims,
     corr: u64,
+    cancel: Option<mpsc::Sender<Frame>>,
 }
 
 impl Drop for ClaimWaiter<'_> {
     fn drop(&mut self) {
-        self.claims
+        let pending = self
+            .claims
             .0
             .session
             .lock()
             .unwrap()
             .pending
             .remove(&self.corr);
+        if let (Some(_), Some(writer)) = (pending, &self.cancel) {
+            if let Ok(frame) = Frame::build(
+                FrameType::Cancel,
+                Flags::new(false, Priority::Interactive, false),
+                0,
+                0,
+                self.corr,
+                Vec::new(),
+            ) {
+                let _ = writer.try_send(frame);
+            }
+        }
     }
 }
 

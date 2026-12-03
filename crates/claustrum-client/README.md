@@ -9,21 +9,21 @@ Rust client for the claustrum credential vault, used by subc-supervised CortexKi
 modules. The vault owns this client alongside its TypeScript client so the wire
 decoders can be tested against the producer's serialized replies.
 
-The resolver for claim-bound modules uses a caller-owned `subc-client-rs` 0.42.1
-consumer. Its subc dependencies use `subc-protocol` 0.37.11, `subc-control` 0.43.0
-(via the SDK), `subc-transport` 0.18.0, and `subc-os` 0.1.54. The legacy raw
+The resolver for claim-bound modules uses a caller-owned `subc-client-rs` 0.47.1
+consumer. Its subc dependencies use `subc-protocol` 0.39.0, `subc-control` 0.47.0
+(via the SDK), `subc-transport` 0.19.0, and `subc-os` 0.1.61. The legacy raw
 constructors remain available. Listed credentials carry optional
 `plan_tier_since_ms`: use the operator's effective start when present, otherwise
 fall back to `plan_tier_observed_at_ms`.
 
 ```toml
 [dependencies]
-cortexkit-claustrum-client = "0.17.3"
+cortexkit-claustrum-client = "0.19.0"
 ```
 
 The default `transport` and `consumer` features provide the resolver, live watch,
 and SDK consumer adapter. For decoders only, use `cortexkit-claustrum-client = { version =
-"0.17.3", default-features = false }` for the public `decode_*_reply` functions,
+"0.19.0", default-features = false }` for the public `decode_*_reply` functions,
 the route-open and established-route error decoders, record/error types,
 `WatchNotice`, and `WatchTracker` without
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;

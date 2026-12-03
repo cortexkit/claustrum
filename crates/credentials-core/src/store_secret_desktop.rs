@@ -185,13 +185,7 @@ impl EncryptedStore {
         manifest: bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
-        self.fenced_write(|tx| {
-            if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
-                return Ok(Err(SecretError::NotFound));
-            }
-            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
-                return Ok(refusal);
-            }
+        self.secret_dev_desktop_approval_tx(|tx| {
             let now = clock();
             let authority = ApprovalAuthority::DevelopmentDesktop;
             if manifest {
@@ -207,6 +201,40 @@ impl EncryptedStore {
                     now,
                 )
             }
+        })
+    }
+
+    /// The same delete transaction as on the phone, without a signature.
+    pub fn secret_dev_desktop_delete(
+        &self,
+        bytes: &[u8],
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.secret_dev_desktop_approval_tx(|tx| {
+            self.secret_approval_tx(
+                tx,
+                DEV_DESKTOP_FINGERPRINT,
+                ApprovalAuthority::DevelopmentDesktop,
+                bytes,
+                None,
+                true,
+                clock(),
+            )
+        })
+    }
+
+    fn secret_dev_desktop_approval_tx(
+        &self,
+        approve: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<Result<Value, SecretError>>,
+    ) -> Result<Value, SecretError> {
+        self.fenced_write(|tx| {
+            if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
+                return Ok(Err(SecretError::NotFound));
+            }
+            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
+                return Ok(refusal);
+            }
+            approve(tx)
         })
         .map_err(|_| SecretError::StoreError)?
     }

@@ -1490,13 +1490,14 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
-            let desktop_secret_home = request
-                .body
-                .as_ref()
-                .is_ok_and(|body| body.method == secret_phone::HOME_OP)
-                && admin
-                    .capture_operator_bind(request.header.channel, request.header.epoch)
-                    .is_some();
+            let trusted_desktop_secrets = request.body.as_ref().is_ok_and(|body| {
+                matches!(
+                    body.method.as_str(),
+                    secret_phone::HOME_OP | secret_phone::LIST_OP | secret_phone::DELETE_OP
+                )
+            }) && admin
+                .capture_operator_bind(request.header.channel, request.header.epoch)
+                .is_some();
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
                     .body
@@ -1550,7 +1551,7 @@ async fn handle_frame(
                     &admin,
                     caller,
                     remote_watch,
-                    desktop_secret_home,
+                    trusted_desktop_secrets,
                 )
                 .await;
             });
@@ -2111,7 +2112,7 @@ async fn dispatch_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
-    desktop_secret_home: bool,
+    trusted_desktop_secrets: bool,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
@@ -2236,11 +2237,24 @@ async fn dispatch_request(
     }
     match caller {
         federation::RouteCaller::Principal(principal) => {
-            if let Some(request) = method
-                .filter(|request| request.method == secret_phone::HOME_OP && desktop_secret_home)
-            {
-                let answer =
-                    secret_phone::serve_home(Arc::clone(surface.store()), &request.params).await;
+            let delete_commit = method.is_some_and(|request| {
+                request.method == secret_phone::DELETE_OP
+                    && request.params.get("envelope_b64url").is_some()
+            });
+            if let Some(request) = method.filter(|request| {
+                trusted_desktop_secrets
+                    && !delete_commit
+                    && matches!(
+                        request.method.as_str(),
+                        secret_phone::HOME_OP | secret_phone::LIST_OP | secret_phone::DELETE_OP
+                    )
+            }) {
+                let answer = secret_phone::serve_trusted_desktop(
+                    Arc::clone(surface.store()),
+                    &request.method,
+                    &request.params,
+                )
+                .await;
                 return send_phone_answer(writer, header, answer).await;
             }
             if let Some(request) = method.as_ref().filter(|request| {
@@ -2250,7 +2264,9 @@ async fn dispatch_request(
                         | "manifest.approve"
                         | secret_phone::OP_APPROVE_ACTION
                         | secret_phone::OP_ACCESS_APPROVE
-                )
+                ) || (trusted_desktop_secrets
+                    && delete_commit
+                    && request.params.get("signature_b64url").is_none())
             }) {
                 return match admin
                     .serve_dev_desktop_approval(
@@ -21867,6 +21883,7 @@ mod tests {
         let hub_tasks = include_str!("federation/hub_tasks.rs");
         let login_daemon = include_str!("login_daemon.rs");
         let login_shared = include_str!("login_shared.rs");
+        let operator_admission = include_str!("operator_admission.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -21927,6 +21944,7 @@ mod tests {
             include_str!("org_learner.rs"),
             login_daemon,
             login_shared,
+            operator_admission,
             include_str!("plugin_reads.rs"),
         ];
         let count = |shape: &str| -> usize {
@@ -21966,10 +21984,11 @@ mod tests {
         for (source, marker) in [
             (login_daemon, "fn complete_claimed("),
             (login_shared, "fn probe_api_key("),
+            (operator_admission, "fn execute_operator_op("),
         ] {
             assert!(
                 source.contains(marker),
-                "the login output pin must scan {marker}"
+                "the daemon output pin must scan {marker}"
             );
             assert!(output_site_arguments(source, &shapes).is_empty());
             let planted = format!(

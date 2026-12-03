@@ -803,6 +803,7 @@ crates/credentials-module/src/github_app_admin_tests.rs INLINE_001 account.corte
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_002 account.cortexkit.io
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_003 hooks.cortexkit.io
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_004 hooks.cortexkit.io
+crates/credentials-module/src/secret_home_vectors_tests.rs INLINE_001 x.test
 crates/credentials-module/src/secret_phone_tests.rs INLINE_001 b.test
 crates/credentials-module/src/secret_phone_tests.rs INLINE_002 a.test
 crates/credentials-module/src/secret_phone_tests.rs INLINE_003 a.test

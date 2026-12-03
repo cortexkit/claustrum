@@ -1,0 +1,19 @@
+{
+  "case": "revoke.result",
+  "reply": {
+    "result": {
+      "outcome": "revoked"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsib3V0Y29tZSI6InJldm9rZWQifX0",
+  "reply_frame_type": "response",
+  "reply_sha256": "34d1da6c9f22eb8d55d295a239a584a061596c13d17a6063dbabf8eb2423dd04",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "grant_id": "01HF7YAT000000000000000001",
+      "op": "admin.secret_revoke_grant",
+      "v": 2
+    }
+  }
+}

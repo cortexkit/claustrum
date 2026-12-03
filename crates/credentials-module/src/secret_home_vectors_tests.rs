@@ -429,7 +429,13 @@ mod secret_home_vectors {
     }
 
     fn pin_desktop_case(name: &str, params: serde_json::Value, reply: &Frame) {
-        let mut sample = case(name, secret_phone::HOME_OP, &reply.body);
+        pin_desktop_sample("secret-home-desktop-v1", name, secret_phone::HOME_OP, params, reply);
+    }
+
+    fn pin_desktop_sample(
+        folder: &str, name: &str, method: &str, params: serde_json::Value, reply: &Frame,
+    ) {
+        let mut sample = case(name, method, &reply.body);
         sample["request"]["params"] = params;
         sample["reply_frame_type"] = json!(match reply.header.ty {
             FrameType::Response => "response",
@@ -437,16 +443,30 @@ mod secret_home_vectors {
             other => panic!("{name}: unexpected reply frame type {other:?}"),
         });
         let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/vectors/secret-home-desktop-v1")
+            .join("tests/vectors")
+            .join(folder)
             .join(format!("{name}.json"));
-        let emitted = serde_json::to_vec_pretty(&sample).unwrap();
         if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
             std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
-            std::fs::write(&pinned, emitted).unwrap();
+            std::fs::write(&pinned, serde_json::to_vec_pretty(&sample).unwrap()).unwrap();
         } else {
             let expected = std::fs::read(&pinned)
                 .unwrap_or_else(|error| panic!("read {}: {error}", pinned.display()));
-            assert_eq!(emitted, expected, "desktop secret.home vector changed: {name}");
+            if name == "put.stored" {
+                // Each put mints a fresh incarnation. Keep the actual captured bytes on
+                // disk, and compare the new reply after substituting just that field.
+                let expected_sample: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+                let body = &mut sample["reply"];
+                assert_eq!(serde_json::to_vec(body).unwrap(), reply.body);
+                let token = body["result"]["incarnation"].as_str().unwrap();
+                assert_eq!(token.len(), 32);
+                assert!(token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                body["result"]["incarnation"] = expected_sample["reply"]["result"]["incarnation"].clone();
+                let bytes = serde_json::to_vec(body).unwrap();
+                sample["reply_b64url"] = json!(URL_SAFE_NO_PAD.encode(&bytes));
+                sample["reply_sha256"] = json!(hex_of(&bytes));
+            }
+            assert_eq!(serde_json::to_vec_pretty(&sample).unwrap(), expected, "desktop vector changed: {name}");
         }
     }
 
@@ -513,15 +533,306 @@ mod secret_home_vectors {
     async fn secret_home_desktop_does_not_open_other_phone_ops() {
         let rig = Rig::new(228).await;
         rig.bind_direct(Some(DESKTOP_APP)).await;
+        enable_dev_delete(&rig);
         let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
         for method in secret_phone::PHONE_OPS {
             // These have their own development-only desktop dispatch.
-            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE) {
+            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE | secret_phone::LIST_OP | secret_phone::DELETE_OP) {
                 continue;
             }
             let reply = rig.route(DESKTOP_CHANNEL, method, json!({})).await;
             assert_eq!(reply.header.ty, FrameType::Response, "{method}");
             assert_eq!(reply.body, refused, "{method}");
         }
+        let signed = json!({"envelope_b64url":"AA","signature_b64url":"AA"});
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, signed).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(reply.body, refused);
+    }
+
+    const DESKTOP_SECRET_NAME: &str = "desktop-key";
+    const DESKTOP_GRANT: &str = "01HF7YAT000000000000000001";
+    const DESKTOP_DELETE_ID: &str = "01HF7YAT000000000000000002";
+    const DESKTOP_INCARNATION: &str = "0123456789abcdef0123456789abcdef";
+    const DESKTOP_SAMPLE_TIME_MS: i64 = 1_700_000_000_000;
+
+    fn put_params() -> serde_json::Value {
+        use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, secret::Secret};
+        let material = deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(b"fixture-only".to_vec())));
+        json!({"op":"admin.secret_put","v":2,"name":DESKTOP_SECRET_NAME,"kind":"agent_api_key",
+            "host":"x.test","location":"authorization_bearer","material_b64url":URL_SAFE_NO_PAD.encode(material.expose())})
+    }
+
+    fn enable_dev_delete(rig: &Rig) {
+        rig.store.set_secret_dev_desktop_approvals_audited(
+            true, AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+        ).unwrap();
+    }
+
+    fn pin_secrets_case(name: &str, method: &str, params: serde_json::Value, reply: &Frame) {
+        pin_desktop_sample("desktop-secrets-v1", name, method, params, reply);
+    }
+
+    fn result(reply: &Frame) -> serde_json::Value {
+        assert_eq!(reply.header.ty, FrameType::Response);
+        serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["result"].clone()
+    }
+
+    fn assert_uniform_refusal(reply: &Frame) {
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(reply.body, serde_json::to_vec(&uniform_not_found()).unwrap());
+    }
+
+    impl Rig {
+        fn db(&self) -> rusqlite::Connection {
+            rusqlite::Connection::open(&self.db_path).unwrap()
+        }
+
+        async fn put_desktop_key(&self) -> Frame {
+            let reply = self.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, put_params()).await;
+            assert_eq!(result(&reply)["status"], "stored");
+            reply
+        }
+
+        fn add_desktop_grant(&self) {
+            assert_eq!(self.db().execute(
+                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id)
+                 SELECT ?1,name,incarnation,'reserved:aft','head','desktop-head','scope','permanent',0,?2,?3,'desktop-agent'
+                 FROM agent_secrets WHERE name=?4",
+                rusqlite::params![DESKTOP_GRANT, DESKTOP_SAMPLE_TIME_MS, "00".repeat(32), DESKTOP_SECRET_NAME],
+            ).unwrap(), 1);
+        }
+
+        async fn phone_with_params(&self, method: &str, params: &serde_json::Value) -> secret_phone::PhoneAnswer {
+            secret_phone::serve_with_lookup(Arc::clone(&self.store), PHONE_FP, Some("production"), method, params,
+                tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE, async { Some(paired_devices()) },
+            ).await
+        }
+
+        async fn register_sample_phone(&self) {
+            let signer = p256::ecdsa::SigningKey::from_slice(&[21; 32]).unwrap();
+            let point = signer.verifying_key().to_encoded_point(false);
+            let approval_pub: String = point.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            let params = json!({"deposit_pub":"10".repeat(32), "approval_pub":approval_pub});
+            let answer = self.phone_with_params("secret.phone_keys_register", &params).await;
+            assert!(matches!(answer, secret_phone::PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})));
+        }
+
+        async fn assert_phone_parity(&self, method: &str, params: &serde_json::Value, desktop: &Frame) {
+            let answer = self.phone_with_params(method, params).await;
+            let (writer, mut replies) = mpsc::channel(1);
+            send_phone_answer(&writer, desktop.header, answer).await.unwrap();
+            let phone = replies.try_recv().unwrap();
+            assert_eq!(desktop.header.ty, phone.header.ty, "{method}");
+            assert_eq!(desktop.body, phone.body, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_list_matches_phone_and_emits_samples() {
+        let rig = Rig::new(229).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        let put = rig.put_desktop_key().await;
+        pin_secrets_case("put.stored", OP_OPERATOR_OP, put_params(), &put);
+        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name=?2",
+            [DESKTOP_INCARNATION, DESKTOP_SECRET_NAME]).unwrap(), 1);
+        rig.add_desktop_grant();
+        use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, secret::Secret};
+        let login_material = deposit_plaintext(&SecretMaterial::SiteLogin {
+            username: Secret::new("fixture-user".to_owned()),
+            password: Secret::new("fixture-only".to_owned()),
+            otpauth: None,
+        });
+        let login = json!({"op":"admin.secret_put","v":2,"name":"desktop-login","kind":"site_login",
+            "origin":"https://x.test","material_b64url":URL_SAFE_NO_PAD.encode(login_material.expose())});
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, login).await;
+        assert_eq!(result(&reply)["status"], "stored");
+        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name='desktop-login'",
+            ["fedcba9876543210fedcba9876543210"]).unwrap(), 1);
+
+        let method = secret_phone::LIST_OP;
+        let params = json!({});
+        // The desktop must work with neither a phone registration nor a pairing answer.
+        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        let listed = result(&reply);
+        assert_eq!(listed["secrets"][0]["grants"][0]["agent_id"], "desktop-agent");
+        assert_eq!(listed["secrets"][1]["kind"], "site_login");
+        let observations: i64 = rig.db().query_row("SELECT count(*) FROM secret_phone_observations", [], |r| r.get(0)).unwrap();
+        assert_eq!(observations, 0);
+        rig.register_sample_phone().await;
+        rig.assert_phone_parity(method, &params, &reply).await;
+        pin_secrets_case("list.result", method, params.clone(), &reply);
+
+        let revoke = json!({"op":"admin.secret_revoke_grant","v":2,"grant_id":DESKTOP_GRANT});
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, revoke.clone()).await;
+        assert_eq!(result(&reply), json!({"outcome":"revoked"}));
+        pin_secrets_case("revoke.result", OP_OPERATOR_OP, revoke, &reply);
+        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_eq!(result(&reply)["secrets"][0]["grants"], json!([]));
+
+        let remote = Rig::new(230).await;
+        remote.bind_direct(Some(DESKTOP_APP)).await;
+        remote.set_self(SELF_MEMBER);
+        remote.set_home(Some(HOME_MEMBER));
+        let reply = remote.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_eq!(result(&reply), json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":HOME_MEMBER}}));
+        remote.assert_phone_parity(method, &params, &reply).await;
+        pin_secrets_case("list.refused.not-home", method, params, &reply);
+    }
+
+    fn delete_envelope(request: &serde_json::Value) -> serde_json::Value {
+        let statement = URL_SAFE_NO_PAD.decode(request["statement_b64url"].as_str().unwrap()).unwrap();
+        json!({"v":"ck-secret-use-envelope/v1","decision":"delete","duration":"none",
+            "device_fingerprint":"0".repeat(32),"issued_at_ms":DESKTOP_SAMPLE_TIME_MS,
+            "grant_expires_at_ms":request["expires_at_ms"],
+            "items":[{"request_id":request["request_id"],"statement_sha256":hex_of(&statement)}]})
+    }
+
+    fn unsigned_commit(envelope: &serde_json::Value) -> serde_json::Value {
+        json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(serde_json::to_vec(envelope).unwrap())})
+    }
+
+    fn assert_delete_counts(rig: &Rig, expected: (i64, i64, i64, i64)) {
+        let counts = rig.db().query_row(
+            "SELECT (SELECT count(*) FROM agent_secrets), (SELECT count(*) FROM secret_grants),
+             (SELECT count(*) FROM secret_pending_requests), (SELECT count(*) FROM secret_approval_replies)",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).unwrap();
+        assert_eq!(counts, expected);
+    }
+
+    async fn desktop_delete_setup(rig: &Rig) -> Frame {
+        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        rig.set_self(SELF_MEMBER);
+        rig.put_desktop_key().await;
+        rig.add_desktop_grant();
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, json!({"name":DESKTOP_SECRET_NAME})).await;
+        assert_eq!(result(&reply)["status"], "approval_required");
+        assert_delete_counts(rig, (1, 1, 1, 0));
+        reply
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_delete_statement_matches_phone() {
+        let rig = Rig::new(231).await;
+        let reply = desktop_delete_setup(&rig).await;
+        rig.register_sample_phone().await;
+        let method = secret_phone::DELETE_OP;
+        rig.assert_phone_parity(method, &json!({"name":DESKTOP_SECRET_NAME}), &reply).await;
+        for (params, error) in [
+            (json!({"name":"missing"}), "not_found"),
+            (json!({"name":"bad name"}), "invalid_params"),
+        ] {
+            let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(if error == "not_found" { &body["result"]["error"]["code"] } else { &body["code"] }, error);
+            rig.assert_phone_parity(method, &params, &reply).await;
+        }
+        let remote = Rig::new(232).await;
+        remote.bind_direct(Some(DESKTOP_APP)).await;
+        remote.set_self(SELF_MEMBER);
+        remote.set_home(Some(HOME_MEMBER));
+        let params = json!({"name":DESKTOP_SECRET_NAME});
+        let reply = remote.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_eq!(result(&reply)["error"]["code"], "secret_home_elsewhere");
+        remote.assert_phone_parity(method, &params, &reply).await;
+        pin_secrets_case("delete.statement.refused.not-home", method, params, &reply);
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_delete_development_commit_removes_secret_and_replays() {
+        let rig = Rig::new(233).await;
+        let request = result(&desktop_delete_setup(&rig).await);
+        let method = secret_phone::DELETE_OP;
+        let envelope = delete_envelope(&request);
+        let mut wrong = envelope.clone();
+        wrong["device_fingerprint"] = json!(PHONE_FP);
+        enable_dev_delete(&rig);
+        let reply = rig.route(DESKTOP_CHANNEL, method, unsigned_commit(&wrong)).await;
+        assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+        assert_delete_counts(&rig, (1, 1, 1, 0));
+
+        let params = unsigned_commit(&envelope);
+        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_eq!(result(&reply), json!({"results":[{"request_id":request["request_id"],"outcome":"granted"}]}));
+        assert_delete_counts(&rig, (0, 0, 0, 1));
+        let audit = rig.store.read_audit(None).unwrap();
+        let entry = audit.last().unwrap();
+        assert_eq!(entry.op, AuditOp::SecretDelete.as_str());
+        assert_eq!(entry.actor, "desktop-development");
+        let replay = rig.route(DESKTOP_CHANNEL, method, params).await;
+        assert_eq!(replay.header.ty, FrameType::Response);
+        assert_eq!(replay.body, reply.body);
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+        assert_delete_counts(&rig, (0, 0, 0, 1));
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_delete_development_switch_off_refuses_and_preserves_rows() {
+        let rig = Rig::new(234).await;
+        let method = secret_phone::DELETE_OP;
+        let request = result(&desktop_delete_setup(&rig).await);
+        // Fix the two random identifiers in the fixture, not in the recorded reply.
+        // The real handler reuses a live statement and validates its bytes on commit.
+        let mut statement: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD.decode(request["statement_b64url"].as_str().unwrap()).unwrap(),
+        ).unwrap();
+        statement["request_id"] = json!(DESKTOP_DELETE_ID);
+        statement["secret"]["incarnation"] = json!(DESKTOP_INCARNATION);
+        let bytes = serde_json::to_vec(&statement).unwrap();
+        let mut db = rig.db();
+        let tx = db.transaction().unwrap();
+        assert_eq!(tx.execute("UPDATE agent_secrets SET incarnation=?1", [DESKTOP_INCARNATION]).unwrap(), 1);
+        assert_eq!(tx.execute("UPDATE secret_grants SET incarnation=?1", [DESKTOP_INCARNATION]).unwrap(), 1);
+        assert_eq!(tx.execute(
+            "UPDATE secret_pending_requests SET request_id=?1, incarnation=?2, statement_bytes=?3, statement_sha256=?4",
+            rusqlite::params![DESKTOP_DELETE_ID, DESKTOP_INCARNATION, bytes, hex_of(&bytes)],
+        ).unwrap(), 1);
+        tx.commit().unwrap();
+
+        let name = json!({"name":DESKTOP_SECRET_NAME});
+        let reply = rig.route(DESKTOP_CHANNEL, method, name.clone()).await;
+        let request = result(&reply);
+        assert_eq!(request["request_id"], DESKTOP_DELETE_ID);
+        pin_secrets_case("delete.statement", method, name, &reply);
+
+        let params = unsigned_commit(&delete_envelope(&request));
+        let audit = rig.store.read_audit(None).unwrap();
+        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_uniform_refusal(&reply);
+        assert_delete_counts(&rig, (1, 1, 1, 0));
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+        pin_secrets_case("delete.commit.refused.setting-off", method, params.clone(), &reply);
+
+        enable_dev_delete(&rig);
+        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        assert_eq!(result(&reply), json!({"results":[{"request_id":DESKTOP_DELETE_ID,"outcome":"granted"}]}));
+        assert_delete_counts(&rig, (0, 0, 0, 1));
+        pin_secrets_case("delete.commit.development", method, params, &reply);
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_unstamped_direct_route_is_refused() {
+        let rig = Rig::new(235).await;
+        rig.bind_direct(None).await;
+        enable_dev_delete(&rig);
+        for (case, method, params) in [
+            ("list", secret_phone::LIST_OP, json!({})),
+            ("put", OP_OPERATOR_OP, put_params()),
+            ("revoke", OP_OPERATOR_OP, json!({"op":"admin.secret_revoke_grant","v":2,"grant_id":DESKTOP_GRANT})),
+            ("delete.statement", secret_phone::DELETE_OP, json!({"name":DESKTOP_SECRET_NAME})),
+            ("delete.commit", secret_phone::DELETE_OP, unsigned_commit(&json!({
+                "v":"ck-secret-use-envelope/v1","decision":"delete","duration":"none",
+                "device_fingerprint":"0".repeat(32),"issued_at_ms":DESKTOP_SAMPLE_TIME_MS,
+                "grant_expires_at_ms":DESKTOP_SAMPLE_TIME_MS + 600_000,
+                "items":[{"request_id":DESKTOP_DELETE_ID,"statement_sha256":"00".repeat(32)}],
+            }))),
+        ] {
+            let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+            assert_uniform_refusal(&reply);
+            pin_secrets_case(&format!("{case}.refused.unstamped"), method, params, &reply);
+        }
+        assert_delete_counts(&rig, (0, 0, 0, 0));
     }
 }

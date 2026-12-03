@@ -3163,7 +3163,7 @@ Each secret call resolves the vault's role from the setting and the live federat
 |---|---|---|---|---|
 | unset | single | served locally, exactly as today | `not_found` | `{"home":true,"home_member_id":null}` |
 | `self` | home | served locally | served (see §14); needs the self id | `{"home":true,"home_member_id":<self id or null>}` |
-| a member id ≠ self id | remote | sender ops forwarded; phone ops and `admin.secret_put` refused `secret_home_elsewhere` | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
+| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
 | a member id with self id absent or equal to it, or store unreadable | — | `remote_setup_incomplete` (permanent; `remedy_member` names this vault only when its self id is known) or `store_error` (transient) | same | same refusal |
 
 Unset keeps every existing behaviour and golden vector byte for byte. On a remote-role vault
@@ -3430,6 +3430,10 @@ case. The signed delete commit follows the same rule.
 
 #### `secret.list`
 
+The trusted desktop route may call `secret.list` without pairing or registered phone
+keys. It gets the same inventory and home-role refusals as the paired, registered phone.
+An unstamped direct route gets the uniform `not_found`.
+
 Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
 location?, origin?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
@@ -3457,8 +3461,9 @@ use the same shape as the agent grants in `secrets`, including `local_use`.
 {"secrets":[{"name":"key","kind":"agent_api_key","incarnation":"0123456789abcdef0123456789abcdef","state":"active","host":"x.test","path_prefix":"/repos/a","location":"header:X-Api-Key","grants":[{"grant_id":"01HF7YB0000000000000000001","scope":{"owner":"reserved:prefrontal-core","kind":"head","ref":"H"},"coverage":"scope","duration":"permanent","agent_id":"agent-A","last_use_ms":1700000003000}],"flow_grants":[]},{"name":"login","kind":"site_login","incarnation":"fedcba9876543210fedcba9876543210","state":"active","origin":"https://x.test","grants":[{"grant_id":"01HF7YB0000000000000000002","scope":{"owner":"reserved:prefrontal-core","kind":"worker","ref":"W"},"coverage":"scope","duration":"hour","expires_at_ms":1700003600000,"agent_id":null,"last_use_ms":1700000002000}],"flow_grants":[]}]}
 ```
 
-Expired grants are swept only after current-pairing registration passes, with one
-`secret_grant_expire` chain row per removal.
+Expired grants are swept only after admission (current-pairing registration for the
+phone, the trusted bind for the desktop), with one `secret_grant_expire` chain row per
+removal.
 
 An API key and a login with live flow grants, neither used yet:
 
@@ -3484,6 +3489,10 @@ statement. A name with no row answers the uniform `not_found`; an unset self mem
 answers `secret_setup_incomplete`. A repeat while a live delete request exists for that
 incarnation returns the same request.
 
+The trusted desktop route may request this same statement without pairing or phone keys.
+Step 1 does not delete the secret and is available even when development approvals are off.
+Other direct routes get the uniform `not_found`.
+
 <!-- golden:delete.request.name -->
 ```json
 {"name":"key"}
@@ -3494,9 +3503,17 @@ incarnation returns the same request.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInYiOiJjay1zZWNyZXQtZGVsZXRlLXN0YXRlbWVudC92MSJ9","expires_at_ms":1700000600000}
 ```
 
-Step 2 is `{envelope_b64url, signature_b64url}` with a `delete` envelope (no `card_ref`).
+On the phone, step 2 is `{envelope_b64url, signature_b64url}` with a `delete` envelope
+(no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
+
+For now the trusted desktop route can commit only in the [development form](#development-desktop-approvals):
+`{envelope_b64url}` with the same canonical delete envelope and the all-zero device
+fingerprint. The same statement, timing and replay checks apply, except for signature
+verification. An identical resend inside the phone's replay window gets the original
+reply. A signed commit, a commit with the development setting off, or a commit on an
+unstamped direct route gets the uniform `not_found`.
 
 <!-- golden:delete.request.signed -->
 ```json
@@ -3512,6 +3529,9 @@ deletion committed.
 
 Request `{grant_id}`. Unsigned, because it only removes access. Reply `{outcome}`:
 `revoked`, or `not_found` for an unknown or expired grant.
+
+The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
+this phone method.
 
 <!-- golden:revoke_grant.request -->
 ```json
@@ -6925,11 +6945,21 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
+| `admin.secret_put` | 2 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put` |
+| `admin.secret_revoke_grant` | 2 | `grant_id` |
 
 All other decoded bodies are refused before dispatch, including enrollment
-approval, grant creation and the legacy grant revoke. This method does not
+approval, grant creation, the legacy grant revoke, and `admin.secret_delete`.
+To delete, the desktop must request and approve a `secret.delete` statement.
+This method does not
 dispatch raw `permissions.list` or `permissions.revoke` bodies. It neither
 changes `admin.op` nor waives that method's master-key proof.
+
+`admin.secret_put` on the trusted desktop uses the same apply as `ck auth secret put`:
+the same name and scope validation, multi-host, Basic sign-in and local-program
+settings, and home-vault requirement. The request material is never included in
+diagnostics or replies. `admin.secret_revoke_grant` uses the same apply as
+`ck auth secret revoke-grant` and leaves the secret in place.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership or
 credential-kind filter. `admin.status` returns the full inventory. Success is
@@ -6986,7 +7016,7 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
 After admission, `operator.op` refusals are `Response` frames with
 `result.error.{code, class, message}`. The message is fixed plain text. The
 class for a store code comes from the mapping above, not from its message.
-Codes in the mapper are not necessarily reachable by these ten bodies.
+Codes in the mapper are not necessarily reachable by every allowed body.
 
 | Code | Fixed message |
 |---|---|
@@ -7600,10 +7630,9 @@ are on master and CI is green. The tag is immutable once created.
 ## Development desktop approvals
 
 A development route, kept in alpha releases (switched off by default) until signed
-desktop approvals ship, then removed. It exists so the development desktop can approve the same pending agent,
-flow and bot-repository manifest cards as the phone, without desktop keys or a
-daemon stamp identifying a signed desktop app. It is not a production approval
-authority.
+desktop approvals ship, then removed. It lets the development desktop approve the same
+pending work as the phone, without desktop keys. Some methods also require the daemon's
+trusted desktop stamp. It is not a production approval authority.
 
 The persisted `secret.dev_desktop_approvals` switch defaults to off. The operator
 changes it through `ck auth secret dev-desktop-approvals on|off|status`; writes use
@@ -7625,8 +7654,15 @@ on a route the daemon stamped `alfonso-desktop`; every other local caller gets
 envelope is `ck-vault-access-envelope/v1` with the all-zero fingerprint, and it
 works with no phone key registered. Approvals name `desktop-development`.
 
+The switch also opens step 2 of `secret.delete`, and only on a trusted desktop bind
+captured when the frame arrives. The request is exactly `{envelope_b64url}` and the
+canonical `ck-secret-use-envelope/v1` uses decision `delete`, duration `none`, and the
+all-zero fingerprint. A signed commit gets `not_found` even with the switch on. A
+successful commit and its audit use the same transaction as the phone; the actor is
+`desktop-development`.
+
 Decode `envelope_b64url` to the exact canonical phone envelope bytes:
-`ck-secret-use-envelope/v1` for agent and flow requests, or
+`ck-secret-use-envelope/v1` for agent, flow and delete requests, or
 `ck-manifest-binding-envelope/v1` for a manifest proposal. Set
 `device_fingerprint` to `00000000000000000000000000000000` (32 zeros). The vault
 uses the existing approval transactions and all their canonical-form, statement
@@ -7645,3 +7681,7 @@ requirements are unchanged, even while this switch is on.
 
 Vault-generated request/reply samples, including refusals, are in
 `crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v1/`.
+The trusted desktop Secrets page samples (list, put, revoke, both delete steps and
+refusals) are in `crates/credentials-module/tests/vectors/desktop-secrets-v1/`.
+Regenerate them through the real routes with `CK_EMIT_SECRET_VECTORS=1` and the
+`desktop_secrets` test filter.

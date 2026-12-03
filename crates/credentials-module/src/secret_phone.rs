@@ -18,6 +18,8 @@ pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
 pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
 pub(crate) const OP_APPROVE_ACTION: &str = "policy.approve_action";
 pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
+pub(crate) const LIST_OP: &str = "secret.list";
+pub(crate) const DELETE_OP: &str = "secret.delete";
 pub const PHONE_OPS: [&str; 10] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
@@ -26,8 +28,8 @@ pub const PHONE_OPS: [&str; 10] = [
     "manifest.approve",
     OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
-    "secret.list",
-    "secret.delete",
+    LIST_OP,
+    DELETE_OP,
     "secret.revoke_grant",
 ];
 
@@ -40,7 +42,7 @@ pub fn is_phone_op(method: &str) -> bool {
 pub const ATTESTED_PHONE_OPS: [&str; 6] = [
     "secret.phone_keys_register",
     "secret.approve",
-    "secret.delete",
+    DELETE_OP,
     "manifest.approve",
     OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
@@ -134,15 +136,29 @@ pub async fn serve(
     .await
 }
 
-/// The trusted desktop bind replaces phone pairing for this read-only query.
-pub async fn serve_home(store: Arc<EncryptedStore>, params: &Value) -> PhoneAnswer {
-    if let Err(error) = parse(HOME_OP, params) {
-        return answer(Err(error));
-    }
+/// The trusted desktop bind replaces pairing and phone registration for these
+/// operations. A delete statement alone cannot remove anything.
+pub async fn serve_trusted_desktop(
+    store: Arc<EncryptedStore>,
+    method: &str,
+    params: &Value,
+) -> PhoneAnswer {
+    let op = match parse(method, params) {
+        Ok(op) => op,
+        Err(error) => return answer(Err(error)),
+    };
+    let clock = broker_action_clock();
     answer(
-        tokio::task::spawn_blocking(move || store.secret_home_reply())
-            .await
-            .unwrap_or(Err(SecretError::StoreError)),
+        tokio::task::spawn_blocking(move || match op {
+            PhoneOperation::Home => store.secret_home_reply(),
+            PhoneOperation::List => store.secret_desktop_list(clock),
+            PhoneOperation::DeleteRequest { name } => {
+                store.secret_desktop_delete_request(&name, clock)
+            }
+            _ => Err(SecretError::NotFound),
+        })
+        .await
+        .unwrap_or(Err(SecretError::StoreError)),
     )
 }
 
@@ -161,11 +177,12 @@ pub async fn serve_dev_desktop(
     }
     tracing::info!(target: "approvals", "admitted development desktop approval");
     let access = method == OP_ACCESS_APPROVE;
+    let delete = method == DELETE_OP;
     let parsed = (|| {
         keys(
             params,
             &["envelope_b64url"],
-            if access { &[] } else { &["card_ref"] },
+            if access || delete { &[] } else { &["card_ref"] },
         )?;
         let envelope = base64(text(params, "envelope_b64url")?)?;
         let card_ref = card_ref(params)?.map(str::to_owned);
@@ -185,6 +202,8 @@ pub async fn serve_dev_desktop(
                 store.broker_action_dev_desktop_approval(&envelope, broker_clock)
             } else if access {
                 store.access_dev_desktop_approval(&envelope, broker_clock)
+            } else if delete {
+                store.secret_dev_desktop_delete(&envelope, broker_clock)
             } else {
                 store.secret_dev_desktop_approval(
                     &envelope,
@@ -271,9 +290,11 @@ async fn serve_with_pairing(
         }
     };
     let broker_clock = broker_action_clock();
-    // Broker-action and access approvals read the clock that recorded samples can fix;
-    // outside tests it is the wall clock.
-    let fixable_clock = method == OP_APPROVE_ACTION || method == OP_ACCESS_APPROVE;
+    // Recorded samples can fix the clock shared with the desktop variants.
+    let fixable_clock = matches!(
+        method,
+        OP_APPROVE_ACTION | OP_ACCESS_APPROVE | LIST_OP | DELETE_OP
+    );
     let clock = move || {
         if fixable_clock {
             broker_clock()
@@ -359,10 +380,10 @@ pub use credentials_core::broker_action::valid_ulid;
 
 pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
     match method {
-        "secret.deposit_keys" | "secret.list" | HOME_OP => {
+        "secret.deposit_keys" | LIST_OP | HOME_OP => {
             keys(params, &[], &[])?;
             Ok(match method {
-                "secret.list" => PhoneOperation::List,
+                LIST_OP => PhoneOperation::List,
                 HOME_OP => PhoneOperation::Home,
                 _ => PhoneOperation::DepositKeys,
             })
@@ -498,13 +519,13 @@ pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, Secr
                 }
             })
         }
-        "secret.approve" | OP_APPROVE_ACTION | "secret.delete"
+        "secret.approve" | OP_APPROVE_ACTION | DELETE_OP
             if params.get("envelope_b64url").is_some() =>
         {
             keys(
                 params,
                 &["envelope_b64url", "signature_b64url"],
-                if method == "secret.delete" {
+                if method == DELETE_OP {
                     &[]
                 } else {
                     &["card_ref"]
@@ -529,7 +550,7 @@ pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, Secr
                 },
             })
         }
-        "secret.delete" => {
+        DELETE_OP => {
             keys(params, &["name"], &[])?;
             agent_secret::validate_name(text(params, "name")?)?;
             Ok(PhoneOperation::DeleteRequest {

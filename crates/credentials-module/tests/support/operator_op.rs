@@ -358,6 +358,151 @@ async fn operator_op_matches_admin_op_for_every_allowed_body() {
     check_operator_parity(|_, _| {}).await;
 }
 
+#[tokio::test]
+async fn operator_op_agent_secret_put_and_revoke_match_authenticated_admin() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::{
+        agent_secret::{deposit_plaintext, SecretMaterial},
+        secret::Secret,
+    };
+
+    const NAME: &str = "desktop-parity";
+    const GRANT: &str = "01HF7YAT000000000000000003";
+    const MARKER: &str = "inert-put-parity-canary";
+    let operator = Rig::new(vec![]);
+    let admin = Rig::new(vec![]);
+    operator.bind_desktop().await;
+    admin.bind(EPOCH, Principal::Direct, None, None).await;
+    let material = URL_SAFE_NO_PAD.encode(
+        deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(
+            MARKER.as_bytes().to_vec(),
+        )))
+        .expose(),
+    );
+    let put = json!({"op":"admin.secret_put","v":2,"name":NAME,"kind":"agent_api_key",
+        "host":"x.test","location":"authorization_bearer","material_b64url":material});
+
+    for (rig, method, params, actor) in [
+        (
+            &operator,
+            OP_OPERATOR_OP,
+            put.clone(),
+            "operator_app:alfonso-desktop",
+        ),
+        (
+            &admin,
+            OP_ADMIN_OP,
+            admin.signed_admin_params(&put).await,
+            "route-admin",
+        ),
+    ] {
+        let reply = rig.request(method, params).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        let (kind, host, incarnation): (String, String, String) = rig
+            .db()
+            .query_row(
+                "SELECT kind,host,incarnation FROM agent_secrets WHERE name=?1",
+                [NAME],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        // Incarnations (and the audit payloads committing to them) are minted
+        // independently. Compare each reply with the record its own apply created.
+        assert_eq!(
+            body,
+            json!({"result":{"status":"stored","incarnation":incarnation}})
+        );
+        assert_eq!((kind.as_str(), host.as_str()), ("agent_api_key", "x.test"));
+        let audit = rig.store.read_audit(None).unwrap();
+        let entry = audit.last().unwrap();
+        assert_eq!(entry.op, AuditOp::SecretStore.as_str());
+        assert_eq!(entry.actor, actor);
+        assert_eq!(
+            entry.credential_id.as_deref(),
+            Some("secret|desktop-parity")
+        );
+        assert!(entry.payload_hash.is_some());
+        assert!(!entry.alarm);
+        let debug = format!("{entry:?}");
+        assert!(!debug.contains(MARKER) && !debug.contains(&material));
+
+        // A shared incarnation lets us compare the revoke audit payload byte-for-byte.
+        assert_eq!(rig.db().execute(
+            "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256)
+             VALUES (?1,?2,?3,'reserved:aft','head','fixture','scope','permanent',0,0,?4)",
+            [GRANT, NAME, "0123456789abcdef0123456789abcdef", &"00".repeat(32)],
+        ).unwrap(), 1);
+    }
+
+    let revoke = json!({"op":"admin.secret_revoke_grant","v":2,"grant_id":GRANT});
+    let terminal = admin
+        .request(OP_ADMIN_OP, admin.signed_admin_params(&revoke).await)
+        .await;
+    let desktop = operator.request(OP_OPERATOR_OP, revoke).await;
+    assert_eq!(desktop.header.ty, FrameType::Response);
+    assert_eq!(desktop.header.ty, terminal.header.ty);
+    assert_eq!(desktop.body, terminal.body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&desktop.body).unwrap(),
+        json!({"result":{"outcome":"revoked"}})
+    );
+    let desktop_audit = operator.store.read_audit(None).unwrap();
+    let terminal_audit = admin.store.read_audit(None).unwrap();
+    let (desktop, terminal) = (
+        desktop_audit.last().unwrap(),
+        terminal_audit.last().unwrap(),
+    );
+    assert_eq!(desktop.op, AuditOp::SecretGrantRevoke.as_str());
+    assert_eq!(desktop.actor, "operator_app:alfonso-desktop");
+    assert_eq!(terminal.actor, "route-admin");
+    assert_eq!(audit_fields(desktop), audit_fields(terminal));
+    for rig in [&operator, &admin] {
+        let counts: (i64, i64) = rig
+            .db()
+            .query_row(
+                "SELECT (SELECT count(*) FROM agent_secrets), (SELECT count(*) FROM secret_grants)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0));
+        assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn operator_op_agent_secret_put_does_not_echo_material_in_debug_or_errors() {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    let marker = "inert-marker-not-canonical-base64url!";
+    let body = json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key",
+        "host":"x.test","location":"authorization_bearer","material_b64url":marker});
+    let request = ReadRequest {
+        method: OP_OPERATOR_OP.into(),
+        params: body.clone(),
+    };
+    let typed: credentials_core::admin_ops::AdminOpBody =
+        serde_json::from_value(body.clone()).unwrap();
+    assert!(!format!("{request:?}").contains(marker));
+    assert!(!format!("{typed:?}").contains(marker));
+    let reply = rig.request(OP_OPERATOR_OP, body).await;
+    assert_refusal(
+        reply,
+        "invalid_credential_id",
+        "permanent",
+        "The vault refused the operation.",
+    );
+    let malformed = json!({"op":"admin.secret_put","v":marker,"material_b64url":marker});
+    let reply = rig.request(OP_OPERATOR_OP, malformed).await;
+    assert_refusal(
+        reply,
+        "invalid_params",
+        "permanent",
+        "The operation parameters are invalid.",
+    );
+}
+
 async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     const CONDITION_ID: &str = "antigravity:operator-fixture";
     const CONSUMER: &str = "operator-fixture-consumer";

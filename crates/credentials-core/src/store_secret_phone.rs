@@ -366,6 +366,41 @@ impl EncryptedStore {
         home_reply(self.secret_home_role())
     }
 
+    /// The module admits only the trusted desktop bind. Neither operation
+    /// needs a phone observation, but both must check the home in the writer.
+    pub fn secret_desktop_list(&self, clock: impl FnOnce() -> i64) -> Result<Value, SecretError> {
+        self.fenced_write(|tx| {
+            if let Some(refusal) =
+                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+            {
+                return Ok(refusal);
+            }
+            self.secret_list_tx(tx, clock()).map(Ok)
+        })
+        .map_err(|_| SecretError::StoreError)?
+    }
+
+    pub fn secret_desktop_delete_request(
+        &self,
+        name: &str,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.fenced_write(|tx| {
+            if let Some(refusal) =
+                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+            {
+                return Ok(refusal);
+            }
+            self.secret_delete_request_tx(tx, name, clock())
+        })
+        .map_err(|_| SecretError::StoreError)?
+    }
+
+    fn secret_list_tx(&self, tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<Value> {
+        sweep(tx, &self.audit_key, now)?;
+        list(tx)
+    }
+
     /// The admission predicate is checked after obtaining the serializing write transaction.
     /// Once admitted, no asynchronous deadline can cancel a partially committed operation.
     pub fn secret_phone_operation(
@@ -438,10 +473,7 @@ impl EncryptedStore {
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
-                PhoneOperation::List => {
-                    sweep(tx, &self.audit_key, op_now)?;
-                    list(tx).map(Ok)
-                }
+                PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
                 PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),

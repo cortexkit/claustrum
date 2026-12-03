@@ -27,6 +27,11 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("grant_revoke_v2", grant_v2.clone()),
         ("enroll_deny", json!({"request_id":"fixture"})),
         ("enroll_revoke", json!({"name":"fixture"})),
+        (
+            "secret_put",
+            json!({"kind":"api_key","name":"fixture","material_b64url":"inert"}),
+        ),
+        ("secret_revoke_grant", json!({"grant_id":"fixture"})),
     ];
     let refused = [
         (
@@ -122,10 +127,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("secret_basic_auth_set", json!({"enabled":true})),
         ("secret_local_programs_set", json!({"enabled":true})),
         ("secret_dev_desktop_approvals_set", json!({"enabled":true})),
-        (
-            "secret_put",
-            json!({"kind":"api_key","name":"fixture","material_b64url":"inert"}),
-        ),
         ("secret_delete", json!({"name":"fixture"})),
         ("module_secret_list", json!({})),
         (
@@ -136,7 +137,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "module_secret_move",
             json!({"from":"fixture","to":"fixture-2"}),
         ),
-        ("secret_revoke_grant", json!({"grant_id":"fixture"})),
         ("secret_home_set", json!({"home":"self"})),
         ("federation_self_set", json!({"member":member})),
         ("transfer_init", json!({"self_member":member})),

@@ -149,6 +149,8 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::GrantRevokeV2 { .. }
             | AdminOpBody::EnrollDeny { .. }
             | AdminOpBody::EnrollRevoke { .. }
+            | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretRevokeGrant { .. }
     )
 }
 

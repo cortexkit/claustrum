@@ -244,8 +244,7 @@ async fn run_pass(
         .await
         .is_ok();
     let clock = broker_action_clock();
-    if let Ok(filings) =
-        store_call(store, move |store| store.access_filing_candidates(clock)).await
+    if let Ok(filings) = store_call(store, move |store| store.access_filing_candidates(clock)).await
     {
         for filing in &filings {
             cingulate.file(store, filing).await;

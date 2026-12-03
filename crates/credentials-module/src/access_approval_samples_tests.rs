@@ -377,8 +377,10 @@ impl Samples {
                 "response"
             }
         };
-        self.cases.push(json!({"name":name,"method":method,"route":route,"at_ms":self.now,
-            "params":params,"frame":kind,"body":body}));
+        self.cases.push(
+            json!({"name":name,"method":method,"route":route,"at_ms":self.now,
+            "params":params,"frame":kind,"body":body}),
+        );
         body["result"].clone()
     }
 
@@ -438,8 +440,15 @@ impl Samples {
 
     /// An approval from the paired production phone.
     async fn approve(&mut self, rig: &Rig, name: &str, params: Value, expect: Expect) -> Value {
-        self.phone(rig, name, params, Some("production"), Some(paired()), expect)
-            .await
+        self.phone(
+            rig,
+            name,
+            params,
+            Some("production"),
+            Some(paired()),
+            expect,
+        )
+        .await
     }
 
     /// Record a statement and, when given, the envelope approving it.
@@ -489,10 +498,22 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
     let mut cards = HashMap::new();
     let refused = |code| Expect::Refused(code, "permanent");
 
-    let grant = grant_op("reserved", "sample-module", "exact", "apikey:openai", "read");
+    let grant = grant_op(
+        "reserved",
+        "sample-module",
+        "exact",
+        "apikey:openai",
+        "read",
+    );
     let params = request("grant-read", &grant);
     let reply = s
-        .desktop(rig, "request_grant_approval_required", REQUEST, params.clone(), Expect::Ok)
+        .desktop(
+            rig,
+            "request_grant_approval_required",
+            REQUEST,
+            params.clone(),
+            Expect::Ok,
+        )
         .await;
     let required = reply["approval_required"].clone();
     let filed = v.sent(FILINGS);
@@ -502,7 +523,13 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
         .await;
     assert_eq!(resend, reply);
     cards.insert("grant", required);
-    let other = grant_op("reserved", "sample-module", "exact", "apikey:google", "read");
+    let other = grant_op(
+        "reserved",
+        "sample-module",
+        "exact",
+        "apikey:google",
+        "read",
+    );
     s.desktop(
         rig,
         "request_key_reused",
@@ -546,13 +573,26 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
         REQUEST,
         request(
             "not-enrolled",
-            &grant_op("enrolled", "sample-not-enrolled", "exact", "apikey:openai", "read"),
+            &grant_op(
+                "enrolled",
+                "sample-not-enrolled",
+                "exact",
+                "apikey:openai",
+                "read",
+            ),
         ),
         refused("principal_not_enrolled"),
     )
     .await;
     enrolled(rig, "sample-taken", NOW - HOUR, None);
-    let taken = pending(rig, "taken", "sample-taken-proposal", None, None, NOW - MINUTE);
+    let taken = pending(
+        rig,
+        "taken",
+        "sample-taken-proposal",
+        None,
+        None,
+        NOW - MINUTE,
+    );
     s.desktop(
         rig,
         "request_enrollment_name_in_use",
@@ -662,7 +702,13 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
         REQUEST,
         request(
             "already-granted",
-            &grant_op("reserved", "sample-module", "exact", "apikey:existing", "read"),
+            &grant_op(
+                "reserved",
+                "sample-module",
+                "exact",
+                "apikey:existing",
+                "read",
+            ),
         ),
         Expect::Ok,
     )
@@ -700,8 +746,14 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
     assert_eq!(reply["declared_covers"], true);
 
     let id = cards["grant"]["request_id"].clone();
-    s.desktop(rig, "status_pending", STATUS, json!({"request_id":id}), Expect::Ok)
-        .await;
+    s.desktop(
+        rig,
+        "status_pending",
+        STATUS,
+        json!({"request_id":id}),
+        Expect::Ok,
+    )
+    .await;
     s.desktop(
         rig,
         "status_unknown",
@@ -773,16 +825,32 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
     .await;
     let request_id = required["request_id"].as_str().unwrap();
     for (name, member, value) in [
-        ("approve_wrong_tag", "v", json!("ck-broker-action-envelope/v1")),
+        (
+            "approve_wrong_tag",
+            "v",
+            json!("ck-broker-action-envelope/v1"),
+        ),
         ("approve_decision_not_allow", "decision", json!("decline")),
         (
             "approve_statement_mismatch",
             "statement_sha256",
             json!(sha256_hex(b"another statement")),
         ),
-        ("approve_stale_issue_time", "issued_at_ms", json!(NOW - 120_001)),
-        ("approve_future_issue_time", "issued_at_ms", json!(NOW + 120_001)),
-        ("approve_issued_before_request", "issued_at_ms", json!(NOW - 1)),
+        (
+            "approve_stale_issue_time",
+            "issued_at_ms",
+            json!(NOW - 120_001),
+        ),
+        (
+            "approve_future_issue_time",
+            "issued_at_ms",
+            json!(NOW + 120_001),
+        ),
+        (
+            "approve_issued_before_request",
+            "issued_at_ms",
+            json!(NOW - 1),
+        ),
         (
             "approve_wrong_fingerprint",
             "device_fingerprint",
@@ -813,7 +881,9 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
         .await;
     }
 
-    let approved = s.approve(rig, "approve_phone_allow", valid.clone(), Expect::Ok).await;
+    let approved = s
+        .approve(rig, "approve_phone_allow", valid.clone(), Expect::Ok)
+        .await;
     assert_eq!(approved["state"], "approved");
     assert_eq!(approved["result"], json!({"grant_created":true}));
     s.statement("grant_with_computer", required, Some(&valid));
@@ -854,7 +924,11 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
         );
         s.cases.last_mut().unwrap()["body"]["result"]["result"]["enrollment_id"] =
             json!("0".repeat(64));
-        s.statement(&format!("enroll_{card}_grants"), &cards[card], Some(&params));
+        s.statement(
+            &format!("enroll_{card}_grants"),
+            &cards[card],
+            Some(&params),
+        );
     }
 
     // The development route approves with the all-zero fingerprint and no signature.
@@ -896,7 +970,14 @@ async fn failed_decision_cases(s: &mut Samples, v: &Vault) {
         GrantOperation::Read,
     )];
 
-    let changed_id = pending(rig, "changed", "sample-changed", None, Some(&one), NOW - MINUTE);
+    let changed_id = pending(
+        rig,
+        "changed",
+        "sample-changed",
+        None,
+        Some(&one),
+        NOW - MINUTE,
+    );
     let mut op = enroll_op(&changed_id, "sample-changed");
     op["grant_requested"] = json!(true);
     let required = s
@@ -962,7 +1043,14 @@ async fn failed_decision_cases(s: &mut Samples, v: &Vault) {
     s.approve(rig, "approve_failed_identical_resend", params, taken)
         .await;
 
-    let has_grants = pending(rig, "has-grants", "sample-has-grants", None, None, NOW - MINUTE);
+    let has_grants = pending(
+        rig,
+        "has-grants",
+        "sample-has-grants",
+        None,
+        None,
+        NOW - MINUTE,
+    );
     let required = s
         .desktop(
             rig,
@@ -999,7 +1087,13 @@ async fn failed_decision_cases(s: &mut Samples, v: &Vault) {
             REQUEST,
             request(
                 "revoked",
-                &grant_op("enrolled", "sample-revoked", "exact", "apikey:openai", "read"),
+                &grant_op(
+                    "enrolled",
+                    "sample-revoked",
+                    "exact",
+                    "apikey:openai",
+                    "read",
+                ),
             ),
             Expect::Ok,
         )
@@ -1063,7 +1157,13 @@ fn withdraw_owed(rig: &Rig) -> i64 {
 /// requests' cards, and the Cingulate replies the stand-in serves for them.
 async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Value>) {
     let rig = &v.rig;
-    let declined = grant_op("reserved", "sample-module", "category", "web-search", "list");
+    let declined = grant_op(
+        "reserved",
+        "sample-module",
+        "category",
+        "web-search",
+        "list",
+    );
     let required = s
         .desktop(
             rig,
@@ -1085,13 +1185,21 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
         )
     };
     let allow_record = requester_record(&allow_card, allow_statement, "answered", Some("allow"));
-    let decline_record =
-        requester_record(&decline_card, decline_statement, "answered", Some("decline"));
+    let decline_record = requester_record(
+        &decline_card,
+        decline_statement,
+        "answered",
+        Some("decline"),
+    );
     let tombstone =
         json!({"elicitation_id":"el-retired-1","state":"expired","settled_at":NOW - 25 * HOUR});
     let partial = json!({"records":[allow_record],"cursor":3,"continuation":3});
     let last = json!({"records":[decline_record, tombstone],"cursor":7});
-    let pages = [partial.clone(), last.clone(), json!({"records":[],"cursor":7})];
+    let pages = [
+        partial.clone(),
+        last.clone(),
+        json!({"records":[],"cursor":7}),
+    ];
     v.answer(
         ANSWERS,
         Reply::Handler(Responder(Arc::new(move |params: Value| {
@@ -1107,7 +1215,10 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
     v.answer(
         WITHDRAW,
         Reply::Handler(Responder(Arc::new(move |params: Value| {
-            let id = params["elicitation_id"].as_str().unwrap_or_default().to_owned();
+            let id = params["elicitation_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             let statement = filed
                 .lock()
                 .unwrap()
@@ -1146,7 +1257,10 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
     // the ones withdrawn.
     let withdrawals = v.sent(WITHDRAW);
     assert!(!withdrawals.contains(&json!({"elicitation_id":allow_card})));
-    let withdrawn = withdrawals[0]["elicitation_id"].as_str().unwrap().to_owned();
+    let withdrawn = withdrawals[0]["elicitation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let withdrawn_statement = v
         .cards
         .lock()
@@ -1254,7 +1368,13 @@ async fn timing_cases(s: &mut Samples, v: &Vault) {
             REQUEST,
             request(
                 "unanswered",
-                &grant_op("reserved", "sample-module", "exact", "apikey:expiring", "read"),
+                &grant_op(
+                    "reserved",
+                    "sample-module",
+                    "exact",
+                    "apikey:expiring",
+                    "read",
+                ),
             ),
             Expect::Ok,
         )
@@ -1298,7 +1418,13 @@ async fn no_computer_cases(s: &mut Samples) {
             REQUEST,
             request(
                 "no-computer",
-                &grant_op("reserved", "sample-module", "exact", "apikey:openai", "read"),
+                &grant_op(
+                    "reserved",
+                    "sample-module",
+                    "exact",
+                    "apikey:openai",
+                    "read",
+                ),
             ),
             Expect::Ok,
         )
@@ -1331,7 +1457,13 @@ async fn role_cases(s: &mut Samples) {
     rig.store
         .set_secret_home_audited(Some(HOME), AuditCtx::admin(AuditOp::SecretHomeSet))
         .unwrap();
-    let op = grant_op("reserved", "sample-module", "exact", "apikey:openai", "read");
+    let op = grant_op(
+        "reserved",
+        "sample-module",
+        "exact",
+        "apikey:openai",
+        "read",
+    );
     // The role refusal precedes every envelope check, so any well-formed envelope shows it.
     let required = json!({"request_id":sample_id("elsewhere"),
         "statement_b64url":URL_SAFE_NO_PAD.encode(b"{}"),"expires_at_ms":NOW + HOUR});
@@ -1456,15 +1588,27 @@ async fn plugins_cases(s: &mut Samples) {
     pending(rig, "calendar", "sample-calendar", None, None, NOW - MINUTE);
     enrolled(rig, "sample-mail", NOW - 2 * HOUR, Some(NOW - 5 * MINUTE));
     enrolled(rig, "sample-notes", NOW - HOUR, None);
-    s.desktop(rig, "plugins_list", "enrollment.list", json!({}), Expect::Ok)
-        .await;
+    s.desktop(
+        rig,
+        "plugins_list",
+        "enrollment.list",
+        json!({}),
+        Expect::Ok,
+    )
+    .await;
 }
 
 /// The sign-in catalog and starting a sign-in again by login id alone.
 async fn login_cases(s: &mut Samples) {
     let rig = desktop_rig().await;
-    s.desktop(&rig, "login_providers", "login.providers", json!({}), Expect::Ok)
-        .await;
+    s.desktop(
+        &rig,
+        "login_providers",
+        "login.providers",
+        json!({}),
+        Expect::Ok,
+    )
+    .await;
     for id in ["apikey:google", "oauth:google", "oauth:snowflake"] {
         rig.store
             .create(

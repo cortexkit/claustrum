@@ -182,6 +182,10 @@ pub enum PhoneOperation {
         envelope: Vec<u8>,
         signature: Vec<u8>,
     },
+    AccessApprove {
+        envelope: Vec<u8>,
+        signature: Vec<u8>,
+    },
     DeleteRequest {
         name: String,
     },
@@ -382,8 +386,8 @@ impl EncryptedStore {
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
             let role_refusal = if discovering_remote_home { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
-            // A broker action refusal or replay must not even update the phone observation.
-            if !broker_action && !matches!(op, PhoneOperation::DepositKeys) && role_refusal.is_none() {
+            // Neither action nor access approval updates phone observations, even on replay.
+            if !broker_action && !matches!(op, PhoneOperation::AccessApprove { .. } | PhoneOperation::DepositKeys) && role_refusal.is_none() {
                 observation(tx, fingerprint, pairing, observed_at_ms)?;
             }
             if !admitted { return Ok(Err(SecretError::PairingUnavailable)); }
@@ -436,6 +440,7 @@ impl EncryptedStore {
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
                 PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
+                PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
                 PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &format!("fed-phone:{fingerprint}"), op_now).map(Ok),

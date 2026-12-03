@@ -32,6 +32,7 @@ macro_rules! live_access_request {
         "state = 'pending' AND expires_at_ms > ?1"
     };
 }
+pub(super) use live_access_request;
 
 pub enum AccessRequestOutcome {
     /// Return the body without contacting the card service.
@@ -85,7 +86,7 @@ fn is_requestable(op: &AdminOpBody) -> bool {
     )
 }
 
-fn refusal(code: &str, class: &str) -> Value {
+pub(super) fn refusal(code: &str, class: &str) -> Value {
     json!({"error": {"code": code, "class": class}})
 }
 
@@ -93,7 +94,7 @@ fn refused(code: &str, class: &str) -> AccessRequestOutcome {
     AccessRequestOutcome::Reply(refusal(code, class))
 }
 
-fn json_error(error: serde_json::Error) -> rusqlite::Error {
+pub(super) fn json_error(error: serde_json::Error) -> rusqlite::Error {
     rusqlite_err(&format!("access request JSON: {error}"))
 }
 
@@ -509,6 +510,18 @@ impl AccessTarget<'_> {
 type RequestResult = Result<AccessRequestOutcome, SecretError>;
 
 impl EncryptedStore {
+    /// Read the current request state without settling an expired row or card.
+    pub fn access_request_status(
+        &self,
+        request_id: &str,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.store
+            .with_conn(|conn| access_request_status(conn, request_id, clock()))
+            .map_err(|_| SecretError::StoreError)?
+            .ok_or(SecretError::NotFound)
+    }
+
     /// Call only after the module has checked the route's `alfonso-desktop` stamp: the
     /// daemon sets it only on a connection from the trusted, code-signed desktop app, so
     /// it establishes who is asking. This stores the request without granting access.
@@ -680,6 +693,43 @@ impl EncryptedStore {
             )),
         }
     }
+}
+
+fn access_request_status(
+    conn: &Connection,
+    request_id: &str,
+    now: i64,
+) -> rusqlite::Result<Option<Value>> {
+    conn.query_row(
+        concat!(
+            "SELECT CASE WHEN state = 'pending' AND NOT (", live_access_request!(),
+            ") THEN 'expired' ELSE state END, expires_at_ms, reply_json, statement_bytes IS NOT NULL \
+             FROM access_requests WHERE request_id = ?2",
+        ),
+        params![now, request_id],
+        |row| {
+            let state: String = row.get(0)?;
+            let expires_at_ms: i64 = row.get(1)?;
+            let mut status = json!({"state": state, "expires_at_ms": expires_at_ms});
+            if matches!(state.as_str(), "approved" | "failed") {
+                let raw: String = row.get(2)?;
+                let reply: Value = serde_json::from_str(&raw).map_err(json_error)?;
+                if state == "failed" {
+                    status["refusal"] = json!(reply["error"]["code"]
+                        .as_str()
+                        .ok_or_else(|| rusqlite_err("access request is missing its refusal"))?);
+                } else if row.get::<_, bool>(3)? {
+                    status["result"] = reply.get("result").cloned().ok_or_else(|| {
+                        rusqlite_err("approved access request is missing its result")
+                    })?;
+                } else {
+                    status["result"] = reply;
+                }
+            }
+            Ok(status)
+        },
+    )
+    .optional()
 }
 
 #[cfg(test)]

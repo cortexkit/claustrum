@@ -96,6 +96,31 @@ impl ApprovalAuthority<'_> {
 }
 
 impl EncryptedStore {
+    /// Call only for the trusted desktop on a direct development session with no agent
+    /// scope. Recheck the switch under the writer so disabling it cuts off queued approvals.
+    pub fn access_dev_desktop_approval(
+        &self,
+        bytes: &[u8],
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.fenced_write(|tx| {
+            if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
+                return Ok(Err(SecretError::NotFound));
+            }
+            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
+                return Ok(refusal);
+            }
+            self.access_approval_tx(
+                tx,
+                DEV_DESKTOP_FINGERPRINT,
+                ApprovalAuthority::DevelopmentDesktop,
+                bytes,
+                clock(),
+            )
+        })
+        .map_err(|_| SecretError::StoreError)?
+    }
+
     /// The caller must be an unscoped direct development route. Check the switch again
     /// inside the transaction so a queued request cannot outlive its admission.
     pub fn broker_action_dev_desktop_approval(

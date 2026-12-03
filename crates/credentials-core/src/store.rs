@@ -1741,6 +1741,8 @@ mod access_request_id;
 #[path = "store_access_request.rs"]
 mod access_request;
 pub use access_request::{AccessRequestFiling, AccessRequestOutcome};
+#[path = "store_access_approval.rs"]
+mod access_approval;
 
 #[cfg(test)]
 #[path = "store_access_request_storage_tests.rs"]

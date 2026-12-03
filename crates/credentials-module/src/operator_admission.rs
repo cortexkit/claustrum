@@ -84,6 +84,19 @@ impl OperatorBind {
     }
 }
 
+pub(crate) fn admitted_bind<'a>(
+    bind: Option<&'a OperatorBind>,
+    epochs: &RouteEpochMap,
+    header: EnvelopeHeader,
+    params: &Value,
+) -> Option<&'a OperatorBind> {
+    bind.filter(|bind| {
+        bind.admits(header.channel, header.epoch, params, |channel, epoch| {
+            while_live(epochs, channel, epoch, || ()).is_some()
+        })
+    })
+}
+
 /// Check the captured bind before interpreting params as an op. `None` means
 /// the caller was not admitted or the epoch was retired before hand-off.
 pub async fn execute_operator_op(
@@ -93,11 +106,7 @@ pub async fn execute_operator_op(
     header: EnvelopeHeader,
     params: Value,
 ) -> Option<Value> {
-    let bind = bind.filter(|bind| {
-        bind.admits(header.channel, header.epoch, &params, |channel, epoch| {
-            while_live(epochs, channel, epoch, || ()).is_some()
-        })
-    })?;
+    let bind = admitted_bind(bind, epochs, header, &params)?;
     let op = match decode_op(params) {
         Some(op) => op,
         None => return Some(refusal("invalid_params", "permanent")),
@@ -116,7 +125,7 @@ pub async fn execute_operator_op(
     }
 }
 
-fn decode_op(params: Value) -> Option<AdminOpBody> {
+pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
     // The route envelope has decoded params as JSON, but not as an operation.
     // Limit the body before interpreting any of its fields as typed data.
     if serde_json::to_vec(&params).ok()?.len() > MAX_OP_BODY_LEN {

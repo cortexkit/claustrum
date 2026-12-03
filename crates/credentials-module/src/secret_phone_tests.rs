@@ -102,7 +102,7 @@ fn phone_mapping_requires_both_gates_and_exact_authenticated_harness() {
 #[tokio::test]
 async fn phone_allowlist_and_bearers_fail_before_lookup() {
     let (_root, store) = rig("allowlist");
-    assert_eq!(PHONE_OPS.len(), 9);
+    assert_eq!(PHONE_OPS.len(), 10);
     for method in [
         "credential.get",
         "credential.get_scoped",

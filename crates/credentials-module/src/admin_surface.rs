@@ -374,7 +374,10 @@ impl AdminSurface {
                     && unsigned_desktop_development_admission(&bound.principal, bound.scope_present)
             })
         };
-        if !admitted {
+        if !admitted
+            || (method == crate::secret_phone::OP_ACCESS_APPROVE
+                && self.capture_operator_bind(channel, epoch).is_none())
+        {
             return crate::secret_phone::PhoneAnswer::Reply(
                 credentials_core::agent_secret::SecretError::NotFound.body(),
             );

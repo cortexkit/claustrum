@@ -807,10 +807,11 @@ async fn operator_op_rebind_while_waiting_for_the_id_lock_writes_nothing() {
     let waiting = tokio::sync::Barrier::new(2);
     tokio::join!(
         async {
-            let mutation = serve_operator_op(
+            let mutation = serve_operator(
                 RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
                 &writer,
                 &rig.admin,
+                &rig.store,
                 Some(&bind),
                 &rig.routes,
             );
@@ -854,10 +855,11 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
         occupied.wait().await;
         let bind = rig.admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
         let (writer, mut replies) = mpsc::channel(1);
-        let mutation = serve_operator_op(
+        let mutation = serve_operator(
             RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
             &writer,
             &rig.admin,
+            &rig.store,
             Some(&bind),
             &rig.routes,
         );
@@ -887,7 +889,7 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
     });
 }
 
-fn single_blocking_worker() -> tokio::runtime::Runtime {
+pub(super) fn single_blocking_worker() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .enable_all()
@@ -946,10 +948,11 @@ async fn assert_remove_serializes_behind_refresh() {
     }
     let bind = rig.admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
     let (writer, mut replies) = mpsc::channel(1);
-    let mutation = serve_operator_op(
+    let mutation = serve_operator(
         RouteRequest::decode(frame(OP_OPERATOR_OP, remove(id))),
         &writer,
         &rig.admin,
+        &rig.store,
         Some(&bind),
         &rig.routes,
     );

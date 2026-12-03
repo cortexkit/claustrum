@@ -17,13 +17,15 @@ pub const PHONE_OP_DEADLINE: std::time::Duration =
 pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
 pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
 pub(crate) const OP_APPROVE_ACTION: &str = "policy.approve_action";
-pub const PHONE_OPS: [&str; 9] = [
+pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
+pub const PHONE_OPS: [&str; 10] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
     "secret.approve",
     "manifest.approve",
     OP_APPROVE_ACTION,
+    OP_ACCESS_APPROVE,
     "secret.list",
     "secret.delete",
     "secret.revoke_grant",
@@ -35,12 +37,13 @@ pub fn is_phone_op(method: &str) -> bool {
 
 /// These operations establish phone signing authority or act on it. Delete's
 /// statement request is gated too, so an untrusted build cannot create pending work.
-pub const ATTESTED_PHONE_OPS: [&str; 5] = [
+pub const ATTESTED_PHONE_OPS: [&str; 6] = [
     "secret.phone_keys_register",
     "secret.approve",
     "secret.delete",
     "manifest.approve",
     OP_APPROVE_ACTION,
+    OP_ACCESS_APPROVE,
 ];
 
 /// The phone-callable query that says where this account's agent secrets live. It is
@@ -58,7 +61,7 @@ fn before_deadline(now: tokio::time::Instant, deadline: tokio::time::Instant) ->
     now < deadline
 }
 
-fn wall_now_ms() -> i64 {
+pub(crate) fn wall_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -147,8 +150,13 @@ pub async fn serve_dev_desktop(
         Err(error) => return answer_for_method(method, Err(error)),
     }
     tracing::info!(target: "approvals", "admitted development desktop approval");
+    let access = method == OP_ACCESS_APPROVE;
     let parsed = (|| {
-        keys(params, &["envelope_b64url"], &["card_ref"])?;
+        keys(
+            params,
+            &["envelope_b64url"],
+            if access { &[] } else { &["card_ref"] },
+        )?;
         let envelope = base64(text(params, "envelope_b64url")?)?;
         let card_ref = card_ref(params)?.map(str::to_owned);
         Ok((envelope, card_ref))
@@ -165,6 +173,8 @@ pub async fn serve_dev_desktop(
         tokio::task::spawn_blocking(move || {
             if broker_action {
                 store.broker_action_dev_desktop_approval(&envelope, broker_clock)
+            } else if access {
+                store.access_dev_desktop_approval(&envelope, wall_now_ms)
             } else {
                 store.secret_dev_desktop_approval(
                     &envelope,
@@ -460,11 +470,20 @@ pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, Secr
                 ciphertext,
             }))
         }
-        "manifest.approve" => {
+        "manifest.approve" | OP_ACCESS_APPROVE => {
             keys(params, &["envelope_b64url", "signature_b64url"], &[])?;
-            Ok(PhoneOperation::ManifestApprove {
-                envelope: base64(text(params, "envelope_b64url")?)?,
-                signature: base64(text(params, "signature_b64url")?)?,
+            let envelope = base64(text(params, "envelope_b64url")?)?;
+            let signature = base64(text(params, "signature_b64url")?)?;
+            Ok(if method == OP_ACCESS_APPROVE {
+                PhoneOperation::AccessApprove {
+                    envelope,
+                    signature,
+                }
+            } else {
+                PhoneOperation::ManifestApprove {
+                    envelope,
+                    signature,
+                }
             })
         }
         "secret.approve" | OP_APPROVE_ACTION | "secret.delete"

@@ -21,6 +21,10 @@
 //! store → reconcile any dangling refresh intents → ONLY THEN accept reads. A `get`
 //! is never served while a crash-left refresh intent is unresolved.
 
+#[cfg(test)]
+#[path = "../tests/support/access_admission.rs"]
+mod access_admission_tests;
+mod access_request;
 mod account_token_mint;
 mod admin_surface;
 mod broker_action;
@@ -1451,17 +1455,19 @@ async fn handle_frame(
                 login_daemon::serve(method, request, route, admin, Arc::clone(routes));
                 return Ok(true);
             }
-            if request
-                .body
-                .as_ref()
-                .is_ok_and(|r| r.method == OP_OPERATOR_OP)
-            {
+            if request.body.as_ref().is_ok_and(|r| {
+                matches!(
+                    r.method.as_str(),
+                    OP_OPERATOR_OP | access_request::OP_REQUEST | access_request::OP_STATUS
+                )
+            }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
                 let routes = Arc::clone(routes);
+                let store = Arc::clone(surface.store());
                 tokio::spawn(async move {
-                    let _ =
-                        serve_operator_op(request, &route, &admin, bind.as_ref(), &routes).await;
+                    let _ = serve_operator(request, &route, &admin, &store, bind.as_ref(), &routes)
+                        .await;
                 });
                 return Ok(true);
             }
@@ -2012,12 +2018,14 @@ impl std::fmt::Debug for ReadRequest {
         if matches!(
             self.method.as_str(),
             OP_OPERATOR_OP
+                | access_request::OP_REQUEST
                 | OP_REPORT_CONDITION
                 | OP_CLEAR_CONDITION
                 | federation::ingress::OP_REPORT_CONDITION
                 | federation::ingress::OP_CLEAR_CONDITION
                 | broker_action::OP_REQUEST_ACTION
                 | secret_phone::OP_APPROVE_ACTION
+                | secret_phone::OP_ACCESS_APPROVE
                 | policy_token::OP_POLICY_TOKEN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
@@ -2201,7 +2209,10 @@ async fn dispatch_request(
             if let Some(request) = method.as_ref().filter(|request| {
                 matches!(
                     request.method.as_str(),
-                    "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION
+                    "secret.approve"
+                        | "manifest.approve"
+                        | secret_phone::OP_APPROVE_ACTION
+                        | secret_phone::OP_ACCESS_APPROVE
                 )
             }) {
                 return match admin
@@ -2213,26 +2224,13 @@ async fn dispatch_request(
                     )
                     .await
                 {
-                    secret_phone::PhoneAnswer::Reply(reply) => {
-                        send_route_result(writer, header, wrap_result(reply)).await
-                    }
-                    secret_phone::PhoneAnswer::InvalidParams(detail) => {
-                        invalid_params(
-                            writer,
-                            header.ver,
-                            header.channel,
-                            header.epoch,
-                            header.corr,
-                            &detail,
-                        )
-                        .await
-                    }
                     // Desktop approvals never route to the permissions ops, so this answer
                     // can't occur; refusing uniformly keeps a future change from panicking
                     // the route task instead.
                     secret_phone::PhoneAnswer::PermissionsOperatorRequired => {
                         send_route_result(writer, header, uniform_not_found()).await
                     }
+                    answer => send_phone_answer(writer, header, answer).await,
                 };
             }
             if method.as_ref().is_some_and(|request| {
@@ -2303,26 +2301,43 @@ async fn dispatch_request(
                 )
                 .await;
             };
-            match admin
+            let answer = admin
                 .serve_phone(&phone, &request.method, &request.params)
-                .await
-            {
-                secret_phone::PhoneAnswer::Reply(reply) => {
-                    send_route_result(writer, header, wrap_result(reply)).await
-                }
-                secret_phone::PhoneAnswer::PermissionsOperatorRequired => send_route_error(writer,header.ver,header.channel,header.epoch,header.corr,"permissions_operator_required","permissions operations need reserved:cingulate or the local operator's direct route").await,
-                secret_phone::PhoneAnswer::InvalidParams(detail) => {
-                    invalid_params(
-                        writer,
-                        header.ver,
-                        header.channel,
-                        header.epoch,
-                        header.corr,
-                        &detail,
-                    )
-                    .await
-                }
-            }
+                .await;
+            send_phone_answer(writer, header, answer).await
+        }
+    }
+}
+
+async fn send_phone_answer(
+    writer: &mpsc::Sender<Frame>,
+    header: subc_protocol::EnvelopeHeader,
+    answer: secret_phone::PhoneAnswer,
+) -> Result<(), ModuleError> {
+    match answer {
+        secret_phone::PhoneAnswer::Reply(reply) => {
+            send_route_result(writer, header, wrap_result(reply)).await
+        }
+        secret_phone::PhoneAnswer::PermissionsOperatorRequired => send_route_error(
+            writer,
+            header.ver,
+            header.channel,
+            header.epoch,
+            header.corr,
+            "permissions_operator_required",
+            "permissions operations need reserved:cingulate or the local operator's direct route",
+        )
+        .await,
+        secret_phone::PhoneAnswer::InvalidParams(detail) => {
+            invalid_params(
+                writer,
+                header.ver,
+                header.channel,
+                header.epoch,
+                header.corr,
+                &detail,
+            )
+            .await
         }
     }
 }
@@ -2362,17 +2377,30 @@ fn route_result_frame(
     .map_err(|e| ModuleError::Message(e.to_string()))
 }
 
-async fn serve_operator_op(
+async fn serve_operator(
     request: RouteRequest,
     writer: &mpsc::Sender<Frame>,
     admin: &admin_surface::AdminSurface,
+    store: &Arc<EncryptedStore>,
     bind: Option<&operator_admission::OperatorBind>,
-    routes: &RouteEpochs,
+    routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = request.header;
-    let params = request.body.map_err(ModuleError::Json)?.params;
-    let result =
-        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await;
+    let ReadRequest { method, params } = request.body.map_err(ModuleError::Json)?;
+    let result = if method == OP_OPERATOR_OP {
+        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
+    } else {
+        access_request::serve(
+            &method,
+            store,
+            admin.home().outbound(),
+            bind,
+            routes,
+            header,
+            params,
+        )
+        .await
+    };
     if !routes.matches(header.channel, header.epoch) {
         return Ok(());
     }
@@ -3502,6 +3530,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.deposit_keys".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "access.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.approve".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: None, kind: ManagementOperationKind::Mutate },
@@ -3527,6 +3556,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "permissions.list".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "enrollment.list".into(), description: None, kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "login.providers".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.watch".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.revoke".into(), description: None, kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -3549,6 +3580,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Execute an allowed vault operation from the trusted desktop app.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
+            ManagementOperation { name: "operator.request".into(), description: None, kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "operator.request_status".into(), description: None, kind: ManagementOperationKind::Query },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Deposit a consent-attested browser cookie under a reserved principal's deposit grant.".to_string()),
@@ -7521,6 +7554,10 @@ mod tests {
             ),
             (
                 secret_phone::OP_APPROVE_ACTION,
+                json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
+            ),
+            (
+                secret_phone::OP_ACCESS_APPROVE,
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
             ),
             ("secret.list", json!({})),

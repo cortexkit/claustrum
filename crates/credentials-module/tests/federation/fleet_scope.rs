@@ -1,6 +1,6 @@
 //! Named-fleet lifecycle through the Entorhinal routes and the Callosum stand-in.
 
-use super::{member, open_params, peers, refused, set_self, Answer, Vault};
+use super::{member, open_params, peers, refused, rotation, set_self, Answer, Vault};
 use crate::support::{temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
@@ -668,6 +668,51 @@ async fn adopt_changes_batch_sealing_scope_then_retry_is_a_no_op_even_with_pendi
     assert!(epoch_rows(&db, F_B).is_empty());
     assert!(epoch_rows(&db, F_A) == a, "drop changed the current fleet");
     listed(&p.b, Some(F_A), &[entry(Some(F_A), Some(1), &[1])]).await;
+}
+
+#[tokio::test]
+async fn adopted_fleet_imports_new_epoch_with_or_without_explicit_fleet() {
+    let p = Pair::new("fleet-route-import-after-adopt").await;
+    let c = Vault::new(p.root.path(), 3, &p.callosum);
+    p.start_b(true, &[]).await;
+    name(&c, OTHER).await;
+    commit_epoch(&c, &p.callosum, &[]).await;
+    commit_epoch(&p.a, &p.callosum, &[]).await;
+    for joiner in [&p.b, &c] {
+        let wrap = p.wrap(&p.a, joiner).await;
+        assert_eq!(
+            joiner.ok("fleet.epoch_import", import(&wrap, F_A)).await,
+            json!({"epochs":[1],"already_held":false})
+        );
+        adopt(joiner).await;
+    }
+
+    peers(&p.callosum, &[&p.a, &p.b, &c]);
+    let pending = p.a.mint(&[1, 2, 3]).await;
+    p.a.commit(&pending).await;
+    let sealed = p.a.seal().await;
+    assert_eq!(sealed["epoch"], 2);
+
+    for (joiner, fleet) in [(&p.b, None), (&c, Some(F_A))] {
+        refused(
+            joiner.call("fleet.epoch_open", opening(&sealed)).await,
+            "fleet_epoch_unavailable",
+            "transient",
+        );
+        let wrap = json!({"wrap":rotation(&pending, joiner.n)});
+        let params = match fleet {
+            Some(fleet) => import(&wrap, fleet),
+            None => wrap,
+        };
+        assert_eq!(
+            joiner.ok("fleet.epoch_import", params).await,
+            json!({"epochs":[2],"already_held":false})
+        );
+        joiner.open(&sealed).await;
+        let status = joiner.ok("fleet.epoch_status", json!({})).await;
+        assert_eq!(status["held"], json!([1, 2]));
+        assert_eq!(status["current"], 2);
+    }
 }
 
 #[tokio::test]

@@ -941,101 +941,141 @@ impl EncryptedStore {
         grant_requested: bool,
         actor: &str,
     ) -> Result<(String, Option<String>), StoreOpError> {
-        let display_name = display_name
+        let now = now_ms();
+        self.fenced_write(|tx| {
+            self.approve_enrollment_with_requested_grants_tx(
+                tx,
+                ApplyAuthority::AdminMac,
+                request_id,
+                final_name,
+                keep_grants,
+                display_name,
+                grant_requested,
+                actor,
+                now,
+            )
+        })?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn approve_enrollment_with_requested_grants_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        authority: ApplyAuthority<'_>,
+        request_id: &str,
+        final_name: &str,
+        keep_grants: bool,
+        display_name: Option<&str>,
+        grant_requested: bool,
+        actor: &str,
+        now: i64,
+    ) -> rusqlite::Result<Result<(String, Option<String>), StoreOpError>> {
+        authority.assert_approved(tx)?;
+        let Ok(display_name) = display_name
             .map(crate::display_name::validate_display_name)
             .transpose()
-            .map_err(|_| StoreOpError::InvalidDisplayName)?;
+        else {
+            return Ok(Err(StoreOpError::InvalidDisplayName));
+        };
         if !valid_enrollment_name(final_name) {
-            return Err(StoreOpError::InvalidPrincipal);
+            return Ok(Err(StoreOpError::InvalidPrincipal));
         }
-        let now = now_ms();
-        let enrollment_id = mint_hex_32()?;
+        let enrollment_id = match mint_hex_32() {
+            Ok(id) => id,
+            Err(error) => return Ok(Err(error)),
+        };
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
-            let state = tx
+        let state = tx
                 .query_row(
                     "SELECT state, expires_at_ms, display_name, requested_grants_json FROM pending_enrollments WHERE request_id = ?1",
                     [request_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
                 )
                 .optional()?;
-            let Some((state, expires_at_ms, proposed_display_name, requested_grants_json)) = state else {
-                return Ok(Ok(None));
-            };
-            if state != "pending" || expires_at_ms <= now {
-                if state == "pending" && expires_at_ms <= now {
-                    tx.execute(
-                        "UPDATE pending_enrollments SET state = 'expired' WHERE request_id = ?1",
-                        [request_id],
-                    )?;
-                    append_enrollment_event_tx(tx, ENROLL_EXPIRE_SUBJECT, "expired", now, None)?;
-                }
-                return Ok(Ok(None));
+        let Some((state, expires_at_ms, proposed_display_name, requested_grants_json)) = state
+        else {
+            return Ok(Err(StoreOpError::NotFound));
+        };
+        if state != "pending" || expires_at_ms <= now {
+            if state == "pending" && expires_at_ms <= now {
+                tx.execute(
+                    "UPDATE pending_enrollments SET state = 'expired' WHERE request_id = ?1",
+                    [request_id],
+                )?;
+                append_enrollment_event_tx(tx, ENROLL_EXPIRE_SUBJECT, "expired", now, None)?;
             }
-            let live_name: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM enrolled_consumers \
+            return Ok(Err(StoreOpError::NotFound));
+        }
+        let live_name: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM enrolled_consumers \
                  WHERE name = ?1 AND revoked_at_ms IS NULL)",
-                [final_name],
-                |row| row.get(0),
-            )?;
-            if live_name {
-                return Err(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
-                    Some("enrollment name already in use".into()),
-                ));
-            }
-            let has_grants: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM read_grants \
+            [final_name],
+            |row| row.get(0),
+        )?;
+        if live_name {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+                Some("enrollment name already in use".into()),
+            ));
+        }
+        let has_grants: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM read_grants \
                  WHERE principal_kind = 'enrolled' AND principal_id = ?1)",
-                [final_name],
-                |row| row.get(0),
-            )?;
-            if has_grants && !keep_grants {
-                return Ok(Err(StoreOpError::EnrollmentNameHasGrants {
-                    name: final_name.to_string(),
-                }));
-            }
-            let grants = if grant_requested {
-                requested_grants_json.as_deref().map(decode_requested_grants).transpose()?
-            } else {
-                None
-            };
-            let approved_display_name = display_name.clone().or(proposed_display_name);
-            tx.execute(
+            [final_name],
+            |row| row.get(0),
+        )?;
+        if has_grants && !keep_grants {
+            return Ok(Err(StoreOpError::EnrollmentNameHasGrants {
+                name: final_name.to_string(),
+            }));
+        }
+        let grants = if grant_requested {
+            requested_grants_json
+                .as_deref()
+                .map(decode_requested_grants)
+                .transpose()?
+        } else {
+            None
+        };
+        let approved_display_name = display_name.or(proposed_display_name);
+        tx.execute(
                 "INSERT INTO enrolled_consumers \
                  (enrollment_id, name, token_hash, token_generation, approved_at_ms, approved_by, revoked_at_ms, display_name) \
                  VALUES (?1, ?2, NULL, 0, ?3, ?4, NULL, ?5)",
                 rusqlite::params![enrollment_id, final_name, now, actor, approved_display_name],
             )?;
-            tx.execute(
-                "UPDATE pending_enrollments SET state = 'approved', final_name = ?1, \
+        tx.execute(
+            "UPDATE pending_enrollments SET state = 'approved', final_name = ?1, \
                  enrollment_id = ?2, approved_by = ?3, approved_at_ms = ?4 \
                  WHERE request_id = ?5",
-                rusqlite::params![final_name, enrollment_id, actor, now, request_id],
-            )?;
-            append_audit_tx(
+            rusqlite::params![final_name, enrollment_id, actor, now, request_id],
+        )?;
+        append_audit_tx(
+            tx,
+            &audit_key,
+            &AuditRecord {
+                op: AuditOp::EnrollApprove,
+                credential_id: Some(enrollment_id.clone()),
+                payload_hash: None,
+                actor: actor.to_string(),
+                alarm: None,
+            },
+        )?;
+        for grant in grants.iter().flatten() {
+            let (kind, selector) = grant.selector.parts();
+            create_read_grant_audited_tx(
                 tx,
                 &audit_key,
-                &AuditRecord {
-                    op: AuditOp::EnrollApprove,
-                    credential_id: Some(enrollment_id.clone()),
-                    payload_hash: None,
-                    actor: actor.to_string(),
-                    alarm: None,
-                },
+                "enrolled",
+                final_name,
+                kind,
+                selector,
+                grant.operation,
+                now,
+                AuditCtx::route_admin(AuditOp::GrantCreate, actor),
             )?;
-            for grant in grants.iter().flatten() {
-                let (kind, selector) = grant.selector.parts();
-                create_read_grant_audited_tx(
-                    tx, &audit_key, "enrolled", final_name, kind, selector, grant.operation, now,
-                    AuditCtx::route_admin(AuditOp::GrantCreate, actor),
-                )?;
-            }
-            Ok(Ok(Some((enrollment_id.clone(), approved_display_name))))
-        })
-        .map_err(StoreOpError::from)??
-        // Missing and expired requests are gone for approval purposes, not store faults.
-        .ok_or(StoreOpError::NotFound)
+        }
+        Ok(Ok((enrollment_id, approved_display_name)))
     }
 
     /// Deny a live pending request and append exactly one audit row.
@@ -1085,7 +1125,7 @@ impl EncryptedStore {
         })
     }
 
-    /// Resolve a presented enrollment token to the live consumer name it names.
+    /// Resolve a presented enrollment token to its live consumer's id, name and token generation.
     ///
     /// This is the one function that makes an enrollment token SPENDABLE. Until it
     /// existed the ceremony could mint a token, the consumer could persist it, and no
@@ -1111,17 +1151,14 @@ impl EncryptedStore {
     pub fn resolve_enrollment_token(
         &self,
         token: &str,
-    ) -> Result<Option<(String, i64)>, StoreOpError> {
+    ) -> Result<Option<(String, String, i64)>, StoreOpError> {
         let Some(hash) = crate::enrollment::enrollment_secret_hash(token) else {
             // A malformed token is not an error the caller can act on differently from a
             // wrong one, and saying so would separate "badly shaped" from "unknown".
             return Ok(None);
         };
         self.store
-            .with_conn(|conn| {
-                Ok(find_live_enrollment_by_hash(conn, &hash)?
-                    .map(|(_, name, generation)| (name, generation)))
-            })
+            .with_conn(|conn| find_live_enrollment_by_hash(conn, &hash))
             .map_err(StoreOpError::from)
     }
 

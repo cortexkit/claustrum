@@ -145,6 +145,31 @@ use migrations::{
 };
 use refresh::clear_intent_tx;
 
+/// Identifies whether an admin MAC or an approved access request authorizes an enrollment or grant.
+pub(crate) enum ApplyAuthority<'a> {
+    AdminMac,
+    #[allow(dead_code, reason = "Constructed by the access approval handler")]
+    AccessRequest(&'a str),
+}
+
+impl ApplyAuthority<'_> {
+    fn assert_approved(self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        if let Self::AccessRequest(request_id) = self {
+            let approved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM access_requests \
+                 WHERE request_id = ?1 AND state = 'approved')",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            if !approved {
+                // Roll back the transaction if the caller has not recorded approval yet.
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The schema namespace for the credential vault's migrations (independent of any
 /// other domain chain in the same database).
 const SCHEMA_NAMESPACE: &str = "credentials";
@@ -1715,6 +1740,10 @@ mod access_request_id;
 #[cfg(test)]
 #[path = "store_access_request_storage_tests.rs"]
 mod access_request_storage_tests;
+
+#[cfg(test)]
+#[path = "store_shared_apply_tests.rs"]
+mod shared_apply_tests;
 
 #[cfg(test)]
 #[path = "deposit_cookie_tests.rs"]

@@ -320,6 +320,25 @@ pub struct DeclaredGrantListing {
     pub incomplete: bool,
 }
 
+impl DeclaredGrantListing {
+    pub(crate) fn covers(
+        &self,
+        module_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+    ) -> bool {
+        self.rows.iter().any(|row| {
+            row.module_id == module_id
+                && row.grants.grants().iter().any(|grant| {
+                    grant.selector_kind == selector_kind
+                        && grant.selector == selector
+                        && grant.operation == operation
+                })
+        })
+    }
+}
+
 impl EncryptedStore {
     /// Persist a last-seen change and its audit evidence atomically. The caller must
     /// establish bind admission before invoking this method; stored rows confer no authority.
@@ -435,7 +454,9 @@ fn declaration_unchanged(
     })
 }
 
-fn declared_sets_from_conn(conn: &rusqlite::Connection) -> rusqlite::Result<DeclaredGrantListing> {
+pub(super) fn declared_sets_from_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<DeclaredGrantListing> {
     if read_schema_version(conn)? < DECLARED_GRANTS_SCHEMA_VERSION {
         return Ok(DeclaredGrantListing::default());
     }

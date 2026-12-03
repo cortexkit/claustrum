@@ -141,16 +141,16 @@ fn enrollment_requested_grants_keep_grants_requires_consent_and_preserves_existi
     assert_eq!(store.audit_tip().unwrap().unwrap().0, before.unwrap().0 + 2);
 }
 
-fn enroll(store: &EncryptedStore) -> String {
+fn enroll(store: &EncryptedStore) -> (String, String) {
     let secret = "ad".repeat(32);
     let request = store
         .propose_enrollment("consumer", &enrollment_secret_hash(&secret).unwrap())
         .unwrap();
-    store
+    let enrollment_id = store
         .approve_enrollment(&request.request_id, "consumer", "operator")
         .unwrap();
     match store.poll_enrollment(&request.request_id, &secret).unwrap() {
-        EnrollmentPoll::Approved { token, .. } => token,
+        EnrollmentPoll::Approved { token, .. } => (token, enrollment_id),
         other => panic!("expected approved, got {other:?}"),
     }
 }
@@ -181,7 +181,7 @@ fn grant(
 #[test]
 fn enrollment_revoke_removes_and_audits_every_grant_and_returns_exact_rows() {
     let (_root, store) = super::taxonomy_tests::rig("enrollment-revoke-grants", 163);
-    let token = enroll(&store);
+    let (token, _) = enroll(&store);
     grant(
         &store,
         "enrolled",
@@ -337,7 +337,7 @@ fn enrollment_approval_requires_explicit_consent_for_retained_or_preprovisioned_
 #[test]
 fn rotating_a_token_does_not_decode_unrelated_live_token_rows() {
     let (_root, store) = super::taxonomy_tests::rig("enrollment-rotation-isolated", 165);
-    let token = enroll(&store);
+    let (token, enrollment_id) = enroll(&store);
     store.with_raw_conn(|conn| conn.execute(
         "INSERT INTO enrolled_consumers (enrollment_id, name, token_hash, approved_at_ms, approved_by) \
          VALUES ('unrelated', 'unrelated', X'00', 0, 'test')", [],
@@ -348,14 +348,14 @@ fn rotating_a_token_does_not_decode_unrelated_live_token_rows() {
     assert_eq!(store.resolve_enrollment_token(&token).unwrap(), None);
     assert_eq!(
         store.resolve_enrollment_token(&rotated.token).unwrap(),
-        Some(("consumer".into(), 2))
+        Some((enrollment_id, "consumer".into(), 2))
     );
 }
 
 #[test]
 fn enrollment_rotation_preserves_grants_and_generation() {
     let (_root, store) = super::taxonomy_tests::rig("enrollment-rotation-grants", 165);
-    let token = enroll(&store);
+    let (token, enrollment_id) = enroll(&store);
     grant(
         &store,
         "enrolled",
@@ -369,7 +369,7 @@ fn enrollment_rotation_preserves_grants_and_generation() {
     assert_eq!(store.resolve_enrollment_token(&token).unwrap(), None);
     assert_eq!(
         store.resolve_enrollment_token(&rotated.token).unwrap(),
-        Some(("consumer".into(), 2))
+        Some((enrollment_id, "consumer".into(), 2))
     );
     assert_eq!(store.list_read_grants().unwrap(), grants);
     assert_eq!(store.grants_generation().unwrap(), generation);
@@ -378,7 +378,7 @@ fn enrollment_rotation_preserves_grants_and_generation() {
 #[test]
 fn enrollment_revoke_rolls_back_grants_token_and_generation_on_audit_failure() {
     let (_root, store) = super::taxonomy_tests::rig("enrollment-revoke-rollback", 166);
-    let token = enroll(&store);
+    let (token, enrollment_id) = enroll(&store);
     grant(
         &store,
         "enrolled",
@@ -400,7 +400,7 @@ fn enrollment_revoke_rolls_back_grants_token_and_generation_on_audit_failure() {
     assert!(store.revoke_enrollment("consumer", "operator").is_err());
     assert_eq!(
         store.resolve_enrollment_token(&token).unwrap(),
-        Some(("consumer".into(), 1))
+        Some((enrollment_id, "consumer".into(), 1))
     );
     assert_eq!(store.list_read_grants().unwrap(), grants);
     assert_eq!(store.grants_generation().unwrap(), generation);

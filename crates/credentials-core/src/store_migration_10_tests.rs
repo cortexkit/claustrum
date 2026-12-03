@@ -3017,10 +3017,11 @@ fn declared_operator_revoke_refuses_inventory_only_and_revokes_hand_duplicates()
         apply(&store, revoke("reserved"), "test"),
         Err(StoreOpError::NotFound)
     ));
-    assert!(apply(&store, create(), "test")
-        .unwrap()
-        .get("declared_covers")
-        .is_none());
+    assert_eq!(
+        apply(&store, create(), "test").unwrap(),
+        serde_json::json!({"grant_created": true})
+    );
+    assert_eq!(store.list_read_grants().unwrap().len(), 1);
 }
 
 /// A repeated identical grant reports `already_granted` and writes nothing: no audit
@@ -4016,7 +4017,7 @@ fn revoked_reissued_expired_and_reenrolled_requests_are_superseded_without_hash_
     ));
     assert_eq!(
         store.resolve_enrollment_token(&reissued.token).unwrap(),
-        Some(("repair-name".into(), 1))
+        Some((reissue_id.clone(), "repair-name".into(), 1))
     );
     let hash_after_poll: String = store
         .with_raw_conn(|conn| {
@@ -4196,7 +4197,7 @@ fn enrollment_expiry_sweep_recovers_pruned_approvals_without_retiring_issued_tok
         let request = store
             .propose_enrollment(name, &enrollment_secret_hash(&secret).unwrap())
             .expect("propose enrollment");
-        store
+        let enrollment_id = store
             .approve_enrollment(&request.request_id, name, "operator")
             .expect("approve enrollment");
         match name {
@@ -4207,13 +4208,13 @@ fn enrollment_expiry_sweep_recovers_pruned_approvals_without_retiring_issued_tok
                 else {
                     panic!("expected an approved token");
                 };
-                issued.push((name, token));
+                issued.push((enrollment_id, name, token));
             }
             "reissued" => {
                 let token = store
                     .reissue_enrollment(name, "operator")
                     .expect("reissue token");
-                issued.push((name, token.token));
+                issued.push((enrollment_id, name, token.token));
             }
             _ => {}
         }
@@ -4237,10 +4238,10 @@ fn enrollment_expiry_sweep_recovers_pruned_approvals_without_retiring_issued_tok
     store
         .approve_enrollment(&replacement.request_id, "pruned", "operator")
         .expect("approve the same name after the sweep repairs a pruned approval");
-    for (name, token) in issued {
+    for (enrollment_id, name, token) in issued {
         assert_eq!(
             store.resolve_enrollment_token(&token).unwrap(),
-            Some((name.to_string(), 1)),
+            Some((enrollment_id, name.to_string(), 1)),
             "a pruned request must not retire a {name} token"
         );
     }

@@ -566,16 +566,18 @@ impl EncryptedStore {
         operation: GrantOperation,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        validate_read_grant(
-            principal_kind,
-            principal_id,
-            selector_kind,
-            selector,
-            operation,
-        )?;
         let now = now_ms();
-        let changed = self.fenced_write(|tx| {
-            create_read_grant_audited_tx(
+        self.fenced_write(|tx| {
+            if let Err(error) = validate_read_grant(
+                principal_kind,
+                principal_id,
+                selector_kind,
+                selector,
+                operation,
+            ) {
+                return Ok(Err(error));
+            }
+            let changed = create_read_grant_audited_tx(
                 tx,
                 &self.audit_key,
                 principal_kind,
@@ -585,12 +587,122 @@ impl EncryptedStore {
                 operation,
                 now,
                 ctx,
+            )?;
+            if changed == 0 {
+                return Ok(Err(StoreOpError::AlreadyExists));
+            }
+            Ok(Ok(()))
+        })?
+    }
+
+    pub(crate) fn grant_create_v2(
+        &self,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        actor: &str,
+    ) -> Result<serde_json::Value, StoreOpError> {
+        let now = now_ms();
+        self.fenced_write(|tx| {
+            self.grant_create_v2_tx(
+                tx,
+                ApplyAuthority::AdminMac,
+                principal_kind,
+                principal_id,
+                selector_kind,
+                selector,
+                operation,
+                actor,
+                now,
             )
-        })?;
-        if changed == 0 {
-            return Err(StoreOpError::AlreadyExists);
+        })?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grant_create_v2_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        authority: ApplyAuthority<'_>,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        actor: &str,
+        now: i64,
+    ) -> rusqlite::Result<Result<serde_json::Value, StoreOpError>> {
+        authority.assert_approved(tx)?;
+        if selector_kind == SelectorKind::Category && !crate::catalog::valid_category_name(selector)
+        {
+            return Ok(Err(StoreOpError::InvalidCategoryName));
         }
-        Ok(())
+        // Give the transfer-key refusal precedence over the generic grant validator.
+        if selector_kind == SelectorKind::Exact
+            && crate::federation::transfer_key_admits_grant(
+                selector,
+                &format!("{principal_kind}:{principal_id}"),
+                operation,
+            )
+            .is_err()
+        {
+            return Ok(Err(crate::federation::key_grant_refusal(selector)));
+        }
+        if let Err(error) = validate_read_grant(
+            principal_kind,
+            principal_id,
+            selector_kind,
+            selector,
+            operation,
+        ) {
+            return Ok(Err(error));
+        }
+        let changed = create_read_grant_audited_tx(
+            tx,
+            &self.audit_key,
+            principal_kind,
+            principal_id,
+            selector_kind,
+            selector,
+            operation,
+            now,
+            AuditCtx::route_admin(AuditOp::GrantCreate, actor),
+        )?;
+        Ok(Ok(Self::grant_create_v2_result_tx(
+            tx,
+            principal_kind,
+            principal_id,
+            selector_kind,
+            selector,
+            operation,
+            changed != 0,
+        )))
+    }
+
+    pub(crate) fn grant_create_v2_result_tx(
+        tx: &rusqlite::Transaction<'_>,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        created: bool,
+    ) -> serde_json::Value {
+        let mut result = if created {
+            serde_json::json!({"grant_created": true})
+        } else {
+            serde_json::json!({"grant_created": false, "already_granted": true})
+        };
+        // The declaration inventory is advisory; a listing fault must not hide a grant.
+        if principal_kind == "reserved"
+            && declared_grants::declared_sets_from_conn(tx).is_ok_and(|listing| {
+                listing.covers(principal_id, selector_kind, selector, operation)
+            })
+        {
+            result["declared_covers"] = serde_json::json!(true);
+        }
+        result
     }
 
     /// Revoke exactly one selector-kind-specific grant and audit the transition.

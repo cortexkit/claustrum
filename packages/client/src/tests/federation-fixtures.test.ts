@@ -41,13 +41,17 @@ test('remote Anthropic and Antigravity producer get replies decode', () => {
 test('remote inventory producer rows decode through decodeScopedInventory', () => {
   const inventory = decodeScopedInventory(fixture.clients.inventory, () => {})
   expect(inventory.rows).toHaveLength(2)
-  for (const [adapter, method] of [['anthropic', 'oauth'], ['antigravity', 'antigravity']] as const) {
+  for (const [adapter, method, fusiformId] of [
+    ['anthropic', 'oauth', 'anthropic'],
+    ['antigravity', 'antigravity', undefined],
+  ] as const) {
     const row = inventory.rows.find((entry) => entry.id === `oauth:${adapter}:fixture`)
     expect(row).toMatchObject({
       credentialType: 'oauth', refreshAdapter: adapter, authMethod: method,
       categories: ['llm-provider'], accountId: `fixture-${adapter}-account`,
       email: 'fixture@example.invalid', orgName: 'Fixture Team', state: 'active', recordVersion: 1,
     })
+    expect(row?.fusiformProviderId).toBe(fusiformId)
   }
 })
 

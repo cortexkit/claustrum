@@ -1748,6 +1748,16 @@ mod connectors_contract {
             store.create(id, &key).unwrap();
             grant_for(&store, reader, id, GrantOperation::List);
         }
+        for (id, adapter) in [
+            ("oauth:anthropic", "anthropic"),
+            ("oauth:anthropic:work", "anthropic"),
+            ("chatgpt:openai:work", "openai"),
+            ("antigravity:google", "antigravity"),
+            ("oauth:gmail", "gmail"),
+        ] {
+            store.create(id, &oauth_record_with_adapter(adapter)).unwrap();
+            grant_for(&store, reader, id, GrantOperation::List);
+        }
         for id in ["apikey:customconnector:copy", "oauth:anthropic:copy"] {
             store
                 .remote_add_audited(&NewRemoteRecord {
@@ -1773,7 +1783,12 @@ mod connectors_contract {
             ("apikey:customconnector", Some(json!("anthropic"))),
             ("apikey:customconnector:copy", Some(json!("anthropic"))),
             ("apikey:unmapped", None),
-            ("oauth:anthropic:copy", None),
+            ("oauth:anthropic:copy", Some(json!("anthropic"))),
+            ("oauth:anthropic", Some(json!("anthropic"))),
+            ("oauth:anthropic:work", Some(json!("anthropic"))),
+            ("chatgpt:openai:work", Some(json!("openai"))),
+            ("antigravity:google", Some(json!("google"))),
+            ("oauth:gmail", None),
         ] {
             let scoped_row = scoped["result"]["credentials"]
                 .as_array()

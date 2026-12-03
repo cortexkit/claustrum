@@ -900,12 +900,26 @@ Two provider-id fields answer different questions:
 | Field | Meaning |
 |---|---|
 | `provider_ids` | Stored routing ids, per credential, in ascending byte order; `[]` when unset. |
-| `fusiform_provider_id` | One Fusiform provider id per provider row, projected at read time from the catalog or registration; omitted when unmapped. |
+| `fusiform_provider_id` | One Fusiform provider id per provider row, projected at read time from the API-key catalog row, login catalog row or provider registration, in that order; omitted when unmapped. |
 
-Apps join to Fusiform's provider card (name, logo and docs) on `fusiform_provider_id`,
-not on the routing `provider_ids`. The provider-card mapping is optional; rows omit
-it when no provider-card mapping is available. Every `credential.list_scoped` row
-carries its stored `provider_ids`.
+Apps join to Fusiform's provider card (name, logo and docs) and plan prices on
+`fusiform_provider_id`, not on the routing `provider_ids`. Subscription logins use
+the following catalog mapping, including labeled ids and remote copies. Company
+AI gateway rows omit the field.
+
+| Login catalog key | `fusiform_provider_id` |
+|---|---|
+| `anthropic` | `anthropic` |
+| `openai` (ChatGPT) | `openai` |
+| `xai` | `xai` |
+| `github-copilot` | `github-copilot` |
+| `kimi` | `kimi-code-plan-global` |
+| `meta` | `meta` |
+| `google` (Gemini CLI) | `google` |
+| `antigravity` | `google` |
+| `gmail`, `cursor`, `devin`, `snowflake`, `digitalocean` | Omitted; no confirmed mapping. |
+
+Every `credential.list_scoped` row carries its stored `provider_ids`.
 `ck auth put` and API-key or subscription `ck auth login` store the catalog row's
 defaults at creation when no `--provider-id` is given. Explicit ids win over defaults;
 replacement preserves an existing set. Existing records are never automatically
@@ -4665,7 +4679,7 @@ and the vault's health counts.
 | `id`, `incarnation` | The credential id and its current incarnation. |
 | `kind` | `account` or `api_key`. |
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
-| `fusiform_provider_id?` | One Fusiform provider id per provider row, projected at read time from the catalog or registration; omitted when unmapped. |
+| `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
@@ -4720,9 +4734,10 @@ ends an existing phone watch with the same `phone_access_off` refusal.
 
 Generated samples and their `SHA256SUMS` are in
 `crates/credentials-module/tests/vectors/connectors-v1/`. `inventory.json` includes
-an account with identity and plan, a refused OpenAI key with its reason and
-`fusiform_provider_id`, unmapped signed-out and damaged accounts, a home copy with
-its `home_computer`, and the omission of a seeded signing key.
+an Anthropic login with identity and plan, a refused OpenAI key with its reason,
+unmapped signed-out and damaged accounts, a home copy with its `home_computer`,
+and no row for the signing key. The Anthropic login and its copy carry
+`fusiform_provider_id: "anthropic"`; the refused key carries `"openai"`.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other shapes.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.

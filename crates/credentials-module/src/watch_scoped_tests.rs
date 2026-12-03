@@ -657,6 +657,7 @@ mod scoped_watch {
                 assert_eq!(wire.get("hosts"), hosts.as_ref(), "{id}");
                 let fusiform_id = match id.split(':').nth(1) {
                     Some("openai") if id.starts_with("apikey:") => Some("openai"),
+                    Some("anthropic") if id.starts_with("oauth:") => Some("anthropic"),
                     Some("nanogpt") => Some("nano-gpt"),
                     Some("typesafe") => Some("typesafe"),
                     Some("searxng") => Some("searxng"),

@@ -42,7 +42,10 @@ fn remote_inventory_producer_rows_decode_without_dropping_either_adapter() {
     assert!(listing.undecodable_grants.is_empty());
     assert_eq!(listing.credentials.len(), 2);
     assert_eq!(listing.grant_tuples.len(), 2);
-    for (adapter, method) in [("anthropic", "oauth"), ("antigravity", "antigravity")] {
+    for (adapter, method, fusiform_id) in [
+        ("anthropic", "oauth", Some("anthropic")),
+        ("antigravity", "antigravity", None),
+    ] {
         let row = listing
             .credentials
             .iter()
@@ -51,6 +54,7 @@ fn remote_inventory_producer_rows_decode_without_dropping_either_adapter() {
         assert_eq!(row.credential_type, "oauth");
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter));
         assert_eq!(row.auth_method.as_deref(), Some(method));
+        assert_eq!(row.fusiform_provider_id.as_deref(), fusiform_id);
         assert_eq!(row.categories, ["llm-provider"]);
         assert_eq!(row.account_id, Some(format!("fixture-{adapter}-account")));
         assert_eq!(row.state, "active");

@@ -270,7 +270,7 @@ fn provider_catalog_decodes_producer_fusiform_ids_and_hosts() {
         .iter()
         .find(|row| row.id == "oauth:anthropic")
         .unwrap();
-    assert_eq!(oauth.fusiform_provider_id, None);
+    assert_eq!(oauth.fusiform_provider_id.as_deref(), Some("anthropic"));
 }
 
 #[test]
@@ -549,7 +549,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     condition: None,
                     github_app: None,
-                    fusiform_provider_id: None,
+                    fusiform_provider_id: Some("google".into()),
                     hosts: Some(vec![
                         "cloudcode-pa.googleapis.com".into(),
                         "daily-cloudcode-pa.googleapis.com".into(),
@@ -624,7 +624,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     condition: None,
                     github_app: None,
-                    fusiform_provider_id: None,
+                    fusiform_provider_id: Some("openai".into()),
                     hosts: Some(vec!["chatgpt.com".into()]),
                     id: "chatgpt:openai".into(),
                     categories: vec!["llm-provider".into()],
@@ -682,7 +682,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     condition: None,
                     github_app: None,
-                    fusiform_provider_id: None,
+                    fusiform_provider_id: Some("anthropic".into()),
                     hosts: Some(vec!["api.anthropic.com".into()]),
                     id: "oauth:anthropic".into(),
                     categories: vec!["anthropic-native".into(), "llm-provider".into()],
@@ -714,7 +714,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     operation: "read".into()
                 },
             ],
-            view: "ZpQXQD4HjW5CEc306xB9eZGX6QWH0btDat2EE9trGvk=".into(),
+            view: "gyGJhZ7A+vipdbtx9m2FEVCifm74/pcp7RBIF7BeKDA=".into(),
             undecodable_credentials: vec![],
             undecodable_grants: vec![],
         }
@@ -888,7 +888,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 plan_tier_since_ms: None,
                 condition: None,
                 github_app: None,
-                fusiform_provider_id: None,
+                fusiform_provider_id: Some("anthropic".into()),
                 hosts: Some(vec!["api.anthropic.com".into()]),
                 id: "oauth:anthropic".into(),
                 categories: vec!["llm-provider".into()],
@@ -912,7 +912,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 selector: "llm-provider".into(),
                 operation: "list".into()
             }],
-            view: "39TceUxCNGHlFlpJf0azxLBzAlmg261DiBVAYgYcer0=".into(),
+            view: "4ON4PR+EUbkxsWleNyIwmiW8oU4ZuzB0ZKdb1ropG4E=".into(),
             undecodable_credentials: vec![],
             undecodable_grants: vec![],
         }

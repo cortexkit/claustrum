@@ -482,6 +482,9 @@ pub struct LoginProvider {
     pub connector_display_name: Option<&'static str>,
     /// A connectors-page category; group-based categories take precedence.
     pub connector_category: Option<&'static str>,
+    /// The model catalog id for this login's provider card and plan rows, when
+    /// confirmed. Kept on the login row for display; it is not a routing id.
+    pub fusiform_provider_id: Option<&'static str>,
     pub authorize_url: &'static str,
     pub token_url: &'static str,
     pub client_id: &'static str,
@@ -521,6 +524,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "anthropic",
         connector_display_name: Some("Claude"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("anthropic"),
         authorize_url: refresh_adapters::anthropic::AUTHORIZE_URL,
         token_url: refresh_adapters::anthropic::LOGIN_TOKEN_URL,
         client_id: refresh_adapters::anthropic::CLAUDE_CODE_CLIENT_ID,
@@ -548,6 +552,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "openai",
         connector_display_name: Some("ChatGPT"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("openai"),
         authorize_url: refresh_adapters::openai::AUTHORIZE_URL,
         token_url: refresh_adapters::openai::TOKEN_URL,
         client_id: refresh_adapters::openai::CODEX_CLIENT_ID,
@@ -572,6 +577,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "xai",
         connector_display_name: Some("xAI Grok"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("xai"),
         authorize_url: refresh_adapters::xai::AUTHORIZE_URL,
         token_url: refresh_adapters::xai::TOKEN_URL,
         client_id: refresh_adapters::xai::GROK_CLI_CLIENT_ID,
@@ -596,6 +602,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "github-copilot",
         connector_display_name: Some("GitHub Copilot"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("github-copilot"),
         authorize_url: "",
         token_url: refresh_adapters::github_copilot::DEVICE_TOKEN_URL,
         client_id: refresh_adapters::github_copilot::CLIENT_ID,
@@ -620,6 +627,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "kimi",
         connector_display_name: Some("Kimi"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("kimi-code-plan-global"),
         authorize_url: "",
         token_url: refresh_adapters::kimi::TOKEN_URL,
         client_id: refresh_adapters::kimi::CLIENT_ID,
@@ -644,6 +652,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "meta",
         connector_display_name: Some("Meta AI"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("meta"),
         authorize_url: "",
         token_url: refresh_adapters::meta::DEVICE_TOKEN_URL,
         client_id: refresh_adapters::meta::CLIENT_ID,
@@ -668,6 +677,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "google",
         connector_display_name: Some("Gemini"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("google"),
         authorize_url: google::AUTHORIZE_URL,
         token_url: google::TOKEN_URL,
         client_id: "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
@@ -692,6 +702,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "gmail",
         connector_display_name: Some("Gmail"),
         connector_category: Some("communication"),
+        fusiform_provider_id: None,
         authorize_url: google::AUTHORIZE_URL,
         token_url: google::TOKEN_URL,
         client_id: "", // operator-owned Desktop client; supplied by the login flags
@@ -716,6 +727,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "antigravity",
         connector_display_name: Some("Antigravity"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: Some("google"),
         authorize_url: google::AUTHORIZE_URL,
         token_url: google::TOKEN_URL,
         client_id: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
@@ -743,6 +755,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "cursor",
         connector_display_name: Some("Cursor"),
         connector_category: Some("ai_models"),
+        fusiform_provider_id: None,
         authorize_url: refresh_adapters::cursor::LOGIN_URL,
         token_url: refresh_adapters::cursor::TOKEN_URL,
         client_id: "",
@@ -767,6 +780,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "devin",
         connector_display_name: Some("Devin"),
         connector_category: None,
+        fusiform_provider_id: None,
         authorize_url: refresh_adapters::devin::AUTHORIZE_URL,
         token_url: refresh_adapters::devin::TOKEN_URL,
         client_id: "",
@@ -791,6 +805,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "snowflake",
         connector_display_name: Some("Snowflake"),
         connector_category: None,
+        fusiform_provider_id: None,
         authorize_url: refresh_adapters::snowflake::TOKEN_URL_BASE,
         token_url: refresh_adapters::snowflake::TOKEN_URL_BASE,
         client_id: refresh_adapters::snowflake::CLIENT_ID,
@@ -815,6 +830,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         key: "digitalocean",
         connector_display_name: Some("DigitalOcean"),
         connector_category: None,
+        fusiform_provider_id: None,
         authorize_url: refresh_adapters::digitalocean::AUTHORIZE_URL,
         token_url: refresh_adapters::digitalocean::AUTHORIZE_URL,
         client_id: refresh_adapters::digitalocean::CLIENT_ID,
@@ -1001,6 +1017,7 @@ fn catalog_lookup(
 pub struct InventoryProvider {
     pub catalogued: bool,
     pub api_key: Option<&'static ApiKeyProvider>,
+    pub login_fusiform_provider_id: Option<&'static str>,
     pub login_hosts: Option<&'static [&'static str]>,
     pub serves: &'static [ModelVendor],
 }
@@ -1011,6 +1028,10 @@ pub fn inventory_provider(id: &str, login_adapter: Option<&str>) -> InventoryPro
         catalogued: entry.is_some(),
         api_key: match entry {
             Some(CatalogEntry::ApiKey(key)) => Some(key),
+            _ => None,
+        },
+        login_fusiform_provider_id: match entry {
+            Some(CatalogEntry::Login(login)) => login.fusiform_provider_id,
             _ => None,
         },
         login_hosts,
@@ -1267,12 +1288,21 @@ mod tests {
         assert!(uncovered_fusiform_providers(&[], &rows, &[]).is_empty());
     }
 
-    fn assert_published_fusiform_ids(rows: &[ApiKeyProvider], pending: &[(&str, &str)]) {
+    fn assert_published_fusiform_ids<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) {
         let published_ids: std::collections::BTreeSet<_> =
             crate::fusiform_providers::fusiform_providers()
                 .iter()
                 .map(|provider| provider.id.as_str())
                 .collect();
+        for (key, id) in rows {
+            assert!(
+                published_ids.contains(id),
+                "{key} names an unknown Fusiform provider id: {id}"
+            );
+        }
+    }
+
+    fn assert_api_key_fusiform_ids(rows: &[ApiKeyProvider], pending: &[(&str, &str)]) {
         let mut pending_keys = std::collections::BTreeSet::new();
         for &(key, reason) in pending {
             assert!(pending_keys.insert(key), "duplicate pending row: {key}");
@@ -1291,25 +1321,31 @@ mod tests {
                 "pending Fusiform row already has an id: {key}"
             );
         }
-        for row in rows {
-            match row.fusiform_provider_id {
-                Some(id) => assert!(
-                    published_ids.contains(id),
-                    "{} names an unknown Fusiform provider id: {id}",
-                    row.key
-                ),
-                None => assert!(
-                    pending_keys.contains(row.key),
-                    "{} has no Fusiform provider id and is not pending",
-                    row.key
-                ),
-            }
+        for row in rows.iter().filter(|row| row.fusiform_provider_id.is_none()) {
+            assert!(
+                pending_keys.contains(row.key),
+                "{} has no Fusiform provider id and is not pending",
+                row.key
+            );
         }
+        assert_published_fusiform_ids(
+            rows.iter()
+                .filter_map(|row| row.fusiform_provider_id.map(|id| (row.key, id))),
+        );
     }
 
     #[test]
     fn api_key_rows_reference_published_fusiform_providers() {
-        assert_published_fusiform_ids(API_KEY_PROVIDERS, PENDING_FUSIFORM_PROVIDER_IDS);
+        assert_api_key_fusiform_ids(API_KEY_PROVIDERS, PENDING_FUSIFORM_PROVIDER_IDS);
+    }
+
+    #[test]
+    fn login_rows_reference_published_fusiform_providers() {
+        assert_published_fusiform_ids(
+            LOGIN_PROVIDERS
+                .iter()
+                .filter_map(|row| row.fusiform_provider_id.map(|id| (row.key, id))),
+        );
     }
 
     #[test]
@@ -1317,7 +1353,7 @@ mod tests {
     fn api_key_rows_reject_unknown_fusiform_provider_ids() {
         let mut row = API_KEY_PROVIDERS[0].clone();
         row.fusiform_provider_id = Some("not-a-published-fusiform-provider");
-        assert_published_fusiform_ids(&[row], &[]);
+        assert_api_key_fusiform_ids(&[row], &[]);
     }
 
     #[test]
@@ -1325,13 +1361,13 @@ mod tests {
     fn api_key_rows_reject_missing_fusiform_ids_unless_pending() {
         let mut row = API_KEY_PROVIDERS[0].clone();
         row.fusiform_provider_id = None;
-        assert_published_fusiform_ids(&[row], &[]);
+        assert_api_key_fusiform_ids(&[row], &[]);
     }
 
     #[test]
     #[should_panic(expected = "pending Fusiform row already has an id")]
     fn api_key_rows_reject_mapped_fusiform_ids_in_pending_list() {
-        assert_published_fusiform_ids(
+        assert_api_key_fusiform_ids(
             std::slice::from_ref(&API_KEY_PROVIDERS[0]),
             &[("kiro", "pending_fusiform_decision")],
         );
@@ -1340,7 +1376,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "pending Fusiform row is not in the catalog")]
     fn api_key_rows_reject_unknown_keys_in_fusiform_pending_list() {
-        assert_published_fusiform_ids(
+        assert_api_key_fusiform_ids(
             API_KEY_PROVIDERS,
             &[("not-a-catalog-key", "pending_fusiform_decision")],
         );

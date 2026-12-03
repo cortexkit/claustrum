@@ -423,7 +423,7 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
     assert_eq!(rows[0]["fusiform_provider_id"], "nano-gpt");
     assert_eq!(rows[1]["fusiform_provider_id"], "openai");
     assert_eq!(rows[2]["hosts"], json!(["api.anthropic.com"]));
-    assert!(rows[2].get("fusiform_provider_id").is_none());
+    assert_eq!(rows[2]["fusiform_provider_id"], "anthropic");
     cases.push(list_vector_case("descriptor_presence", OP_LIST_SCOPED, listing));
     cases.push(github_app_identity_listing_vector().await);
     cases.push(github_app_attestation_listing_vector().await);

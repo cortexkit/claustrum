@@ -102,12 +102,14 @@ describe('the client speaks the producer-pinned wire', () => {
       for (const [index, row] of inventory.rows.entries()) {
         const emitted = response.result.credentials[index]
         expect(row.providerIds).toEqual(emitted.provider_ids)
+        expect(row.fusiformProviderId).toBe(emitted.fusiform_provider_id)
         expect(row.authMethod).toBe(emitted.auth_method)
         expect(row.planTier).toBe(emitted.plan_tier)
         expect(row.planTierSource).toBe(emitted.plan_tier_source)
       }
     }
     const rows = decodeScopedInventory(responses[1], () => {}).rows
+    expect(rows.map((row) => row.fusiformProviderId)).toEqual(['google', 'openrouter', 'openai', undefined, 'anthropic'])
     expect(rows.map((row) => row.authMethod)).toEqual(['antigravity', 'apikey', 'chatgpt', undefined, 'oauth'])
     expect(rows.some((row) => row.providerIds.length === 0)).toBe(true)
     expect(rows.some((row) => row.providerIds.length > 1)).toBe(true)

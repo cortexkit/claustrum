@@ -14,7 +14,7 @@ use crate::{
     access_cingulate::Cingulate,
     federation::OutboundClient,
     operator_admission::{admitted_bind, decode_op, OperatorBind},
-    secret_phone::wall_now_ms,
+    secret_phone::broker_action_clock,
     RouteEpochs,
 };
 
@@ -52,6 +52,9 @@ pub(crate) async fn serve(
         OP_REQUEST => false,
         _ => return None,
     };
+    // The wall clock outside tests; recorded samples fix it (captured on this thread
+    // before the blocking hand-off).
+    let clock = broker_action_clock();
     let outcome = tokio::task::spawn_blocking(move || {
         if !worker_routes.matches(header.channel, header.epoch) {
             return None;
@@ -59,14 +62,14 @@ pub(crate) async fn serve(
         Some(if status {
             match serde_json::from_value::<StatusParams>(params) {
                 Ok(params) => worker_store
-                    .access_request_status(&params.request_id, wall_now_ms)
+                    .access_request_status(&params.request_id, clock)
                     .map(AccessRequestOutcome::Reply),
                 Err(_) => Err(SecretError::InvalidParams),
             }
         } else {
             match serde_json::from_value::<RequestParams>(params) {
                 Ok(params) => match decode_op(params.op) {
-                    Some(op) => worker_store.request_access(&params.request_key, &op, wall_now_ms),
+                    Some(op) => worker_store.request_access(&params.request_key, &op, clock),
                     None => Err(SecretError::InvalidParams),
                 },
                 Err(_) => Err(SecretError::InvalidParams),

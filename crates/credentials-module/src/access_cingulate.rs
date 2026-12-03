@@ -13,8 +13,11 @@ use tokio::{sync::Notify, task::JoinHandle, time::Instant};
 
 use crate::{
     federation::{management_surface, OutboundClient, RouteCall},
-    secret_phone::wall_now_ms,
+    secret_phone::broker_action_clock,
 };
+// The module tests below drive the store directly with the wall clock.
+#[cfg(test)]
+use crate::secret_phone::wall_now_ms;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const PASS_INTERVAL: Duration = Duration::from_secs(10);
@@ -66,8 +69,9 @@ impl<'a> Cingulate<'a> {
             return false;
         };
         let request_id = filing.request_id.clone();
+        let clock = broker_action_clock();
         let _ = store_call(store, move |store| {
-            store.record_access_filing(&request_id, &card.elicitation_id, wall_now_ms)
+            store.record_access_filing(&request_id, &card.elicitation_id, clock)
         })
         .await;
         // The caller reports the filing result. A failed store update leaves the id
@@ -198,6 +202,7 @@ async fn read_feed(
         let page = cingulate.answers(since).await?;
         let is_final = page.continuation.is_none();
         let cursor = page.cursor;
+        let clock = broker_action_clock();
         store_call(store, move |store| {
             let statements = page
                 .records
@@ -211,7 +216,7 @@ async fn read_feed(
                 .zip(&statements)
                 .filter_map(|(record, statement)| record.as_access_answer(statement.as_deref()))
                 .collect();
-            store.apply_access_answers_page(since, cursor, is_final, &records, wall_now_ms)
+            store.apply_access_answers_page(since, cursor, is_final, &records, clock)
         })
         .await
         .ok()?;
@@ -232,11 +237,15 @@ async fn run_pass(
     acknowledged: &mut Option<i64>,
 ) -> bool {
     let caught_up = read_feed(cingulate, store, acknowledged).await == Some(true);
-    let swept = store_call(store, |store| store.sweep_access_requests(wall_now_ms))
+    // Every clock here is the wall clock outside tests; recorded samples fix it. Each
+    // is captured on this thread, before the store call moves to the blocking pool.
+    let clock = broker_action_clock();
+    let swept = store_call(store, move |store| store.sweep_access_requests(clock))
         .await
         .is_ok();
+    let clock = broker_action_clock();
     if let Ok(filings) =
-        store_call(store, |store| store.access_filing_candidates(wall_now_ms)).await
+        store_call(store, move |store| store.access_filing_candidates(clock)).await
     {
         for filing in &filings {
             cingulate.file(store, filing).await;
@@ -253,9 +262,10 @@ async fn run_pass(
             }
         }
     }
+    let clock = broker_action_clock();
     !caught_up
         || !swept
-        || store_call(store, |store| store.access_feed_needed(wall_now_ms))
+        || store_call(store, move |store| store.access_feed_needed(clock))
             .await
             .unwrap_or(true)
 }

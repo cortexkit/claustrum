@@ -73,7 +73,9 @@ pub(crate) async fn serve(
         crate::login_daemon::providers()
     } else {
         let store = Arc::clone(surface.store());
-        let now = wall_now_ms();
+        // The access-request clock, so recorded samples can fix the time; it is the
+        // wall clock outside tests.
+        let now = crate::secret_phone::broker_action_clock()();
         match tokio::task::spawn_blocking(move || store.enrollment_plugins(now)).await {
             Ok(Ok(list)) => list,
             _ => {

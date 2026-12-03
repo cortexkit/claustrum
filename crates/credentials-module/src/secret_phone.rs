@@ -174,7 +174,7 @@ pub async fn serve_dev_desktop(
             if broker_action {
                 store.broker_action_dev_desktop_approval(&envelope, broker_clock)
             } else if access {
-                store.access_dev_desktop_approval(&envelope, wall_now_ms)
+                store.access_dev_desktop_approval(&envelope, broker_clock)
             } else {
                 store.secret_dev_desktop_approval(
                     &envelope,
@@ -261,9 +261,11 @@ async fn serve_with_pairing(
         }
     };
     let broker_clock = broker_action_clock();
-    let broker_action = method == OP_APPROVE_ACTION;
+    // Broker-action and access approvals read the clock that recorded samples can fix;
+    // outside tests it is the wall clock.
+    let fixable_clock = method == OP_APPROVE_ACTION || method == OP_ACCESS_APPROVE;
     let clock = move || {
-        if broker_action {
+        if fixable_clock {
             broker_clock()
         } else {
             wall_now_ms()

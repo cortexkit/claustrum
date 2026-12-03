@@ -24,6 +24,8 @@
 #[cfg(test)]
 #[path = "../tests/support/access_admission.rs"]
 mod access_admission_tests;
+#[cfg(test)]
+mod access_approval_samples_tests;
 mod access_cingulate;
 mod access_request;
 mod account_token_mint;

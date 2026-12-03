@@ -1732,6 +1732,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "operator_admission.rs",
         "access_request.rs",
         "access_cingulate.rs", // Talks to the consent service, not the vault transfer sender.
+        "access_approval_samples_tests.rs",
         "login_shared.rs",
         "login_daemon.rs",
         "config_gate.rs",

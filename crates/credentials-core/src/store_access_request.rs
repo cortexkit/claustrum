@@ -632,7 +632,7 @@ impl EncryptedStore {
         now: i64,
     ) -> rusqlite::Result<AccessRequestOutcome> {
         let request_id = self
-            .mint_access_request_id()
+            .mint_access_request_id_for(key)
             .map_err(|_| rusqlite_err("access request id generation failed"))?;
         let expires_at_ms = now.saturating_add(MAX_ACCESS_REQUEST_AGE_MS);
         let op_sha256 = sha256_hex(op_bytes);

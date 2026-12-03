@@ -22,7 +22,8 @@ type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 /// makes the keyring daemon re-encrypt and save its whole keyring file, which has taken
 /// over 5 seconds on a busy machine (a first `CreateItem` on a hosted CI runner timed
 /// out at 5). The bound exists only for a keyring daemon that stops answering: a locked
-/// collection is refused before any call is made, and a prompt path is never awaited.
+/// collection is refused before any call is made, and when a call answers that the
+/// person must unlock or confirm something, the vault refuses instead of waiting.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn bus_error(e: impl ToString) -> MasterKeyError {

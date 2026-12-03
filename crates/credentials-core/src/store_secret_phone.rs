@@ -361,6 +361,11 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
+    /// Answer `secret.home` without making a phone pairing observation.
+    pub fn secret_home_reply(&self) -> Result<Value, SecretError> {
+        home_reply(self.secret_home_role())
+    }
+
     /// The admission predicate is checked after obtaining the serializing write transaction.
     /// Once admitted, no asynchronous deadline can cancel a partially committed operation.
     pub fn secret_phone_operation(
@@ -396,6 +401,9 @@ impl EncryptedStore {
                 return Ok(role_refusal.unwrap_or_else(|| self.deposit_keys_tx(tx)));
             }
             let Some(pairing) = pairing else { return Ok(Err(SecretError::PhoneNotRegistered)); };
+            if matches!(op, PhoneOperation::Home) {
+                return Ok(home_reply(role));
+            }
             // A vault whose secrets live on another member's vault serves no phone op, so
             // a stray phone profile cannot build a second Secrets page here. The refusal
             // names the home and comes before the registration check, so even a phone
@@ -409,9 +417,6 @@ impl EncryptedStore {
                     return Ok(Err(SecretError::ApprovalInvalid));
                 }
                 return Ok(refusal);
-            }
-            if matches!(op, PhoneOperation::Home) {
-                return Ok(home_reply(role));
             }
             let keys: Option<(Vec<u8>, Vec<u8>)> = tx.query_row(
                 "SELECT deposit_pub, approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
@@ -623,10 +628,8 @@ impl EncryptedStore {
     }
 }
 
-/// The `secret.home` reply for `role`: where this account's agent secrets live, as the
-/// phone reads it. A single computer and a home serve their own secrets; a remote names
-/// the home. A role that cannot decide answers the same refusal every other phone op
-/// gets on this vault, so the phone never mistakes a broken setup for an answer.
+/// Build the same `secret.home` answer for phone and desktop. If the role is unknown,
+/// return a refusal rather than letting either app mistake a broken setup for a home.
 fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
     use super::operator::SecretHomeRole;
     match role {

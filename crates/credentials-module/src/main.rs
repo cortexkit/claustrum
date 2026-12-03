@@ -1490,6 +1490,13 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
+            let desktop_secret_home = request
+                .body
+                .as_ref()
+                .is_ok_and(|body| body.method == secret_phone::HOME_OP)
+                && admin
+                    .capture_operator_bind(request.header.channel, request.header.epoch)
+                    .is_some();
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
                     .body
@@ -1536,8 +1543,16 @@ async fn handle_frame(
             // callosum lookups and refresh wait on the outbound client: no outbound
             // wait ever runs on this frame loop or the control lane.
             tokio::spawn(async move {
-                let _ =
-                    dispatch_request(request, &route, &surface, &admin, caller, remote_watch).await;
+                let _ = dispatch_request(
+                    request,
+                    &route,
+                    &surface,
+                    &admin,
+                    caller,
+                    remote_watch,
+                    desktop_secret_home,
+                )
+                .await;
             });
             Ok(true)
         }
@@ -2077,6 +2092,7 @@ async fn dispatch_route_request(
         admin,
         caller,
         remote_watch,
+        false,
     )
     .await
 }
@@ -2095,6 +2111,7 @@ async fn dispatch_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
+    desktop_secret_home: bool,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
@@ -2219,6 +2236,13 @@ async fn dispatch_request(
     }
     match caller {
         federation::RouteCaller::Principal(principal) => {
+            if let Some(request) = method
+                .filter(|request| request.method == secret_phone::HOME_OP && desktop_secret_home)
+            {
+                let answer =
+                    secret_phone::serve_home(Arc::clone(surface.store()), &request.params).await;
+                return send_phone_answer(writer, header, answer).await;
+            }
             if let Some(request) = method.as_ref().filter(|request| {
                 matches!(
                     request.method.as_str(),

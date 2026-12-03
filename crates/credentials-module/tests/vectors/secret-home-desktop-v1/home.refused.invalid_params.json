@@ -1,0 +1,16 @@
+{
+  "case": "home.refused.invalid_params",
+  "reply": {
+    "code": "invalid_params",
+    "message": "params not decodable: invalid secret params"
+  },
+  "reply_b64url": "eyJjb2RlIjoiaW52YWxpZF9wYXJhbXMiLCJtZXNzYWdlIjoicGFyYW1zIG5vdCBkZWNvZGFibGU6IGludmFsaWQgc2VjcmV0IHBhcmFtcyJ9",
+  "reply_frame_type": "error",
+  "reply_sha256": "42815b140f529afa8bb1d60734a90c682b9f55ddcad66a869e9ad7db524aaf35",
+  "request": {
+    "method": "secret.home",
+    "params": {
+      "extra": true
+    }
+  }
+}

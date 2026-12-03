@@ -2,11 +2,12 @@
 //
 // The phone app decodes these replies: the role answer that tells it which vault holds
 // the account's secrets, the two refusals that stop it from using a vault that does not
-// hold them, and the uniform `not_found` the daemon answers when `secret.home` arrives on
-// a route whose caller is not a phone. This file generates
+// hold them, and the uniform `not_found` an ordinary principal gets for `secret.home`.
+// This file generates
 // `tests/vectors/secret-home-v1.json` from the daemon's own phone channel and route
 // dispatch, and keeps it pinned: if the reply bytes change, the pinned file has to be
 // regenerated deliberately with `CK_EMIT_SECRET_VECTORS=1`.
+// The same switch records separate desktop vectors through the daemon's route handler.
 //
 // A phone route asks callosum for the pairing over an outbound client, and a test may not
 // open one. So the phone channel's answer is produced by
@@ -24,6 +25,7 @@ mod secret_home_vectors {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use credentials_core::store::SecretHomeRole;
+    use subc_protocol::peer::{OperatorApp, RouteBindPeer};
 
     /// This vault's own federation self id.
     const SELF_MEMBER: &str = "fed-computer:00000000000000000000000000000011";
@@ -32,10 +34,10 @@ mod secret_home_vectors {
     const HOME_MEMBER: &str = "fed-computer:00000000000000000000000000000021";
     /// The phone's fingerprint, as callosum lists it to the app.
     const PHONE_FP: &str = "00000000000000000000000000000031";
-    /// The channels this rig binds: the phone's route, and a route whose caller is an
-    /// ordinary principal rather than a phone.
     const PHONE_CHANNEL: u16 = 210;
     const PRINCIPAL_CHANNEL: u16 = 211;
+    const DESKTOP_CHANNEL: u16 = 212;
+    const DESKTOP_APP: &str = "alfonso-desktop";
 
     /// The paired-devices answer callosum gives for [`PHONE_FP`].
     fn paired_devices() -> serde_json::Value {
@@ -78,6 +80,7 @@ mod secret_home_vectors {
         surface: Arc<ReadSurface>,
         admin: Arc<admin_surface::AdminSurface>,
         store: Arc<EncryptedStore>,
+        routes: Arc<RouteEpochs>,
         db_path: std::path::PathBuf,
         _root: TestTempDir,
     }
@@ -137,9 +140,82 @@ mod secret_home_vectors {
                 surface,
                 admin,
                 store,
+                routes,
                 db_path,
                 _root: guard,
             }
+        }
+
+        async fn bind_direct(&self, app: Option<&str>) {
+            let mut bind = serde_json::to_value(ModuleControlRequest::RouteBind {
+                route_channel: DESKTOP_CHANNEL,
+                epoch: 1,
+                target: subc_protocol::RouteTarget::ToolProvider {
+                    module_id: credentials_core::contract::MODULE_ID.into(),
+                },
+                identity: subc_protocol::BindIdentity::new("desktop", "s"),
+                principal: Some(subc_protocol::Principal::Direct),
+                consumer_capabilities: None,
+                role_versions: None,
+                admission_facts: None,
+                scope: None,
+                call_mode: None,
+            })
+            .unwrap();
+            let peer =
+                RouteBindPeer::new().with_operator_app(app.map(|app| OperatorApp::new(app, 1)));
+            bind.as_object_mut().unwrap().extend(
+                serde_json::to_value(peer)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            let frame = Frame::build_with_version(
+                PROTOCOL_VERSION,
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                1,
+                serde_json::to_vec(&bind).unwrap(),
+            )
+            .unwrap();
+            let (writer, mut replies) = mpsc::channel(1);
+            handle_control_request(frame, &writer, &self.surface, &self.admin, &self.routes)
+                .await
+                .unwrap();
+            assert_eq!(replies.try_recv().unwrap().header.ty, FrameType::Response);
+        }
+
+        async fn route(&self, channel: u16, method: &str, params: serde_json::Value) -> Frame {
+            let frame = Frame::build_with_version(
+                PROTOCOL_VERSION,
+                FrameType::Request,
+                Flags::new(false, Priority::Interactive, false),
+                channel,
+                1,
+                1,
+                serde_json::to_vec(&json!({"method": method, "params": params})).unwrap(),
+            )
+            .unwrap();
+            let (control, _) = mpsc::channel(1);
+            let (route, mut replies) = mpsc::channel(1);
+            handle_frame(
+                frame,
+                &Egress { control, route },
+                &self.surface,
+                &self.admin,
+                &self.routes,
+            )
+            .await
+            .unwrap();
+            let reply = replies.recv().await.expect("route reply");
+            assert_eq!(
+                (reply.header.channel, reply.header.epoch, reply.header.corr),
+                (channel, 1, 1)
+            );
+            reply
         }
 
         fn set_home(&self, home: Option<&str>) {
@@ -311,8 +387,7 @@ mod secret_home_vectors {
             }}})
         );
 
-        // `secret.home` is a phone op: a route whose caller is an ordinary principal
-        // answers the uniform not_found, never a role.
+        // An ordinary principal's route answers the uniform not_found, never a role.
         let plain = single.principal(secret_phone::HOME_OP).await;
 
         json!({
@@ -350,6 +425,103 @@ mod secret_home_vectors {
                 serde_json::from_slice(&std::fs::read(&pinned).expect("pinned CKIOS home vectors"))
                     .unwrap();
             assert_eq!(emitted, expected, "vault-emitted CKIOS home vectors changed");
+        }
+    }
+
+    fn pin_desktop_case(name: &str, params: serde_json::Value, reply: &Frame) {
+        let mut sample = case(name, secret_phone::HOME_OP, &reply.body);
+        sample["request"]["params"] = params;
+        sample["reply_frame_type"] = json!(match reply.header.ty {
+            FrameType::Response => "response",
+            FrameType::Error => "error",
+            other => panic!("{name}: unexpected reply frame type {other:?}"),
+        });
+        let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/secret-home-desktop-v1")
+            .join(format!("{name}.json"));
+        let emitted = serde_json::to_vec_pretty(&sample).unwrap();
+        if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+            std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+            std::fs::write(&pinned, emitted).unwrap();
+        } else {
+            let expected = std::fs::read(&pinned)
+                .unwrap_or_else(|error| panic!("read {}: {error}", pinned.display()));
+            assert_eq!(emitted, expected, "desktop secret.home vector changed: {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_role_samples_match_the_phone() {
+        let rig = Rig::new(225).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        for (name, setting, expected) in [
+            ("home.unset.single", None, json!({"home":true,"home_member_id":null})),
+            ("home.self.named", Some("self"), json!({"home":true,"home_member_id":SELF_MEMBER})),
+            ("home.remote.named", Some(HOME_MEMBER), json!({"home":false,"home_member_id":HOME_MEMBER})),
+            ("home.refused.unplaceable", Some(SELF_MEMBER), json!({"error":{
+                "code":"remote_setup_incomplete","class":"permanent","remedy_member":SELF_MEMBER,
+            }})),
+        ] {
+            match setting {
+                None => {}
+                Some(SELF_MEMBER) => rig.store_home_naming_own_self_id(),
+                Some(setting) => {
+                    rig.set_self(SELF_MEMBER);
+                    rig.set_home(Some(setting));
+                }
+            }
+            let params = json!({});
+            let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
+            assert_eq!(reply.header.ty, FrameType::Response, "{name}");
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(), json!({"result": expected}), "{name}");
+            assert_eq!(reply.body, rig.ask_home().await, "{name}: phone reply bytes");
+            pin_desktop_case(name, params, &reply);
+        }
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_unstamped_direct_route_is_refused() {
+        let rig = Rig::new(226).await;
+        rig.bind_direct(None).await;
+        let params = json!({});
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(reply.body, rig.principal(secret_phone::HOME_OP).await);
+        assert_eq!(reply.body, serde_json::to_vec(&uniform_not_found()).unwrap());
+        pin_desktop_case("home.refused.unstamped", params, &reply);
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_rejects_nonempty_or_non_object_params_like_phone() {
+        let rig = Rig::new(227).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        for params in [json!({"extra":true}), json!({"enrollment_token":null}), json!([]), json!(null)] {
+            let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
+            assert_eq!(reply.header.ty, FrameType::Error, "{params}");
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(body["code"], "invalid_params", "{params}");
+            let phone = rig.route(PHONE_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
+            assert_eq!(reply.header.ty, phone.header.ty, "{params}");
+            assert_eq!(reply.body, phone.body, "{params}");
+            if params.get("extra").is_some() {
+                pin_desktop_case("home.refused.invalid_params", params, &reply);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn secret_home_desktop_does_not_open_other_phone_ops() {
+        let rig = Rig::new(228).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
+        for method in secret_phone::PHONE_OPS {
+            // These have their own development-only desktop dispatch.
+            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE) {
+                continue;
+            }
+            let reply = rig.route(DESKTOP_CHANNEL, method, json!({})).await;
+            assert_eq!(reply.header.ty, FrameType::Response, "{method}");
+            assert_eq!(reply.body, refused, "{method}");
         }
     }
 }

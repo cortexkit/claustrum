@@ -1,0 +1,16 @@
+{
+  "case": "home.unset.single",
+  "reply": {
+    "result": {
+      "home": true,
+      "home_member_id": null
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaG9tZSI6dHJ1ZSwiaG9tZV9tZW1iZXJfaWQiOm51bGx9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "500991ac89bbf2c30675516f27e84d0a3de3b79a88c24ba552a791f942fe6204",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

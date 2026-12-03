@@ -1,0 +1,19 @@
+{
+  "case": "home.refused.unplaceable",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "remote_setup_incomplete",
+        "remedy_member": "fed-computer:00000000000000000000000000000011"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoicmVtb3RlX3NldHVwX2luY29tcGxldGUiLCJyZW1lZHlfbWVtYmVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "6c92dcd7d91c09142a0ae53f2f32931b270e2cdfed660f864514fa76ba13d49d",
+  "request": {
+    "method": "secret.home",
+    "params": {}
+  }
+}

@@ -4962,9 +4962,12 @@ Each vault publishes its latest local report to `vault-manifest-active`, key
 `{computer_box}` (history 1, maximum value 16 KiB). The outer JSON is exactly
 `{v, body, signature_b64, key_id}` with `v: 1`. The `body` is a JSON string with
 exactly `box`, `member`, `version`, `manifest_sha256`, `verdict`, `reason`, and `seq`.
-The hash and verdict follow `manifest.report_active`; `reason` is `null` for
-`valid` and `"reported_invalid"` for `invalid`. The free-text reason and the local
-timestamp never appear in the hub value. `seq` is a JSON integer token in
+The `manifest_sha256` and `verdict` fields come from `payload_sha256` and `verdict`
+in the local `manifest.report_active` request. Vault readers require `reason` to
+be `null` for `valid` and accept any string of 1 to 128 printable ASCII bytes
+(`0x20` through `0x7e`) for `invalid`. Writers still publish `"reported_invalid"`
+for `invalid`, not the original reason from that request, and do not publish the
+local timestamp. `seq` is a JSON integer token in
 `1..=9007199254740991`, with no sign, fraction, or exponent. The sequence is durable
 and increases for each new signed publication. The envelope and body reject
 unknown, missing or duplicate fields.

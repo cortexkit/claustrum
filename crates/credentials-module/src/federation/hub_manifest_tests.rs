@@ -14,7 +14,7 @@ use credentials_core::{
     fleet::RECORD_KEY_ID,
     hub_counters::HubReportSeq,
     key::MasterKey,
-    signing::public_key_ed25519,
+    signing::{public_key_ed25519, sign_ed25519},
     store::{EncryptedStore, GhManifestSource, GhManifestVerdict, GhManifestVersion, HubOwnReport},
     test_support::TestTempDir,
 };
@@ -336,6 +336,41 @@ fn signed(pem: &str, box_id: &str, member: &str, seq: i64, verdict: GhManifestVe
     .unwrap()
 }
 
+// Sign the supplied body verbatim so verification tests exercise the reader, not the writer.
+fn signed_body(pem: &str, body: &str) -> Vec<u8> {
+    let sig = sign_ed25519(
+        pem,
+        &[
+            "ck-vault-hub/manifest-active/v1\0".as_bytes(),
+            body.as_bytes(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    serde_json::to_vec(&json!({
+        "v": 1,
+        "body": body,
+        "signature_b64": sig.signature_b64,
+        "key_id": sig.key_id,
+    }))
+    .unwrap()
+}
+
+fn signed_with_reason(pem: &str, verdict: &str, reason: Option<Value>) -> Vec<u8> {
+    let mut body = json!({
+        "box": PEER_BOX,
+        "member": PEER,
+        "version": 28,
+        "manifest_sha256": HASH,
+        "verdict": verdict,
+        "seq": 1,
+    });
+    if let Some(reason) = reason {
+        body["reason"] = reason;
+    }
+    signed_body(pem, &body.to_string())
+}
+
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
     // Leave room on the paused clock for retries that back off for up to ten minutes.
     tokio::time::timeout(Duration::from_secs(3600), future)
@@ -390,21 +425,59 @@ fn strict_manifest_report_checks_signature_and_binding_before_acceptance() {
             .unwrap()
             .replace("\"seq\":1", &format!("\"seq\":{token}"));
         // Authenticate the malformed body, so these refusals cannot come from a bad signature.
-        let sig = credentials_core::signing::sign_ed25519(
-            &pem,
-            &[
-                "ck-vault-hub/manifest-active/v1\0".as_bytes(),
-                body.as_bytes(),
-            ]
-            .concat(),
-        )
-        .unwrap();
-        let mut altered = envelope.clone();
-        altered["signature_b64"] = json!(sig.signature_b64);
-        altered["body"] = json!(body);
         assert!(
-            verify(&serde_json::to_vec(&altered).unwrap(), &reporter).is_none(),
+            verify(&signed_body(&pem, &body), &reporter).is_none(),
             "seq token {token}"
+        );
+    }
+}
+
+#[test]
+fn hub_manifest_accepts_signed_aft_invalid_reason() {
+    let pem = Vault::new(PEER, HOME).pem();
+    let reporter = binding(PEER_BOX, &pem);
+    let reason = "no pinned policy root";
+    let signed = signed_with_reason(&pem, "invalid", Some(json!(reason)));
+    let body = verify(&signed, &reporter).expect("signed AFT invalid reason should be accepted");
+    assert_eq!(body.verdict, GhManifestVerdict::Invalid);
+    assert_eq!(body.reason, reason);
+}
+
+#[test]
+fn hub_manifest_reason_accepts_128_bytes_and_refuses_129() {
+    let pem = Vault::new(PEER, HOME).pem();
+    let reporter = binding(PEER_BOX, &pem);
+    for reason in [" ".into(), "~".into(), "a".repeat(128)] {
+        let signed = signed_with_reason(&pem, "invalid", Some(json!(reason)));
+        let body = verify(&signed, &reporter).expect("bounded printable ASCII should be accepted");
+        assert_eq!(body.reason, reason);
+    }
+    let overlong = signed_with_reason(&pem, "invalid", Some(json!("a".repeat(129))));
+    assert!(verify(&overlong, &reporter).is_none());
+}
+
+#[test]
+fn hub_manifest_rejects_reasons_that_do_not_match_the_verdict_or_grammar() {
+    let pem = Vault::new(PEER, HOME).pem();
+    let reporter = binding(PEER_BOX, &pem);
+    for (verdict, reason) in [
+        ("valid", None),
+        ("valid", Some(json!("reported_invalid"))),
+        ("invalid", None),
+        ("invalid", Some(Value::Null)),
+        ("invalid", Some(json!(1))),
+        ("invalid", Some(json!(true))),
+        ("invalid", Some(json!(["reported_invalid"]))),
+        ("invalid", Some(json!({"reason": "reported_invalid"}))),
+        ("invalid", Some(json!(""))),
+        ("invalid", Some(json!("line\nbreak"))),
+        ("invalid", Some(json!("\u{7f}"))),
+        ("invalid", Some(json!("café"))),
+    ] {
+        let signed = signed_with_reason(&pem, verdict, reason.clone());
+        assert!(
+            verify(&signed, &reporter).is_none(),
+            "accepted {verdict} with {reason:?}"
         );
     }
 }

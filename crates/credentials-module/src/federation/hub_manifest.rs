@@ -17,6 +17,7 @@ const MANIFEST_DOMAIN: &[u8] = b"ck-vault-hub/manifest-active/v1\0";
 const REPORTED_INVALID: &str = "reported_invalid";
 // The hub's limit. All generated fields have fixed-size bounds well below it.
 const MAX_HUB_MANIFEST_VALUE_BYTES: usize = 16 * 1024;
+const MAX_HUB_MANIFEST_REASON_BYTES: usize = 128;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +96,9 @@ pub(super) fn matches_report(
     let Some((envelope, body)) = decode(bytes) else {
         return false;
     };
+    // Match what this vault publishes today. Once all vaults can read the original
+    // reason, a follow-up will publish what the Agent Foundational Toolkit (AFT)
+    // sends to `manifest.report_active`.
     envelope.key_id == key_id
         && body.r#box == box_id
         && body.member == member
@@ -116,6 +120,17 @@ pub(super) fn published_seq(
     (envelope.key_id == key_id && body.r#box == box_id && body.member == member).then_some(body.seq)
 }
 
+fn valid_reason(verdict: GhManifestVerdict, reason: &Value) -> bool {
+    match verdict {
+        GhManifestVerdict::Valid => reason.is_null(),
+        GhManifestVerdict::Invalid => reason.as_str().is_some_and(|text| {
+            !text.is_empty()
+                && text.len() <= MAX_HUB_MANIFEST_REASON_BYTES
+                && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+        }),
+    }
+}
+
 fn decode(bytes: &[u8]) -> Option<(Envelope, Body)> {
     if bytes.len() > MAX_HUB_MANIFEST_VALUE_BYTES {
         return None;
@@ -125,7 +140,7 @@ fn decode(bytes: &[u8]) -> Option<(Envelope, Body)> {
     (envelope.v == 1
         && body.version > 0
         && valid_manifest_hash(&body.manifest_sha256)
-        && body.reason == public_reason(body.verdict))
+        && valid_reason(body.verdict, &body.reason))
     .then_some((envelope, body))
 }
 

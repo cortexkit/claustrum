@@ -145,7 +145,8 @@ use migrations::{
 };
 use refresh::clear_intent_tx;
 
-/// Identifies whether an admin MAC or an approved access request authorizes an enrollment or grant.
+/// Identifies what authorizes an enrollment or grant: an operator admin op (authenticated
+/// by its message authentication code over the op bytes) or an approved access request.
 pub(crate) enum ApplyAuthority<'a> {
     AdminMac,
     #[allow(dead_code, reason = "Constructed by the access approval handler")]

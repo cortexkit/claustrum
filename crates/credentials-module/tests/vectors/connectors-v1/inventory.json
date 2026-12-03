@@ -5,6 +5,10 @@
       {
         "category": "ai_models",
         "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
         "id": "apikey:openai",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "kind": "api_key",
@@ -24,6 +28,9 @@
         }
       },
       {
+        "groups": [
+          "browser-session"
+        ],
         "id": "cookie:damaged",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "kind": "account",
@@ -42,6 +49,9 @@
         }
       },
       {
+        "groups": [
+          "browser-session"
+        ],
         "id": "cookie:signed-out",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "kind": "account",
@@ -62,6 +72,10 @@
       {
         "category": "ai_models",
         "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
         "id": "oauth:anthropic",
         "identity": "person@example.invalid",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -86,6 +100,10 @@
       {
         "category": "ai_models",
         "fusiform_provider_id": "anthropic",
+        "groups": [
+          "embedding-provider",
+          "llm-provider"
+        ],
         "home_computer": "fed-computer:22222222222222222222222222222222",
         "id": "oauth:anthropic:copy",
         "incarnation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -109,6 +127,7 @@
         }
       },
       {
+        "groups": [],
         "id": "opaque:id-is-not-kind",
         "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "kind": "api_key",
@@ -126,7 +145,7 @@
         }
       }
     ],
-    "version": "8aae64c4926801a2a890c967dfacae03f12e3301eb6298cfed93947c8e969d0f",
+    "version": "a425b54de0961fbebd4f9ed9e9f2ab37f52775a9f9ce70bd16df1d99162fa376",
     "watch": true
   }
 }

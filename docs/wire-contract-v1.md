@@ -4681,6 +4681,7 @@ and the vault's health counts.
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
+| `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
@@ -4725,7 +4726,9 @@ Notices never carry rows: read again after a changed version. Refreshes that onl
 replace token bytes produce no notice; logout changes status/setup and therefore
 the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
-rows hash; adding, changing or removing it changes the version. Notices may be
+rows hash; adding, changing or removing it changes the version. The row's `groups`
+are part of the canonical rows hash as well; adding, changing, or removing a group
+changes the version. Notices may be
 dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.
@@ -4737,7 +4740,8 @@ Generated samples and their `SHA256SUMS` are in
 an Anthropic login with identity and plan, a refused OpenAI key with its reason,
 unmapped signed-out and damaged accounts, a home copy with its `home_computer`,
 and no row for the signing key. The Anthropic login and its copy carry
-`fusiform_provider_id: "anthropic"`; the refused key carries `"openai"`.
+`fusiform_provider_id: "anthropic"`; the refused key carries `"openai"`. The copy
+carries `embedding-provider` among its `groups`; the unmapped key carries `[]`.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other shapes.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.

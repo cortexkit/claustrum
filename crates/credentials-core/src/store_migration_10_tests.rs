@@ -1003,8 +1003,9 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 57);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 58);
     let mut after = every_table_row(&store.store);
+    remove_access_request_additions(&mut after);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
     for table in [
@@ -1175,8 +1176,9 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 57);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 58);
         let mut after = every_table_row(&copy);
+        remove_access_request_additions(&mut after);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
         assert_eq!(after.remove("fleet_removal_receipts"), Some(vec![]));
@@ -1346,6 +1348,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    remove_access_request_additions(&mut after);
     for table in [
         "agent_policies",
         "broker_action_requests",
@@ -1405,6 +1408,17 @@ fn every_table_row(store: &SqliteStore) -> TableRows {
 }
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn remove_access_request_additions(tables: &mut TableRows) {
+    use super::access_request_storage_tests::{
+        remove_initial_answers_cursor, remove_initial_last_use,
+    };
+
+    assert_eq!(tables.remove("access_requests"), Some(vec![]));
+    assert_eq!(tables.remove("access_request_extra_cards"), Some(vec![]));
+    remove_initial_answers_cursor(tables.get_mut("settings").unwrap());
+    remove_initial_last_use(tables.get_mut("enrolled_consumers").unwrap());
+}
 
 fn table_rows(store: &SqliteStore, include: impl Fn(&str) -> bool) -> TableRows {
     store
@@ -2527,6 +2541,38 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
             ],
         ),
         (
+            "access_requests",
+            vec![
+                column("request_id", "TEXT", true, None, true),
+                column("request_key", "TEXT", true, None, false),
+                column("op_bytes", "BLOB", true, None, false),
+                column("op_sha256", "TEXT", true, None, false),
+                column("kind", "TEXT", true, None, false),
+                column("enrollment_request_id", "TEXT", false, None, false),
+                column("principal_enrollment_id", "TEXT", false, None, false),
+                column("statement_bytes", "BLOB", false, None, false),
+                column("statement_sha256", "TEXT", false, None, false),
+                column("state", "TEXT", true, None, false),
+                column("requester_actor", "TEXT", true, None, false),
+                column("created_at_ms", "INTEGER", true, None, false),
+                column("expires_at_ms", "INTEGER", true, None, false),
+                column("decided_at_ms", "INTEGER", false, None, false),
+                column("envelope_sha256", "TEXT", false, None, false),
+                column("approver_fingerprint", "TEXT", false, None, false),
+                column("reply_json", "TEXT", false, None, false),
+                column("card_state", "TEXT", true, None, false),
+                column("elicitation_id", "TEXT", false, None, false),
+            ],
+        ),
+        (
+            "access_request_extra_cards",
+            vec![
+                column("request_id", "TEXT", true, None, true),
+                column("elicitation_id", "TEXT", true, None, true),
+                column("card_state", "TEXT", true, None, false),
+            ],
+        ),
+        (
             "gh_manifest_proposals",
             vec![
                 column("proposal_id", "TEXT", true, None, true),
@@ -2635,6 +2681,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
             column("approved_by", "TEXT", true, None, false),
             column("revoked_at_ms", "INTEGER", false, None, false),
             column("display_name", "TEXT", false, None, false),
+            column("last_used_ms", "INTEGER", false, None, false),
         ],
         "an incarnation carries no token until one is minted, so token_hash is \
              nullable and the generation starts at 0"

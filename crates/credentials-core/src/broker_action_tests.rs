@@ -1,4 +1,35 @@
 use super::*;
+use crate::enrollment::is_lower_hex_32;
+
+#[test]
+fn access_envelope_parse_canonical_refuses_ulid_request_id() {
+    const ACCESS_TAG: &str = "ck-vault-access-envelope/v1";
+    const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef";
+    const NOW: i64 = 1_800_000_000_000;
+    let envelope = |request_id: &str| {
+        format!(
+            r#"{{"decision":"allow","device_fingerprint":"{FINGERPRINT}","issued_at_ms":{NOW},"request_id":"{request_id}","statement_sha256":"{}","v":"{ACCESS_TAG}"}}"#,
+            "ab".repeat(32)
+        )
+    };
+    let parse = |bytes: &str| {
+        BrokerActionEnvelope::parse_canonical(
+            bytes.as_bytes(),
+            FINGERPRINT,
+            NOW,
+            ACCESS_TAG,
+            is_lower_hex_32,
+        )
+    };
+    let hex_id = "cd".repeat(32);
+    assert_eq!(parse(&envelope(&hex_id)).unwrap().request_id, hex_id);
+    let ulid = "01HF7YAT000000000000000001";
+    assert!(valid_ulid(ulid));
+    assert!(matches!(
+        parse(&envelope(ulid)),
+        Err(SecretError::ApprovalInvalid)
+    ));
+}
 
 fn one_leg() -> BrokerActionStatement {
     BrokerActionStatement {

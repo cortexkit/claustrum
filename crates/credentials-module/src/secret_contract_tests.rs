@@ -1789,6 +1789,7 @@ secret_error_golden! {
     ManifestSetupIncomplete => "manifest_setup_incomplete", "permanent", "result error";
     Superseded => "superseded", "permanent", "result error";
     Expired => "expired", "permanent", "result error";
+    AlreadyDecided => "already_decided", "permanent", "result error";
     PolicyTooLarge => "policy_too_large", "permanent", "result error";
     PolicyBindingConflict => "policy_binding_conflict", "permanent", "result error";
     PolicyIdentityAgentMismatch => "policy_identity_agent_mismatch", "permanent", "result error";

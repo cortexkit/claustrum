@@ -2,7 +2,7 @@
 //! releases until signed desktop approvals ship, then removed.
 use super::*;
 use crate::agent_secret::{ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
-use crate::broker_action::BrokerActionEnvelope;
+use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::Value;
 
@@ -65,10 +65,22 @@ impl ApprovalAuthority<'_> {
             Self::Phone {
                 public_key,
                 signature,
-            } => BrokerActionEnvelope::verify(bytes, signature, public_key, fingerprint, now),
-            Self::DevelopmentDesktop => {
-                BrokerActionEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT, now)
-            }
+            } => BrokerActionEnvelope::verify(
+                bytes,
+                signature,
+                public_key,
+                fingerprint,
+                now,
+                BROKER_ACTION_ENVELOPE_VERSION,
+                valid_ulid,
+            ),
+            Self::DevelopmentDesktop => BrokerActionEnvelope::parse_canonical(
+                bytes,
+                DEV_DESKTOP_FINGERPRINT,
+                now,
+                BROKER_ACTION_ENVELOPE_VERSION,
+                valid_ulid,
+            ),
         }
     }
 

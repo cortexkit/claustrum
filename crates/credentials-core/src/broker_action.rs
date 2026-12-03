@@ -15,7 +15,7 @@ use crate::{
 };
 
 const STATEMENT_VERSION: &str = "ck-broker-action-statement/v1";
-const ENVELOPE_VERSION: &[u8] = b"ck-broker-action-envelope/v1";
+pub(crate) const BROKER_ACTION_ENVELOPE_VERSION: &[u8] = b"ck-broker-action-envelope/v1";
 pub const MAX_STATEMENT_BYTES: usize = 524_288;
 pub const MAX_STATEMENT_FIELDS: usize = 16;
 pub const MAX_STATEMENT_LEGS: usize = 16;
@@ -38,13 +38,15 @@ impl BrokerActionEnvelope {
         bytes: &[u8],
         fingerprint: &str,
         now: i64,
+        expected_tag: impl AsRef<[u8]>,
+        valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
         let invalid = SecretError::ApprovalInvalid;
         let envelope: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-        if envelope.v.as_bytes() != ENVELOPE_VERSION
+        if envelope.v.as_bytes() != expected_tag.as_ref()
             || envelope.decision != "allow"
             || envelope.device_fingerprint != fingerprint
-            || !valid_ulid(&envelope.request_id)
+            || !valid_request_id(&envelope.request_id)
             || !is_lower_hex_sha256(&envelope.statement_sha256)
             || envelope.issued_at_ms > MAX_SAFE_INTEGER as u64
             || now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64
@@ -66,8 +68,11 @@ impl BrokerActionEnvelope {
         public_key: &[u8],
         fingerprint: &str,
         now: i64,
+        expected_tag: impl AsRef<[u8]>,
+        valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
-        let envelope = Self::parse_canonical(bytes, fingerprint, now)?;
+        let envelope =
+            Self::parse_canonical(bytes, fingerprint, now, expected_tag, valid_request_id)?;
         let invalid = SecretError::ApprovalInvalid;
         let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| invalid)?;
         let signature = Signature::from_der(signature).map_err(|_| invalid)?;

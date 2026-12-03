@@ -1,3 +1,4 @@
+use super::access_request_storage_tests::{remove_initial_answers_cursor, remove_initial_last_use};
 use super::taxonomy_tests::{api_record, rig, sqlite};
 use super::*;
 use crate::admin_ops::{apply, AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V2};
@@ -593,8 +594,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([211; 32])).unwrap();
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 57);
-    assert_eq!(newest_migration_version(), 57);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 58);
+    assert_eq!(newest_migration_version(), 58);
     let added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -602,6 +603,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     assert_eq!(
         added,
         [
+            "access_request_extra_cards",
+            "access_requests",
             "agent_policies",
             "broker_action_requests",
             "credential_conditions",
@@ -629,12 +632,17 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     for ((table, mut after), (_, before)) in
         snapshot(&store, &tables_before).into_iter().zip(&before)
     {
-        if table == "credentials" {
-            for row in &mut after {
-                for _ in 0..5 {
-                    assert_eq!(row.pop(), Some(rusqlite::types::Value::Null));
+        match table.as_str() {
+            "credentials" => {
+                for row in &mut after {
+                    for _ in 0..5 {
+                        assert_eq!(row.pop(), Some(rusqlite::types::Value::Null));
+                    }
                 }
             }
+            "enrolled_consumers" => remove_initial_last_use(&mut after),
+            "settings" => remove_initial_answers_cursor(&mut after),
+            _ => {}
         }
         assert_eq!(&after, before, "the upgrade changed rows in {table}");
     }

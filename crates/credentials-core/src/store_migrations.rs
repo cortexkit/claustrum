@@ -1090,6 +1090,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         INSERT INTO fleet_removal_receipts (member_id, removal_id) \
             SELECT member_id, removal_id FROM fleet_removals;",
     },
+    Migration {
+        version: ACCESS_REQUEST_SCHEMA_VERSION,
+        statements: include_str!("access_requests.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -3515,6 +3515,12 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // passes, and every test that builds the manifest would panic here if it ever didn't.
     .display_name(Some("Credential Vault".into()))
     .expect("the vault's display name is a valid literal")
+    // The project name the desktop app's Settings page shows over the module id.
+    // Without it the app can only capitalise the module id. Validated like
+    // `display_name`; this literal passes, and every test that builds the
+    // manifest would panic here if it ever didn't.
+    .module_name(Some("Claustrum".into()))
+    .expect("the vault's project name is a valid literal")
     .bindings(Some(Bindings {
         storage: StorageBinding {
             kind: StorageKind::Sqlite,
@@ -4715,6 +4721,15 @@ mod tests {
     fn the_manifest_declares_the_person_facing_name() {
         let manifest = super::manifest("claustrum", None);
         assert_eq!(manifest.display_name.as_deref(), Some("Credential Vault"));
+        // The project name the desktop app's Settings page shows over the module
+        // id. Without it the app falls back to capitalising the module id.
+        assert_eq!(
+            manifest.module_name.as_deref(),
+            Some("Claustrum"),
+            "claustrum must declare its project name: the Settings page shows \
+             module_name over display_name, and omitting it is indistinguishable \
+             from a field nobody considered"
+        );
     }
 
     #[test]

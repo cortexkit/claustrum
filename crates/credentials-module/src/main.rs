@@ -305,6 +305,7 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20 --subc <connection-file>  read supervisor connection details from this file\n\
     \x20                           also accepts --subc=<connection-file>\n\
     \x20 --version                print the build version and exit\n\
+    \x20 --manifest               print the module manifest as JSON and exit\n\
     \x20 --help, -h               show this usage and exit";
 
 fn main() -> Result<(), ModuleError> {
@@ -343,6 +344,16 @@ async fn run_from_args() -> Result<(), ModuleError> {
         );
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--manifest") {
+        // The supervisor normally passes an inherited registration channel, which
+        // identifies the module. Channel registration declares no nonce source.
+        let manifest = manifest(&module_id_from_env(), None);
+        println!(
+            "{}",
+            serde_json::to_string(&manifest).map_err(ModuleError::Json)?
+        );
+        return Ok(());
+    }
     // Keep supervisor launches tolerant of extra arguments. A newer supervisor
     // may pass flags that this daemon doesn't know; that must not take the vault down.
     if let Some(path) = parse_subc_arg(args.iter().cloned())? {
@@ -361,6 +372,13 @@ async fn run_from_args() -> Result<(), ModuleError> {
     )))
 }
 
+fn module_id_from_env() -> String {
+    std::env::var(SUBC_MODULE_ID_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_MODULE_ID.to_string())
+}
+
 struct ModuleConfig {
     connection_file_path: PathBuf,
     module_id: String,
@@ -377,10 +395,7 @@ struct ModuleConfig {
 
 impl ModuleConfig {
     fn from_env(connection_file_path: PathBuf) -> Result<Self, ModuleError> {
-        let module_id = std::env::var(SUBC_MODULE_ID_ENV)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_MODULE_ID.to_string());
+        let module_id = module_id_from_env();
         // Adopt before spawning children so the inherited channel cannot leak to them.
         // A validated channel's adoption error is fatal, never a nonce fallback.
         let registration_channel = registration::adopt_channel()

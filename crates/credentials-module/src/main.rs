@@ -300,6 +300,13 @@ pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
     json!({ "result": value })
 }
 
+const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
+    Run the CortexKit credential vault daemon under its supervisor.\n\n\
+    \x20 --subc <connection-file>  read supervisor connection details from this file\n\
+    \x20                           also accepts --subc=<connection-file>\n\
+    \x20 --version                print the build version and exit\n\
+    \x20 --help, -h               show this usage and exit";
+
 fn main() -> Result<(), ModuleError> {
     ensure_tls_provider();
     subc_os::protect_current_thread()
@@ -325,11 +332,8 @@ fn main() -> Result<(), ModuleError> {
 }
 
 async fn run_from_args() -> Result<(), ModuleError> {
-    // Answered BEFORE the --subc gate, so it works on a binary that is not being
-    // supervised. Without this the only way to ask a deployed daemon what it is was to
-    // start it, which needs a connection file and a live supervisor -- an identity
-    // check that requires the thing being identified to already be running correctly.
-    if std::env::args_os().skip(1).any(|a| a == "--version") {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version") {
         println!(
             "ck-claustrum {} ({})",
             env!("CARGO_PKG_VERSION"),
@@ -337,8 +341,22 @@ async fn run_from_args() -> Result<(), ModuleError> {
         );
         return Ok(());
     }
-    let config = ModuleConfig::from_env()?;
-    run(config).await
+    // Keep supervisor launches tolerant of extra arguments. A newer supervisor
+    // may pass flags that this daemon doesn't know; that must not take the vault down.
+    if let Some(path) = parse_subc_arg(args.iter().cloned())? {
+        return run(ModuleConfig::from_env(path)?).await;
+    }
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{DAEMON_HELP}");
+        return Ok(());
+    }
+    let reason = match args.first() {
+        Some(arg) => format!("unexpected argument {arg:?}"),
+        None => "--subc <connection-file> is required".into(),
+    };
+    Err(ModuleError::Message(format!(
+        "{reason}; see `ck-claustrum --help`"
+    )))
 }
 
 struct ModuleConfig {
@@ -356,8 +374,7 @@ struct ModuleConfig {
 }
 
 impl ModuleConfig {
-    fn from_env() -> Result<Self, ModuleError> {
-        let connection_file_path = parse_subc_arg(std::env::args_os().skip(1))?;
+    fn from_env(connection_file_path: PathBuf) -> Result<Self, ModuleError> {
         let module_id = std::env::var(SUBC_MODULE_ID_ENV)
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -4173,25 +4190,23 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
 
 fn parse_subc_arg(
     args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<PathBuf, ModuleError> {
+) -> Result<Option<PathBuf>, ModuleError> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--subc" {
             let value = args
                 .next()
                 .ok_or_else(|| ModuleError::Message("--subc requires a value".into()))?;
-            return Ok(PathBuf::from(value));
+            return Ok(Some(PathBuf::from(value)));
         }
         if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
             if raw.is_empty() {
                 return Err(ModuleError::Message("--subc= requires a value".into()));
             }
-            return Ok(PathBuf::from(raw));
+            return Ok(Some(PathBuf::from(raw)));
         }
     }
-    Err(ModuleError::Message(
-        "--subc <connection-file> is required".into(),
-    ))
+    Ok(None)
 }
 
 #[derive(Debug)]
@@ -22322,6 +22337,7 @@ mod tests {
     /// The sites are:
     ///
     ///   println!  `--version`, before any connection exists
+    ///   println!  constant `--help` usage, before any connection exists
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   eprintln! the logger failed to install (no request has been read yet)
     ///   eprintln! a corrupt KEM record's capped escaped id and fixed text only
@@ -22484,7 +22500,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 1, 40, 0),
+            (2, 2, 1, 40, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

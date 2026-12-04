@@ -1,0 +1,252 @@
+#[path = "../src/bin/cli_support/command_paths.rs"]
+mod command_paths;
+#[allow(dead_code)]
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const AUTH: &str = env!("CARGO_BIN_EXE_ck-auth");
+const DAEMON: &str = env!("CARGO_BIN_EXE_ck-claustrum");
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(parent.join(format!("cli-help-{}-{nonce}", std::process::id())))
+    }
+
+    fn run(&self, exe: &str, args: &[&str]) -> Output {
+        let mut command = Command::new(exe);
+        isolated_cli::isolate_in(&mut command, &self.0)
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("run {exe} {args:?}: {e}"))
+    }
+
+    fn assert_empty(&self, args: &[&str]) {
+        let entries: Vec<_> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["tmp"], "{args:?} created a file in the home");
+        assert_eq!(
+            std::fs::read_dir(self.0.join("tmp")).unwrap().count(),
+            0,
+            "{args:?} created a file in tmp"
+        );
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn paths(home: &Home) -> Vec<String> {
+    fn walk(path: String, paths: &mut Vec<String>) {
+        for child in command_paths::children(&path) {
+            walk(format!("{path} {child}"), paths);
+        }
+        paths.push(path);
+    }
+
+    let output = home.run(AUTH, &[]);
+    assert!(output.status.success());
+    let table = String::from_utf8(output.stdout).unwrap();
+    let verbs = table
+        .split_once("\nverbs:\n")
+        .expect("rendered verb table")
+        .1;
+    let mut paths = vec![String::new(), "help".into()];
+    for row in verbs.lines().take_while(|line| !line.is_empty()) {
+        walk(row.split_whitespace().next().unwrap().into(), &mut paths);
+    }
+    assert!(paths.iter().any(|path| path == "federation sharing status"));
+    assert!(paths.iter().any(|path| path == "secret desktop-confirm on"));
+    paths
+}
+
+fn checked_help(output: Output, args: &[&str], synopsis_for: &str) {
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    let mut lines = page.lines();
+    let first = lines.next().expect("help has a synopsis");
+    let synopsis = if synopsis_for == "ck auth" {
+        // The root page has a headline above its synopsis.
+        lines.find(|line| line.starts_with("usage: ")).unwrap_or("")
+    } else {
+        first
+    };
+    let synopsis = synopsis.strip_prefix("usage: ").unwrap_or(synopsis);
+    let exact = synopsis == synopsis_for
+        || synopsis
+            .strip_prefix(synopsis_for)
+            .and_then(|tail| tail.strip_prefix(' '))
+            .is_some_and(|tail| tail.starts_with(['<', '[', '(', '-']));
+    assert!(
+        exact,
+        "{args:?}: expected a synopsis for `{synopsis_for}`, got {synopsis:?}"
+    );
+    assert!(page
+        .lines()
+        .any(|line| !line.is_empty() && !line.starts_with("ck auth ") && line != first));
+    for line in page.lines() {
+        assert!(
+            line.chars().count() <= 80,
+            "{args:?}: help line exceeds 80 columns: {line}"
+        );
+    }
+}
+
+#[test]
+fn every_command_path_has_its_own_offline_help() {
+    let home = Home::new();
+    for path in paths(&home) {
+        let words: Vec<_> = path.split_whitespace().collect();
+        let synopsis = format!("ck auth {path}");
+        for flag in ["--help", "-h"] {
+            let mut plain = words.clone();
+            plain.push(flag);
+            checked_help(home.run(AUTH, &plain), &plain, synopsis.trim_end());
+            home.assert_empty(&plain);
+
+            let mut mixed = vec!["--data-dir", "unused-vault"];
+            let pivot = words.len().min(1);
+            mixed.extend_from_slice(&words[..pivot]);
+            mixed.extend(["--key-path", flag]);
+            mixed.extend_from_slice(&words[pivot..]);
+            mixed.extend(["--bogus", "--subc"]);
+            checked_help(home.run(AUTH, &mixed), &mixed, synopsis.trim_end());
+            home.assert_empty(&mixed);
+        }
+    }
+    // A flag-shaped filename does not suppress a separate request for help.
+    for (filename, flag) in [("--help", "-h"), ("-h", "--help")] {
+        let args = ["put", "--payload-file", filename, flag];
+        checked_help(home.run(AUTH, &args), &args, "ck auth put");
+        home.assert_empty(&args);
+    }
+}
+
+fn check_refusal(output: Output, args: &[&str], token: &str, help: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    let reason = stderr.lines().next().expect("refusal has a reason");
+    assert!(reason.contains(token), "{args:?}: {stderr}");
+    assert!(reason.contains(help), "{args:?}: {stderr}");
+}
+
+#[test]
+fn every_command_path_handles_json_or_names_it_in_the_refusal() {
+    let home = Home::new();
+    for path in paths(&home) {
+        if path == "help" {
+            // The help verb still accepts an unknown page name and prints the index.
+            continue;
+        }
+        let mut args: Vec<_> = path.split_whitespace().collect();
+        args.push("--json");
+        match path.as_str() {
+            "import" => {
+                // This flag selects an input file; it isn't a JSON output switch.
+                check_refusal(home.run(AUTH, &args), &args, "--json", "requires a value");
+            }
+            "list" => {
+                let vault = Home::new();
+                let globals = ["--data-dir", "vault", "--key-path", "master.key"];
+                let boot = vault.run(AUTH, &[globals.as_slice(), &["bootstrap"]].concat());
+                assert!(boot.status.success(), "bootstrap test vault: {boot:?}");
+                let list = vault.run(AUTH, &[globals.as_slice(), &args].concat());
+                assert!(list.status.success(), "list test vault: {list:?}");
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&list.stdout).unwrap(),
+                    serde_json::json!({"v": 1, "credentials": []})
+                );
+            }
+            _ => {
+                let help = format!("{} --help", format!("ck auth {path}").trim_end());
+                check_refusal(home.run(AUTH, &args), &args, "--json", &help);
+            }
+        }
+        home.assert_empty(&args);
+    }
+}
+
+#[test]
+fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
+    let home = Home::new();
+    for path in paths(&home) {
+        if path == "help" {
+            continue;
+        }
+        let mut args: Vec<_> = path.split_whitespace().collect();
+        args.push("--census-bad-option");
+        let help = format!("{} --help", format!("ck auth {path}").trim_end());
+        check_refusal(home.run(AUTH, &args), &args, "--census-bad-option", &help);
+        home.assert_empty(&args);
+    }
+    for (args, help) in [
+        (&["stray"][..], "ck auth --help"),
+        (
+            &["github", "bindings", "stray"][..],
+            "ck auth github bindings --help",
+        ),
+        (&["list", "stray"][..], "ck auth list --help"),
+    ] {
+        check_refusal(home.run(AUTH, args), args, "stray", help);
+        home.assert_empty(args);
+    }
+}
+
+#[test]
+fn daemon_help_and_bad_options_do_not_need_a_connection_file() {
+    let home = Home::new();
+    for flag in ["--help", "-h"] {
+        let args = ["--bogus", flag];
+        checked_help(home.run(DAEMON, &args), &args, "ck-claustrum");
+        home.assert_empty(&args);
+    }
+    for token in ["--bogus", "extra-word", "--json"] {
+        let args = [token];
+        check_refusal(home.run(DAEMON, &args), &args, token, "ck-claustrum --help");
+        home.assert_empty(&args);
+    }
+}
+
+#[test]
+fn daemon_launch_ignores_extra_arguments_and_uses_the_first_connection_file() {
+    let home = Home::new();
+    for args in [
+        &["--subc", "missing-connection.json", "--some-future-flag"][..],
+        &[
+            "--some-future-flag",
+            "extra-word",
+            "--subc=missing-connection.json",
+            "--subc=",
+            "--help",
+            "-h",
+        ][..],
+    ] {
+        // The nonexistent file stops startup before it tries to connect.
+        let output = home.run(DAEMON, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            stderr.contains("reading connection file:"),
+            "{args:?}: {stderr}"
+        );
+        home.assert_empty(args);
+    }
+}

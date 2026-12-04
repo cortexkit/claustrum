@@ -4,7 +4,25 @@ use base64::Engine as _;
 use serde_json::json;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!(
+            "usage: kem_seal_probe <public-key-hex> <plaintext>\n\n\
+                  Seal a test message to an X25519 public key and print the result as JSON.\n\n\
+                  \x20 --help, -h  show this usage and exit"
+        );
+        return;
+    }
+    if let Some(flag) = args
+        .first()
+        .into_iter()
+        .chain(args.iter().skip(2))
+        .find(|arg| arg.starts_with('-'))
+    {
+        eprintln!("kem_seal_probe: unexpected option {flag:?}; see `kem_seal_probe --help`");
+        std::process::exit(1);
+    }
+    let mut args = args.into_iter();
     let public_hex = args.next().expect("public_key_hex required");
     let plaintext = args.next().expect("plaintext required");
     assert!(args.next().is_none(), "unexpected argument");

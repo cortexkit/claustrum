@@ -1,0 +1,154 @@
+/// Detail pages for commands whose group page doubles as an overview of its verbs.
+pub(super) fn subcommand_help(path: &str) -> Option<String> {
+    let (usage, details) = match path {
+        "help" => (
+            " [<verb> [<subcommand> ...]]",
+            "Show usage for the named command, or list the top-level verbs.\n\n  --help, -h  show usage and exit",
+        ),
+        "enroll list" => ("", "List pending requests and approved consumers."),
+        "enroll approve" => (
+            " --request-id <id> [--name <name>] [--keep-grants]\n  [--display-name <text>] [--grant-requested | --no-grants]",
+            "  --request-id <id>      pending request from ck auth enroll list\n  --name <name>          use this name instead of the proposed name\n  --display-name <text>  replace the proposed display name\n  --keep-grants          keep any grants already attached to this name\n  --grant-requested      give the consumer the grants it requested\n  --no-grants            approve without the requested grants\n\nApprove a pending request so the consumer can collect its own token.",
+        ),
+        "enroll label" => (
+            " --name <name> (--display-name <text> | --clear)",
+            "  --name <name>          approved consumer to relabel\n  --display-name <text>  new display name\n  --clear                remove the display name\n\nChange an approved consumer's display name without changing its access.",
+        ),
+        "enroll deny" => (
+            " --request-id <id>",
+            "  --request-id <id>  pending request from ck auth enroll list\n\nDeny a pending consumer enrollment request.",
+        ),
+        "enroll revoke" => (
+            " --name <name>",
+            "  --name <name>  approved consumer whose access should end\n\nRevoke a consumer's enrollment and remove its grants.",
+        ),
+        "enroll reissue" => (
+            " --name <name>",
+            "  --name <name>  approved consumer whose token should change\n\nReplace the consumer's token without changing its grants.\nThe new token is the only output. Redirect it to a private file.",
+        ),
+        "ssh-key allow" => (
+            " <id> --target <destination>...",
+            "  --target <destination>  allow [user@]host[:port] (repeatable)\n\nReplace the destinations where agents may use this signing key for SSH.\nEnable local programs first. Put brackets around IPv6 addresses.\nChanging the destinations revokes existing SSH grants for this key.",
+        ),
+        "ssh-key deny" => (
+            " <id>",
+            "Stop agents from using this signing key for SSH and revoke old SSH grants.",
+        ),
+        "transfer init" => (
+            " (--self <member> | --replace)",
+            "  --self <member>  set up this member's key using the running daemon\n  --replace        replace an existing inactive key and cancel pending transfers\n\nSet up or recover this vault's key for receiving transfers.",
+        ),
+        "transfer send" => (
+            " (--id <credential> --to <member> | --resume <transfer-id>)",
+            "  --id <credential>      static credential to send (not a rotating login)\n  --to <member>          member that should receive it\n  --resume <transfer-id> deliver a saved transfer again\n\nSend a sealed copy of a credential to another vault.\nThe daemon must be running. The receiving operator must accept the transfer.",
+        ),
+        "transfer receive" => ("", "List incoming transfers awaiting a decision."),
+        "transfer accept" => (
+            " <transfer-id> --from <member> [--replace]",
+            "  --from <member>  member that sent the transfer\n  --replace        replace an existing credential of the same kind\n\nAccept an incoming transfer and save the credential in this vault.\nThe daemon must be running.",
+        ),
+        "transfer reject" => (
+            " <transfer-id> --from <member>",
+            "  --from <member>  member that sent the transfer\n\nReject an incoming transfer without saving the credential.",
+        ),
+        "remote add" => (
+            " --id <credential> --home <member>",
+            "  --id <credential>  login id, the same on both vaults\n  --home <member>    member whose vault holds the login\n\nSet up this vault to fetch access tokens for a login held by another vault.\nThe daemon must be running. This does not replace a local login.",
+        ),
+        "remote remove" => (
+            " --id <credential>",
+            "  --id <credential>  remote login to stop serving here\n\nRemove this vault's reference to a remote login without changing its home.",
+        ),
+        "remote list" => ("", "List the remote logins this vault serves and their home vaults."),
+        "member grant" | "member revoke" => (
+            " --member <member> --operation <op>\n  [--id <credential> | --category <name>]",
+            if path == "member grant" {
+                "  --member <member>  paired member to give access\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  grant remote_read for one login\n  --category <name>  grant remote_read for logins in a category\n\nLet a paired vault read login tokens, send transfers, or use agent secrets.\nThe daemon must be running. Grant again if the member pairs again."
+            } else {
+                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  remove remote_read for one login\n  --category <name>  remove remote_read for logins in a category\n\nRemove another vault's grant to read login tokens, send transfers, or\nuse agent secrets."
+            },
+        ),
+        "member list" => ("", "List the access grants this vault has given to other members."),
+        "federation self" => (
+            " <member>",
+            "Set this vault's member id; it must match this computer.\nThe daemon must be running.",
+        ),
+        "federation mapping" => (
+            " <on|off>",
+            "Turn member mapping on or off. The change takes effect without a restart.",
+        ),
+        "federation mapping on" => ("", "Turn on member mapping for this vault."),
+        "federation mapping off" => ("", "Turn off member mapping for this vault."),
+        "federation sharing" => (
+            " <status>",
+            "Inspect the login sharing setting. Edit claustrum.jsonc to change it.",
+        ),
+        "manifest one-tap on" => ("", "Allow new one-tap approval requests."),
+        "manifest one-tap off" => (
+            "",
+            "Block new one-tap approval requests without affecting pending requests.",
+        ),
+        "manifest one-tap status" => ("", "Show whether new one-tap approval requests are allowed."),
+        _ => return secret_help(path),
+    };
+    Some(format!("ck auth {path}{usage}\n\n{details}"))
+}
+
+fn secret_help(path: &str) -> Option<String> {
+    let (usage, details) = match path {
+        "secret put" => (
+            " (<name> | --name <name>) --kind <kind> [flags]",
+            "  --kind <kind>           api-key, site-login, or local-program\n  --name <name>           secret name, if not given as the first argument\n  --host <host>           API key: allow requests to this host\n  --rule <host[/prefix]>  API key: allow this host and path (repeatable)\n  --path-prefix <path>    API key: narrow --host to paths with this prefix\n  --location <where>      API key: where to put it (default: bearer header)\n  --origin <https://host> site login: allow sign-in at this origin (repeatable)\n  --program <sudo>        local program that receives the value\n  --use <use>             optional use, which must match the program\n  --target <user>         approved local user (repeatable)\n  --material-file <path>  read the secret from a private file (mode 0600)\n\nStore an agent secret under a new name. Omit --material-file to enter the\nsecret without echoing it. Use --rule or --host with an optional prefix,\nnot both.",
+        ),
+        "secret list" => ("", "List stored agent secrets, where they can be used, and their grants."),
+        "secret grants" => ("", "List live grants to use agent secrets."),
+        "secret delete" => (
+            " (<name> | --name <name>)",
+            "  --name <name>  secret name, instead of giving it as the first argument\n\nDelete an agent secret along with its grants and pending requests.",
+        ),
+        "secret revoke" => (
+            " --grant-id <id>",
+            "  --grant-id <id>  grant to remove, from ck auth secret grants\n\nRemove one grant without deleting the agent secret.",
+        ),
+        "secret home" => (
+            " <show|set|unset>",
+            "Show, set, or clear which vault holds the agent secrets.",
+        ),
+        "secret home show" => ("", "Show which vault holds agent secrets and this vault's role."),
+        "secret home set" => (
+            " <member-id|self>",
+            "Choose the paired vault that holds agent secrets, or use self for this vault.\nThe daemon must be running to check another member's id.",
+        ),
+        "secret home unset" => ("", "Clear the configured home for agent secrets."),
+        _ => return secret_switch_help(path),
+    };
+    Some(format!("ck auth {path}{usage}\n\n{details}"))
+}
+
+fn secret_switch_help(path: &str) -> Option<String> {
+    let path_without_action = path
+        .trim_end_matches(" status")
+        .trim_end_matches(" on")
+        .trim_end_matches(" off");
+    let setting = match path_without_action {
+        "secret phone-gate" => "phone approvals and deposits for agent secrets",
+        "secret multi-host" => "creation of multi-host, wildcard, or multi-origin secrets",
+        "secret basic-auth" => "creation of secrets for HTTP Basic sign-in",
+        "secret local-programs" => "secrets for local programs",
+        "secret dev-desktop-approvals" => "unsigned approvals from trusted desktop builds",
+        "secret desktop-confirm" => "confirmed answers from trusted desktops",
+        _ => return None,
+    };
+    let (usage, detail) = match path.strip_prefix(path_without_action)? {
+        "" => (" <on|off|status>", format!("Change or check {setting}.")),
+        " on" => ("", format!("Allow {setting}.")),
+        " off" => ("", format!("Block {setting}.")),
+        " status" if path_without_action == "secret phone-gate" => (
+            "",
+            "Show whether phone access and member mapping are enabled.".into(),
+        ),
+        " status" => ("", format!("Show the setting for {setting}.")),
+        _ => return None,
+    };
+    Some(format!("ck auth {path}{usage}\n\n{detail}"))
+}

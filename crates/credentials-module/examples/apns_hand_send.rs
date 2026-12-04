@@ -74,6 +74,27 @@ use credentials_core::apns_submit::{
 };
 use credentials_core::http::ensure_tls_provider;
 
+const HELP: &str = "usage: apns_hand_send --key-file <path> --key-id <id> --team-id <id>
+  --topic <bundle-id> --device-token <hex>
+  (--sealed-hex <hex> | --payload-hex <hex>) [options]
+
+Submit one test notification to Apple Push Notification service.
+
+  --key-file <path>   read the APNs signing key from this file
+  --key-id <id>       Apple signing key identifier
+  --team-id <id>      Apple developer team identifier
+  --topic <id>        notification's app bundle identifier
+  --device-token <hex>  recipient device's APNs token
+  --sealed-hex <hex>  wrap this sealed message in a notification
+  --payload-hex <hex>  use this complete JSON payload instead
+  --title <text>      notification title (default: a per-send label)
+  --body <text>       notification body (default: needs you)
+  --sandbox          send to the Apple sandbox instead of production
+  --push-type <type>  APNs push type (default: alert)
+  --priority <n>     APNs priority (5 or 10; default: 10)
+  --dry-run          build the request without sending it
+  --help, -h         show this usage and exit";
+
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     args.iter()
@@ -252,6 +273,13 @@ fn parse_priority(raw: Option<&str>) -> Result<u8, String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     ensure_tls_provider();
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("{HELP}");
+        return;
+    }
     let key_file = require("--key-file");
     let key_id = require("--key-id");
     let team_id = require("--team-id");

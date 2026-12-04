@@ -71,8 +71,12 @@ use keys_cli::{
     cmd_sign,
 };
 
+#[path = "cli_support/command_paths.rs"]
+mod command_paths;
 #[path = "cli_support/credential_cli.rs"]
 mod credential_cli;
+#[path = "cli_support/help_pages.rs"]
+mod help_pages;
 
 use credential_cli::{
     attach_import_identity, build_import_record, cmd_import, cmd_invalidate, cmd_put,
@@ -399,62 +403,33 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         );
         return Ok(());
     }
+    if let Some(page) = requested_help(&args) {
+        println!("{page}");
+        return Ok(());
+    }
+
     let Invocation {
         command,
         args,
         globals,
         options,
-        help,
     } = parse_invocation(args)?;
 
-    if command == "help" || command == "--help" || command == "-h" {
-        // `help <verb>` → the verb's page; bare `help` → the short table.
-        match args.first() {
-            Some(verb) if verb == "federation" && args.get(1).is_some_and(|a| a == "sharing") => {
-                println!("{}", help_verb("federation sharing status"))
+    if command == "help" {
+        let page = match args.as_slice() {
+            [] => usage_short(),
+            [verb] if verb == "overrides" => usage_short(),
+            [verb, rest @ ..] => {
+                let mut path = verb.clone();
+                for arg in rest {
+                    if !append_subcommand(&mut path, arg) {
+                        break;
+                    }
+                }
+                help_verb(&path)
             }
-            Some(verb) if verb == "github" => println!("{}", help_verb(&args.join(" "))),
-            Some(verb)
-                if (verb == "provider"
-                    && args
-                        .get(1)
-                        .is_some_and(|arg| matches!(arg.as_str(), "list" | "set" | "remove")))
-                    || (matches!(
-                        verb.as_str(),
-                        "manifest" | "policy" | "policy-root" | "module-secret" | "github-app"
-                    ) && args.get(1).is_some()) =>
-            {
-                println!("{}", help_verb(&args[..2].join(" ")))
-            }
-            Some(verb) => println!("{}", help_verb(verb)),
-            None => println!("{}", usage_short()),
-        }
-        return Ok(());
-    }
-    if help {
-        if command == "federation" && args.first().is_some_and(|a| a == "sharing") {
-            println!("{}", help_verb("federation sharing status"));
-            return Ok(());
-        }
-        let page = if command == "github" {
-            std::iter::once(command.as_str())
-                .chain(args.iter().take(2).map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else if (command == "provider"
-            && args
-                .first()
-                .is_some_and(|arg| matches!(arg.as_str(), "list" | "set" | "remove")))
-            || (matches!(
-                command.as_str(),
-                "manifest" | "policy" | "policy-root" | "module-secret" | "github-app"
-            ) && args.first().is_some_and(|arg| !arg.starts_with('-')))
-        {
-            format!("{command} {}", args[0])
-        } else {
-            command.clone()
         };
-        println!("{}", help_verb(&page));
+        println!("{page}");
         return Ok(());
     }
 
@@ -510,10 +485,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "manifest" => cli_support::manifest_cli::cmd_manifest(&global, &args),
         "policy" => cli_support::policy_cli::cmd_policy(&global, &args),
         "policy-root" => keys_cli::cmd_policy_root(&global, &args),
-        other => Err(CliError::Usage(format!(
-            "unknown verb '{other}'\n\n{}",
-            usage_short()
-        ))),
+        other => Err(unknown_verb(other)),
     }
 }
 
@@ -698,13 +670,111 @@ fn is_repeatable_value_flag(command: &str, subcommand: &str, flag: &str) -> bool
 const GLOBAL_FLAGS: &[&str] = &["--data-dir", "--subc", "--key-path"];
 const HELP_FLAGS: &[&str] = &["--help", "-h"];
 
+// Select help before checking values or duplicates: even a partially typed
+// command must be able to explain itself without resolving any configuration.
+fn requested_help(args: &[String]) -> Option<String> {
+    if !args.iter().any(|arg| HELP_FLAGS.contains(&arg.as_str())) {
+        return None;
+    }
+    let mut args = args.iter().map(String::as_str).peekable();
+    let mut path = String::new();
+    let mut explicit_help = false;
+    let mut help = false;
+    let mut reading_path = true;
+    while let Some(arg) = args.next() {
+        if HELP_FLAGS.contains(&arg) {
+            help = true;
+            continue;
+        }
+        if GLOBAL_FLAGS.contains(&arg) {
+            if args.peek().is_some_and(|value| !value.starts_with('-')) {
+                args.next();
+            }
+        } else if path.is_empty() {
+            if arg == "help" && !explicit_help {
+                explicit_help = true;
+            } else if !arg.starts_with('-') {
+                path.push_str(arg);
+            }
+        } else if !explicit_help && path == "put" && arg == "--payload-file" {
+            // This option takes a literal filename, even if it is named --help.
+            args.next();
+            reading_path = false;
+        } else if reading_path {
+            reading_path = append_subcommand(&mut path, arg);
+        }
+    }
+    if !help {
+        return None;
+    }
+    Some(match path.as_str() {
+        "" if explicit_help => help_verb("help"),
+        "" => usage_short(),
+        _ => help_verb(&path),
+    })
+}
+
+fn append_subcommand(path: &mut String, word: &str) -> bool {
+    if !command_paths::children(path).contains(&word) {
+        return false;
+    }
+    path.push(' ');
+    path.push_str(word);
+    true
+}
+
+fn check_verb(verb: &str) -> Result<(), CliError> {
+    let listed = USAGE_SHORT
+        .split_once("\nverbs:\n")
+        .expect("usage includes a verb table")
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .any(|line| line.split_whitespace().next() == Some(verb));
+    if listed || verb == "help" {
+        Ok(())
+    } else {
+        Err(unknown_verb(verb))
+    }
+}
+
+fn unknown_verb(verb: &str) -> CliError {
+    let kind = if verb.starts_with('-') {
+        "option"
+    } else {
+        "verb"
+    };
+    CliError::Usage(format!(
+        "unknown {kind} '{}'; see `ck auth --help`",
+        verb.escape_debug()
+    ))
+}
+
+fn unexpected_arg(path: &str, arg: &str) -> CliError {
+    let takes = path
+        .strip_prefix("secret ")
+        .and_then(|subpath| subpath.split_whitespace().next())
+        .and_then(cli_support::secret_cli::flag_spec)
+        .map_or_else(String::new, |(flags, _)| {
+            if flags.is_empty() {
+                "; it takes no flags".into()
+            } else {
+                format!("; it takes only {}", flags.join(", "))
+            }
+        });
+    CliError::Usage(format!(
+        "unexpected argument '{}' for '{path}'{takes}; see `ck auth {path} --help`\n\n{}",
+        arg.escape_debug(),
+        help_verb(path)
+    ))
+}
+
 #[derive(Debug)]
 struct Invocation {
     command: String,
     args: Vec<String>,
     globals: ParsedOptions,
     options: ParsedOptions,
-    help: bool,
 }
 
 fn parse_invocation(args: Vec<String>) -> Result<Invocation, CliError> {
@@ -722,7 +792,8 @@ fn parse_invocation(args: Vec<String>) -> Result<Invocation, CliError> {
         })?;
         insert_global(&mut globals, arg, value)?;
     };
-    scan_verb_args(command, args, globals, true)
+    check_verb(&command)?;
+    scan_verb_args(command, args, globals)
 }
 
 fn flag_value(
@@ -749,33 +820,13 @@ fn scan_verb_args(
     command: String,
     mut input: impl Iterator<Item = String>,
     mut globals: ParsedOptions,
-    allow_help: bool,
 ) -> Result<Invocation, CliError> {
     let mut options = ParsedOptions::default();
     let mut args = Vec::<String>::new();
-    let help_command = matches!(command.as_str(), "help" | "--help" | "-h");
-    let delegated = matches!(
-        command.as_str(),
-        "github-app"
-            | "github"
-            | "module-secret"
-            | "ssh-key"
-            | "manifest"
-            | "policy"
-            | "policy-root"
-            | "secret"
-    );
-    let subcommands: &[&str] = match command.as_str() {
-        "enroll" => &["list", "approve", "label", "deny", "revoke", "reissue"],
-        "transfer" => &["init", "send", "receive", "accept", "reject"],
-        "remote" => &["add", "remove", "list"],
-        "member" => &["grant", "revoke", "list"],
-        "provider" => &["list", "set", "remove"],
-        "federation" => &["self", "mapping", "sharing", "status"],
-        _ => &[],
-    };
-    let mut help = false;
-    let mut unexpected = None;
+    let help_command = command == "help";
+    let mut path = command.clone();
+    let mut depth = 0;
+    let mut positional = false;
     while let Some(arg) = input.next() {
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = verb_flags(&command, subcommand);
@@ -784,10 +835,6 @@ fn scan_verb_args(
                 next.starts_with("--") || HELP_FLAGS.contains(&next)
             })?;
             insert_global(&mut globals, arg, value)?;
-            continue;
-        }
-        if allow_help && HELP_FLAGS.contains(&arg.as_str()) {
-            help = true;
             continue;
         }
         if value_flags.contains(&arg.as_str()) {
@@ -814,31 +861,47 @@ fn scan_verb_args(
         }
         if bool_flags.contains(&arg.as_str()) {
             options.bools.insert(arg.clone());
-        } else if !delegated
-            && !help_command
-            && !subcommands.contains(&arg.as_str())
-            && !(matches!(
-                command.as_str(),
-                "set-providers" | "transfer" | "federation"
-            ) && !arg.starts_with("--"))
-            && !(matches!(command.as_str(), "set-identity" | "set-category")
-                && args.is_empty()
-                && !arg.starts_with("--"))
-        {
-            unexpected.get_or_insert_with(|| {
-                if command == "put" && (arg == "--payload" || arg.starts_with("--payload=")) {
-                    CliError::Usage("--payload is no longer accepted: use --payload-file <path> or omit it for the hidden interactive prompt".into())
-                } else {
-                    CliError::Usage(format!("unexpected argument '{arg}' for '{command}'\n\n{}", help_verb(&command)))
+        } else if !help_command {
+            let wants_child = !command_paths::children(&path).is_empty() && args.len() == depth;
+            if wants_child && append_subcommand(&mut path, &arg) {
+                depth += 1;
+                args.push(arg);
+                continue;
+            }
+            let allows_operand = match path.as_str() {
+                "set-providers" => true,
+                "set-identity" | "set-category" => args.is_empty(),
+                "federation self" | "ssh-key allow" | "ssh-key deny" | "secret home set" => {
+                    !positional
                 }
-            });
+                // Let the secret parser check these operands without echoing any
+                // text the operator may have pasted in place of secret input.
+                "secret put" | "secret delete" => true,
+                _ => match command.as_str() {
+                    "transfer" => depth != 0,
+                    "enroll" | "member" | "remote" => {
+                        depth != 0 && command_paths::children(&command).contains(&arg.as_str())
+                    }
+                    _ => false,
+                },
+            };
+            if wants_child || arg.starts_with("--") || !allows_operand {
+                if command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child {
+                    return Err(CliError::Usage(format!(
+                        "unexpected argument at position {}; see `ck auth {path} --help`",
+                        args.len() - depth + 1
+                    )));
+                }
+                if command == "put" && (arg == "--payload" || arg.starts_with("--payload=")) {
+                    return Err(CliError::Usage("--payload is no longer accepted: use --payload-file <path> or omit it for the hidden interactive prompt; see `ck auth put --help`".into()));
+                }
+                return Err(unexpected_arg(&path, &arg));
+            }
+            positional = true;
         }
         args.push(arg);
     }
-    if !help && !help_command {
-        if let Some(error) = unexpected {
-            return Err(error);
-        }
+    if !help_command {
         match command.as_str() {
             "module-secret" => module_secret_cli::guard_args(&args)?,
             "ssh-key" => {
@@ -857,7 +920,6 @@ fn scan_verb_args(
         args,
         globals,
         options,
-        help,
     })
 }
 
@@ -867,7 +929,6 @@ fn reject_unknown_args(command: &str, args: &[String]) -> Result<ParsedOptions, 
         command.to_owned(),
         args.iter().cloned(),
         ParsedOptions::default(),
-        false,
     )
     .map(|invocation| invocation.options)
 }
@@ -877,7 +938,10 @@ fn reject_unknown_args(command: &str, args: &[String]) -> Result<ParsedOptions, 
 /// description); per-verb flags and semantics live in `help_verb`, reached via
 /// `ck auth help <verb>`, so a bare invocation never dumps the full man page.
 fn usage_short() -> String {
-    "ck auth — CortexKit provider-credential vault\n\
+    USAGE_SHORT.to_string()
+}
+
+const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      \n\
      usage: ck auth <verb> [flags]\n\
      \n\
@@ -938,6 +1002,7 @@ fn usage_short() -> String {
      \x20 --key-path <file>  operator key file instead of the OS keychain\n\
      \n\
      STANDALONE\n\
+     \x20 --help, -h         show usage for this command and exit\n\
      \x20 ck auth --version (or -V)  print the build version and exit\n\
      \n\
      NOTES\n\
@@ -948,9 +1013,7 @@ fn usage_short() -> String {
      directory targets THAT vault and stays offline unless a connection file is\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
-     (daemon must be stopped). rotate-master-key and bootstrap are always offline."
-        .to_string()
-}
+     (daemon must be stopped). rotate-master-key and bootstrap are always offline.";
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
 /// This is where the long-form semantics live — login listener fallback,
@@ -958,7 +1021,13 @@ fn usage_short() -> String {
 /// overrides — so they stay discoverable without dumping on every invocation.
 /// An unknown verb falls back to the short table.
 fn help_verb(verb: &str) -> String {
-    if verb == "github" || verb.starts_with("github ") {
+    if let Some(page) = help_pages::subcommand_help(verb) {
+        return page;
+    }
+    if verb == "github" {
+        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination agent (move)\n  --agent <agent>     agent whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
+    }
+    if verb == "github bindings" || verb.starts_with("github bindings ") {
         return cli_support::github_bindings_cli::help_text(verb.strip_prefix("github bindings "));
     }
     if verb == "github-app" || verb.starts_with("github-app ") {
@@ -978,7 +1047,8 @@ fn help_verb(verb: &str) -> String {
     }
     let body = match verb {
         "ssh-key" => {
-            "ck auth ssh-key allow <id> --target [user@]host[:port]...\n\
+            "ck auth ssh-key <allow|deny> [flags]\n\
+             ck auth ssh-key allow <id> --target [user@]host[:port]...\n\
              ck auth ssh-key deny <id>\n\
              \n\
              \x20 --target <target>  allowed destination (allow; repeatable)\n\
@@ -986,12 +1056,13 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              allow replaces the whole target set and requires local-programs on.\n\
              Repeat --target for each destination. Bracket IPv6 even without a port:\n\
-             [2001:db8::1] or user@[2001:db8::1]:22. Hosts must be canonical.\n\
+             [2001:db8::1] or user@[2001:db8::1]:22.\n\
              deny clears enrollment and works even with local-programs off.\n\
              Both print the resulting targets; changed enrollment revokes old grants."
         }
         "provider" => {
-            "ck auth provider list\n\
+            "ck auth provider <list|set|remove> [flags]\n\
+             ck auth provider list\n\
              ck auth provider set --service <name> [--category <c>]...\n\
              \x20                    [--provider-id <id>]...\n\
              \x20                    [--host <host>]...\n\
@@ -1008,7 +1079,7 @@ fn help_verb(verb: &str) -> String {
              \x20 --fusiform-id <id>  provider id in the embedded Fusiform list (set)\n\
              \n\
              NOTES\n\
-             list is read-only and lease-free; descriptor fields are JSON columns.\n\
+             list makes no changes and works while the daemon is running.\n\
              set states the whole registration; omitted optional settings are cleared.\n\
              Groups and routing ids are defaults for future keys. Hosts and auth\n\
              describe every key for this service, including existing keys.\n\
@@ -1024,7 +1095,7 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Columns: SERVICE, GROUPS, PROVIDER IDS, HOSTS, AUTH, FUSIFORM ID.\n\
              All but SERVICE are JSON: arrays, an auth object or null, an id or null.\n\
-             Read-only and lease-free; no master key is needed."
+             List saved provider defaults without a master key or changes to the vault."
         }
         "provider set" => {
             "ck auth provider set --service <name> [--category <c>]...\n\
@@ -1291,7 +1362,8 @@ fn help_verb(verb: &str) -> String {
              signature beside it, which is the state an auditor needs to be able to see."
         }
         "enroll" => {
-            "ck auth enroll list\n\
+            "ck auth enroll <subcommand> [flags]\n\
+             ck auth enroll list\n\
              \x20             approve --request-id <id> [--name <name>] [--keep-grants]\n\
              \x20                     [--grant-requested | --no-grants]\n\
              \x20                     [--display-name <text>]\n\
@@ -1327,20 +1399,21 @@ fn help_verb(verb: &str) -> String {
              approve lists existing grants on an unused name and refuses unless you revoke\n\
              them first or pass --keep-grants to explicitly give them to the new consumer.\n\
              Token rotation keeps the same consumer and preserves its grants.\n\
-             reissue prints the new token on stdout ALONE so it can be piped into a 0600\n\
-             file; the previous token stops working the moment it is minted.\n\
+             reissue prints the new token on stdout alone; protect the destination file\n\
+             before redirecting it. The previous token stops working immediately.\n\
              list is read-only and takes no lease. awaiting-poll means admitted but never\n\
              collected, which is a stalled handover rather than a live consumer."
         }
         "transfer" => {
-            "ck auth transfer init --self <member> | --replace\n\
+            "ck auth transfer <subcommand> [flags]\n\
+             ck auth transfer init --self <member> | --replace\n\
              \x20             send --id <credential> --to <member> | --resume <transfer-id>\n\
              \x20             receive\n\
              \x20             accept <transfer-id> --from <member> [--replace]\n\
              \x20             reject <transfer-id> --from <member>\n\
              \n\
              \x20 --self <member>      this vault's own member id (fed-computer:<32 hex>)\n\
-             \x20 --replace            init: replace a transfer key found off active;\n\
+             \x20 --replace            init: recover an inactive transfer key;\n\
              \x20                      accept: replace an existing record of the same kind\n\
              \x20 --id <credential>    the static key to send\n\
              \x20 --to <member>        the receiving member\n\
@@ -1350,17 +1423,17 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Moves an api key, DSN, cookie or opaque secret to another member's vault,\n\
              sealed to a key only that vault holds. Rotating logins never move this way.\n\
-             init --self creates the transfer key and records the self id; callosum must\n\
-             agree that the id is this computer's. send, --resume, accept and init --self\n\
-             need the running daemon (they make outbound calls) and are refused offline\n\
-             with federation_requires_daemon. init --replace can recover offline: the\n\
-             existing key must be off active; missing or active keys are refused. Recovery\n\
+             init --self creates the transfer key and sets this vault's member id. The\n\
+             daemon checks that the id belongs to this computer. send, --resume, accept\n\
+             and init --self need the running daemon. init --replace can recover offline:\n\
+             the existing key must be off active (out of service). Recovery\n\
              rejects pending incoming transfers and abandons outgoing transfers.\n\
              A send that cannot be delivered is kept for\n\
              --resume. Nothing is created on the receiver until its operator accepts."
         }
         "remote" => {
-            "ck auth remote add --id <credential> --home <member>\n\
+            "ck auth remote <add|remove|list> [flags]\n\
+             ck auth remote add --id <credential> --home <member>\n\
              \x20           remove --id <credential>\n\
              \x20           list\n\
              \n\
@@ -1375,7 +1448,8 @@ fn help_verb(verb: &str) -> String {
              Re-homing is remove, then add."
         }
         "member" => {
-            "ck auth member grant|revoke --member <member> --operation remote_read\n\
+            "ck auth member <grant|revoke|list> [flags]\n\
+             ck auth member grant|revoke --member <member> --operation remote_read\n\
              \x20                    (--id <credential> | --category <name>)\n\
              \x20 member grant|revoke --member <member> --operation transfer_deliver|secret_use\n\
              \x20 member list\n\
@@ -1389,19 +1463,18 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              A grant records the member's current pairing id and counts only while that\n\
-             pairing lasts: after a re-pair, grant again. grant needs the running daemon\n\
-             (it asks callosum for the pairing) and is refused for an unpaired member\n\
-             (member_not_paired). revoke needs no lookup."
+             pairing lasts: if the member pairs again, grant again. grant needs the\n\
+             running daemon to verify the pairing. revoke does not check the pairing."
         }
         "federation" => {
-            "ck auth federation self <member>\n\
+            "ck auth federation <self|mapping|sharing> [args]\n\
+             ck auth federation self <member>\n\
              \x20 federation mapping on|off\n\
              \x20 federation sharing status\n\
              \n\
              NOTES\n\
-             self changes this vault's member id. It needs the running daemon: callosum\n\
-             computes this computer's id from its own key, and an id that differs, or one\n\
-             that cannot be checked, is refused. mapping switches the member-mapping gate;\n\
+             self changes this vault's member id. The running daemon checks that the id\n\
+             belongs to this computer. mapping lets you turn member mapping on or off;\n\
              it takes effect at once, without a restart.\n\
              sharing status reads claustrum.jsonc without a daemon; edit that file to\n\
              change login_sharing. Run ck auth help federation sharing status for details."

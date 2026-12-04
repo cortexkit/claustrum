@@ -191,7 +191,7 @@ pub(super) fn policy_root_help(verb: &str) -> &'static str {
     match verb {
         "policy-root init" => "ck auth policy-root init\n\nMint this vault's first policy and manifest signing root.\nRefuses if a root is configured or signed versions already exist.",
         "policy-root show" => "ck auth policy-root show\n\nShow the configured root's credential id, key id, public key and fingerprint.",
-        _ => "ck auth policy-root init|show\n\n  init  mint the first policy and manifest signing root\n  show  display its public identity and fingerprint",
+        _ => "ck auth policy-root <init|show>\n\nManage this vault's policy and manifest signing root.\n\n  init  mint the first policy and manifest signing root\n  show  display its public identity and fingerprint",
     }
 }
 

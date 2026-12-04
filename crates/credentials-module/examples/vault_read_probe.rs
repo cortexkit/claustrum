@@ -133,9 +133,56 @@ fn enrollment_poll_output(mut reply: Value, path: Option<&Path>) -> Result<Strin
     Ok(serde_json::to_string(&reply).unwrap_or_default())
 }
 
+const HELP: &str = "usage: vault_read_probe --subc <connection-file> [options]
+
+Exercise credential and enrollment requests against a running vault.
+
+  --subc <path>                supervisor connection file
+  --as-module <id>             connect as this module
+  --handle <handle>            credential handle (prefer --handle-file)
+  --handle-file <path>         read the handle from a private file
+  --force-refresh              refresh the credential even if it is still fresh
+  --describe                   show credential metadata instead of its value
+  --min-ttl-ms <ms>            refresh if less than this lifetime remains
+  --show-account-id            show just the account id claim from the token
+  --show-claims                show the token claims, not the token itself
+  --status                     check the state of a credential by handle
+  --status-id <id>             check the state by credential id (repeatable)
+  --scoped-id <id>             use the caller's grants to address a credential
+  --scoped-min-ttl-ms <ms>      minimum remaining lifetime for a read by id
+  --list-scoped                list credentials the caller can access by id
+  --watch-scoped <seconds>      listen for changes to that list for this long
+  --wire                       show raw read replies with the payload removed
+  --sign <text>                sign these bytes instead of reading a credential
+  --sign-file <path>            sign the exact bytes in this file
+  --public-key                 show the credential's public signing key
+  --open-fields <path>          open a message from this file; needs --scoped-id
+  --seal-fields <path>          seal a message from this file; needs --scoped-id
+  --report-auth-failure        report a rejection; needs --record-version
+  --provider-status <status>   HTTP status to report (default: 401)
+  --record-version <number>    credential version that was rejected
+  --reporter-source <name>     label the source of the rejection report
+  --anthropic-headers          check the models endpoint and show header details
+  --meta-models <model>         list Meta models and send one test request
+  --meta-cache <model>          send Meta cache probes and report usage
+  --enroll-propose <name>       request enrollment under this consumer name
+  --enroll-poll <id>            poll this enrollment request
+  --enroll-secret <secret>     poll secret (prefer --enroll-secret-file)
+  --enroll-secret-file <path>  read the request secret from a private file
+  --enroll-secret-out <path>   save the new request secret in a private file
+  --enrollment-token <token>   consumer token (prefer --enrollment-token-file)
+  --enrollment-token-file <path>  read the consumer token from a private file
+  --enrollment-token-out <path>   save the issued token in a private file
+  --help, -h                   show this usage and exit";
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     ensure_tls_provider();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{HELP}");
+        return;
+    }
     let mut subc: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut handle_file: Option<PathBuf> = None;
@@ -175,7 +222,7 @@ async fn main() {
     let mut meta_models: Option<String> = None;
     let mut meta_cache: Option<String> = None;
 
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--subc" => subc = args.next().map(PathBuf::from),
@@ -377,7 +424,9 @@ async fn main() {
                 record_version = args.next().and_then(|v| v.parse().ok());
             }
             other => {
-                eprintln!("vault_read_probe: unexpected arg '{other}'");
+                eprintln!(
+                    "vault_read_probe: unexpected arg {other:?}; see `vault_read_probe --help`"
+                );
                 std::process::exit(2);
             }
         }

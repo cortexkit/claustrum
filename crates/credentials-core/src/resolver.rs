@@ -52,6 +52,7 @@ use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 mod native;
 mod source_record;
 pub use native::{CredentialManager, SecretService};
+use source_record::StoreKeyState;
 pub use source_record::{key_source, key_source_with_overrides, read_key_source};
 
 /// How the master key is stored for this vault.
@@ -95,6 +96,9 @@ pub enum MasterKeyError {
     VaultLocked,
     /// No key has been provisioned yet (first run): caller may [`bootstrap`].
     NotBootstrapped,
+    /// The source was recorded, but the initial bootstrap did not leave a readable key
+    /// and the database has not held vault data.
+    SetupIncomplete { keychain: bool },
     /// The loaded key's fingerprint does not match the vault's recorded key_id —
     /// the wrong or a rotated key. Maps to the wire `vault_locked`.
     KeyMismatch { loaded: KeyId, expected: KeyId },
@@ -207,6 +211,11 @@ impl std::fmt::Display for MasterKeyError {
                  optionally selecting --key-path / CK_MASTER_KEY_PATH; for a recorded vault, \
                  restore the missing key in its recorded backend instead of bootstrapping",
             ),
+            MasterKeyError::SetupIncomplete { keychain } => {
+                let source = if *keychain { "the login keychain" } else { "its recorded key store" };
+                write!(f, "the first vault setup did not finish: no master key is visible in {source}; \
+                           this vault holds no credentials yet. Run `ck auth bootstrap` or retry `ck setup claustrum`")
+            }
             MasterKeyError::KeyMismatch { loaded, expected } => write!(
                 f,
                 "loaded master key {} does not match the vault's key {}",
@@ -227,7 +236,8 @@ impl std::fmt::Display for MasterKeyError {
                  every keychain slot came back empty; this is usually a shell outside \
                  the owner's login session (plain `sudo -u`, a VM tool's exec), which cannot \
                  see the login keychain; run it inside that session, for example \
-                 `sudo launchctl asuser \"$(id -u <user>)\" sudo -u <user> ck auth ...`",
+                 `sudo launchctl asuser \"$(id -u <user>)\" sudo -u <user> ck auth ...`; \
+                 if the key is missing, restore the original key to the keychain",
                 expected.to_hex()
             ),
             MasterKeyError::NoKeyVisible {
@@ -238,7 +248,7 @@ impl std::fmt::Display for MasterKeyError {
                 "no master key is visible to this process (the vault is sealed under {})\n  \
                  every key slot came back empty; check that the configured key source \
                  (its key file, or the OS credential store entry) is present and readable \
-                 by this user",
+                 by this user; if the key is missing, restore the original key to its recorded backend",
                 expected.to_hex()
             ),
             MasterKeyError::KeyPathUnderDataDir { key_dir, data_dir } => write!(
@@ -514,6 +524,29 @@ pub fn resolve(
     resolve_with_backend(config, expected_key_id, config.source.backend().as_ref())
 }
 
+/// Resolve the daemon's startup key before it migrates the database. An interrupted
+/// first bootstrap can be retried only when the database is provably never-keyed.
+pub fn resolve_for_startup(
+    config: &ResolverConfig,
+    db_key_id: Option<KeyId>,
+) -> Result<MasterKey, MasterKeyError> {
+    if let Some(db_key_id) = db_key_id {
+        return resolve_for_db(config, db_key_id);
+    }
+    match resolve(config, None) {
+        Err(MasterKeyError::NotBootstrapped)
+            if source_record::check_record(config)?
+                && source_record::store_key_state(&config.data_dir)?
+                    == StoreKeyState::NeverKeyed =>
+        {
+            Err(MasterKeyError::SetupIncomplete {
+                keychain: matches!(config.source, KeySource::Keychain),
+            })
+        }
+        result => result,
+    }
+}
+
 fn resolve_with_backend(
     config: &ResolverConfig,
     expected_key_id: Option<KeyId>,
@@ -705,12 +738,8 @@ fn bootstrap_with_backend(
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
-    source_record::check_record(config)?;
-    refuse_unsupported_bootstrap(
-        &config.source,
-        config.data_dir.join("key-source").exists(),
-        std::env::consts::OS,
-    )?;
+    let recorded = source_record::check_record(config)?;
+    refuse_unsupported_bootstrap(&config.source, recorded, std::env::consts::OS)?;
     if backend
         .load_slot(&config.data_dir, KeySlot::Current)?
         .is_some()
@@ -718,6 +747,20 @@ fn bootstrap_with_backend(
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));
+    }
+    if recorded {
+        let refusal = match source_record::store_key_state(&config.data_dir)? {
+            StoreKeyState::NeverKeyed => None,
+            StoreKeyState::Keyed => Some(
+                "the vault is already sealed under a master key; restore the original key in its recorded key store (no new key was written)",
+            ),
+            StoreKeyState::Unverified => Some(
+                "could not confirm that the vault has never been keyed; no new key was written",
+            ),
+        };
+        if let Some(message) = refusal {
+            return Err(MasterKeyError::KeyStoreUnwritable(message.to_string()));
+        }
     }
     let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
     backend.store_slot(&config.data_dir, KeySlot::Current, &key)?;

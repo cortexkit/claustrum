@@ -1192,14 +1192,10 @@ async fn build_surface(
             Err(error) => return Err(ModuleError::Message(format!("open store: {error}"))),
         }
     };
-    let key = match EncryptedStore::read_db_key_id(&store)
-        .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?
-    {
-        Some(db_key_id) => resolver::resolve_for_db(&resolver_config, db_key_id),
-        // Brand-new vault (no audit-key row yet): the current slot is the only key.
-        None => resolver::resolve(&resolver_config, None),
-    }
-    .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+    let db_key_id = EncryptedStore::read_db_key_id(&store)
+        .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?;
+    let key = resolver::resolve_for_startup(&resolver_config, db_key_id)
+        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     // After key resolution, because the resolver creates the data dir and sets it
     // owner-only. Failing to write the descriptor only means engram keeps backing up
     // whatever descriptor is already there (or none), so it is logged and the vault

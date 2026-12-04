@@ -334,42 +334,50 @@ fn main() -> Result<(), ModuleError> {
 
 async fn run_from_args() -> Result<(), ModuleError> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    // Answered before the --subc gate, so a placed binary can say what it is without
-    // a connection file or a live supervisor.
-    if args.iter().any(|arg| arg == "--version") {
-        println!(
-            "ck-claustrum {} ({})",
-            env!("CARGO_PKG_VERSION"),
-            credentials_core::contract::BUILD_REV
-        );
-        return Ok(());
+    // Lone probes are answered before the --subc gate, so a placed binary can say
+    // what it is without a connection file or a live supervisor. A probe next to
+    // any other argument is refused below like any extra argument.
+    if args.len() == 1 {
+        if args[0] == "--version" {
+            println!(
+                "ck-claustrum {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                credentials_core::contract::BUILD_REV
+            );
+            return Ok(());
+        }
+        if args[0] == "--manifest" {
+            // The supervisor normally passes an inherited registration channel, which
+            // identifies the module. Channel registration declares no nonce source.
+            let manifest = manifest(&module_id_from_env(), None);
+            println!(
+                "{}",
+                serde_json::to_string(&manifest).map_err(ModuleError::Json)?
+            );
+            return Ok(());
+        }
+        if args[0] == "--help" || args[0] == "-h" {
+            println!("{DAEMON_HELP}");
+            return Ok(());
+        }
     }
-    if args.iter().any(|arg| arg == "--manifest") {
-        // The supervisor normally passes an inherited registration channel, which
-        // identifies the module. Channel registration declares no nonce source.
-        let manifest = manifest(&module_id_from_env(), None);
-        println!(
-            "{}",
-            serde_json::to_string(&manifest).map_err(ModuleError::Json)?
-        );
-        return Ok(());
-    }
-    // Keep supervisor launches tolerant of extra arguments. A newer supervisor
-    // may pass flags that this daemon doesn't know; that must not take the vault down.
-    if let Some(path) = parse_subc_arg(args.iter().cloned())? {
-        return run(ModuleConfig::from_env(path)?).await;
-    }
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{DAEMON_HELP}");
-        return Ok(());
-    }
-    let reason = match args.first() {
-        Some(arg) => format!("unexpected argument {arg:?}"),
-        None => "--subc <connection-file> is required".into(),
-    };
-    Err(ModuleError::Message(format!(
-        "{reason}; see `ck-claustrum --help`"
-    )))
+    // The supervisor launches this daemon as `ck-claustrum --subc <file>`: the
+    // vault's subc.jsonc entry carries `args: []`, so nothing else is passed on
+    // the live launch. Strict refusal is therefore safe for the live launch.
+    // Any other shape -- an unknown option, a stray word, an empty value, or a
+    // probe next to `--subc` -- is refused before any work: no config,
+    // connection file, store, keychain, or network is touched.
+    let path = parse_launch_args(&args);
+    run(ModuleConfig::from_env(path)?).await
+}
+
+/// Refuse a launch before any work: one stderr line naming the problem and a
+/// second line pointing at the usage, exit 2. A single `eprintln!` site keeps
+/// the daemon output enumeration exact; the lines carry only the offending
+/// argument text and fixed usage words, never connection, store, or secret bytes.
+fn refuse_launch(first_line: &str) -> ! {
+    eprintln!("{first_line}\nRun 'ck-claustrum --help' for usage.");
+    std::process::exit(2);
 }
 
 fn module_id_from_env() -> String {
@@ -4201,25 +4209,55 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         .build()
 }
 
-fn parse_subc_arg(
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, ModuleError> {
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == "--subc" {
-            let value = args
-                .next()
-                .ok_or_else(|| ModuleError::Message("--subc requires a value".into()))?;
-            return Ok(Some(PathBuf::from(value)));
-        }
-        if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
-            if raw.is_empty() {
-                return Err(ModuleError::Message("--subc= requires a value".into()));
+fn parse_launch_args(args: &[std::ffi::OsString]) -> PathBuf {
+    if args.is_empty() {
+        refuse_launch("--subc <connection-file> is required");
+    }
+    let mut first: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--version" || arg == "--manifest" || arg == "--help" || arg == "-h" {
+            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
+        } else if arg == "--subc" {
+            let value: &std::ffi::OsString = match args.get(index + 1) {
+                Some(value) => value,
+                None => refuse_launch("--subc requires a value"),
+            };
+            if value.is_empty() || value.to_string_lossy().trim().is_empty() {
+                refuse_launch("--subc requires a value");
             }
-            return Ok(Some(PathBuf::from(raw)));
+            if value.to_string_lossy().starts_with('-') {
+                refuse_launch(&format!(
+                    "unexpected argument '{}'",
+                    value.to_string_lossy()
+                ));
+            }
+            if first.is_none() {
+                first = Some(PathBuf::from(value));
+            }
+            index += 2;
+            continue;
+        } else if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
+            if raw.is_empty() {
+                refuse_launch("--subc= requires a value");
+            }
+            if raw.starts_with('-') {
+                refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
+            }
+            if first.is_none() {
+                first = Some(PathBuf::from(raw));
+            }
+            index += 1;
+            continue;
+        } else {
+            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
         }
     }
-    Ok(None)
+    match first {
+        Some(path) => path,
+        None => refuse_launch("--subc <connection-file> is required"),
+    }
 }
 
 #[derive(Debug)]
@@ -22354,6 +22392,8 @@ mod tests {
     ///   println!  `--manifest`: the registration manifest JSON (module id, operation
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
+    ///   eprintln! launch refusal: the offending argument text and fixed usage words
+    ///             only, before any connection exists; never store or secret bytes
     ///   eprintln! the logger failed to install (no request has been read yet)
     ///   eprintln! a corrupt KEM record's capped escaped id and fixed text only
     ///   warn!     route-epoch drop: frame-header integers and a value this module chose
@@ -22515,7 +22555,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 2, 1, 40, 0),
+            (3, 3, 1, 40, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

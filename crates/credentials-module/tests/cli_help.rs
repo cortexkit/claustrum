@@ -222,15 +222,43 @@ fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
 fn daemon_help_and_bad_options_do_not_need_a_connection_file() {
     let home = Home::new();
     for flag in ["--help", "-h"] {
-        let args = ["--bogus", flag];
+        let args = [flag];
         checked_help(home.run(DAEMON, &args), &args, "ck-claustrum");
         home.assert_empty(&args);
     }
+    // A probe next to any other argument is refused like any extra argument.
+    for args in [
+        &["--bogus", "--help"][..],
+        &["--help", "--bogus"][..],
+        &["--help", "-h"][..],
+        &["--version", "--help"][..],
+    ] {
+        check_daemon_refusal(&home, args, args[0]);
+    }
     for token in ["--bogus", "extra-word", "--json"] {
         let args = [token];
-        check_refusal(home.run(DAEMON, &args), &args, token, "ck-claustrum --help");
-        home.assert_empty(&args);
+        check_daemon_refusal(&home, &args, token);
     }
+}
+
+/// The daemon refuses an unknown launch shape before any work: exit 2, one
+/// stderr line naming the argument and a second usage line, with nothing
+/// created in the throwaway home.
+fn check_daemon_refusal(home: &Home, args: &[&str], token: &str) {
+    let output = home.run(DAEMON, args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines = stderr.lines();
+    let first = lines.next().expect("refusal has a reason");
+    assert!(first.contains(token), "{args:?}: {stderr}");
+    assert_eq!(
+        lines.next(),
+        Some("Run 'ck-claustrum --help' for usage."),
+        "{args:?}: {stderr}"
+    );
+    assert!(lines.next().is_none(), "{args:?}: {stderr}");
+    home.assert_empty(args);
 }
 
 #[test]
@@ -249,18 +277,14 @@ fn daemon_manifest_is_offline_and_matches_the_protocol_version() {
 }
 
 #[test]
-fn daemon_launch_ignores_extra_arguments_and_uses_the_first_connection_file() {
+fn daemon_launch_uses_the_first_connection_file_and_refuses_anything_else() {
     let home = Home::new();
     for args in [
-        &["--subc", "missing-connection.json", "--some-future-flag"][..],
-        &[
-            "--some-future-flag",
-            "extra-word",
-            "--subc=missing-connection.json",
-            "--subc=",
-            "--help",
-            "-h",
-        ][..],
+        &["--subc", "missing-connection.json"][..],
+        &["--subc=missing-connection.json"][..],
+        &["--subc", "missing-connection.json", "--subc", "other.json"][..],
+        &["--subc=missing-connection.json", "--subc=other.json"][..],
+        &["--subc", "missing-connection.json", "--subc=other.json"][..],
     ] {
         // The nonexistent file stops startup before it tries to connect.
         let output = home.run(DAEMON, args);
@@ -273,4 +297,50 @@ fn daemon_launch_ignores_extra_arguments_and_uses_the_first_connection_file() {
         );
         home.assert_empty(args);
     }
+    for (args, token) in [
+        (&["--subc="][..], "--subc="),
+        (&["--subc"][..], "--subc"),
+        (&["--subc", "--help"][..], "--help"),
+        (
+            &["--subc", "missing-connection.json", "--help"][..],
+            "--help",
+        ),
+        (
+            &["--subc", "missing-connection.json", "--version"][..],
+            "--version",
+        ),
+        (
+            &["--subc", "missing-connection.json", "--manifest"][..],
+            "--manifest",
+        ),
+        (&["--subc", "missing-connection.json", "-h"][..], "-h"),
+        (
+            &["--subc", "missing-connection.json", "--bogus"][..],
+            "--bogus",
+        ),
+        (
+            &["--subc", "missing-connection.json", "extra-word"][..],
+            "extra-word",
+        ),
+        (
+            &["--help", "--subc", "missing-connection.json"][..],
+            "--help",
+        ),
+        (
+            &["--version", "--subc", "missing-connection.json"][..],
+            "--version",
+        ),
+        (&["--version", "extra"][..], "--version"),
+        (&["--manifest", "extra"][..], "--manifest"),
+        (&["--help", "extra"][..], "--help"),
+        (&["--subc=missing-connection.json", "--help"][..], "--help"),
+        (
+            &["--subc", "missing-connection.json", "--subc"][..],
+            "--subc",
+        ),
+    ] {
+        check_daemon_refusal(&home, args, token);
+    }
+    let empty: &[&str] = &[];
+    check_daemon_refusal(&home, empty, "--subc");
 }

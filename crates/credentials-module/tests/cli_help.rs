@@ -26,6 +26,7 @@ impl Home {
     fn run(&self, exe: &str, args: &[&str]) -> Output {
         let mut command = dev_command(ckdev_binary(exe));
         isolated_cli::isolate_in(&mut command, &self.0)
+            .env_remove(subc_protocol::SUBC_MODULE_ID_ENV)
             .current_dir(&self.0)
             .args(args)
             .output()
@@ -223,6 +224,21 @@ fn daemon_help_and_bad_options_do_not_need_a_connection_file() {
         check_refusal(home.run(DAEMON, &args), &args, token, "ck-claustrum --help");
         home.assert_empty(&args);
     }
+}
+
+#[test]
+fn daemon_manifest_is_offline_and_matches_the_protocol_version() {
+    use subc_protocol::{manifest::ModuleManifest, PROTOCOL_VERSION};
+
+    let home = Home::new();
+    let args = ["--manifest"];
+    let output = home.run(DAEMON, &args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    let manifest: ModuleManifest = serde_json::from_slice(&output.stdout).expect("manifest JSON");
+    assert_eq!(manifest.protocol_ver, PROTOCOL_VERSION);
+    assert_eq!(manifest.module_id, "claustrum");
+    home.assert_empty(&args);
 }
 
 #[test]

@@ -694,8 +694,7 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
                 json!(false),
             ] {
                 let reply = rig.request(OP_OPERATOR_OP, params).await;
-                assert_eq!(reply.header.ty, FrameType::Response);
-                assert_eq!(reply.body, refused);
+                assert_operator_carrier_required(reply.header.ty, &reply.body, OP_OPERATOR_OP);
             }
         }
         rig.bind_desktop().await;

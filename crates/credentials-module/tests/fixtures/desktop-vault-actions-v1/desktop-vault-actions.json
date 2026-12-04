@@ -321,6 +321,34 @@
       },
       "frame": "Response"
     },
+    "login.cancel.unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
+    "login.complete.unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
+    "login.start.unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
+    "login.watch.unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
     "login_port_busy": {
       "body": {
         "result": {
@@ -650,14 +678,10 @@
       },
       "unadmitted": {
         "body": {
-          "result": {
-            "error": {
-              "class": "permanent",
-              "code": "not_found"
-            }
-          }
+          "code": "operator_carrier_required",
+          "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
         },
-        "frame": "Response"
+        "frame": "Error"
       }
     },
     "successes": {

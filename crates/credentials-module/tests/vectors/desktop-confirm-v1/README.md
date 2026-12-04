@@ -13,7 +13,7 @@ answered by the daemon's `operator.confirm` stand-in. The contract is
 | `allow.not-home.json` | Refused before any prompt: this vault is not the secrets home. |
 | `allow.switch-off.json` | Refused without prompting: the confirm switch is off. |
 | `allow.unavailable.json` | No presence at the daemon; the request stays answerable. |
-| `allow.unstamped.json` | Refused without prompting: the route has no desktop stamp. |
+| `allow.unstamped.json` | `operator_carrier_required` route Error: no desktop stamp, no prompt. |
 | `delete.confirmed.json` | A secret delete the person confirmed. |
 | `SHA256SUMS` | SHA-256 of the eight JSON files. |
 

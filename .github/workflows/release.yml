@@ -167,9 +167,9 @@ jobs:
           REHEARSE: ${{ inputs.rehearse || false }}
         run: |
           set -euo pipefail
-          # The published desktop-dev-approval-vectors-v1 README keeps its original
-          # wording; that sample is frozen, so its folder is skipped.
+          # Published desktop approval samples are frozen, including their README wording.
           if grep -rniI --exclude-dir=desktop-dev-approval-vectors-v1 \
+            --exclude-dir=desktop-dev-approval-vectors-v2 \
             'remove before the next public release' crates/ docs/; then
             if [ "$REHEARSE" = true ]; then
               echo "::warning::Rehearsal only: the development-only code listed above blocks a public release."

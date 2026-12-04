@@ -166,10 +166,10 @@ async fn access_operator_routes_require_the_stamp_and_never_widen_via_operator_o
             (STATUS, status.clone()),
             (APPROVE, json!({"envelope_b64url":"AA"})),
         ] {
-            response(
-                rig.request(method, params).await,
-                error("not_found", "permanent"),
-            );
+            for params in [params, json!(false)] {
+                let frame = rig.request(method, params).await;
+                assert_operator_carrier_required(frame.header.ty, &frame.body, method);
+            }
         }
     }
     rig.bind_desktop().await;

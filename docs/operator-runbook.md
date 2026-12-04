@@ -2245,10 +2245,10 @@ daemon is running, or the exclusive database writer lease when it is stopped.
 A same-value
 repeat writes nothing. `status` reads the store without taking the writer lease.
 
-While enabled, an unscoped `direct` development route can approve agent-secret,
-flow-secret and bot-repository manifest cards without a signature or desktop-key
-registration. Scoped calls, reserved-module callers and forwarded federation
-routes (whose harness labels start with `fed-`) cannot use this path.
+While enabled, an Alfonso desktop build the daemon trusts can approve agent-secret,
+flow-secret and bot-repository manifest cards without a device-key signature or
+desktop-key registration. The daemon must stamp the route `alfonso-desktop`.
+An ordinary local route, scoped call or forwarded route cannot use the switch.
 The development desktop sends the phone's canonical envelope with a 32-zero
 `device_fingerprint`, in `{envelope_b64url, card_ref?}`; it must omit
 `signature_b64url`. All other envelope and pending-request checks still apply.

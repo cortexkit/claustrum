@@ -176,8 +176,8 @@ pub fn help_text() -> &'static str {
       show prints it. local-programs on|off|status controls local secrets.\n\
       basic-auth on|off|status controls authorization_basic:<user> creation.\n\
       Keep basic-auth off until the phone can show Basic sign-in cards.\n\
-      dev-desktop-approvals on|off|status admits unsigned desktop approvals.\n\
-      Development route. Default: off.\n\
+       dev-desktop-approvals on|off|status admits unsigned desktop approvals.\n\
+       Only for Alfonso desktop builds the daemon trusts. Default: off.\n\
       desktop-confirm on|off|status admits trusted desktop answers on this vault\n\
       after the daemon confirms with the person. Default: off.\n\
       \n\

@@ -125,8 +125,8 @@ and `module_secret.*` are exceptions: their typed-param decode failures are clas
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
-`invalid_params`/`permanent` (§ 20 and § 21). Before admission they get the uniform
-`not_found` response with no `message`, even when the params could not be decoded.
+`invalid_params`/`permanent` (§ 20 and § 21). Desktop carrier refusals use the
+classless `Error` shape described in § 20, even for malformed params.
 `operator.request` and `operator.request_status` are exceptions too: after
 admission, their param decode failures are `Response` refusals
 `result.error.{code, class}` with `invalid_params`/`permanent` and no `message`
@@ -2991,13 +2991,18 @@ with the caller, the gates or the stored state.
 * **IP**: an `Error` frame `{"code":"invalid_params","message":…}` with no class (§1a).
 * **POR**: an `Error` frame, no class, with exactly
   `{"code":"permissions_operator_required","message":"permissions operations need reserved:cingulate or the local operator's direct route"}`.
+* **OCR**: the desktop carrier `Error` frame in [§ 20](#20-operatorop--desktop-vault-operations).
 
 The eight phone operations are `secret.phone_keys_register`, `secret.deposit_keys`,
 `secret.deposit`, `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`
 and `secret.revoke_grant`. `policy.approve_action` follows the same routing matrix,
-but also requires the exact `production` build mark on a phone route and admits an
-unscoped development desktop only while its switch is on (see
+but also requires the exact `production` build mark on a phone route and admits a
+trusted desktop on the development path only while its switch is on (see
 [Approve a broker action](#approve-a-broker-action)).
+For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
+`access.approve` and `policy.approve_action`, the phone-op NF cells on a non-phone
+route become OCR unless the caller is the trusted desktop. Phone-gate refusals
+stay as shown.
 "Credential get" is `credential.get` with a valid `handle`;
 "scoped get" is `credential.get_scoped` without `enrollment_token`.
 
@@ -3007,24 +3012,24 @@ Unreadable (a store read that fails), so every row below covers all nine combina
 
 | Caller | Gates | Eight phone ops | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` |
 |---|---|---|---|---|---|---|---|
-| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | POR |
+| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR |
 | callosum, `fed-phone:<32 lowercase hex>` | member On, phone On | served (phone preflight) | NF | POR | IP | NF | served, unless federated scope (POR) |
 | callosum, `fed-phone:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF |
 | callosum, `fed-phone:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF |
-| callosum, malformed `fed-phone:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | POR |
-| callosum, malformed `fed-phone:` | member On or Unreadable | NF | NF | POR | NF | NF | POR |
-| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its six federation ops, §14) | NF | POR |
-| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | POR |
-| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | POR |
-| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | POR |
-| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | POR |
-| `reserved:aft` | any | NF | served | POR | served | served (its grants) | POR |
-| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | POR |
+| callosum, malformed `fed-phone:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
+| callosum, malformed `fed-phone:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
+| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR |
+| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
+| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR |
+| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
+| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
+| `reserved:aft` | any | NF | served | POR | served | served (its grants) | OCR |
+| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | OCR |
 | `reserved:cingulate` | any | NF | NF | served | served | served (its grants) | served |
-| `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | served only without scope (development admission); otherwise POR |
-| `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | served only without scope (development admission); otherwise POR |
-| `direct` with an agent scope | any | NF | NF | POR | served | NF | POR |
-| `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets `permissions_operator_required` from the dispatcher |
+| unstamped `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR |
+| unstamped `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR |
+| unstamped `direct` with an agent scope | any | NF | NF | POR | served | NF | OCR |
+| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR |
 
 Gates are read only on `reserved:callosum` routes; every other principal's harness is
 ignored. On a phone channel, bearer params (`handle`, `enrollment_token`) are IP even on
@@ -3037,15 +3042,9 @@ permission and credential columns through the real route dispatcher. The connect
 column is driven by `connectors_admission_matrix_uses_real_binds_and_route_dispatch`.
 **PAO** is a `Response` with
 `{"result":{"error":{"code":"phone_access_off","class":"permanent"}}}`.
-For connectors, a federated scope on a phone bind is always POR, before gates.
-An `operator_app` stamp with `app: "alfonso-desktop"` admits the desktop to connectors
-only; a different app stamp or an absent/unverified principal without a stamp is POR.
-The development admission requires plain `direct` with no app stamp and no scope
-stamp of any kind. Agent- and federated-scoped Direct binds are POR for connectors.
-A flow-stamped Direct bind is refused by the existing `flow_scopes_unsupported`
-bind fence before any operation runs; the matrix also records that stamp directly
-with `record_connector_bind` and checks that the dispatcher independently returns
-`permissions_operator_required`.
+For connectors, a federated scope on a valid phone carrier is always POR, before
+gates. The desktop uses the stamp described in § 20; a different app stamp does not
+admit it.
 
 The operator uses the existing `admin.challenge` / `admin.op` MAC transcript for
 permissions operations: the authenticated `op_body` is
@@ -3189,7 +3188,7 @@ it needs a current pairing from callosum but no registered phone keys, because t
 asks it to learn which vault to register with. The trusted desktop route (stamped by
 the daemon as `operator_app = alfonso-desktop`) may call it without a pairing and gets
 the same role fields and setup refusals, plus `desktop_approval` on successful replies.
-Other direct routes get the uniform `not_found`.
+Other direct routes get the desktop carrier refusal in § 20.
 It is never on the member allowlist. Request `{}` (any params other than an empty
 object are refused with `invalid_params` on an admitted route):
 
@@ -3263,11 +3262,12 @@ request and reply key sets, drives the real phone parser and the real store thro
 role row and the elsewhere refusal, and checks the refused ops write nothing.
 
 The pinned samples for the phone app's Secrets page are
-`crates/credentials-module/tests/vectors/secret-home-v1.json`: six cases, each with its
+`crates/credentials-module/tests/vectors/secret-home-v2.json`: six cases, each with its
 request (`method`, `params`) and the exact reply bytes as `reply_b64url` with their
 `reply_sha256`, covering the unset, `self` and remote rows above, a `secret.list` refused
-`secret_home_elsewhere` on the remote vault, the setup refusal, and the uniform
-`not_found` reply returned when an ordinary principal calls `secret.home`.
+`secret_home_elsewhere` on the remote vault, the setup refusal, and the carrier
+`Error` frame returned when an ordinary principal calls `secret.home`. The five
+phone cases are unchanged from the frozen `secret-home-v1.json`.
 `secret_home_vectors_tests.rs` (`secret_home_ckios_vectors_are_emitted_by_vault_code_and_pinned`)
 regenerates them on every run, through the phone channel's own serve function with a
 fixed pairing answer and through the real route dispatch for the non-phone refusal, and
@@ -3275,7 +3275,7 @@ fixed pairing answer and through the real route dispatch for the non-phone refus
 
 The separate desktop samples in
 `crates/credentials-module/tests/vectors/secret-home-desktop-v1/` record the same role
-answers and setup refusal, the `invalid_params` Error frame, and the `not_found` reply
+answers and setup refusal, the `invalid_params` Error frame, and the carrier Error frame
 for an unstamped direct route. The v1.1 samples include `desktop_approval` on successful
 replies, with one sample per mode; the `secret-home-desktop-v1` tag retains the original
 samples. The desktop sample tests record them through the real route handler with
@@ -3464,7 +3464,7 @@ case. The signed delete commit follows the same rule.
 
 The trusted desktop route may call `secret.list` without pairing or registered phone
 keys. It gets the same inventory and home-role refusals as the paired, registered phone.
-An unstamped direct route gets the uniform `not_found`.
+An unstamped direct route gets the desktop carrier refusal in § 20.
 
 Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
 location?, origin?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
@@ -3540,12 +3540,12 @@ On the phone, step 2 is `{envelope_b64url, signature_b64url}` with a `delete` en
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
 
-For now the trusted desktop route can commit only in the [development form](#development-desktop-approvals):
+On the trusted desktop without confirmation, the [development form](#development-desktop-approvals) is:
 `{envelope_b64url}` with the same canonical delete envelope and the all-zero device
 fingerprint. The same statement, timing and replay checks apply, except for signature
 verification. An identical resend inside the phone's replay window gets the original
-reply. A signed commit, a commit with the development setting off, or a commit on an
-unstamped direct route gets the uniform `not_found`.
+reply. A signed commit or a commit with the development setting off gets the uniform
+`not_found` on this path. Unstamped direct routes get the desktop carrier refusal.
 
 <!-- golden:delete.request.signed -->
 ```json
@@ -4647,22 +4647,15 @@ Both management operations are queries. `connectors.watch` additionally declares
 are the closed empty object `{}`; admitted callers with other parameters receive
 `invalid_params` on the Error lane. Admission precedes parameter decoding.
 
-The vault provides `operator-app/v1` and reads `RouteBindPeer.operator_app` beside
-the control-plane bind. It admits the `alfonso-desktop` stamp, `reserved:cingulate`,
-and the phone route in the matrix above. The one temporary
-`unsigned_desktop_development_admission` also admits plain `direct` so unsigned
-builds work, but only when the bind carries no scope stamp of any kind; scoped
-tool calls are not unsigned desktop reads. It must be removed in the change that
-leaves only the desktop stamp.
-Each call using it writes one fixed, secret-free daemon log line naming that
-admission. No other operation acquires this admission or its log line.
+Only the trusted desktop (§ 20), `reserved:cingulate`, and the phone route in the
+matrix above may read connectors.
 
 A phone bind must be `reserved:callosum`, have exactly `fed-phone:` plus 32 lowercase
 hex digits as its harness, and carry no `ScopeKind::Federated` stamp. It uses the
 same live member-mapping and phone-setting snapshot as the seven phone operations.
 With member mapping On and the phone setting Off it receives `phone_access_off`
 (permanent); other gate failures receive the phone operations' uniform NF. Every
-other non-admitted caller receives exactly the permissions-list POR refusal.
+other non-admitted caller receives the desktop carrier refusal (OCR in the table).
 
 ### Listing
 
@@ -4760,15 +4753,17 @@ unmapped signed-out and damaged accounts, a home copy with its `home_computer`,
 and no row for the signing key. The Anthropic login and its copy carry
 `fusiform_provider_id: "anthropic"`; the refused key carries `"openai"`. The copy
 carries `embedding-provider` among its `groups`; the unmapped key carries `[]`.
-`empty.json`, `watch.json`, and `phone-access-off.json` cover the other shapes.
+`empty.json`, `watch.json`, and `phone-access-off.json` cover the other admitted
+shapes. The `*.refused.unstamped.json` samples record carrier refusals here and in § 16a.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.
 
 ## 16a. Plugins list and sign-in catalog (`enrollment.list`, `login.providers`)
 
-Both are queries with the same admission as `connectors.list` (§ 16). Params are
-the closed empty object `{}`; anything else gets the transport `invalid_params`
-`Error`. A store failure is `result.error {code:"store_error", class:"transient"}`.
+Both are queries with the same admission as `connectors.list` (§ 16). On an
+admitted route, params are the closed empty object `{}`; anything else gets the
+transport `invalid_params` `Error`. A store failure is
+`result.error {code:"store_error", class:"transient"}`.
 Neither starts a network call or a background timer.
 
 ### `enrollment.list`
@@ -6172,9 +6167,9 @@ or its audit row.
 ### Approve a broker action
 
 `policy.approve_action` is a Mutate operation on the Single or Home vault. It
-admits only an authenticated `fed-phone:` route marked `peer_build: "production"`
-or the unscoped direct development desktop while its approval switch is on.
-Other routes get `not_found` (permanent) before parameter checks. The phone must
+admits an authenticated `fed-phone:` route marked `peer_build: "production"`
+or the trusted desktop while its development approval switch is on. A caller
+without either carrier gets the desktop carrier refusal (§ 20). The phone must
 have a current pairing and a registered approval key for that pairing.
 
 The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
@@ -6958,15 +6953,26 @@ against `ModuleSecretError` in both directions.
 
 ## 20. `operator.op` — desktop vault operations
 
-`operator.op` and the four `login.*` methods require a live bind stamped by the
-daemon as `alfonso-desktop`, with a `Direct` principal, no scope (federated or
-otherwise), no Callosum identity and no `enrollment_token` in the request. The
-stamp cannot be supplied by the app. The daemon stamps the desktop only on
-macOS today; on Linux and Windows every call to these methods gets the refusal
-below until the daemon stamps the app there. A failed gate returns the existing uniform
-`Response` body `{"result":{"error":{"code":"not_found","class":"permanent"}}}`
-before decoding params or touching the vault, sessions or ports. An unknown
-method still gets the transport `Error` `unknown_method`.
+The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop
+operations require `operator_app: alfonso-desktop`, stamped by the daemon after
+verifying the app's code signature. The caller cannot supply the stamp in params.
+This applies to `operator.op`, `operator.request`, `operator.request_status`, all
+`login.*` methods, `enrollment.list`, connectors, desktop Secrets page methods,
+and desktop approvals (with or without device-key signatures). Where a method
+also serves a phone or `reserved:cingulate`, that route's rules still apply.
+
+A caller without a required carrier receives a route `Error` with no `class`:
+
+```json
+{"code":"operator_carrier_required","message":"This operation needs the Alfonso desktop app on a route the daemon trusts."}
+```
+
+This refusal precedes parameter validation and any lookup. It is the same for
+all requests regardless of IDs or vault state. `operator.op`, the login session
+methods and the access request and status methods require a live, unscoped
+`Direct` bind with no Callosum identity. Once admitted, a request bearing
+`enrollment_token` still gets the uniform `not_found` response. An unknown
+method still gets `unknown_method`.
 
 Send one `AdminOpBody` object as `params`, with no outer op envelope or
 master-key proof. For example: `{"op":"admin.status","v":1}`. The usual admin
@@ -7109,10 +7115,7 @@ unchanged by this section.
 ### Admission and roles
 
 `operator.request` and `operator.request_status` use the desktop admission gate
-of § 20 (`alfonso-desktop` stamp, `Direct` principal, no scope). Any other caller
-gets the uniform `Response` body
-`{"result":{"error":{"code":"not_found","class":"permanent"}}}` before params are
-decoded. `operator.op` still refuses `admin.enroll_approve` and
+of § 20. `operator.op` still refuses `admin.enroll_approve` and
 `admin.grant_create_v2` with `operator_op_not_allowed`: the desktop widens access
 only through a signed approval. `access.approve` is served on the phone route and
 on the development route (below).
@@ -7228,7 +7231,7 @@ breaks its grammar, or an `op` that does not decode get
 | `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal (table above). |
 | `op_not_requestable` | `permanent` | Step 3. |
 | `op_version_unsupported` | `permanent` | Step 3. |
-| `not_found` | `permanent` | The pending enrollment is missing, no longer pending, or expired; also the uniform refusal to a caller outside the gate. |
+| `not_found` | `permanent` | The pending enrollment is missing, no longer pending, or expired. |
 | `enrollment_name_in_use` | `permanent` | A live plugin already has `final_name`. |
 | `enrollment_name_has_grants` | `permanent` | `final_name` already has grants. |
 | `principal_not_enrolled` | `permanent` | A grant to `enrolled:<name>` with no live plugin of that name. |
@@ -7318,9 +7321,9 @@ answers" below for the read, prompt and commit sequence.
 `secret.dev_desktop_approvals` on, the stamped
 `alfonso-desktop` route also serves `access.approve` with params exactly
 `{envelope_b64url}`; `signature_b64url`, `card_ref` or any other key is the same
-transport `invalid_params` `Error`. The switch off, or any caller without the
-desktop stamp, gets the uniform `not_found` before anything else, on every role,
-also for an approval already queued when the switch turns off. Then come the role
+transport `invalid_params` `Error`. On the trusted desktop, the switch off gets
+the uniform `not_found` on every role, also for an approval already queued when
+the switch turns off. Then come the role
 refusal and the envelope checks with the all-zero fingerprint, no key lookup, no
 pairing and no signature. It works with no phone key registered. See also
 "Development desktop approvals".
@@ -7387,7 +7390,7 @@ On the phone route the reply travels as the phone operations' `Response` under
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
-| `not_found` | `permanent` | Development route with the switch off or no desktop stamp; or the apply's own refusal when the pending enrollment is gone (a failed decision). |
+| `not_found` | `permanent` | Development route with the switch off; or the apply's own refusal when the pending enrollment is gone (a failed decision). |
 | `enrollment_name_in_use`, `enrollment_name_has_grants`, `principal_not_enrolled`, `statement_changed` | `permanent` | Failed decision (step 5). |
 | the apply's grant codes | as the store maps them | Failed decision. |
 | `store_error` | `transient` | The store failed; the request stays pending. |
@@ -7652,8 +7655,9 @@ method or outcome; each captured frame has a `frame` type and a `body`. A
 `null` body for `StreamEnd` represents zero bytes, not a JSON `null` on the
 wire. The sample container is not itself a wire response.
 
-The corpus includes each allowed operator success, one refused body and one
-unadmitted response. The operator refusal captures cover `invalid_params`,
+The corpus includes each allowed operator success, one refused body and a carrier
+`Error` for an unstamped call to `operator.op` and each login session method.
+The operator refusal captures cover `invalid_params`,
 `op_version_unsupported`, `not_found`, `invalid_plan_tier`, `invalid_provider_id`,
 `declared_grant`, `policy_root_protected`, `github_app_companion_protected`,
 `gateway_fixed`, `condition_home_owned`, `transfer_key_protected`,
@@ -7682,10 +7686,9 @@ are on master and CI is green. The tag is immutable once created.
 
 ## Development desktop approvals
 
-A development route, kept in alpha releases (switched off by default) until signed
-desktop approvals ship, then removed. It lets the development desktop approve the same
-pending work as the phone, without desktop keys. Some methods also require the daemon's
-trusted desktop stamp. It is not a production approval authority.
+A development path kept in alpha releases, switched off by default. It lets the
+trusted desktop approve pending work without a device-key signature. The daemon
+must still trust the app and stamp its route (§ 20).
 
 The persisted `secret.dev_desktop_approvals` switch defaults to off. The operator
 changes it through `ck auth secret dev-desktop-approvals on|off|status`; writes use
@@ -7693,19 +7696,17 @@ changes it through `ck auth secret dev-desktop-approvals on|off|status`; writes 
 existing authenticated admin path. Changes are audited as
 `secret_dev_desktop_approvals_set`; repeating the current value writes nothing.
 
-With the switch on, `secret.approve` and `manifest.approve` also accept
-`{envelope_b64url, card_ref?}` on an unscoped `direct` route admitted by
-`unsigned_desktop_development_admission`. A forwarded federation route, whose
-harness label starts with `fed-`, is never admitted.
+With the switch on, `secret.approve` and `manifest.approve` accept
+`{envelope_b64url, card_ref?}` on the trusted desktop route.
 There is no signature field: `signature_b64url`, even empty, is `invalid_params`.
 `card_ref` has the same optional display-reference grammar as phone secret
 approvals; it is not used for manifest approvals.
 
-The switch also opens `access.approve` (desktop access approvals, § 20a), but only
-on a route the daemon stamped `alfonso-desktop`; every other local caller gets
-`not_found`. Its params are exactly `{envelope_b64url}` (no `card_ref`), its
-envelope is `ck-vault-access-envelope/v1` with the all-zero fingerprint, and it
-works with no phone key registered. Approvals name `desktop-development`.
+The switch also opens `access.approve` (desktop access approvals, § 20a). Its
+params are exactly `{envelope_b64url}` (no `card_ref`), its envelope is
+`ck-vault-access-envelope/v1` with the all-zero fingerprint, and it works with no
+phone key registered. Approvals name `desktop-development`. The broker action
+path uses the same switch; see [Approve a broker action](#approve-a-broker-action).
 
 The switch also opens step 2 of `secret.delete`, and only on a trusted desktop bind
 captured when the frame arrives. The request is exactly `{envelope_b64url}` and the
@@ -7725,15 +7726,15 @@ approval audit rows name `desktop-development` rather than a phone. Each admitte
 request emits one INFO line with fixed development-admission text and no ids or
 envelope data. Disabling the switch does not revoke already-issued grants.
 
-The switch off, a scoped route, a `reserved:*` caller, a `fed-` harness or any
-other non-admitted caller receives the uniform `not_found` before any write or
-parameter diagnosis. On an admitted route, a wrong fingerprint is
+On a trusted desktop route, the switch off still yields the uniform `not_found`
+before any write or parameter diagnosis. With it on, a wrong fingerprint is
 `approval_invalid`; other envelope and proposal refusals retain the phone's
 existing error precedence. The phone's pairing, production-build and signature
 requirements are unchanged, even while this switch is on.
 
 Vault-generated request/reply samples, including refusals, are in
-`crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v1/`.
+`crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v2/`.
+The published v1 set is unchanged.
 The trusted desktop Secrets page samples (list, put, revoke, both delete steps and
 refusals) are in `crates/credentials-module/tests/vectors/desktop-secrets-v1/`.
 Regenerate them through the real routes with `CK_EMIT_SECRET_VECTORS=1` and the
@@ -7747,8 +7748,8 @@ Regenerate them through the real routes with `CK_EMIT_SECRET_VECTORS=1` and the
 authenticated admin path, audited as `secret_desktop_confirm_set`. Repeating the
 current value writes nothing.
 
-With the switch on, the vault admits a desktop answer only on a direct route the
-daemon stamped `operator_app: alfonso-desktop`, captured when the frame arrives.
+With the switch on, the vault admits a desktop answer only on the trusted desktop
+route (§ 20), captured when the frame arrives.
 Only `secret.approve`, `manifest.approve`, `access.approve` and the `secret.delete`
 commit can use this path. Use the same canonical envelope and fields as the phone,
 except omit `signature_b64url`: params are exactly `{envelope_b64url}`, with an
@@ -7760,8 +7761,8 @@ any prompt. `device_fingerprint` is the 32 hex characters in the vault's own
 
 With the switch off, the stamped route falls through to the existing
 development route (an unsigned approval if that switch admits the method,
-otherwise `not_found`). Unstamped routes and signed phone answers keep their
-existing behavior. `policy.approve_action` is not a desktop-confirmed answer.
+otherwise `not_found`). Signed phone answers keep their existing behavior.
+`policy.approve_action` is not a desktop-confirmed answer.
 
 Read `desktop_approval` from `secret.home` on the home vault before offering an
 approval. If its `mode` is `off`, do not submit a desktop approval. Otherwise,

@@ -4,7 +4,7 @@ Samples for `secret.home` on the trusted desktop route: which computer holds
 the agent secrets, and which approval envelope the desktop should send
 (`desktop_approval`). The contract is `docs/wire-contract-v1.md`, the trusted
 desktop `secret.home` section and "Desktop-confirmed answers". The phone's
-`secret.home` reply is pinned separately in `../secret-home-v1.json` and has no
+`secret.home` reply is pinned separately in `../secret-home-v2.json` and has no
 `desktop_approval`.
 
 | File | What it is |
@@ -17,7 +17,7 @@ desktop `secret.home` section and "Desktop-confirmed answers". The phone's
 | `home.off.json` | Neither is on: `mode: off`, no fingerprint. |
 | `home.refused.invalid_params.json` | Refused: params were not an empty object. |
 | `home.refused.unplaceable.json` | Refused: the home can't be determined (`remote_setup_incomplete`). |
-| `home.refused.unstamped.json` | Refused: the route has no desktop stamp. |
+| `home.refused.unstamped.json` | `operator_carrier_required` route Error: no desktop stamp. |
 | `SHA256SUMS` | SHA-256 of the nine JSON files. |
 
 All ten are written by the `secret_home_desktop_*` tests in

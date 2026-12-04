@@ -58,7 +58,7 @@ impl Samples {
     ) -> Value {
         let (frame, reply) = response;
         let result = &reply["result"];
-        let frame = if expected == "invalid_params" {
+        let frame = if matches!(expected, "invalid_params" | "operator_carrier_required") {
             assert_eq!(frame, FrameType::Error, "{name}");
             assert_eq!(reply["code"], expected, "{name}");
             "error"
@@ -590,10 +590,16 @@ async fn desktop_cases(samples: &mut Samples, request: &BrokerActionRequestReply
     let bytes = serde_json::to_vec(&envelope(request, DEVELOPMENT_DESKTOP, NOW)).unwrap();
     let params =
         json!({"envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(bytes), "card_ref":"desktop-card"});
-    samples
-        .rig
-        .admin
-        .record_bind_at(77, 1, Principal::Direct, "");
+    samples.rig.admin.record_connector_bind(
+        77,
+        1,
+        Principal::Direct,
+        "",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
     samples
         .desktop("approve_desktop_disabled", params.clone(), "not_found")
         .await;
@@ -614,12 +620,33 @@ async fn desktop_cases(samples: &mut Samples, request: &BrokerActionRequestReply
         "",
     );
     samples
-        .desktop("approve_desktop_wrong_route", params.clone(), "not_found")
+        .desktop(
+            "approve_desktop_wrong_route",
+            params.clone(),
+            "operator_carrier_required",
+        )
         .await;
     samples
         .rig
         .admin
         .record_bind_at(77, 1, Principal::Direct, "");
+    samples
+        .desktop(
+            "approve_desktop_unstamped",
+            params.clone(),
+            "operator_carrier_required",
+        )
+        .await;
+    samples.rig.admin.record_connector_bind(
+        77,
+        1,
+        Principal::Direct,
+        "",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
     samples
         .desktop(
             "approve_desktop_signature_present",

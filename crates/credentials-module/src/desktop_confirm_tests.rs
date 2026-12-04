@@ -299,7 +299,11 @@ fn no_prompt(stand: &StandIn) {
 fn sample(name: &str, method: &str, params: Value, frame: &Frame, summary: Option<&str>) {
     let mut value = case(name, method, &frame.body);
     value["request"]["params"] = params;
-    value["reply_frame_type"] = json!("response");
+    value["reply_frame_type"] = json!(match frame.header.ty {
+        FrameType::Response => "response",
+        FrameType::Error => "error",
+        kind => panic!("unexpected confirmation reply {kind:?}"),
+    });
     value["summary"] = json!(summary);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/desktop-confirm-v1");
     let path = dir.join(format!("{name}.json"));
@@ -626,8 +630,24 @@ async fn desktop_confirm_switch_off_and_unstamped_refusals_do_not_prompt() {
         let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
         let submitted = use_params(&[item], COMPUTER_FP, NOW, "hour");
         let before = snapshot(&rig);
-        let reply = route(&rig, "secret.approve", submitted.clone()).await;
-        assert_eq!(result(&reply)["error"]["code"], "not_found");
+        let reply = if stamped {
+            route(&rig, "secret.approve", submitted.clone()).await
+        } else {
+            rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "secret.approve", submitted.clone())
+                .await
+        };
+        if stamped {
+            assert_eq!(result(&reply)["error"]["code"], "not_found");
+        } else {
+            assert_operator_carrier_required(reply.header.ty, &reply.body, "secret.approve");
+            for method in ["manifest.approve", secret_phone::OP_ACCESS_APPROVE, secret_phone::DELETE_OP] {
+                let other = rig
+                    .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, submitted.clone())
+                    .await;
+                assert_eq!(other.header.ty, reply.header.ty, "{method}");
+                assert_eq!(other.body, reply.body, "{method}");
+            }
+        }
         no_prompt(&stand);
         assert_eq!(snapshot(&rig), before);
         sample(name, "secret.approve", submitted, &reply, None);

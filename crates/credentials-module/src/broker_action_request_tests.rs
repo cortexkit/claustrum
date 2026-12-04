@@ -1199,7 +1199,16 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
     let params =
         json!({"envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(&bytes), "card_ref":"desktop-card"});
     let direct = subc_protocol::Principal::Direct;
-    rig.admin.record_bind_at(77, 1, direct.clone(), "");
+    rig.admin.record_connector_bind(
+        77,
+        1,
+        direct.clone(),
+        "",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
     let not_found = (FrameType::Response, crate::uniform_not_found());
     assert_eq!(approve_on_route(&rig, params.clone()).await, not_found);
 
@@ -1230,8 +1239,16 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
     );
 
     let before = approval_snapshot(&rig);
+    let carrier_required = (
+        FrameType::Error,
+        json!({
+            "code":"operator_carrier_required",
+            "message":"This operation needs the Alfonso desktop app on a route the daemon trusts."
+        }),
+    );
     for (principal, route, scope, build) in [
         (reserved, "", None, None),
+        (direct.clone(), "", None, None),
         (direct.clone(), "", Some(&scope), None),
         (direct.clone(), harness.as_str(), None, Some("production")),
         (callosum.clone(), SELF, None, Some("production")),
@@ -1243,6 +1260,7 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
             Some("development"),
         ),
     ] {
+        let phone = principal == callosum && route == harness;
         rig.admin.record_connector_bind(
             77,
             1,
@@ -1253,7 +1271,10 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
             None,
             build.map(str::to_owned),
         );
-        assert_eq!(approve_on_route(&rig, Value::Null).await, not_found);
+        let expected = if phone { &not_found } else { &carrier_required };
+        for request in [Value::Null, params.clone()] {
+            assert_eq!(&approve_on_route(&rig, request).await, expected);
+        }
     }
 
     rig.admin.record_connector_bind(
@@ -1270,7 +1291,16 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
     assert_eq!(kind, FrameType::Error);
     assert_eq!(body["code"], "invalid_params");
 
-    rig.admin.record_bind_at(77, 1, direct, "");
+    rig.admin.record_connector_bind(
+        77,
+        1,
+        direct,
+        "",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
     for signature in [Value::Null, json!(""), json!("AA")] {
         let (kind, body) =
             approve_on_route(&rig, changed(params.clone(), "signature_b64url", signature)).await;

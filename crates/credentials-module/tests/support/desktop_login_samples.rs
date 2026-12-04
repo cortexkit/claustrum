@@ -149,6 +149,20 @@ fn seed_record(rig: &Rig, credential_id: &str) {
 
 async fn capture_login_refusals() -> Map<String, Value> {
     let mut refusals = Map::new();
+    let unstamped = rig(sample_hooks());
+    unstamped.bind(EPOCH, Principal::Direct, None, None).await;
+    for (method, params) in [
+        ("login.start", start_key_params()),
+        ("login.complete", json!({"session":"inert","key":"inert"})),
+        ("login.cancel", json!({"session":"inert"})),
+        ("login.watch", json!({"session":"inert"})),
+    ] {
+        let frame = raw_reply(&unstamped, method, params).await;
+        assert_operator_carrier_required(frame.header.ty, &frame.body, method);
+        assert!(refusals
+            .insert(format!("{method}.unstamped"), sample(&frame))
+            .is_none());
+    }
     let rig = rig(TestHooks {
         fail_listener: true,
         ..sample_hooks()

@@ -168,19 +168,10 @@ impl AdminDispatch {
 
 pub enum ConnectorAdmission {
     Allowed,
-    Development,
+    PhoneScopeRefused,
     PhoneOff,
     PhoneRefused,
     Denied,
-}
-
-/// This development admission permits connector reads and, behind a separate
-/// off-by-default switch, unsigned approvals. Remove unsigned approvals before the
-/// next public release. Connector reads should then require the daemon's
-/// `operator_app` stamp identifying the signed desktop app, not a direct route.
-/// Unsigned desktop routes have no scope; scoped tool calls are not desktop calls.
-fn unsigned_desktop_development_admission(principal: &Principal, scope_present: bool) -> bool {
-    matches!(principal, Principal::Direct) && !scope_present
 }
 
 /// A single-use challenge nonce with its issue instant (for TTL).
@@ -366,25 +357,12 @@ impl AdminSurface {
         epoch: u32,
         method: &str,
         params: &serde_json::Value,
-    ) -> crate::secret_phone::PhoneAnswer {
-        let admitted = {
-            let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
-            binds.get(&channel).is_some_and(|bound| {
-                bound.epoch == epoch
-                    && !bound.harness.starts_with("fed-")
-                    && unsigned_desktop_development_admission(&bound.principal, bound.scope_present)
-            })
-        };
-        if !admitted
-            || (method == crate::secret_phone::OP_ACCESS_APPROVE
-                && self.capture_operator_bind(channel, epoch).is_none())
-        {
-            return crate::secret_phone::PhoneAnswer::Reply(
-                credentials_core::agent_secret::SecretError::NotFound.body(),
-            );
-        }
-        crate::secret_phone::serve_dev_desktop(Arc::clone(self.engine.store()), method, params)
-            .await
+    ) -> Option<crate::secret_phone::PhoneAnswer> {
+        self.capture_operator_bind(channel, epoch)?;
+        Some(
+            crate::secret_phone::serve_dev_desktop(Arc::clone(self.engine.store()), method, params)
+                .await,
+        )
     }
 
     pub fn new(
@@ -591,17 +569,12 @@ impl AdminSurface {
             return Admission::Denied;
         };
         if crate::federation::ingress::is_callosum(&bound.principal) {
-            if bound.federated_scope {
+            if !Self::is_phone_carrier(bound) {
                 return Admission::Denied;
             }
-            let mapped = crate::federation::ingress::map_route_caller_with_phone(
-                &bound.principal,
-                &bound.harness,
-                crate::federation::MappingGate::On,
-                crate::federation::MappingGate::On,
-            );
-            if !matches!(mapped, crate::federation::RouteCaller::Phone(_)) {
-                return Admission::Denied;
+            if bound.federated_scope {
+                // A valid phone carrier keeps its existing scope refusal.
+                return Admission::PhoneScopeRefused;
             }
             return match self.engine.store().cached_mapping_gates() {
                 Some((true, Some(true))) => Admission::Allowed,
@@ -609,17 +582,36 @@ impl AdminSurface {
                 _ => Admission::PhoneRefused,
             };
         }
-        if bound.operator_app.as_deref() == Some("alfonso-desktop")
+        if bound.operator_app.as_deref() == Some(crate::operator_admission::DESKTOP_APP)
             || matches!(&bound.principal, Principal::Reserved { module_id } if module_id == "cingulate")
         {
             Admission::Allowed
-        } else if bound.operator_app.is_none()
-            && unsigned_desktop_development_admission(&bound.principal, bound.scope_present)
-        {
-            Admission::Development
         } else {
             Admission::Denied
         }
+    }
+
+    /// Identify a phone carrier even when a mapping gate is off. Its existing
+    /// gate refusal is not a desktop admission failure.
+    #[allow(dead_code)] // Only the daemon dispatch uses the carrier classification.
+    pub(crate) fn is_phone_bind(&self, channel: u16, epoch: u32) -> bool {
+        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        binds
+            .get(&channel)
+            .is_some_and(|bound| bound.epoch == epoch && Self::is_phone_carrier(bound))
+    }
+
+    fn is_phone_carrier(bound: &BindState) -> bool {
+        use crate::federation::{ingress::map_route_caller_with_phone, MappingGate, RouteCaller};
+        matches!(
+            map_route_caller_with_phone(
+                &bound.principal,
+                &bound.harness,
+                MappingGate::On,
+                MappingGate::On
+            ),
+            RouteCaller::Phone(_)
+        )
     }
 
     #[cfg(test)]

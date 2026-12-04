@@ -1583,16 +1583,27 @@
     {
       "at_ms": 1800000000000,
       "body": {
-        "result": {
-          "error": {
-            "class": "permanent",
-            "code": "not_found"
-          }
-        }
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
       },
-      "frame": "response",
+      "frame": "error",
       "method": "policy.approve_action",
       "name": "approve_desktop_wrong_route",
+      "params": {
+        "card_ref": "desktop-card",
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE4MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMU1DQzVSTTAxMDAwMDAwMDAwMDAwMDAwMiIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzJiYWQwYWQ2NTEzNDE3MTkzMzI1YTQ4MWQyYjI0MDVlNTllNGQwN2FhZmFjNTlhNmYwODU4MzE0MDUwZjkyIiwidiI6ImNrLWJyb2tlci1hY3Rpb24tZW52ZWxvcGUvdjEifQ"
+      },
+      "route": "desktop:development"
+    },
+    {
+      "at_ms": 1800000000000,
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "error",
+      "method": "policy.approve_action",
+      "name": "approve_desktop_unstamped",
       "params": {
         "card_ref": "desktop-card",
         "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE4MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIwMU1DQzVSTTAxMDAwMDAwMDAwMDAwMDAwMiIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzJiYWQwYWQ2NTEzNDE3MTkzMzI1YTQ4MWQyYjI0MDVlNTllNGQwN2FhZmFjNTlhNmYwODU4MzE0MDUwZjkyIiwidiI6ImNrLWJyb2tlci1hY3Rpb24tZW52ZWxvcGUvdjEifQ"

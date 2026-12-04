@@ -12,7 +12,9 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::operator_op_tests::{reserved, Rig};
-use crate::{handle_frame, Egress, ReadRequest, PROTOCOL_VERSION};
+use crate::{
+    assert_operator_carrier_required, handle_frame, Egress, ReadRequest, PROTOCOL_VERSION,
+};
 
 #[path = "login_daemon_commit.rs"]
 mod commit_tests;
@@ -471,10 +473,7 @@ async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
             for (method, valid, refused) in &cases {
                 for params in [valid.clone(), refused.clone(), json!(false)] {
                     let reply = raw_reply(&rig, method, params).await;
-                    assert_eq!(
-                        (reply.header.ty, reply.body.as_slice()),
-                        (FrameType::Response, refusal.as_slice())
-                    );
+                    assert_operator_carrier_required(reply.header.ty, &reply.body, method);
                 }
             }
         }

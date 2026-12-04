@@ -2113,7 +2113,7 @@ mod connectors_contract {
                 "",
                 None,
                 BindScope::Plain,
-                "desktop-dev",
+                "denied",
             ),
             (
                 Some(subc_protocol::Principal::Direct),
@@ -2190,7 +2190,7 @@ mod connectors_contract {
                 "fed-phone:11111111111111111111111111111111",
                 None,
                 BindScope::Federated,
-                "denied",
+                "phone-scope-refused",
             ),
             (
                 Some(reserved("callosum")),
@@ -2294,13 +2294,12 @@ mod connectors_contract {
                                 ),
                                 "{at}"
                             );
-                        } else if expected == "denied" {
+                        } else if expected == "phone-scope-refused" {
                             assert_eq!(ty, FrameType::Error, "{at}");
                             assert_eq!(body["code"], "permissions_operator_required", "{at}");
-                            let (_, permission_bytes) =
-                                routed_reply(&surface, &admin, 77, "permissions.list", json!({}))
-                                    .await;
-                            assert_eq!(bytes, permission_bytes, "{at}");
+                        } else if expected == "denied" {
+                            assert_eq!(ty, FrameType::Error, "{at}");
+                            assert_eq!(body["code"], "operator_carrier_required", "{at}");
                         } else if op == "connectors.watch" {
                             assert_eq!(ty, FrameType::StreamData, "{at}");
                             assert_eq!(body["seq"], 1, "{at}");
@@ -2399,50 +2398,35 @@ mod connectors_contract {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn connectors_development_admission_logs_each_call_and_no_other_direct_op() {
-        const CHILD: &str = "CK_CONNECTOR_LOG_CAPTURE_CHILD";
-        const TEST: &str = "tests::connectors_contract::connectors_development_admission_logs_each_call_and_no_other_direct_op";
-        if std::env::var(CHILD).as_deref() != Ok("1") {
-            // Isolate the subscriber from parallel tests exercising the same log site.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{stdout}\n{stderr}");
-            assert!(
-                stdout.contains("1 passed;"),
-                "child must execute the capture test: {stdout}"
-            );
-            return;
-        }
+    #[tokio::test]
+    async fn connectors_and_plugin_reads_refuse_unstamped_direct_before_params() {
         let (surface, admin, _store, _db, _root) = rig(223);
-        admin.record_bind_at(77, 1, subc_protocol::Principal::Direct, "");
-        let logs = Logs(Arc::default());
-        let _subscriber = tracing::subscriber::set_default(logs.clone());
-        for method in ["connectors.list", "connectors.watch"] {
-            routed_reply(&surface, &admin, 77, method, json!({})).await;
-            surface.watches.close(77);
+        for app in [None, Some("alfonso-desktop")] {
+            bind(&surface, &admin, Some(subc_protocol::Principal::Direct), "", app, BindScope::Plain).await;
+            for method in ["connectors.list", "connectors.watch", "enrollment.list", "login.providers"] {
+                for params in [json!({}), json!({"unexpected": true})] {
+                    let valid = params == json!({});
+                    let (kind, bytes) = routed_reply(&surface, &admin, 77, method, params).await;
+                    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    match (app, valid, method) {
+                        (None, _, _) => assert_operator_carrier_required(kind, &bytes, method),
+                        (Some(_), false, _) => {
+                            assert_eq!(kind, FrameType::Error, "{method}");
+                            assert_eq!(body["code"], "invalid_params", "{method}");
+                        }
+                        (Some(_), true, "connectors.watch") => {
+                            assert_eq!(kind, FrameType::StreamData);
+                            assert_eq!(body["seq"], 1);
+                            surface.watches.close(77);
+                        }
+                        (Some(_), true, _) => {
+                            assert_eq!(kind, FrameType::Response, "{method}");
+                            assert!(body["result"].is_object() && body["result"].get("error").is_none(), "{method}: {body}");
+                        }
+                    }
+                }
+            }
         }
-        assert_eq!(
-            *logs.0.lock().unwrap(),
-            vec!["unsigned_desktop_development_admission admitted connectors read"; 2]
-        );
-        let manifest = manifest("claustrum", None);
-        let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
-            panic!("management")
-        };
-        for op in operations.iter().filter(|op| !connectors::is_op(&op.name)) {
-            routed_reply(&surface, &admin, 77, &op.name, json!({})).await;
-        }
-        assert_eq!(
-            logs.0.lock().unwrap().len(),
-            2,
-            "non-connectors direct calls gained a log line"
-        );
     }
 
     #[tokio::test]
@@ -2496,6 +2480,17 @@ mod connectors_contract {
             "phone-access-off.json",
             serde_json::from_slice::<serde_json::Value>(&off).unwrap(),
         );
+        bind(&surface, &admin, Some(subc_protocol::Principal::Direct), "", None, BindScope::Plain).await;
+        for (method, name) in [
+            ("connectors.list", "list.refused.unstamped.json"),
+            ("connectors.watch", "watch.refused.unstamped.json"),
+            ("enrollment.list", "enrollment-list.refused.unstamped.json"),
+            ("login.providers", "login-providers.refused.unstamped.json"),
+        ] {
+            let (kind, bytes) = routed_reply(&surface, &admin, 77, method, json!({})).await;
+            assert_operator_carrier_required(kind, &bytes, method);
+            samples.insert(name, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+        }
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/connectors-v1");
         let emit = std::env::var_os("CK_EMIT_CONNECTOR_VECTORS").is_some();

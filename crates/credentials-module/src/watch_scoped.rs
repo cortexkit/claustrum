@@ -382,7 +382,7 @@ impl Subscription {
                 _ = stopped.changed() => break,
                 result = async {
                     if let Inventory::Connectors(admin) = &inventory {
-                        if !crate::connectors::admit(header, &writer, admin, false).await? {
+                        if !crate::connectors::admit(header, &writer, admin).await? {
                             return Ok(false);
                         }
                     }

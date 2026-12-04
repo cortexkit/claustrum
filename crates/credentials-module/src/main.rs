@@ -333,6 +333,8 @@ fn main() -> Result<(), ModuleError> {
 
 async fn run_from_args() -> Result<(), ModuleError> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Answered before the --subc gate, so a placed binary can say what it is without
+    // a connection file or a live supervisor.
     if args.iter().any(|arg| arg == "--version") {
         println!(
             "ck-claustrum {} ({})",

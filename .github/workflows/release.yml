@@ -4,8 +4,8 @@ name: Release
 # convenience: this workspace links `ring`, whose x86-64 routines are hand-written
 # perlasm, and a cross-build from a darwin laptop failed at link with every one of those
 # symbols undefined (bn_mul_mont_nohw, bn_gather5, gcm_init_avx) after the C half had
-# already compiled cleanly through a zig shim. A native runner has no shim, no cross
-# toolchain, and no assembly question, because it IS the target.
+# already compiled cleanly through a zig shim. Linux still builds on the target
+# architecture; Zig sets the glibc baseline, not the architecture.
 #
 # For a CREDENTIAL VAULT specifically that also removes the whole "it built on the
 # maintainer's laptop" class from the artifact anyone installs.
@@ -144,8 +144,13 @@ jobs:
           matrix=$(jq -c . <<'JSON'
           {"include":[
             {"platform":"darwin-arm64","runner":"macos-latest"},
-            {"platform":"linux-x64","runner":"ubuntu-latest"},
-            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu"},
+            {"platform":"linux-x64","runner":"ubuntu-latest","rust_target":"x86_64-unknown-linux-gnu",
+             "zig_sha256":"02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
+             "zigbuild_sha256":"c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373"},
+            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu",
+             "rust_target":"aarch64-unknown-linux-gnu",
+             "zig_sha256":"958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
+             "zigbuild_sha256":"5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429"},
             {"platform":"windows-x64","runner":"windows-latest"},
             {"platform":"windows-arm64","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc"}
           ]}
@@ -278,6 +283,9 @@ jobs:
       # The publish job still requires every platform to succeed.
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.asset_matrix) }}
+    env:
+      LINUX_RUST_TARGET: ${{ matrix.rust_target }}
+      RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
     defaults:
       run:
         working-directory: claustrum
@@ -451,6 +459,30 @@ jobs:
         if: matrix.arm64_host
         run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 
+      - name: Install Zig and cargo-zigbuild
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ZIG_VERSION: '0.15.2'
+          CARGO_ZIGBUILD_VERSION: '0.23.0'
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+          CARGO_ZIGBUILD_SHA256: ${{ matrix.zigbuild_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          zig="zig-${LINUX_RUST_TARGET%%-*}-linux-$ZIG_VERSION"
+          zigbuild="cargo-zigbuild-$LINUX_RUST_TARGET"
+          curl --fail --silent --show-error --location --retry 3 -o "$zig.tar.xz" \
+            "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 -o "$zigbuild.tar.xz" \
+            "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/$zigbuild.tar.xz"
+          sha256sum --check <<EOF
+          $ZIG_SHA256  $zig.tar.xz
+          $CARGO_ZIGBUILD_SHA256  $zigbuild.tar.xz
+          EOF
+          tar -xJf "$zig.tar.xz"
+          tar -xJf "$zigbuild.tar.xz"
+          printf '%s\n' "$RUNNER_TEMP/$zig" "$RUNNER_TEMP/$zigbuild" >> "$GITHUB_PATH"
+
       # CK_BUILD_REV IS THE POINT OF THIS STEP, and it is here because hand-building the
       # first alpha assets without it produced two binaries that answered `--version` with
       # "0.1.0 (unknown)". A vault that cannot name its own revision fails the first leg of
@@ -460,7 +492,17 @@ jobs:
         shell: bash
         env:
           CK_BUILD_REV: ${{ steps.rev.outputs.sha }}
-        run: cargo build --locked --release --bin ck-claustrum --bin ck-auth
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # aws-lc's C code would otherwise use the runner's newer glibc headers.
+            cargo zigbuild --locked --release --target "$LINUX_RUST_TARGET.2.28" --bin ck-claustrum --bin ck-auth
+          else
+            cargo build --locked --release --bin ck-claustrum --bin ck-auth
+          fi
+
+      - name: Check Linux glibc requirements
+        if: runner.os == 'Linux'
+        run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
       # Ad-hoc signature with the PINNED identifier. Default ad-hoc signing derives an
       # identifier containing the Mach-O LC_UUID, which changes on every link, and on this
@@ -538,7 +580,7 @@ jobs:
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           for b in ck-claustrum ck-auth; do
             name="$b-$PLATFORM"
-            cp "target/release/$b$ext" "$out/$b$ext"
+            cp "$RELEASE_DIR/$b$ext" "$out/$b$ext"
             (cd "$out" && make_zip "$name.zip" "$b$ext" && rm -f "$b$ext")
             # TWO-FIELD `shasum` FORMAT (hex, two spaces, filename), NOT bare hex.
             # v0.1.0 shipped bare hex and I verified it against the installer's parser,

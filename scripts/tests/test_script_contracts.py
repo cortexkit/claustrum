@@ -507,7 +507,9 @@ class ScriptContracts(unittest.TestCase):
     def test_release_uses_committed_lock_without_updates(self):
         workflow = text('.github/workflows/release.yml')
         self.assertNotIn('cargo update', workflow)
-        self.assertIn('cargo build --locked', workflow)
+        build = self.release_step('Build release binaries')['run']
+        self.assertIn('cargo build --locked', build)
+        self.assertIn('cargo zigbuild --locked', build)
 
     def test_release_assets_use_only_the_ancestry_checked_commit(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
@@ -530,8 +532,10 @@ class ScriptContracts(unittest.TestCase):
             self.assertEqual(checkout['with']['ref'], '${{ needs.prepare.outputs.checked_sha }}')
         revision = self.release_step('Resolve the built revision')
         self.assertEqual(revision['env']['CHECKED_SHA'], '${{ needs.prepare.outputs.checked_sha }}')
-        self.assertLess(assets['steps'].index(next(step for step in assets['steps'] if step.get('id') == 'rev')),
-                        next(index for index, step in enumerate(assets['steps']) if 'cargo build' in step.get('run', '')))
+        build = self.release_step('Build release binaries')
+        self.assertEqual(build['env']['CK_BUILD_REV'], '${{ steps.rev.outputs.sha }}')
+        names = [step.get('name') for step in assets['steps']]
+        self.assertLess(names.index(revision['name']), names.index(build['name']))
 
     def test_release_runs_serialize_by_resolved_tag_without_cancellation(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
@@ -564,6 +568,67 @@ class ScriptContracts(unittest.TestCase):
         self.assertEqual(jobs['assets']['strategy']['fail-fast'], 'false')
         verify = self.release_step('Verify uploaded asset names and checksums')
         self.assertEqual(verify['env']['ASSET_MATRIX'], '${{ needs.prepare.outputs.asset_matrix }}')
+
+    def test_release_pins_linux_tool_archives_and_checks_before_extracting(self):
+        entries = json.loads(self.release_matrix())['include']
+        fields = ('rust_target', 'zig_sha256', 'zigbuild_sha256')
+        self.assertEqual({entry['platform']: tuple(entry.get(field) for field in fields)
+                          for entry in entries if any(field in entry for field in fields)}, {
+            'linux-x64': ('x86_64-unknown-linux-gnu',
+                          '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239',
+                          'c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373'),
+            'linux-arm64': ('aarch64-unknown-linux-gnu',
+                            '958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f',
+                            '5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429'),
+        })
+        install = self.release_step('Install Zig and cargo-zigbuild')
+        self.assertEqual(install['if'], "runner.os == 'Linux'")
+        self.assertEqual(install['shell'], 'bash')
+        self.assertEqual(install['env'], {
+            'ZIG_VERSION': '0.15.2', 'CARGO_ZIGBUILD_VERSION': '0.23.0',
+            'ZIG_SHA256': '${{ matrix.zig_sha256 }}',
+            'CARGO_ZIGBUILD_SHA256': '${{ matrix.zigbuild_sha256 }}',
+        })
+        run = install['run']
+        checksum = ('sha256sum --check <<EOF\n$ZIG_SHA256  $zig.tar.xz\n'
+                    '$CARGO_ZIGBUILD_SHA256  $zigbuild.tar.xz\nEOF')
+        self.assertLess(run.index(checksum), run.index('tar -xJf'))
+        self.assertIn('https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz', run)
+        self.assertIn('https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/$zigbuild.tar.xz', run)
+
+    def test_release_build_selects_linux_glibc_target(self):
+        build = self.release_step('Build release binaries')
+        entries = json.loads(self.release_matrix())['include']
+        self.executable('cargo', 'printf "%s\\n" "$@"')
+        for entry in entries:
+            platform = entry['platform']
+            os_name = {'linux': 'Linux', 'darwin': 'macOS', 'windows': 'Windows'}[platform.split('-')[0]]
+            target = entry.get('rust_target', '')
+            with self.subTest(platform=platform):
+                result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                expected = ['zigbuild', '--locked', '--release', '--target', f'{target}.2.28'] if os_name == 'Linux' else ['build', '--locked', '--release']
+                self.assertEqual(result.stdout.splitlines(), expected + ['--bin', 'ck-claustrum', '--bin', 'ck-auth'])
+
+    def test_release_checks_both_linux_binaries_before_any_asset_upload(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        assets = workflow['jobs']['assets']
+        self.assertEqual(assets['env']['LINUX_RUST_TARGET'], '${{ matrix.rust_target }}')
+        self.assertEqual(assets['env']['RELEASE_DIR'],
+                         "${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}")
+        steps = {step.get('name'): step for step in assets['steps']}
+        names = list(steps)
+        check = steps['Check Linux glibc requirements']
+        self.assertEqual(check['if'], "runner.os == 'Linux'")
+        self.assertNotIn('continue-on-error', check)
+        self.assertNotIn('continue-on-error', assets)
+        self.assertEqual(check['run'].strip(),
+                         'python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"')
+        self.assertIn('cp "$RELEASE_DIR/$b$ext" "$out/$b$ext"', steps['Package assets']['run'])
+        self.assertLess(names.index('Install Zig and cargo-zigbuild'), names.index('Build release binaries'))
+        self.assertLess(names.index('Build release binaries'), names.index(check['name']))
+        for step in ('Package assets', 'Upload to the release', 'Upload rehearsal archives'):
+            self.assertLess(names.index(check['name']), names.index(step))
 
     def test_release_rehearsal_cannot_touch_github_releases(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))

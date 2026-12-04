@@ -210,8 +210,12 @@ ck auth bootstrap --data-dir "$DATA_DIR" --key-path /etc/cortexkit/master.key
 
 On headless Linux without an unlocked Secret Service, explicitly choose `--key-path <file>`
 or `CK_MASTER_KEY_PATH=<file>` when bootstrapping. Use a directory outside the vault tree
-that the daemon user owns (for example `~/.config/cortexkit/secrets/master.key`), with
-the parent directory at mode `0700`, created beforehand; bootstrap creates the key file.
+that the daemon user owns, with the parent directory at mode `0700`, created beforehand;
+bootstrap creates the key file. The path `ck setup` suggests is
+`${XDG_DATA_HOME:-~/.local/share}/cortexkit/keys/claustrum-master.key` (on Windows,
+`%LOCALAPPDATA%\cortexkit\keys\claustrum-master.key`, the local folder, so the key never
+roams with the profile). Never put it under `~/.config/cortexkit/`: the settings folder
+holds no keys or secrets.
 There is no automatic fallback from a missing or locked native store.
 
 An empty or never-keyed `store.db` left by a failed setup is still a fresh vault. Make

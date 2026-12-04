@@ -794,6 +794,7 @@ crates/credentials-module/src/account_token_tests.rs INLINE_002 account.cortexki
 crates/credentials-module/src/bin/cli_support/github_app_cli.rs GITHUB_ORIGIN github.com
 crates/credentials-module/src/bin/cli_support/github_app_cli.rs MANIFEST_APP_URL cortexkit.io
 crates/credentials-module/src/config_gate_tests.rs INLINE_001 json-schema.org
+crates/credentials-module/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_APPS_BASE github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_HOOK_URL api.github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_MANIFEST_BASE api.github.com

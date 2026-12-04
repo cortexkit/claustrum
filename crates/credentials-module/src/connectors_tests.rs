@@ -2491,6 +2491,71 @@ mod connectors_contract {
             assert_operator_carrier_required(kind, &bytes, method);
             samples.insert(name, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
         }
+        // A vault holding one company AI gateway key created through the admin
+        // gateway path next to one ordinary catalog API key, so the two rows can
+        // be compared. The gateway row carries its llm-gateway group and no
+        // catalog-derived labels; the catalog row carries its usual ones.
+        let (gateway_surface, gateway_admin, gateway_store, gateway_db, _gateway_root) =
+            rig(231);
+        gateway_store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        gateway_store
+            .gateway_create_audited(
+                "apikey:openai-gw-acme",
+                &VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "test",
+                    b"placeholder-gateway-key".to_vec(),
+                    None,
+                ),
+                &credentials_core::GatewaySettings {
+                    base_url: "https://gateway.example.com/v1".into(),
+                    auth: credentials_core::GatewayAuth {
+                        header: "authorization".into(),
+                        scheme: "bearer".into(),
+                    },
+                    headers: vec![credentials_core::GatewayHeader {
+                        name: "x-acme-tenant".into(),
+                        value: "acme".into(),
+                    }],
+                },
+                &["openai-gw-acme".into()],
+                AuditCtx::admin(AuditOp::Put),
+            )
+            .unwrap();
+        gateway_store
+            .create(
+                "apikey:openai",
+                &VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "test",
+                    b"placeholder-ordinary-key".to_vec(),
+                    None,
+                ),
+            )
+            .unwrap();
+        for id in ["apikey:openai-gw-acme", "apikey:openai"] {
+            gateway_store
+                .force_credential_incarnation_for_test(id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        }
+        rusqlite::Connection::open(&gateway_db)
+            .unwrap()
+            .execute(
+                "UPDATE credential_gateway_settings SET incarnation = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' WHERE credential_id = 'apikey:openai-gw-acme'",
+                [],
+            )
+            .unwrap();
+        let (_, gateway) =
+            routed_reply(&gateway_surface, &gateway_admin, 77, "connectors.list", json!({}))
+                .await;
+        samples.insert(
+            "gateway.json",
+            serde_json::from_slice::<serde_json::Value>(&gateway).unwrap(),
+        );
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/connectors-v1");
         let emit = std::env::var_os("CK_EMIT_CONNECTOR_VECTORS").is_some();

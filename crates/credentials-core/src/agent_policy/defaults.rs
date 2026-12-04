@@ -20,9 +20,11 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // Release 2026.12.2 adds six Actions reads so bots can monitor CI without a broad token.
 // Release 2026.12.3 adds a PR file-list read. File patches include repository
 // contents, so the rule grants contents: read as well as pull_requests: read.
-const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.3";
+// Release 2026.12.4 adds the last reads that required a broad token and makes
+// issue comment paging optional because `gh --paginate` omits `page` on the first request.
+const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.4";
 const GITHUB_DEFAULT_SHA256: &str =
-    "f3dcb21a72dbdbc6b83c2a64d13baf765cb213a7ccb6fce48546690ac11d05eb";
+    "c991bf642ae9751ccbfef499d6d4fee7fc9931cb28565308d5228b2151f22c21";
 
 struct Release {
     release: &'static str,
@@ -59,9 +61,14 @@ const GITHUB_RELEASES: &[Release] = &[
         bytes: include_bytes!("../../policy-defaults/github-2026.12.2.json"),
     },
     Release {
+        release: "cortexkit-defaults-2026.12.3",
+        sha256: "f3dcb21a72dbdbc6b83c2a64d13baf765cb213a7ccb6fce48546690ac11d05eb",
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.3.json"),
+    },
+    Release {
         release: GITHUB_DEFAULT_RELEASE,
         sha256: GITHUB_DEFAULT_SHA256,
-        bytes: include_bytes!("../../policy-defaults/github-2026.12.3.json"),
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.4.json"),
     },
 ];
 

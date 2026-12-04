@@ -3693,7 +3693,8 @@ mod deposit_cli_tests {
         const THIRD_RELEASE: &str = "cortexkit-defaults-2026.11.3";
         const FOURTH_RELEASE: &str = "cortexkit-defaults-2026.12";
         const FIFTH_RELEASE: &str = "cortexkit-defaults-2026.12.2";
-        const NEW_RELEASE: &str = "cortexkit-defaults-2026.12.3";
+        const SIXTH_RELEASE: &str = "cortexkit-defaults-2026.12.3";
+        const NEW_RELEASE: &str = "cortexkit-defaults-2026.12.4";
         let root = root("policy-cli");
         let global = global(&root);
         let json_output = |args: &[&str]| {
@@ -3824,6 +3825,7 @@ mod deposit_cli_tests {
             THIRD_RELEASE,
             FOURTH_RELEASE,
             FIFTH_RELEASE,
+            SIXTH_RELEASE,
             NEW_RELEASE,
         ]
         .join(", ");
@@ -3838,7 +3840,7 @@ mod deposit_cli_tests {
         let (upgraded_text, upgraded) = derive_policy("43", Some(NEW_RELEASE));
         let rules = &upgraded.rule_sets["github"];
         assert_eq!(rules.source.release, NEW_RELEASE);
-        assert_eq!((rules.revision, rules.kinds.len()), (6, 52));
+        assert_eq!((rules.revision, rules.kinds.len()), (7, 56));
         assert_eq!(*rules, github_default_rule_set().unwrap());
         assert_eq!(upgraded.bindings, head.bindings);
         let second = sign("43");

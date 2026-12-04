@@ -23,6 +23,15 @@ fn github_release_artifact_sha256_is_pinned() {
             "{}",
             entry.release
         );
+        let rules = github_rule_set_for_release(entry.release, entry.sha256).unwrap();
+        let mut object = serde_json::to_value(&rules).unwrap();
+        object.as_object_mut().unwrap().remove("source").unwrap();
+        assert_eq!(
+            canonical_bytes(&object).unwrap(),
+            entry.bytes,
+            "{}",
+            entry.release
+        );
     }
     assert_eq!(policy_sha256(GITHUB_DEFAULT_BYTES), GITHUB_DEFAULT_SHA256);
     assert!(keys.contains(&(GITHUB_DEFAULT_RELEASE, GITHUB_DEFAULT_SHA256)));
@@ -34,7 +43,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.3");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.4");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -42,11 +51,11 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 6);
+    assert_eq!(rules.revision, 7);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
-    assert_eq!(rules.kinds.len(), 52);
+    assert_eq!(rules.kinds.len(), 56);
     for kind in &rules.kinds {
         assert!(
             matches!(kind.class, Class::Read | Class::Speech),
@@ -320,6 +329,113 @@ fn github_revision_six_rejects_a_template_overlapping_pull_request_files() {
         panic!("expected one REST request for github.pull_request.files");
     };
     rest.path = "/repos/{owner}/{repo}/pulls/{number}/{name}".into();
+    rules.kinds.push(overlapping);
+    assert_eq!(
+        RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),
+        Err(PolicyError::RequestOverlap)
+    );
+}
+
+#[test]
+fn github_revision_seven_only_adds_four_reads_and_relaxes_issue_comment_paging() {
+    let revision_six = github_rule_set_for_named_release("cortexkit-defaults-2026.12.3").unwrap();
+    let mut revision_seven =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.4").unwrap();
+    assert_eq!(revision_seven.revision, 7);
+    let appended = revision_seven.kinds.split_off(revision_six.kinds.len());
+
+    let comments_index = revision_six
+        .kinds
+        .iter()
+        .position(|kind| kind.kind == "github.issue_comments.list")
+        .unwrap();
+    let [Request::Rest(previous)] = revision_six.kinds[comments_index].requests.as_slice() else {
+        panic!("expected one REST request for github.issue_comments.list in revision 6");
+    };
+    let [Request::Rest(comments)] = revision_seven.kinds[comments_index].requests.as_mut_slice()
+    else {
+        panic!("expected one REST request for github.issue_comments.list in revision 7");
+    };
+    let paging = Constraints {
+        optional: Some(vec!["page".into(), "per_page".into()]),
+        ..Constraints::default()
+    };
+    assert_eq!(comments.query.as_ref(), Some(&paging));
+    comments.query.clone_from(&previous.query);
+    revision_seven.revision = revision_six.revision;
+    revision_seven.source = revision_six.source.clone();
+    assert_eq!(revision_seven, revision_six);
+
+    let expected: [(&str, &str, &[&str], Option<&Constraints>); 4] = [
+        (
+            "github.actions.caches.list",
+            "actions/caches",
+            &["actions"],
+            None,
+        ),
+        (
+            "github.actions.cache.usage",
+            "actions/cache/usage",
+            &["actions"],
+            None,
+        ),
+        (
+            "github.issue_events.list",
+            "issues/{number}/events",
+            &["issues", "pull_requests"],
+            Some(&paging),
+        ),
+        (
+            "github.pull_request.commits",
+            "pulls/{number}/commits",
+            &["contents", "pull_requests"],
+            Some(&paging),
+        ),
+    ];
+    assert_eq!(appended.len(), expected.len());
+    for (kind, (name, suffix, permissions, query)) in appended.iter().zip(expected) {
+        assert_eq!(kind.kind, name);
+        assert_eq!(kind.class, Class::Read, "{name}");
+        assert_eq!(kind.approval, Approval::None, "{name}");
+        assert_eq!(kind.identity, Identity::Agent, "{name}");
+        assert!(kind.ownership.is_none() && kind.consent.is_none(), "{name}");
+        assert_eq!(
+            kind.credential.as_ref().unwrap().github_permissions,
+            permissions
+                .iter()
+                .map(|permission| ((*permission).to_owned(), "read".to_owned()))
+                .collect(),
+            "{name} permissions"
+        );
+        let [Request::Rest(rest)] = kind.requests.as_slice() else {
+            panic!("expected one REST request for {name}");
+        };
+        assert_eq!(rest.host, "api.github.com", "{name}");
+        assert_eq!(rest.method, "GET", "{name}");
+        assert_eq!(
+            rest.path,
+            format!("/repos/{{owner}}/{{repo}}/{suffix}"),
+            "{name}"
+        );
+        assert!(rest.body.is_none(), "{name}");
+        assert_eq!(rest.query.as_ref(), query, "{name}");
+    }
+}
+
+#[test]
+fn github_revision_seven_rejects_a_template_overlapping_actions_cache_usage() {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.4").unwrap();
+    let mut overlapping = rules
+        .kinds
+        .iter()
+        .find(|kind| kind.kind == "github.actions.cache.usage")
+        .unwrap()
+        .clone();
+    overlapping.kind = "github.actions.cache.subresource".into();
+    let [Request::Rest(rest)] = overlapping.requests.as_mut_slice() else {
+        panic!("expected one REST request for github.actions.cache.usage");
+    };
+    rest.path = "/repos/{owner}/{repo}/actions/cache/{name}".into();
     rules.kinds.push(overlapping);
     assert_eq!(
         RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),

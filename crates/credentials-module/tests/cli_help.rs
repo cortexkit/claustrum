@@ -19,7 +19,9 @@ impl Home {
         // microseconds, so two tests starting together could share a name, and one
         // test's cleanup would delete the other's home mid-run.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        // The system temp folder, not the build tree: on Windows the vault refuses a key
+        // file whose folder grants access to other users, and a CI checkout's folders do.
+        let parent = std::env::temp_dir();
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

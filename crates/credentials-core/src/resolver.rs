@@ -44,7 +44,8 @@
 
 use std::path::{Path, PathBuf};
 
-use zeroize::{Zeroize, Zeroizing};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
@@ -395,7 +396,7 @@ impl MasterKeyStore for KeychainCli {
         slot: KeySlot,
     ) -> Result<Option<MasterKey>, MasterKeyError> {
         let service = Self::service_for(data_dir)?;
-        match load_from_keychain(&service, &Self::account_for(slot)) {
+        match load_from_keychain(&KeychainItem::new(&service, &Self::account_for(slot))) {
             Ok(key) => Ok(Some(key)),
             Err(MasterKeyError::NotBootstrapped) => Ok(None),
             Err(e) => Err(e),
@@ -409,12 +410,12 @@ impl MasterKeyStore for KeychainCli {
         key: &MasterKey,
     ) -> Result<(), MasterKeyError> {
         let service = Self::service_for(data_dir)?;
-        replace_in_keychain(&service, &Self::account_for(slot), key)
+        replace_in_keychain(&KeychainItem::new(&service, &Self::account_for(slot)), key)
     }
 
     fn clear_slot(&self, data_dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
         let service = Self::service_for(data_dir)?;
-        delete_from_keychain(&service, &Self::account_for(slot))
+        delete_from_keychain(&KeychainItem::new(&service, &Self::account_for(slot)))
     }
 }
 
@@ -1108,11 +1109,37 @@ fn spawn_error(e: std::io::Error) -> MasterKeyError {
 /// as no keychain, exactly as the bare name did.
 const SECURITY_BIN: &str = "/usr/bin/security";
 
-fn load_from_keychain(service: &str, account: &str) -> Result<MasterKey, MasterKeyError> {
-    let output = std::process::Command::new(SECURITY_BIN)
-        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-        .output()
-        .map_err(spawn_error)?;
+struct KeychainItem<'a> {
+    service: &'a str,
+    account: &'a str,
+    #[cfg(all(test, target_os = "macos"))]
+    keychain_file: Option<&'a Path>,
+}
+
+impl<'a> KeychainItem<'a> {
+    fn new(service: &'a str, account: &'a str) -> Self {
+        Self {
+            service,
+            account,
+            #[cfg(all(test, target_os = "macos"))]
+            keychain_file: None,
+        }
+    }
+}
+
+fn load_from_keychain(item: &KeychainItem<'_>) -> Result<MasterKey, MasterKeyError> {
+    let mut command = std::process::Command::new(SECURITY_BIN);
+    command.args([
+        "find-generic-password",
+        "-s",
+        item.service,
+        "-a",
+        item.account,
+        "-w",
+    ]);
+    #[cfg(all(test, target_os = "macos"))]
+    command.args(item.keychain_file);
+    let output = command.output().map_err(spawn_error)?;
     let stdout = Zeroizing::new(output.stdout);
     // Invalid UTF-8 cannot be a hex key. Borrow the output without allocating a
     // lossy copy; the strict hex decoder refuses an empty successful response.
@@ -1129,72 +1156,110 @@ fn load_from_keychain(service: &str, account: &str) -> Result<MasterKey, MasterK
     }
 }
 
-/// Replace (create-or-update) a keychain slot's key, via `add-generic-password -U`.
-///
-/// A SLOT write must REPLACE whatever is there (a rotation overwrites the `Next` slot's
-/// stale key); first-run clobber-safety is enforced above the backend in [`bootstrap`],
-/// so `-U` is correct here.
-///
-/// The key is passed via STDIN, not on argv. `-w` with no inline value makes `security`
-/// read the password (twice: value + confirmation) from stdin, so the 32-byte key hex
-/// never appears in the process argument list where any local process could read it
-/// (`ps`, `/proc/<pid>/cmdline`). The write buffer is zeroized after the child consumes it.
-fn replace_in_keychain(
-    service: &str,
-    account: &str,
+fn keychain_write_command(
+    item: &KeychainItem<'_>,
     key: &MasterKey,
-) -> Result<(), MasterKeyError> {
-    use std::io::Write;
-    let mut hex = encode_hex_key(key);
-    // `security -w` (no value) prompts for the password AND a confirmation; feed the hex
-    // twice, newline-terminated. Held in a Zeroizing buffer so the plaintext key hex is
-    // scrubbed from our memory once written.
-    let mut stdin_bytes = Zeroizing::new(Vec::with_capacity(hex.len() * 2 + 2));
-    stdin_bytes.extend_from_slice(hex.as_bytes());
-    stdin_bytes.push(b'\n');
-    stdin_bytes.extend_from_slice(hex.as_bytes());
-    stdin_bytes.push(b'\n');
-    hex.zeroize();
+) -> Result<(std::process::Command, Zeroizing<String>), MasterKeyError> {
+    let safe_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':'))
+    };
+    if !safe_name(item.service) || !safe_name(item.account) {
+        return Err(MasterKeyError::KeyStoreUnwritable(
+            "keychain service and account must be nonempty and contain only ASCII letters, digits, hyphens or colons".to_string(),
+        ));
+    }
 
-    let mut child = std::process::Command::new(SECURITY_BIN)
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            service,
-            "-a",
-            account,
-            "-w",
-        ])
+    let mut line = Zeroizing::new(format!(
+        "add-generic-password -U -s \"{}\" -a \"{}\" -w ",
+        item.service, item.account,
+    ));
+    #[cfg(all(test, target_os = "macos"))]
+    let keychain_file = item
+        .keychain_file
+        .map(|path| {
+            path.to_str()
+                .filter(|s| !s.contains(|c: char| c.is_control() || matches!(c, '"' | '\\')))
+                .ok_or_else(|| {
+                    MasterKeyError::KeyStoreUnwritable("unsafe test keychain path".to_string())
+                })
+        })
+        .transpose()?;
+    let extra = MASTER_KEY_LEN * 2 + 1;
+    #[cfg(all(test, target_os = "macos"))]
+    let extra = extra + keychain_file.map_or(0, |path| path.len() + 3);
+    // Reserve all remaining space before appending the key so no reallocation leaves a copy.
+    line.reserve(extra);
+    line.push_str(&encode_hex_key(key));
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(path) = keychain_file {
+        line.push_str(" \"");
+        line.push_str(path);
+        line.push('"');
+    }
+    line.push('\n');
+
+    let mut command = std::process::Command::new(SECURITY_BIN);
+    // Interactive mode reads the command from the pipe. A bare -w would make security
+    // prompt on the controlling terminal instead, and passing the key on argv exposes it.
+    // Discard both streams: an interactive diagnostic could repeat the input command.
+    command
+        .arg("-i")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(spawn_error)?;
-    child
+        .stderr(std::process::Stdio::null());
+    Ok((command, line))
+}
+
+/// Create or update a slot. Rotation can overwrite a stale slot; bootstrap separately
+/// checks that the current slot is empty before it calls the backend.
+fn replace_in_keychain(item: &KeychainItem<'_>, key: &MasterKey) -> Result<(), MasterKeyError> {
+    use std::io::Write;
+    let (mut command, line) = keychain_write_command(item, key)?;
+    let mut child = command.spawn().map_err(spawn_error)?;
+    let written = child
         .stdin
         .take()
         .ok_or_else(|| MasterKeyError::KeychainExec("no stdin pipe to security".to_string()))?
-        .write_all(&stdin_bytes)
+        .write_all(line.as_bytes());
+    drop(line);
+    let status = child
+        .wait()
         .map_err(|e| MasterKeyError::KeychainExec(e.to_string()))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| MasterKeyError::KeychainExec(e.to_string()))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(MasterKeyError::KeyStoreUnwritable(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ))
+    written.map_err(|e| MasterKeyError::KeychainExec(e.to_string()))?;
+    if !status.success() {
+        return Err(MasterKeyError::KeyStoreUnwritable(
+            "the security command could not write the keychain item".to_string(),
+        ));
+    }
+
+    // Interactive security can exit successfully even if the add command failed.
+    match load_from_keychain(item) {
+        Ok(stored) if bool::from(stored.as_bytes().ct_eq(key.as_bytes())) => Ok(()),
+        Ok(_) => Err(MasterKeyError::KeyStoreUnwritable(
+            "the keychain item did not match the key just written".to_string(),
+        )),
+        Err(_) => Err(MasterKeyError::KeyStoreUnwritable(
+            "could not read back the keychain item after writing it".to_string(),
+        )),
     }
 }
 
 /// Delete a keychain slot's item (idempotent — a missing item is success).
-fn delete_from_keychain(service: &str, account: &str) -> Result<(), MasterKeyError> {
-    let output = std::process::Command::new(SECURITY_BIN)
-        .args(["delete-generic-password", "-s", service, "-a", account])
-        .output()
-        .map_err(spawn_error)?;
+fn delete_from_keychain(item: &KeychainItem<'_>) -> Result<(), MasterKeyError> {
+    let mut command = std::process::Command::new(SECURITY_BIN);
+    command.args([
+        "delete-generic-password",
+        "-s",
+        item.service,
+        "-a",
+        item.account,
+    ]);
+    #[cfg(all(test, target_os = "macos"))]
+    command.args(item.keychain_file);
+    let output = command.output().map_err(spawn_error)?;
     if output.status.success() {
         return Ok(());
     }
@@ -1364,6 +1429,140 @@ fn hex_val(c: u8) -> Result<u8, MasterKeyError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn keychain_write_quotes_safe_names_and_keeps_the_key_off_argv() {
+        let service = "cortexkit-credentials:0123456789abcdef";
+        let account = KeychainCli::account_for(KeySlot::Next);
+        let key = MasterKey::from_bytes([0xab; MASTER_KEY_LEN]);
+        let (command, line) = keychain_write_command(&KeychainItem::new(service, &account), &key)
+            .expect("derived names are safe");
+        let expected = Zeroizing::new(format!(
+            "add-generic-password -U -s \"cortexkit-credentials:0123456789abcdef\" -a \"master-key-next\" -w {}\n",
+            "ab".repeat(MASTER_KEY_LEN),
+        ));
+        assert!(
+            line.as_str() == expected.as_str(),
+            "unexpected command syntax"
+        );
+        assert_eq!(command.get_program(), SECURITY_BIN);
+        assert!(command.get_args().eq(["-i"]), "only -i belongs on argv");
+
+        for unsafe_name in ["", "quoted\"", "with space", "line\nbreak", "a\\b", "é"] {
+            for item in [
+                KeychainItem::new(unsafe_name, &account),
+                KeychainItem::new(service, unsafe_name),
+            ] {
+                assert!(matches!(
+                    keychain_write_command(&item, &key),
+                    Err(MasterKeyError::KeyStoreUnwritable(_))
+                ));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_write_read_and_delete_under_a_controlling_terminal() {
+        use std::io::IsTerminal;
+        use std::process::{Command, Stdio};
+
+        const CHILD_KEYCHAIN: &str = "CK_TEST_PTY_KEYCHAIN_FILE";
+        const TEST_NAME: &str =
+            "resolver::tests::keychain_write_read_and_delete_under_a_controlling_terminal";
+        const FILENAME: &str = "pty-test.keychain-db";
+
+        if let Some(path) = std::env::var_os(CHILD_KEYCHAIN) {
+            assert!(std::io::stdin().is_terminal());
+            assert!(
+                std::fs::File::open("/dev/tty").is_ok(),
+                "no controlling terminal"
+            );
+            let path = PathBuf::from(path)
+                .canonicalize()
+                .expect("throwaway keychain exists");
+            assert_eq!(path.file_name().unwrap(), FILENAME);
+            let item = KeychainItem {
+                keychain_file: Some(&path),
+                ..KeychainItem::new("cortexkit-credentials:1234567890abcdef", "master-key-next")
+            };
+            assert!(matches!(
+                load_from_keychain(&item),
+                Err(MasterKeyError::NotBootstrapped)
+            ));
+            for byte in [0x12, 0x34] {
+                let key = MasterKey::from_bytes([byte; MASTER_KEY_LEN]);
+                replace_in_keychain(&item, &key)
+                    .expect("write to throwaway keychain without prompting");
+                let stored = load_from_keychain(&item).expect("find the item without prompting");
+                assert!(
+                    stored.as_bytes() == key.as_bytes(),
+                    "stored key did not match"
+                );
+            }
+            delete_from_keychain(&item).expect("delete the item without prompting");
+            assert!(matches!(
+                load_from_keychain(&item),
+                Err(MasterKeyError::NotBootstrapped)
+            ));
+            delete_from_keychain(&item).expect("deleting an absent item succeeds");
+            return;
+        }
+
+        let scratch = tmp_dir("keychain-pty");
+        let path = scratch.path().join(FILENAME);
+        let password = "test-password-for-throwaway-keychain";
+        let status = Command::new(SECURITY_BIN)
+            .args(["create-keychain", "-p", password])
+            .arg(&path)
+            .status()
+            .expect("create throwaway keychain");
+        assert!(status.success(), "create-keychain exited with {status}");
+        struct DeleteKeychain<'a>(&'a Path);
+        impl Drop for DeleteKeychain<'_> {
+            fn drop(&mut self) {
+                let _ = Command::new(SECURITY_BIN)
+                    .arg("delete-keychain")
+                    .arg(self.0)
+                    .status();
+            }
+        }
+        let _delete = DeleteKeychain(&path);
+        let status = Command::new(SECURITY_BIN)
+            .args(["unlock-keychain", "-p", password])
+            .arg(&path)
+            .status()
+            .expect("unlock throwaway keychain");
+        assert!(status.success(), "unlock-keychain exited with {status}");
+
+        // Run only this test in a child with a controlling terminal. Keep script's input
+        // pipe open so EOF cannot close the terminal before the child finishes.
+        let mut child = Command::new("/usr/bin/script")
+            .args([
+                "-q",
+                "/dev/null",
+                "/usr/bin/perl",
+                "-e",
+                "alarm 30; exec @ARGV or die $!",
+            ])
+            .arg(std::env::current_exe().expect("find current test executable"))
+            .args(["--exact", TEST_NAME, "--nocapture", "--color", "never"])
+            .env(CHILD_KEYCHAIN, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start test under a pseudo-terminal");
+        let _input = child.stdin.take().expect("keep script's input pipe open");
+        let output = child.wait_with_output().expect("wait for script");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "PTY test did not pass ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
 
     #[test]
     fn keychain_stdout_has_zeroizing_ownership_and_no_secret_copy() {

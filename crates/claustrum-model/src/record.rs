@@ -209,6 +209,26 @@ impl RecordIdentity {
     }
 }
 
+/// Compare account IDs while legacy Claude logins still carry a bare person ID.
+/// When both records are Claude subscription logins, a bare ID can match the
+/// same person in an organization; if both IDs name an organization, it must
+/// match too. Remove this compatibility rule once all Claude login IDs include
+/// their organization.
+pub fn account_ids_match(
+    left: Option<&str>,
+    right: Option<&str>,
+    both_claude_logins: bool,
+) -> bool {
+    let (Some(left), Some(right), true) = (left, right, both_claude_logins) else {
+        return left == right;
+    };
+    let mut left = left.splitn(2, ':');
+    let mut right = right.splitn(2, ':');
+    let same_person = left.next() == right.next();
+    let (left_org, right_org) = (left.next(), right.next());
+    same_person && (left_org.is_none() || right_org.is_none() || left_org == right_org)
+}
+
 fn validate_identity_value(field: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{field} must not be empty"));
@@ -552,6 +572,29 @@ impl VaultRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_account_id_compatibility_splits_only_the_first_colon() {
+        for (left, right, matches) in [
+            ("uuid", "uuid:org", true),
+            ("uuid:org", "uuid:org", true),
+            ("uuid:org", "uuid:other", false),
+            ("uuid:org", "other:org", false),
+            ("uuid:", "uuid", true),
+            ("uuid:", "uuid:", true),
+            ("uuid:", "uuid:org", false),
+            ("uuid:org:team", "uuid", true),
+            ("uuid:org:team", "uuid:org:team", true),
+            ("uuid:org:team", "uuid:org:other", false),
+        ] {
+            assert_eq!(account_ids_match(Some(left), Some(right), true), matches);
+            assert_eq!(account_ids_match(Some(right), Some(left), true), matches);
+        }
+        assert!(account_ids_match(None, None, true));
+        assert!(!account_ids_match(None, Some("uuid:org"), true));
+        assert!(!account_ids_match(Some("uuid"), Some("uuid:org"), false));
+        assert!(account_ids_match(Some("uuid:org"), Some("uuid:org"), false));
+    }
 
     /// The payload never reaches a `Debug` rendering, in EITHER shape it could take.
     ///

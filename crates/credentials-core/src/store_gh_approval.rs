@@ -3,7 +3,9 @@ use super::agent_policy_admin::{
     validate_binding_owners, AgentPolicyApproval, PrepareAgentPolicyError,
 };
 use super::gh_manifests::ManifestRootReadError;
-use super::store_agent_secrets::desktop::{ApprovalAuthority, DesktopPreview};
+use super::store_agent_secrets::desktop::{
+    ApprovalAuthority, DesktopPreview, MAX_OPERATOR_SUMMARY_SCALARS,
+};
 use super::{
     append_audit_tx, gh_proposals, hex32, payload_hash, EncryptedStore, GhManifestProposal,
     GhManifestSource, GhManifestVersion,
@@ -252,11 +254,16 @@ impl EncryptedStore {
         };
 
         if !write {
-            // A binding proposal adds one repository to one bot; committed_manifest
-            // just verified that there are no other edits in the successor.
-            return Ok(Ok(DesktopPreview::Summary(
-                "Apply the bot repository changes for 1 bots.".into(),
-            )));
+            // The proposal route validates both names as ASCII without whitespace and
+            // caps the slug at 100 bytes. Omitting a long repository name keeps the full
+            // slug while meeting the daemon's single-line, 200-scalar summary limit.
+            let summary = format!("Let bot {} use repository {}.", p.app_slug, p.repo);
+            let summary = if summary.chars().count() > MAX_OPERATOR_SUMMARY_SCALARS {
+                format!("Let bot {} use one more repository.", p.app_slug)
+            } else {
+                summary
+            };
+            return Ok(Ok(DesktopPreview::Summary(summary)));
         }
 
         let actor = authority.actor(fingerprint, true);

@@ -1,0 +1,21 @@
+{
+  "case": "manifest.confirmed",
+  "reply": {
+    "result": {
+      "manifest_sha256": "01731b16fc65aa8a3c4ea16798b75ebc68e1fbae07442006d9ef5369aa6a913c",
+      "proposal_id": "01HF7YAT000000000000000004",
+      "status": "approved",
+      "version": 29
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsibWFuaWZlc3Rfc2hhMjU2IjoiMDE3MzFiMTZmYzY1YWE4YTNjNGVhMTY3OThiNzVlYmM2OGUxZmJhZTA3NDQyMDA2ZDllZjUzNjlhYTZhOTEzYyIsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0dXMiOiJhcHByb3ZlZCIsInZlcnNpb24iOjI5fX0",
+  "reply_frame_type": "response",
+  "reply_sha256": "9d1a499f7a3ef80ed70b7b3b8a34195c518494f7a412f09448c1b8598d0603b8",
+  "request": {
+    "method": "manifest.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiODYwN2U0ZmI1Zjc4YzU4YWUzN2FiMGM5ZmVkYmI3ZmM2NWM4YWNkMDFiNjk3NGFjMzU1NDkwMmY2MzVjOTk5NSIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0"
+    }
+  },
+  "summary": "Let bot repo-bot use repository Octo/New."
+}

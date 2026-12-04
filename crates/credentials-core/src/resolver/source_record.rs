@@ -157,6 +157,75 @@ fn key_source_for_platform(
 }
 
 fn store_was_keyed(data_dir: &Path) -> Result<bool, MasterKeyError> {
+    Ok(inspect_store(data_dir, has_audit_key)?.unwrap_or(false))
+}
+
+fn schema_has_object(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
+    if !schema_has_object(conn, "vault_secrets")? {
+        return Ok(false);
+    }
+    // The sealed audit-key row also holds the plaintext master-key fingerprint.
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vault_secrets WHERE name = ?1)",
+        [AUDIT_KEY_SECRET_NAME],
+        |row| row.get(0),
+    )
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum StoreKeyState {
+    NeverKeyed,
+    Keyed,
+    Unverified,
+}
+
+pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
+    Ok(inspect_store(data_dir, |conn| {
+        if has_audit_key(conn)? {
+            return Ok(StoreKeyState::Keyed);
+        }
+        // Missing the audit-key row alone isn't proof of an empty vault. Only
+        // the ownership metadata from opening SQLite is expected before bootstrap.
+        let has_other_schema: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE NOT (\
+             type = 'table' AND name = 'cortexkit_owner'))",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_other_schema {
+            return Ok(StoreKeyState::Unverified);
+        }
+        if schema_has_object(conn, "cortexkit_owner")? {
+            let owner_matches: bool = conn.query_row(
+                "SELECT COUNT(*) = 1 AND EXISTS(SELECT 1 FROM cortexkit_owner \
+                 WHERE id = 1 AND module_id = ?1 AND storage_namespace = ?2) FROM cortexkit_owner",
+                [
+                    crate::contract::MODULE_ID,
+                    crate::contract::STORAGE_NAMESPACE,
+                ],
+                |row| row.get(0),
+            )?;
+            if !owner_matches {
+                return Ok(StoreKeyState::Unverified);
+            }
+        }
+        Ok(StoreKeyState::NeverKeyed)
+    })?
+    .unwrap_or(StoreKeyState::NeverKeyed))
+}
+
+fn inspect_store<T>(
+    data_dir: &Path,
+    inspect: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<Option<T>, MasterKeyError> {
     let path = data_dir.join("store.db");
     let inspection_error = |error: &dyn std::fmt::Display| {
         MasterKeyError::KeySourceInvalid(format!(
@@ -165,27 +234,16 @@ fn store_was_keyed(data_dir: &Path) -> Result<bool, MasterKeyError> {
         ))
     };
     if !path.try_exists().map_err(|e| inspection_error(&e))? {
-        return Ok(false);
+        return Ok(None);
     }
     // SQLITE_OPEN_READ_ONLY is SQLite's mode=ro: no lease, migrations or database
     // creation. An unreadable store must not become a fresh-vault key choice.
-    let inspect = || -> rusqlite::Result<bool> {
+    let run = || -> rusqlite::Result<T> {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let has_table: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'vault_secrets')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_table {
-            return Ok(false);
-        }
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM vault_secrets WHERE name = ?1)",
-            [AUDIT_KEY_SECRET_NAME],
-            |row| row.get(0),
-        )
+        let snapshot = conn.unchecked_transaction()?;
+        inspect(&snapshot)
     };
-    inspect().map_err(|e| inspection_error(&e))
+    run().map(Some).map_err(|e| inspection_error(&e))
 }
 
 /// The entry points share environment handling as well as record parsing.
@@ -194,11 +252,12 @@ pub fn key_source(data_dir: &Path, flag_path: Option<&Path>) -> Result<KeySource
     key_source_with_overrides(data_dir, flag_path, env_path.as_deref())
 }
 
-pub(super) fn check_record(config: &ResolverConfig) -> Result<(), MasterKeyError> {
+pub(super) fn check_record(config: &ResolverConfig) -> Result<bool, MasterKeyError> {
     if let Some(recorded) = read_key_source(&config.data_dir)? {
         agree(&recorded, &config.source)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn record_migration(config: &ResolverConfig) -> Result<(), MasterKeyError> {
@@ -233,7 +292,9 @@ pub(super) fn record_source(data_dir: &Path, source: &KeySource) -> Result<(), M
     let cleanup = std::fs::remove_file(&tmp);
     match published {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_record(&config)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            check_record(&config)?;
+        }
         Err(e) => return Err(MasterKeyError::Io(e)),
     }
     cleanup.map_err(MasterKeyError::Io)?;
@@ -246,7 +307,8 @@ mod tests {
     use super::*;
     use crate::key::MasterKey;
     use crate::resolver::{
-        bootstrap, resolve, resolve_for_db, resolve_with_backend, KeySlot, MasterKeyStore,
+        bootstrap, resolve, resolve_for_db, resolve_for_startup, resolve_with_backend, KeySlot,
+        MasterKeyStore,
     };
     use crate::store::EncryptedStore;
     use crate::test_support::TestTempDir;
@@ -266,8 +328,8 @@ mod tests {
         (root, config)
     }
 
-    fn migrated_store(data_dir: &Path) -> SqliteStore {
-        let store = open_sqlite(&StorageDescriptor {
+    fn open_store(data_dir: &Path) -> SqliteStore {
+        open_sqlite(&StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
@@ -275,13 +337,97 @@ mod tests {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),
             },
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    fn migrated_store(data_dir: &Path) -> SqliteStore {
+        let store = open_store(data_dir);
         EncryptedStore::migrate(&store).unwrap();
         store
     }
 
     fn write_keyed_store(data_dir: &Path, key: MasterKey) {
         EncryptedStore::open(migrated_store(data_dir), key).unwrap();
+    }
+
+    #[test]
+    fn recorded_never_keyed_vault_can_resume_initial_bootstrap() {
+        let (_root, config) = fixture("resume-first-bootstrap");
+        let store = open_store(&config.data_dir);
+        record_source(&config.data_dir, &config.source).unwrap();
+        let db_key_id = EncryptedStore::read_db_key_id(&store).unwrap();
+        assert!(db_key_id.is_none());
+
+        let startup_error = resolve_for_startup(&config, db_key_id).unwrap_err();
+        assert!(
+            matches!(startup_error, MasterKeyError::SetupIncomplete { .. }),
+            "{startup_error}"
+        );
+        let message = startup_error.to_string();
+        assert!(
+            message.contains("the first vault setup did not finish"),
+            "{message}"
+        );
+        assert!(
+            message.contains("this vault holds no credentials yet"),
+            "{message}"
+        );
+        assert!(message.contains("ck auth bootstrap"), "{message}");
+
+        let provisioned = bootstrap(&config).expect("retry provisions the absent key");
+        let loaded = resolve_for_startup(&config, db_key_id).expect("startup can read the key");
+        assert_eq!(loaded.key_id(), provisioned.key_id());
+    }
+
+    #[test]
+    fn recorded_keyed_vault_with_missing_current_refuses_to_write_a_new_key() {
+        let (_root, config) = fixture("missing-key-on-keyed-vault");
+        let key = MasterKey::generate().unwrap();
+        let db_key_id = key.key_id();
+        write_keyed_store(&config.data_dir, key);
+        record_source(&config.data_dir, &config.source).unwrap();
+
+        let error =
+            bootstrap(&config).expect_err("must not replace a missing key on a keyed vault");
+        let message = error.to_string();
+        assert!(message.contains("restore the original key"), "{message}");
+        assert!(
+            matches!(resolve(&config, None), Err(MasterKeyError::NotBootstrapped)),
+            "bootstrap must leave the recorded key store empty"
+        );
+        let startup_error = resolve_for_startup(&config, Some(db_key_id)).unwrap_err();
+        assert!(matches!(startup_error, MasterKeyError::NoKeyVisible { .. }));
+        let message = startup_error.to_string();
+        assert!(message.contains("restore the original key"), "{message}");
+        assert!(!message.contains("ck auth bootstrap"), "{message}");
+    }
+
+    #[test]
+    fn recorded_vault_with_unverified_database_is_not_fresh() {
+        for state in ["corrupt", "unexpected-schema"] {
+            let (_root, config) = fixture(state);
+            record_source(&config.data_dir, &config.source).unwrap();
+            let db = config.data_dir.join("store.db");
+            if state == "corrupt" {
+                std::fs::write(&db, b"not a SQLite database").unwrap();
+            } else {
+                Connection::open(&db)
+                    .unwrap()
+                    .execute_batch("CREATE TABLE read_grants (id INTEGER)")
+                    .unwrap();
+            }
+
+            assert!(bootstrap(&config).is_err(), "{state}");
+            assert!(
+                matches!(resolve(&config, None), Err(MasterKeyError::NotBootstrapped)),
+                "{state}"
+            );
+            let error = resolve_for_startup(&config, None).unwrap_err();
+            assert!(
+                !matches!(error, MasterKeyError::SetupIncomplete { .. }),
+                "{state}"
+            );
+        }
     }
 
     #[test]

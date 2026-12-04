@@ -236,8 +236,8 @@ jobs:
           /usr/bin/security create-keychain -p "$password" "$keychain"
           /usr/bin/security set-keychain-settings -lut 3600 "$keychain"
           /usr/bin/security unlock-keychain -p "$password" "$keychain"
-          # A path after `security add-generic-password -w` becomes the password.
-          # Keep the shipped stdin write by changing the runner's default and search list.
+          # Select the throwaway keychain as both the default and first in the search
+          # list so the integration test can exercise the shipped keychain selection.
           /usr/bin/security default-keychain -s "$keychain"
           /usr/bin/security list-keychains -s "$keychain"
 
@@ -287,8 +287,8 @@ jobs:
             : | probe_security "$1" "$2" find-generic-password -s "$service" -a "$3" -w
           }
           probe_write() {
-            printf '%s\n' "$probe_key" "$probe_key" |
-              probe_security "$1" 0 add-generic-password -U -s "$service" -a "$2" -w
+            printf 'add-generic-password -U -s "%s" -a "%s" -w %s\n' "$service" "$2" "$probe_key" |
+              probe_security "$1" 0 -i
           }
           probe_delete() {
             : | probe_security "$1" "$2" delete-generic-password -s "$service" -a "$3"

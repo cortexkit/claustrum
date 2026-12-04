@@ -376,6 +376,10 @@ fi
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
 #                              credentials_cli.rs; never compiled into this macOS build
 #
+# The resolver's explicit keychain file is restricted to macOS unit tests (cfg(test)),
+# not a debug-assertions seam. Its pseudo-terminal test runs the unit test executable,
+# not a staged artifact.
+#
 # A NEW seam silently NARROWS artifact verification while every line above still prints
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the

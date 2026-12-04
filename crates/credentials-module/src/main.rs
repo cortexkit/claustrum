@@ -1625,14 +1625,7 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
-            let trusted_desktop_secrets = request.body.as_ref().is_ok_and(|body| {
-                matches!(
-                    body.method.as_str(),
-                    secret_phone::HOME_OP | secret_phone::LIST_OP | secret_phone::DELETE_OP
-                ) || desktop_confirm::operation(&body.method, &body.params).is_some()
-            }) && admin
-                .capture_operator_bind(request.header.channel, request.header.epoch)
-                .is_some();
+            let secret_carrier = secret_carrier(&request, &admin, &caller);
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
                     .body
@@ -1686,7 +1679,7 @@ async fn handle_frame(
                     &admin,
                     caller,
                     remote_watch,
-                    trusted_desktop_secrets,
+                    secret_carrier,
                 )
                 .await;
             });
@@ -2221,25 +2214,67 @@ async fn dispatch_route_request(
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
 ) -> Result<(), ModuleError> {
+    let request = RouteRequest::decode(frame);
+    let carrier = secret_carrier(&request, admin, &caller);
     dispatch_request(
-        RouteRequest::decode(frame),
+        request,
         writer,
         surface,
         admin,
         caller,
         remote_watch,
-        false,
+        carrier,
     )
     .await
+}
+
+enum SecretCarrier {
+    Desktop,
+    Phone,
+    Missing,
+    NotRequired,
+}
+
+fn secret_carrier(
+    request: &RouteRequest,
+    admin: &admin_surface::AdminSurface,
+    caller: &federation::RouteCaller,
+) -> SecretCarrier {
+    if !request.body.as_ref().is_ok_and(|body| {
+        matches!(
+            body.method.as_str(),
+            secret_phone::HOME_OP
+                | secret_phone::LIST_OP
+                | secret_phone::DELETE_OP
+                | "secret.approve"
+                | "manifest.approve"
+                | secret_phone::OP_APPROVE_ACTION
+                | secret_phone::OP_ACCESS_APPROVE
+        )
+    }) {
+        return SecretCarrier::NotRequired;
+    }
+    let header = request.header;
+    if admin
+        .capture_operator_bind(header.channel, header.epoch)
+        .is_some()
+    {
+        SecretCarrier::Desktop
+    } else if matches!(caller, federation::RouteCaller::Phone(_))
+        || admin.is_phone_bind(header.channel, header.epoch)
+    {
+        SecretCarrier::Phone
+    } else {
+        SecretCarrier::Missing
+    }
 }
 
 /// Serve one data-plane request according to who its bind speaks for.
 ///
 /// The one dispatch hook for federation: a federation channel reaches only the
 /// federation ops (`federation::HomeVault::serve` enforces the closed allowlist), a
-/// refused channel answers every op with the uniform `not_found`, and every other
-/// channel is the read surface as before, where the federation ops answer the uniform
-/// `not_found` whatever grants the principal holds.
+/// refused channel otherwise answers with the uniform `not_found`. On the read
+/// surface, federation ops answer the uniform `not_found` regardless of grants.
 async fn dispatch_request(
     decoded: RouteRequest,
     writer: &mpsc::Sender<Frame>,
@@ -2247,10 +2282,14 @@ async fn dispatch_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
-    trusted_desktop_secrets: bool,
+    secret_carrier: SecretCarrier,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
+    if matches!(secret_carrier, SecretCarrier::Missing) {
+        return send_operator_carrier_required(writer, header).await;
+    }
+    let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop);
     if let Some(request) = method.filter(|r| r.method == broker_action::OP_REQUEST_ACTION) {
         return broker_action::serve(
             header,
@@ -2406,15 +2445,14 @@ async fn dispatch_request(
                 }
             }
             if let Some(request) = method.as_ref().filter(|request| {
-                matches!(
-                    request.method.as_str(),
-                    "secret.approve"
-                        | "manifest.approve"
-                        | secret_phone::OP_APPROVE_ACTION
-                        | secret_phone::OP_ACCESS_APPROVE
-                ) || (trusted_desktop_secrets
-                    && delete_commit
-                    && request.params.get("signature_b64url").is_none())
+                trusted_desktop_secrets
+                    && (matches!(
+                        request.method.as_str(),
+                        "secret.approve"
+                            | "manifest.approve"
+                            | secret_phone::OP_APPROVE_ACTION
+                            | secret_phone::OP_ACCESS_APPROVE
+                    ) || (delete_commit && request.params.get("signature_b64url").is_none()))
             }) {
                 return match admin
                     .serve_dev_desktop_approval(
@@ -2425,13 +2463,12 @@ async fn dispatch_request(
                     )
                     .await
                 {
-                    // Desktop approvals never route to the permissions ops, so this answer
-                    // can't occur; refusing uniformly keeps a future change from panicking
-                    // the route task instead.
-                    secret_phone::PhoneAnswer::PermissionsOperatorRequired => {
+                    // A desktop bind can retire after the frame is accepted. Keep that
+                    // refusal uniform, as well as an unexpected permissions answer.
+                    None | Some(secret_phone::PhoneAnswer::PermissionsOperatorRequired) => {
                         send_route_result(writer, header, uniform_not_found()).await
                     }
-                    answer => send_phone_answer(writer, header, answer).await,
+                    Some(answer) => send_phone_answer(writer, header, answer).await,
                 };
             }
             if method.as_ref().is_some_and(|request| {
@@ -2588,6 +2625,9 @@ async fn serve_operator(
 ) -> Result<(), ModuleError> {
     let header = request.header;
     let ReadRequest { method, params } = request.body.map_err(ModuleError::Json)?;
+    if bind.is_none() {
+        return send_live_operator_carrier_required(writer, header, routes).await;
+    }
     let result = if method == OP_OPERATOR_OP {
         operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
     } else {
@@ -2607,6 +2647,18 @@ async fn serve_operator(
     }
     let reply = result.map(wrap_result).unwrap_or_else(uniform_not_found);
     let frame = route_result_frame(header, reply)?;
+    send_live_operator_frame(writer, header, routes, frame).await
+}
+
+async fn send_live_operator_frame(
+    writer: &mpsc::Sender<Frame>,
+    header: subc_protocol::EnvelopeHeader,
+    routes: &RouteEpochs,
+    frame: Frame,
+) -> Result<(), ModuleError> {
+    if !routes.matches(header.channel, header.epoch) {
+        return Ok(());
+    }
     let permit = writer
         .reserve()
         .await
@@ -3355,6 +3407,70 @@ async fn send_route_error(
     code: &str,
     message: &str,
 ) -> Result<(), ModuleError> {
+    send(
+        writer,
+        route_error_frame(ver, channel, epoch, corr, code, message)?,
+    )
+    .await
+}
+
+const OPERATOR_CARRIER_REQUIRED: &str = "operator_carrier_required";
+const OPERATOR_CARRIER_MESSAGE: &str =
+    "This operation needs the Alfonso desktop app on a route the daemon trusts.";
+
+#[cfg(test)]
+fn assert_operator_carrier_required(kind: FrameType, bytes: &[u8], method: &str) {
+    assert_eq!(kind, FrameType::Error, "{method}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(bytes).unwrap(),
+        json!({
+            "code": "operator_carrier_required",
+            "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+        }),
+        "{method}"
+    );
+}
+
+async fn send_operator_carrier_required(
+    writer: &mpsc::Sender<Frame>,
+    header: subc_protocol::EnvelopeHeader,
+) -> Result<(), ModuleError> {
+    send_route_error(
+        writer,
+        header.ver,
+        header.channel,
+        header.epoch,
+        header.corr,
+        OPERATOR_CARRIER_REQUIRED,
+        OPERATOR_CARRIER_MESSAGE,
+    )
+    .await
+}
+
+async fn send_live_operator_carrier_required(
+    writer: &mpsc::Sender<Frame>,
+    header: subc_protocol::EnvelopeHeader,
+    routes: &RouteEpochs,
+) -> Result<(), ModuleError> {
+    let frame = route_error_frame(
+        header.ver,
+        header.channel,
+        header.epoch,
+        header.corr,
+        OPERATOR_CARRIER_REQUIRED,
+        OPERATOR_CARRIER_MESSAGE,
+    )?;
+    send_live_operator_frame(writer, header, routes, frame).await
+}
+
+fn route_error_frame(
+    ver: u8,
+    channel: u16,
+    epoch: u32,
+    corr: u64,
+    code: &str,
+    message: &str,
+) -> Result<Frame, ModuleError> {
     // ErrorBody::new rather than a struct literal: detail is None here deliberately,
     // and the constructor keeps a future required field from silently defaulting.
     //
@@ -3369,7 +3485,7 @@ async fn send_route_error(
     // handle values, credential payloads and key material are all out of bounds, and
     // an error body is exactly where they would look harmless.
     let body = serde_json::to_vec(&ErrorBody::new(code, message)).map_err(ModuleError::Json)?;
-    let frame = Frame::build_with_version(
+    Frame::build_with_version(
         ver,
         FrameType::Error,
         Flags::new(false, Priority::Interactive, false),
@@ -3378,8 +3494,7 @@ async fn send_route_error(
         corr,
         body,
     )
-    .map_err(|e| ModuleError::Message(e.to_string()))?;
-    send(writer, frame).await
+    .map_err(|e| ModuleError::Message(e.to_string()))
 }
 
 async fn send(writer: &mpsc::Sender<Frame>, frame: Frame) -> Result<(), ModuleError> {
@@ -7568,10 +7683,19 @@ mod tests {
                     .into_iter()
                     .chain([secret_phone::HOME_OP])
                 {
-                    assert_eq!(
-                        routed_reply(&surface, &admin, 91, op, json!({})).await,
-                        (FrameType::Response, refused.clone())
-                    );
+                    let direct = routed_reply(&surface, &admin, 91, op, json!({})).await;
+                    match op {
+                        "secret.approve"
+                        | "manifest.approve"
+                        | secret_phone::OP_APPROVE_ACTION
+                        | secret_phone::OP_ACCESS_APPROVE
+                        | secret_phone::LIST_OP
+                        | secret_phone::DELETE_OP
+                        | secret_phone::HOME_OP => {
+                            assert_operator_carrier_required(direct.0, &direct.1, op);
+                        }
+                        _ => assert_eq!(direct, (FrameType::Response, refused.clone()), "{op}"),
+                    }
                     let response =
                         routed_reply(&surface, &admin, 90, op, json!({"handle":"ckh_bearer"}))
                             .await;
@@ -7871,8 +7995,6 @@ mod tests {
             (OP_LIST_SCOPED, json!({})),
             (OP_PUBLIC_KEY, json!({ "credential_id": FORWARDED_TEST_ID })),
             (OP_ADMIN_CHALLENGE, json!({})),
-            // A phone op, not a member one.
-            ("secret.home", json!({})),
         ] {
             let (ty, body) = routed_reply(&surface, &admin, 90, method, params).await;
             assert_eq!(ty, FrameType::Response, "{method}");
@@ -7881,6 +8003,9 @@ mod tests {
                 "{method}: no secret, the uniform not_found"
             );
         }
+        // A member is neither a phone nor the trusted desktop.
+        let (ty, body) = routed_reply(&surface, &admin, 90, secret_phone::HOME_OP, json!({})).await;
+        assert_operator_carrier_required(ty, &body, secret_phone::HOME_OP);
         // A federation op carrying a bearer param is refused as invalid params.
         for params in [
             json!({ "aad": "{}", "handle": handle }),
@@ -22212,8 +22337,6 @@ mod tests {
     ///             KIND only (never its message, which can carry a path)
     ///   warn!     permanent account exchange failure: fixed text only, never the JWT,
     ///             challenge, upstream body or signer material
-    ///   info!     unsigned desktop development admission for a connectors read:
-    ///             fixed admission name only, never request or credential fields
     ///   info!     admitted development desktop approval (including `policy.approve_action`):
     ///             fixed text only, no ids
     ///   warn!     a plugin's last-use time could not be recorded: fixed text only, never
@@ -22361,7 +22484,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (1, 2, 1, 41, 0),
+            (1, 2, 1, 40, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22486,7 +22609,6 @@ mod tests {
             ("warn".into(), "target: \"federation\", %home, generation = generation.get(), accepted = state.generation.get(), \"hub login list older than the accepted one; dropped\"".into()),
             ("warn".into(), "target: \"federation\", %home, \"hub login apply failed; retrying\"".into()),
         ]);
-        assert_eq!(output_site_arguments(sources[8], &shapes), vec![("info".into(), "target: \"connectors\", \"unsigned_desktop_development_admission admitted connectors read\"".into())]);
         assert_eq!(account_sites, vec![("warn".into(), "\"account worker exchange refused permanently; signer or contract vector may be wrong\"".into())]);
         assert_eq!(
             output_site_arguments(include_str!("plugin_reads.rs"), &shapes),

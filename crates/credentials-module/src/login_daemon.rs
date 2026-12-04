@@ -35,7 +35,8 @@ use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{while_live, OperatorBind};
 use crate::{
-    route_result_frame, uniform_not_found, wrap_result, ModuleError, RouteEpochs, RouteRequest,
+    route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
+    ModuleError, RouteEpochs, RouteRequest,
 };
 
 // THRESHOLD: starting, live and committing work all spend the same vault slots.
@@ -735,20 +736,21 @@ pub(crate) fn serve(
     let header = request.header;
     let route = (header.channel, header.epoch);
     let Ok(body) = request.body else { return };
-    let bind = admin
-        .capture_operator_bind(header.channel, header.epoch)
-        .filter(|bind| {
-            bind.admits(
-                header.channel,
-                header.epoch,
-                &body.params,
-                |channel, epoch| routes.matches(channel, epoch),
-            )
+    let Some(bind) = admin.capture_operator_bind(header.channel, header.epoch) else {
+        tokio::spawn(async move {
+            let _ = send_live_operator_carrier_required(&writer, header, &routes).await;
         });
-    let Some(bind) = bind else {
-        tokio::spawn(send_reply(writer, routes, header, uniform_not_found()));
         return;
     };
+    if !bind.admits(
+        header.channel,
+        header.epoch,
+        &body.params,
+        |channel, epoch| routes.matches(channel, epoch),
+    ) {
+        tokio::spawn(send_reply(writer, routes, header, uniform_not_found()));
+        return;
+    }
     let sessions = &routes.3;
     let reply = match method {
         Method::Start => {

@@ -3622,6 +3622,52 @@
         "replace": false
       },
       "route": "alfonso-desktop"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "error",
+      "method": "operator.request",
+      "name": "request_unstamped",
+      "params": {
+        "op": {
+          "op": "admin.grant_add_v2",
+          "v": 2
+        },
+        "request_key": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "route": "unstamped direct"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "error",
+      "method": "operator.request_status",
+      "name": "status_unstamped",
+      "params": {
+        "request_id": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "route": "unstamped direct"
+    },
+    {
+      "at_ms": 4000000000000,
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "error",
+      "method": "access.approve",
+      "name": "approve_unstamped",
+      "params": {
+        "envelope_b64url": "AA"
+      },
+      "route": "unstamped direct"
     }
   ],
   "now_ms": 4000000000000,

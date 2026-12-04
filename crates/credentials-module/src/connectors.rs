@@ -43,7 +43,7 @@ pub(crate) async fn serve(
         );
         return Ok(());
     }
-    if !admit(header, writer, admin, true).await? {
+    if !admit(header, writer, admin).await? {
         return Ok(());
     }
     if !params.as_object().is_some_and(|params| params.is_empty()) {
@@ -68,12 +68,6 @@ pub(crate) async fn serve(
     crate::send_route_result(writer, header, crate::wrap_result(body)).await
 }
 
-fn log_admission(admission: &Admission, log_development: bool) {
-    if log_development && matches!(admission, Admission::Development) {
-        tracing::info!(target: "connectors", "unsigned_desktop_development_admission admitted connectors read");
-    }
-}
-
 fn open_watch(
     header: EnvelopeHeader,
     writer: mpsc::Sender<Frame>,
@@ -82,8 +76,7 @@ fn open_watch(
     params: Value,
 ) {
     let admission = admin.connector_admission(header.channel, header.epoch);
-    log_admission(&admission, true);
-    if matches!(admission, Admission::Allowed | Admission::Development)
+    if matches!(admission, Admission::Allowed)
         && params.as_object().is_some_and(|params| params.is_empty())
     {
         if !surface
@@ -105,10 +98,7 @@ fn open_watch(
     // Refusal output must not block ingress: a following cancellation, route close,
     // or drain still needs to run while the route's response lane is backpressured.
     tokio::spawn(async move {
-        if matches!(
-            answer_admission(header, &writer, admission, false).await,
-            Ok(true)
-        ) {
+        if matches!(answer_admission(header, &writer, admission).await, Ok(true)) {
             let _ = crate::invalid_params(
                 &writer,
                 header.ver,
@@ -126,13 +116,11 @@ pub(crate) async fn admit(
     header: EnvelopeHeader,
     writer: &mpsc::Sender<Frame>,
     admin: &AdminSurface,
-    log_development: bool,
 ) -> Result<bool, ModuleError> {
     answer_admission(
         header,
         writer,
         admin.connector_admission(header.channel, header.epoch),
-        log_development,
     )
     .await
 }
@@ -141,11 +129,9 @@ async fn answer_admission(
     header: EnvelopeHeader,
     writer: &mpsc::Sender<Frame>,
     admission: Admission,
-    log_development: bool,
 ) -> Result<bool, ModuleError> {
-    log_admission(&admission, log_development);
     match admission {
-        Admission::Allowed | Admission::Development => {}
+        Admission::Allowed => {}
         Admission::PhoneOff => {
             crate::send_route_result(
                 writer,
@@ -161,8 +147,12 @@ async fn answer_admission(
             crate::send_route_result(writer, header, crate::uniform_not_found()).await?;
             return Ok(false);
         }
-        Admission::Denied => {
+        Admission::PhoneScopeRefused => {
             crate::send_route_error(writer, header.ver, header.channel, header.epoch, header.corr, "permissions_operator_required", "permissions operations need reserved:cingulate or the local operator's direct route").await?;
+            return Ok(false);
+        }
+        Admission::Denied => {
+            crate::send_operator_carrier_required(writer, header).await?;
             return Ok(false);
         }
     }

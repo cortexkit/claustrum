@@ -54,8 +54,7 @@ pub(crate) async fn serve(
     method: &str,
     params: &Value,
 ) -> Result<(), ModuleError> {
-    // The development admission log line names connectors reads only.
-    if !crate::connectors::admit(header, writer, admin, false).await? {
+    if !crate::connectors::admit(header, writer, admin).await? {
         return Ok(());
     }
     if !params.as_object().is_some_and(|params| params.is_empty()) {

@@ -20,7 +20,7 @@ use crate::admin_surface::{
     encoded_refusal, AdminApplyError, AdminDispatch, AdminSurface, MAX_OP_BODY_LEN,
 };
 
-const DESKTOP_APP: &str = "alfonso-desktop";
+pub(crate) const DESKTOP_APP: &str = "alfonso-desktop";
 pub type RouteEpochMap = Mutex<HashMap<u16, u32>>;
 
 /// Keep close or rebind from interleaving between the live check and `action`.

@@ -1,16 +1,12 @@
 {
   "case": "list.refused.unstamped",
   "reply": {
-    "result": {
-      "error": {
-        "class": "permanent",
-        "code": "not_found"
-      }
-    }
+    "code": "operator_carrier_required",
+    "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoibm90X2ZvdW5kIn19fQ",
-  "reply_frame_type": "response",
-  "reply_sha256": "0bce0b6798d1e653a331c727c1fbba4472705a50990aec74fb56e2762a14b235",
+  "reply_b64url": "eyJjb2RlIjoib3BlcmF0b3JfY2Fycmllcl9yZXF1aXJlZCIsIm1lc3NhZ2UiOiJUaGlzIG9wZXJhdGlvbiBuZWVkcyB0aGUgQWxmb25zbyBkZXNrdG9wIGFwcCBvbiBhIHJvdXRlIHRoZSBkYWVtb24gdHJ1c3RzLiJ9",
+  "reply_frame_type": "error",
+  "reply_sha256": "9ab833117ddc05c9f1a10f316f4d6ed5169383edaa2b5b14a5fafa95f56f41d9",
   "request": {
     "method": "secret.list",
     "params": {}

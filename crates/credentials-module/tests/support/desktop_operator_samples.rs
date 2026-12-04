@@ -5,6 +5,7 @@ use super::*;
 
 pub(crate) fn sample(frame: &Frame) -> Value {
     let (kind, body) = match frame.header.ty {
+        FrameType::Error => ("Error", serde_json::from_slice(&frame.body).unwrap()),
         FrameType::Response => ("Response", serde_json::from_slice(&frame.body).unwrap()),
         FrameType::StreamData => ("StreamData", serde_json::from_slice(&frame.body).unwrap()),
         FrameType::StreamEnd => {
@@ -38,11 +39,7 @@ pub(crate) async fn capture_operator() -> Value {
     rig.bind(EPOCH, Principal::Direct, None, None).await;
     let status = json!({"op":"admin.status", "v":1});
     let unadmitted = rig.request(OP_OPERATOR_OP, status.clone()).await;
-    assert_eq!(unadmitted.header.ty, FrameType::Response);
-    assert_eq!(
-        unadmitted.body,
-        serde_json::to_vec(&uniform_not_found()).unwrap()
-    );
+    assert_operator_carrier_required(unadmitted.header.ty, &unadmitted.body, OP_OPERATOR_OP);
 
     let status_rig = Rig::new(vec![]);
     for (id, incarnation) in [

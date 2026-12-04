@@ -42,7 +42,8 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
   frame's JSON `body` exactly as sent. Routes are `alfonso-desktop` (the stamped
   desktop), `alfonso-desktop (development approvals on)` (the development
   `access.approve` route) and `fed-phone:<fingerprint> (<build>)` (the phone route
-  with the paired build it reported).
+  with the paired build it reported). The `unstamped direct` route yields the
+  `operator_carrier_required` Error for request, status and approval.
   The phone and development resend cases replay the same approval 10 minutes later.
 - `outgoing`: the params the vault sent to Cingulate: `consent.request` for a
   filing, `consent.answers` for the first poll and its continuation,

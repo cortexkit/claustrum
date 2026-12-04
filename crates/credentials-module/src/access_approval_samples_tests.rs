@@ -332,6 +332,7 @@ enum Expect {
     Ok,
     Refused(&'static str, &'static str),
     InvalidParams,
+    Unstamped,
 }
 
 #[derive(Default)]
@@ -360,6 +361,10 @@ impl Samples {
     ) -> Value {
         let body: Value = serde_json::from_slice(&frame.body).unwrap();
         let kind = match expect {
+            Expect::Unstamped => {
+                assert_operator_carrier_required(frame.header.ty, &frame.body, method);
+                "error"
+            }
             Expect::InvalidParams => {
                 assert_eq!(frame.header.ty, FrameType::Error, "{name}");
                 assert_eq!(body["code"], "invalid_params", "{name}");
@@ -1779,6 +1784,36 @@ async fn generate() -> (Samples, Value) {
     limit_cases(&mut s).await;
     plugins_cases(&mut s).await;
     login_cases(&mut s).await;
+    main.rig
+        .bind(1, subc_protocol::Principal::Direct, None, None)
+        .await;
+    for (name, method, params) in [
+        (
+            "request_unstamped",
+            REQUEST,
+            json!({"request_key":"0".repeat(64),"op":{"op":"admin.grant_add_v2","v":2}}),
+        ),
+        (
+            "status_unstamped",
+            STATUS,
+            json!({"request_id":"0".repeat(64)}),
+        ),
+        (
+            "approve_unstamped",
+            APPROVE,
+            json!({"envelope_b64url":"AA"}),
+        ),
+    ] {
+        let frame = wait_for_signal(main.rig.request(method, params.clone())).await;
+        s.record(
+            name,
+            method,
+            "unstamped direct",
+            params,
+            frame,
+            Expect::Unstamped,
+        );
+    }
     secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(None);
     let without = &s.statements.last().unwrap()["statement_utf8"];
     assert!(!without.as_str().unwrap().contains("\"computer\""));

@@ -2,9 +2,9 @@
 //
 // The phone app decodes these replies: the role answer that tells it which vault holds
 // the account's secrets, the two refusals that stop it from using a vault that does not
-// hold them, and the uniform `not_found` an ordinary principal gets for `secret.home`.
+// hold them, and the route error an ordinary principal gets for `secret.home`.
 // This file generates
-// `tests/vectors/secret-home-v1.json` from the daemon's own phone channel and route
+// `tests/vectors/secret-home-v2.json` from the daemon's own phone channel and route
 // dispatch, and keeps it pinned: if the reply bytes change, the pinned file has to be
 // regenerated deliberately with `CK_EMIT_SECRET_VECTORS=1`.
 // The same switch records separate desktop vectors through the daemon's route handler.
@@ -314,7 +314,7 @@ mod secret_home_vectors {
                 "channel {PRINCIPAL_CHANNEL} is a plain principal's route: {caller:?}"
             );
             let (kind, body) = sc_dispatch(&self.surface, &self.admin, caller, method, json!({})).await;
-            assert_eq!(kind, FrameType::Response, "{method}");
+            assert_operator_carrier_required(kind, &body, method);
             body
         }
     }
@@ -412,11 +412,13 @@ mod secret_home_vectors {
             }}})
         );
 
-        // An ordinary principal's route answers the uniform not_found, never a role.
+        // An ordinary principal gets a route error, never a home role.
         let plain = single.principal(secret_phone::HOME_OP).await;
+        let mut plain = case("home.refused.not_phone_route", secret_phone::HOME_OP, &plain);
+        plain["reply_frame_type"] = json!("error");
 
         json!({
-            "v": "ck-secret-home-vectors/v1",
+            "v": "ck-secret-home-vectors/v2",
             "member_ids": {
                 "self": SELF_MEMBER,
                 "home": HOME_MEMBER,
@@ -429,7 +431,7 @@ mod secret_home_vectors {
                 case("home.remote.named", secret_phone::HOME_OP, &at_remote),
                 case("list.refused.remote", "secret.list", &refused_list),
                 case("home.refused.unplaceable", secret_phone::HOME_OP, &incomplete),
-                case("home.refused.not_phone_route", secret_phone::HOME_OP, &plain),
+                plain,
             ],
         })
     }
@@ -439,17 +441,33 @@ mod secret_home_vectors {
     #[tokio::test]
     async fn secret_home_ckios_vectors_are_emitted_by_vault_code_and_pinned() {
         let emitted = emitted().await;
-        let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/vectors/secret-home-v1.json");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+        let v1: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("secret-home-v1.json")).unwrap()).unwrap();
+        let phone_cases = |value: &serde_json::Value| serde_json::to_vec(
+            &value["cases"].as_array().unwrap().iter()
+                .filter(|case| case["case"] != "home.refused.not_phone_route")
+                .collect::<Vec<_>>(),
+        ).unwrap();
+        assert_eq!(phone_cases(&emitted), phone_cases(&v1));
+        let pinned = dir.join("secret-home-v2.json");
+        let bytes = serde_json::to_vec_pretty(&emitted).unwrap();
+        let sums_path = dir.join("SHA256SUMS");
+        let sums = std::fs::read_to_string(&sums_path).unwrap();
+        let line = format!("{}  secret-home-v2.json", hex_of(&bytes));
         if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-            std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
-            std::fs::write(&pinned, serde_json::to_vec_pretty(&emitted).unwrap()).unwrap();
+            std::fs::write(&pinned, &bytes).unwrap();
+            let mut updated = String::new();
+            for entry in sums.lines().filter(|entry| !entry.ends_with("  secret-home-v2.json")) {
+                updated.push_str(entry);
+                updated.push('\n');
+            }
+            updated.push_str(&line);
+            updated.push('\n');
+            std::fs::write(&sums_path, updated).unwrap();
             println!("emitted the CKIOS secret-home vectors");
         } else {
-            let expected: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&pinned).expect("pinned CKIOS home vectors"))
-                    .unwrap();
-            assert_eq!(emitted, expected, "vault-emitted CKIOS home vectors changed");
+            assert_eq!(std::fs::read(&pinned).expect("pinned CKIOS home vectors"), bytes);
+            assert_eq!(sums.lines().filter(|entry| entry.ends_with("  secret-home-v2.json")).collect::<Vec<_>>(), [line]);
         }
     }
 
@@ -644,9 +662,10 @@ mod secret_home_vectors {
         rig.bind_direct(None).await;
         let params = json!({});
         let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, params.clone()).await;
-        assert_eq!(reply.header.ty, FrameType::Response);
-        assert_eq!(reply.body, rig.principal(secret_phone::HOME_OP).await);
-        assert_eq!(reply.body, serde_json::to_vec(&uniform_not_found()).unwrap());
+        assert_operator_carrier_required(reply.header.ty, &reply.body, secret_phone::HOME_OP);
+        let malformed = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, json!(false)).await;
+        assert_eq!(malformed.header.ty, reply.header.ty);
+        assert_eq!(malformed.body, reply.body);
         pin_desktop_case("home.refused.unstamped", params, &reply);
     }
 
@@ -1053,7 +1072,10 @@ mod secret_home_vectors {
             }))),
         ] {
             let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
-            assert_uniform_refusal(&reply);
+            assert_operator_carrier_required(reply.header.ty, &reply.body, method);
+            let malformed = rig.route(DESKTOP_CHANNEL, method, json!(false)).await;
+            assert_eq!(malformed.header.ty, reply.header.ty, "{case}");
+            assert_eq!(malformed.body, reply.body, "{case}");
             pin_secrets_case(&format!("{case}.refused.unstamped"), method, params, &reply);
         }
         assert_delete_counts(&rig, (0, 0, 0, 0));

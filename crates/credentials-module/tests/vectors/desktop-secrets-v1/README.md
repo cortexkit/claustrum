@@ -6,6 +6,7 @@ steps, and the home-role and admission refusals. The contract is
 `docs/wire-contract-v1.md`, § 15 (`secret.list`, `secret.delete`) and § 20
 (`operator.op` carrying `admin.secret_put` and `admin.secret_revoke_grant`);
 the delete commit is the development form in "Development desktop approvals".
+The unstamped requests receive the `operator_carrier_required` route Error.
 
 | File | What it is |
 |---|---|

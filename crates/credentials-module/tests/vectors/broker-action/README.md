@@ -12,6 +12,10 @@ uncompressed SEC1 form; the phone approval samples contain actual DER P-256 sign
 over the decoded envelopes. Field values, scope references, and issued GitHub tokens are
 synthetic test data.
 
+The development approval succeeds only on the stamped desktop route with the
+switch on. The wrong-route and unstamped-direct cases record the
+`operator_carrier_required` route Error.
+
 From the repository root, regenerate the sample bytes and their `SHA256SUMS` with:
 
 ```sh

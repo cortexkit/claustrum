@@ -24,6 +24,8 @@ use crate::federation::{
     remote_watch_payload_hash, validate_remote_watch_row, RemoteWatchApplyMode,
     RemoteWatchApplyResult, RemoteWatchRow,
 };
+use crate::record::account_ids_match;
+use crate::refresh_adapters::anthropic::ADAPTER_NAME as ANTHROPIC_ADAPTER;
 
 /// The longest fetch-outcome code stored. Outcomes are refusal codes this vault
 /// chose (or `ok`), never text from a peer, so this bounds a column, not a format.
@@ -1073,8 +1075,12 @@ impl EncryptedStore {
                 .map_err(|e| bad_column(e.to_string()))?;
             let observed_at = row.detected_plan.as_ref().and_then(|plan| {
                 let tier = plan.tier.as_ref()?;
-                if current.identity.account_id == row.identity.account_id
-                    && current.detected_plan.as_ref().and_then(|p| p.tier.as_ref()) == Some(tier)
+                if account_ids_match(
+                    current.identity.account_id.as_deref(),
+                    row.identity.account_id.as_deref(),
+                    current.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER)
+                        && row.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER),
+                ) && current.detected_plan.as_ref().and_then(|p| p.tier.as_ref()) == Some(tier)
                 {
                     current.detected_plan_tier_observed_at_ms
                 } else {
@@ -1497,7 +1503,12 @@ impl EncryptedStore {
             let detected_observed_at_ms = success.detected_plan.as_ref().and_then(|plan| {
                 let tier = plan.tier.as_ref()?;
                 if !recreated
-                    && current.identity.account_id == success.identity.account_id
+                    && account_ids_match(
+                        current.identity.account_id.as_deref(),
+                        success.identity.account_id.as_deref(),
+                        current.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER)
+                            && success.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER),
+                    )
                     && current.detected_plan.as_ref().and_then(|p| p.tier.as_ref()) == Some(tier)
                 {
                     current.detected_plan_tier_observed_at_ms

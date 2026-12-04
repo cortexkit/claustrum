@@ -2,6 +2,8 @@
 
 use super::github_app_store::managed_github_app_companion;
 use super::*;
+use crate::record::account_ids_match;
+use crate::refresh_adapters::anthropic::ADAPTER_NAME as ANTHROPIC_ADAPTER;
 
 struct CredentialSnapshot {
     record: VaultRecord,
@@ -130,26 +132,36 @@ fn clear_agent_ssh_state_tx(tx: &rusqlite::Transaction, id: &str) -> rusqlite::R
     Ok(())
 }
 
+fn same_record_account(old: &VaultRecord, new: &VaultRecord) -> bool {
+    let is_claude = |record: &VaultRecord| {
+        record.kind == CredentialKind::Oauth
+            && record.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER)
+    };
+    account_ids_match(
+        old.identity.account_id.as_deref(),
+        new.identity.account_id.as_deref(),
+        is_claude(old) && is_claude(new),
+    )
+}
+
 fn clear_plan_on_account_change_tx(
     tx: &rusqlite::Transaction,
     audit_key: &[u8; 32],
     id: &str,
-    old: Option<&RecordIdentity>,
-    new: &RecordIdentity,
+    old: Option<&VaultRecord>,
+    new: &VaultRecord,
     ctx: AuditCtx<'_>,
 ) -> rusqlite::Result<()> {
     // An unreadable previous envelope cannot prove the account stayed the same.
     // Clearing its assertion is safer than pricing replacement material with a stale tier.
-    if old.is_none_or(|old| old.clone().normalized().account_id != new.account_id) {
+    if old.is_none_or(|old| !same_record_account(old, new)) {
         write_plan_tier_tx(tx, audit_key, id, None, ctx)?;
     }
     Ok(())
 }
 
 pub(super) fn retain_detected_plan(incoming: &mut VaultRecord, old: Option<&VaultRecord>) {
-    let same_account = old.is_some_and(|old| {
-        old.identity.clone().normalized().account_id == incoming.identity.account_id
-    });
+    let same_account = old.is_some_and(|old| same_record_account(old, incoming));
     if let Some(old) = old {
         if !same_account && incoming.detected_plan == old.detected_plan {
             // A copied observation does not belong to a different account.
@@ -306,7 +318,7 @@ impl EncryptedStore {
                     rusqlite::params![credential_id, next, key_id_hex, blob, now, principal_str, version],
                 )?;
                 if changed != 1 { return Err(rusqlite::Error::InvalidQuery); }
-                clear_plan_on_account_change_tx(tx, &self.audit_key, credential_id, existing_identity.as_ref(), &incoming.identity, AuditCtx::route_admin(AuditOp::SetPlan, principal_str))?;
+                clear_plan_on_account_change_tx(tx, &self.audit_key, credential_id, existing_record.as_ref().filter(|_| existing_identity.is_some()), &incoming, AuditCtx::route_admin(AuditOp::SetPlan, principal_str))?;
                 (DepositCookieOutcome::Replaced { record_version: next as u64 }, AuditOp::DepositCookieReplace)
             };
             clear_intent_tx(tx, credential_id)?;
@@ -768,8 +780,8 @@ impl EncryptedStore {
                     tx,
                     &audit_key,
                     credential_id,
-                    Some(&current.identity),
-                    &record.identity,
+                    Some(&current),
+                    &record,
                     ctx,
                 )?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
@@ -942,8 +954,8 @@ impl EncryptedStore {
                     tx,
                     &audit_key,
                     credential_id,
-                    existing_identity.as_ref(),
-                    &sealed.identity,
+                    existing_record.as_ref().filter(|_| existing_identity.is_some()),
+                    &sealed,
                     ctx,
                 )?;
             }
@@ -1078,8 +1090,8 @@ impl EncryptedStore {
                     tx,
                     &audit_key,
                     credential_id,
-                    Some(&record.identity),
-                    &updated.identity,
+                    Some(&record),
+                    &updated,
                     ctx,
                 )?;
                 append_audit_tx(

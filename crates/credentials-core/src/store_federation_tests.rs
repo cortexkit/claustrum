@@ -16,6 +16,15 @@ const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fed-computer:fedcba9876543210fedcba9876543210";
 const ACTOR: &str = "route-admin";
 
+// Adapter, stored account, incoming account, and whether the old date survives.
+const PLAN_DATE_ACCOUNT_CHANGES: [(&str, &str, &str, bool); 5] = [
+    ("anthropic", "person", "person:org", true),
+    ("anthropic", "person:org", "person:other", false),
+    ("anthropic", "person:org", "other", false),
+    ("openai", "person:tenant", "person", false),
+    ("openai", "person:tenant", "person:tenant", true),
+];
+
 mod remote_watch {
     use super::*;
     use crate::federation::{
@@ -744,6 +753,37 @@ mod remote_watch {
     }
 
     #[test]
+    fn watch_plan_date_carries_only_for_the_same_subscription_account() {
+        let (_root, store) = rig("watch-plan-account", 214);
+        for (i, (adapter, old_id, new_id, keep)) in
+            PLAN_DATE_ACCOUNT_CHANGES.into_iter().enumerate()
+        {
+            let id = format!("oauth:{adapter}:watch-{i}");
+            let mut input = row(&id);
+            input.refresh_adapter = Some(adapter.into());
+            input.identity.account_id = Some(old_id.into());
+            assert_eq!(full(&store, std::slice::from_ref(&input)).inserted, 1);
+            let old_date = input.detected_plan.as_ref().unwrap().observed_at_ms;
+
+            let new_date = old_date + 100;
+            let plan = input.detected_plan.as_mut().unwrap();
+            plan.observed_at_ms = new_date;
+            plan.raw = Some("updated plan metadata".into());
+            input.identity.account_id = Some(new_id.into());
+            input.home_version += 1;
+            assert_eq!(full(&store, std::slice::from_ref(&input)).updated, 1);
+
+            let stored = get(&store, &id);
+            assert_eq!(stored.identity, input.identity);
+            assert_eq!(
+                stored.detected_plan_tier_observed_at_ms,
+                Some(if keep { old_date } else { new_date }),
+                "{adapter}: {old_id} -> {new_id}"
+            );
+        }
+    }
+
+    #[test]
     fn plan_value_time_tracks_account_and_tier_not_snapshot_version() {
         let (_root, store) = rig("watch-plan-time", 246);
         let mut input = row("oauth:watch");
@@ -1164,6 +1204,43 @@ mod remote_watch {
         assert!(!writes.has_changed().unwrap());
         assert!(store.list_remote_records().unwrap().is_empty());
         assert!(store.read_audit(None).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn remote_success_plan_date_carries_only_for_the_same_subscription_account() {
+    let (_root, store) = rig("remote-success-plan-account", 215);
+    for (i, (adapter, old_id, new_id, keep)) in PLAN_DATE_ACCOUNT_CHANGES.into_iter().enumerate() {
+        let id = format!("oauth:{adapter}:remote-{i}");
+        let mut initial = new_remote(&id);
+        initial.refresh_adapter = Some(adapter.into());
+        initial.identity.account_id = Some(old_id.into());
+        let stored = store.remote_add_audited(&initial).unwrap();
+        let mut plan = initial.detected_plan.unwrap();
+        let old_date = plan.observed_at_ms;
+        let new_date = old_date + 100;
+        plan.observed_at_ms = new_date;
+        let mut identity = initial.identity;
+        identity.account_id = Some(new_id.into());
+        let success = crate::federation::RemoteHomeSuccess {
+            home_version: initial.home_version + 1,
+            refresh_adapter: initial.refresh_adapter,
+            detected_plan: Some(plan),
+            identity,
+            recheck_pending: false,
+        };
+
+        store
+            .remote_record_apply_success(&id, &stored.incarnation, &success)
+            .unwrap();
+
+        let stored = store.remote_record(&id).unwrap().unwrap();
+        assert_eq!(stored.identity, success.identity);
+        assert_eq!(
+            stored.detected_plan_tier_observed_at_ms,
+            Some(if keep { old_date } else { new_date }),
+            "{adapter}: {old_id} -> {new_id}"
+        );
     }
 }
 

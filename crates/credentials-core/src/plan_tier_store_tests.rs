@@ -451,6 +451,101 @@ fn set_plan_validates_syntax_refuses_unknown_and_audits_only_old_to_new_transiti
 }
 
 #[test]
+fn resign_in_carries_plans_only_for_the_same_subscription_account() {
+    let (_root, store) = rig("resign-in-plan-account", 188);
+    let oauth_record = |adapter, account: &str| {
+        VaultRecord::new_oauth(
+            "login",
+            adapter,
+            crate::oauth::OAuthCredential {
+                access_token: "opaque-access-token".to_owned().into(),
+                refresh_token: "refresh-token".to_owned().into(),
+                expires_at_ms: None,
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                scopes: Vec::new(),
+            },
+            b"fixture-payload".to_vec(),
+        )
+        .with_identity(RecordIdentity {
+            account_id: Some(account.into()),
+            ..Default::default()
+        })
+    };
+    for (case, adapter, old_id, new_id, keep) in [
+        ("legacy-claude", "anthropic", "person", "person:org", true),
+        (
+            "different-claude-org",
+            "anthropic",
+            "person:org",
+            "person:other",
+            false,
+        ),
+        (
+            "different-claude-person",
+            "anthropic",
+            "person:org",
+            "other",
+            false,
+        ),
+        (
+            "other-provider-prefix",
+            "openai",
+            "person:tenant",
+            "person",
+            false,
+        ),
+        (
+            "other-provider-exact",
+            "openai",
+            "person:tenant",
+            "person:tenant",
+            true,
+        ),
+    ] {
+        let id = format!("oauth:{adapter}:{case}");
+        let mut old = oauth_record(adapter, old_id);
+        old.detected_plan = Some(crate::plan_detection::DetectedPlan {
+            tier: Some("max_20x".into()),
+            raw: None,
+            observed_at_ms: 100,
+        });
+        store.create(&id, &old).unwrap();
+        set(&store, &id, Some("max_5x"));
+
+        let mut incoming = oauth_record(adapter, new_id);
+        incoming.detected_plan = None;
+        incoming.identity.org_name = Some("Incoming organization".into());
+        store
+            .overwrite_unconditional_with_identity_policy_audited(
+                &id,
+                &incoming,
+                true,
+                AuditCtx::admin(AuditOp::Login),
+            )
+            .unwrap();
+        let current = store.get(&id).unwrap();
+        assert_eq!(current.identity, incoming.identity, "{case}: identity");
+        assert_eq!(
+            current.detected_plan,
+            if keep { old.detected_plan } else { None },
+            "{case}: detected plan"
+        );
+        assert_eq!(
+            current.detected_plan_tier_observed_at_ms,
+            keep.then_some(100),
+            "{case}: detected plan date"
+        );
+        assert_eq!(
+            store.meta(&id).unwrap().plan_tier.as_deref(),
+            keep.then_some("max_5x"),
+            "{case}: operator tier"
+        );
+    }
+}
+
+#[test]
 fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
     let (_root, store) = rig("plan-replacements", 182);
     // Each deposit path that can replace a credential's payload: `put` (a plain store,

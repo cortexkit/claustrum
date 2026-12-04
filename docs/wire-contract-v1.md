@@ -1352,8 +1352,9 @@ fixed test values; only the process-local watch boot nonce is normalized to zero
 `crates/credentials-module/tests/vectors/get-scoped-v1.json` pins real dispatched
 `get_scoped` replies for a catalog row with invalid-key evidence, a catalog row with
 `invalid_key: null`, and an OAuth record with `hosts` alone.
+`crates/credentials-module/tests/vectors/list-scoped-claude-combined-account-v1.json` is a `credential.list_scoped` Response body for one Claude subscription login (`oauth:anthropic:example`) whose stored identity carries the combined `account_id` `11111111-2222-4333-8444-555555555555:66666666-7777-4888-9999-000000000000`, `email` `combined@example.invalid`, `org_name` `Combined Example Org` and `refresh_adapter` `anthropic`, listed by a caller holding a `list` grant.
 Each case carries decoded JSON, base64url reply bytes and a reply hash; `SHA256SUMS`
-pins both files. Regenerate both with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
+pins these files. Regenerate the set with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
 `list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` test.
 
 ### `admin.set_plan`

@@ -435,13 +435,19 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
         serde_json::to_vec_pretty(&json!({"v":"ck-get-scoped-vectors/v1", "cases":get_cases}))
             .unwrap();
     let baselines = non_gateway_scoped_baseline_vectors().await;
+    let combined = claude_combined_account_listing_bytes().await;
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
     // SHA256SUMS lists every vector file in the directory, one line each. This test
-    // owns only the lines for the files it produces (the two vector files and the
-    // non-gateway baselines), so other files' entries must not affect it.
+    // owns only the lines for the files it produces (the two vector files, the
+    // non-gateway baselines, and the Claude combined-account listing), so other
+    // files' entries must not affect it.
     let mut produced: Vec<(&str, &[u8])> = vec![
         ("get-scoped-v1.json", get_emitted.as_slice()),
         ("list-scoped-v2.json", emitted.as_slice()),
+        (
+            "list-scoped-claude-combined-account-v1.json",
+            combined.as_slice(),
+        ),
     ];
     for (name, bytes) in &baselines {
         produced.push((*name, bytes.as_slice()));
@@ -469,6 +475,11 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
     {
         std::fs::write(directory.join("list-scoped-v2.json"), &emitted).unwrap();
         std::fs::write(directory.join("get-scoped-v1.json"), &get_emitted).unwrap();
+        std::fs::write(
+            directory.join("list-scoped-claude-combined-account-v1.json"),
+            &combined,
+        )
+        .unwrap();
         for (name, bytes) in &baselines {
             std::fs::write(directory.join(name), bytes).unwrap();
         }
@@ -481,7 +492,7 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
         all.sort_by(|a, b| a.split_once("  ").unwrap().1.cmp(b.split_once("  ").unwrap().1));
         std::fs::write(&sums_path, format!("{}\n", all.join("\n"))).unwrap();
         println!(
-            "emitted {} list-scoped v2 cases, three get-scoped v1 cases, two non-gateway baselines and their SHA256SUMS lines",
+            "emitted {} list-scoped v2 cases, three get-scoped v1 cases, two non-gateway baselines, the Claude combined-account listing and their SHA256SUMS lines",
             cases.len(),
         );
     } else {
@@ -502,6 +513,12 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
                 "non-gateway wire bytes changed: {name}",
             );
         }
+        assert_eq!(
+            combined,
+            std::fs::read(directory.join("list-scoped-claude-combined-account-v1.json"))
+                .expect("pinned Claude combined-account listing"),
+            "Claude combined-account wire bytes changed",
+        );
         assert_eq!(
             ours(&sums),
             lines,
@@ -714,4 +731,68 @@ async fn github_app_attestation_listing_vector() -> serde_json::Value {
         "created_at_ms": CREATED_AT, "agent": AGENT,
     }));
     golden
+}
+
+/// A Claude subscription login whose stored identity already uses the combined
+/// `<account-uuid>:<organization-uuid>` form. The row is recorded through the real
+/// `credential.list_scoped` handler for a caller holding only a `list` grant, so
+/// routing can replay today's serving shape before anything writes it.
+async fn claude_combined_account_listing_bytes() -> Vec<u8> {
+    const ID: &str = "oauth:anthropic:example";
+    const ACCOUNT_ID: &str =
+        "11111111-2222-4333-8444-555555555555:66666666-7777-4888-9999-000000000000";
+    const EMAIL: &str = "combined@example.invalid";
+    const ORG: &str = "Combined Example Org";
+    let mut rig = Rig::new();
+    let record = VaultRecord::new_oauth(
+        "vector",
+        "anthropic",
+        credentials_core::oauth::OAuthCredential {
+            access_token: "vector-test-access".to_owned().into(),
+            refresh_token: "vector-test-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"vector-test-key".to_vec(),
+    );
+    rig.store.create(ID, &record).unwrap();
+    // Attach identity through the same store sink `ck auth set-identity` commits
+    // through, so the sample reflects operator-written metadata rather than a
+    // login-captured value.
+    rig.store
+        .set_identity_audited(
+            ID,
+            credentials_core::record::RecordIdentity {
+                account_id: Some(ACCOUNT_ID.into()),
+                email: Some(EMAIL.into()),
+                org_name: Some(ORG.into()),
+            },
+            AuditCtx::admin(AuditOp::SetIdentity),
+        )
+        .unwrap();
+    rig.store
+        .force_credential_incarnation_for_test(ID, "0123456789abcdef0123456789abcdef");
+    rig.grant("combined-reader", ID);
+    rig.bind(1, reserved("combined-reader"));
+    rig.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({}))
+        .await;
+    let frame = rig.next().await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let reply: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+    let rows = reply["result"]["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["id"], ID);
+    assert_eq!(row["account_id"], ACCOUNT_ID);
+    assert_eq!(row["email"], EMAIL);
+    assert_eq!(row["org_name"], ORG);
+    assert_eq!(row["refresh_adapter"], "anthropic");
+    assert_eq!(row["operations"], json!(["list"]));
+    assert_eq!(row["record_version"], 2);
+    assert_eq!(row["incarnation"], "0123456789abcdef0123456789abcdef");
+    assert_eq!(row["hosts"], json!(["api.anthropic.com"]));
+    frame.body
 }

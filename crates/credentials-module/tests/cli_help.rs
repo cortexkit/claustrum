@@ -15,12 +15,17 @@ struct Home(PathBuf);
 
 impl Home {
     fn new() -> Self {
+        // A per-process counter, not only the clock: macOS reports time in whole
+        // microseconds, so two tests starting together could share a name, and one
+        // test's cleanup would delete the other's home mid-run.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        Self(parent.join(format!("cli-help-{}-{nonce}", std::process::id())))
+        Self(parent.join(format!("cli-help-{}-{n}-{nonce}", std::process::id())))
     }
 
     fn run(&self, exe: &str, args: &[&str]) -> Output {

@@ -1,0 +1,22 @@
+{
+  "case": "manifest.declined",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "approval_declined",
+        "reason": "person"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoiYXBwcm92YWxfZGVjbGluZWQiLCJyZWFzb24iOiJwZXJzb24ifX19",
+  "reply_frame_type": "response",
+  "reply_sha256": "7741226d40cb03b8645c446b10b58ffbe8bee20f508623743f2f7f0ec5255c76",
+  "request": {
+    "method": "manifest.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiODYwN2U0ZmI1Zjc4YzU4YWUzN2FiMGM5ZmVkYmI3ZmM2NWM4YWNkMDFiNjk3NGFjMzU1NDkwMmY2MzVjOTk5NSIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0"
+    }
+  },
+  "summary": "Apply the bot repository changes for 1 bots."
+}

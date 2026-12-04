@@ -1,0 +1,18 @@
+{
+  "case": "manifest.card-ref",
+  "reply": {
+    "code": "invalid_params",
+    "message": "params not decodable: invalid secret params"
+  },
+  "reply_b64url": "eyJjb2RlIjoiaW52YWxpZF9wYXJhbXMiLCJtZXNzYWdlIjoicGFyYW1zIG5vdCBkZWNvZGFibGU6IGludmFsaWQgc2VjcmV0IHBhcmFtcyJ9",
+  "reply_frame_type": "error",
+  "reply_sha256": "42815b140f529afa8bb1d60734a90c682b9f55ddcad66a869e9ad7db524aaf35",
+  "request": {
+    "method": "manifest.approve",
+    "params": {
+      "card_ref": "manifest-card",
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiODYwN2U0ZmI1Zjc4YzU4YWUzN2FiMGM5ZmVkYmI3ZmM2NWM4YWNkMDFiNjk3NGFjMzU1NDkwMmY2MzVjOTk5NSIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0"
+    }
+  },
+  "summary": null
+}

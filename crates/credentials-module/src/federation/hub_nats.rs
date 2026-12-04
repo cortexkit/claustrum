@@ -25,8 +25,9 @@ use crate::federation::hub::{
 const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
-pub struct HubUnreachable {
-    pub(crate) reason: Option<HubUnavailableReason>,
+pub enum HubHealthStatus {
+    NotSetUp,
+    Unreachable(Option<HubUnavailableReason>),
 }
 
 #[derive(Default)]
@@ -35,21 +36,41 @@ pub(crate) struct HubHealth(Mutex<HubHealthState>);
 #[derive(Default)]
 struct HubHealthState {
     client: Option<Arc<HubClient>>,
-    outage: Option<(Instant, HubUnreachable)>,
+    observation: HubObservation,
+}
+
+#[derive(Default)]
+enum HubObservation {
+    #[default]
+    Clear,
+    NotSetUp,
+    Outage {
+        since: Instant,
+        reason: Option<HubUnavailableReason>,
+    },
 }
 
 impl HubHealthState {
     fn observe(&mut self, now: Instant, connection: Result<State, Error>) {
         let reason = match connection {
             Ok(State::Connected) | Err(Error::HubNotGranted) => {
-                self.outage = None;
+                self.observation = HubObservation::Clear;
+                return;
+            }
+            Err(Error::HubUnavailable(HubUnavailableReason::NotSetUp)) => {
+                // Both initial connects and established clients report the typed reason
+                // here. No configured hub means no outage, even after losing a connection.
+                self.observation = HubObservation::NotSetUp;
                 return;
             }
             Err(Error::HubUnavailable(reason)) => Some(reason),
             _ => None,
         };
-        let (_, failure) = self.outage.get_or_insert((now, HubUnreachable { reason }));
-        failure.reason = reason;
+        let since = match self.observation {
+            HubObservation::Outage { since, .. } => since,
+            _ => now,
+        };
+        self.observation = HubObservation::Outage { since, reason };
     }
 }
 
@@ -58,16 +79,22 @@ impl HubHealth {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(crate) fn sample(&self, now: Instant) -> Option<HubUnreachable> {
+    pub(crate) fn sample(&self, now: Instant) -> Option<HubHealthStatus> {
         let mut state = self.lock();
         if let Some(client) = &state.client {
             // Watch for outages even when reconnecting uses the same credential.
             let connection = client.client().map(|nats| nats.connection_state());
             state.observe(now, connection);
         }
-        state.outage.and_then(|(since, failure)| {
-            (now.saturating_duration_since(since) >= MIN_HUB_OUTAGE_FOR_DEGRADED).then_some(failure)
-        })
+        match state.observation {
+            HubObservation::NotSetUp => Some(HubHealthStatus::NotSetUp),
+            HubObservation::Outage { since, reason }
+                if now.saturating_duration_since(since) >= MIN_HUB_OUTAGE_FOR_DEGRADED =>
+            {
+                Some(HubHealthStatus::Unreachable(reason))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -85,7 +112,7 @@ where
             Ok(hub) => {
                 let mut state = health.lock();
                 state.client = Some(Arc::clone(&hub.client));
-                state.outage = None;
+                state.observation = HubObservation::Clear;
                 return Some(Arc::new(hub));
             }
             Err(Error::HubNotGranted) => {
@@ -293,7 +320,7 @@ fn map_update_error(kind: UpdateErrorKind) -> HubError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{health_report_with_usage, HealthStatus, ModuleControlResponse};
+    use crate::{health_report_with_usage, HealthStatus, ModuleControlResponse, ReadSurface};
     use credentials_core::audit::{AuditCtx, AuditOp};
 
     #[test]
@@ -353,6 +380,96 @@ mod tests {
         );
         refresh(at_limit);
         assert_eq!(wire_bytes(), healthy_bytes);
+    }
+
+    fn refresh_report(surface: &ReadSurface, hub: &HubHealth) -> serde_json::Value {
+        surface.refresh_health_with_hub(hub.sample(Instant::now()));
+        serde_json::to_value(health_report_with_usage(surface)).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hub_not_set_up_from_start_stays_healthy() {
+        use crate::tests::federation_fixture_support::wait_for_signal;
+
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(74);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        let hub = Arc::new(HubHealth::default());
+        let mut expected = refresh_report(&surface, &hub);
+        assert_eq!(expected["status"], "ok");
+        expected["metrics"]["hub"] = serde_json::json!("not_set_up");
+
+        let (attempted, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let retry = tokio::spawn(connect_with_retry(Arc::clone(&hub), move || {
+            attempted.send(()).unwrap();
+            std::future::ready(Err(Error::HubUnavailable(HubUnavailableReason::NotSetUp)))
+        }));
+        wait_for_signal(attempts.recv()).await.unwrap();
+        for seconds in [60, 3600] {
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            wait_for_signal(attempts.recv()).await.unwrap();
+            let report = refresh_report(&surface, &hub);
+            assert_eq!(report["status"], "ok");
+            assert_eq!(report, expected);
+        }
+        retry.abort();
+        assert!(matches!(wait_for_signal(retry).await, Err(error) if error.is_cancelled()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn removing_a_reachable_hub_stays_healthy_and_clears_on_reconnect() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(75);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        let hub = HubHealth::default();
+        hub.lock().observe(Instant::now(), Ok(State::Connected));
+        let connected = refresh_report(&surface, &hub);
+        assert_eq!(connected["status"], "ok");
+
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::NotSetUp)),
+        );
+        let mut expected = connected.clone();
+        expected["metrics"]["hub"] = serde_json::json!("not_set_up");
+        assert_eq!(refresh_report(&surface, &hub), expected);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(refresh_report(&surface, &hub), expected);
+
+        hub.lock().observe(Instant::now(), Ok(State::Connected));
+        assert_eq!(refresh_report(&surface, &hub), connected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_after_not_set_up_requires_a_fresh_60_second_streak() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(76);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        let hub = HubHealth::default();
+        let healthy = refresh_report(&surface, &hub);
+        assert_eq!(healthy["status"], "ok");
+        // A NotSetUp report must discard a streak that was already in progress.
+        hub.lock().observe(Instant::now(), Ok(State::Disconnected));
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::NotSetUp)),
+        );
+        tokio::time::advance(Duration::from_secs(120)).await;
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::Unreachable)),
+        );
+        assert_eq!(refresh_report(&surface, &hub), healthy);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(refresh_report(&surface, &hub), healthy);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let degraded = refresh_report(&surface, &hub);
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["detail"], "bus_unreachable (hub: unreachable)");
+        assert_eq!(degraded["metrics"], healthy["metrics"]);
     }
 
     #[tokio::test(start_paused = true)]

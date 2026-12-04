@@ -2031,12 +2031,15 @@ shared NATS hub and a ck-bus hub grant for `claustrum`. The vault obtains that g
 using its identity on the supervisor's registration channel. Callosum still supplies
 pairing and peer keys and carries on-demand reads; it does not carry these two lists.
 
-The vault starts and serves local requests even when it cannot reach the hub. The
-federation log tells you why sharing has not started:
+The vault starts and serves local requests even when it cannot reach the hub. A
+configured hub that the vault cannot reach for 60 seconds causes `bus_unreachable`.
+If no hub is configured, `metrics.hub` is `not_set_up`; that is normal on a single
+computer and does not degrade vault health. The federation log tells you why
+sharing has not started:
 
 | Log | What to do |
 | --- | --- |
-| `hub unavailable; retrying in the background` | Check that ck-bus and the shared hub are reachable. The vault retries without a restart and resumes publishing and reading the lists when connected. |
+| `hub unavailable; retrying in the background` | If no hub is configured, no action is needed. Otherwise check that ck-bus and the shared hub are reachable. The vault retries without a restart and resumes publishing and reading the lists when connected. |
 | `hub sharing disabled: missing ck-bus hub grant for claustrum` | Make sure ck-bus supports the `claustrum` hub user and grant it hub access. Restart the vault after granting access; the refusal is not retried. |
 | `hub sharing needs the registration channel; disabled on the legacy launch path` | Upgrade the supervisor and launch the vault with a registration channel. The legacy launch nonce is not used for hub access. |
 

@@ -2147,28 +2147,34 @@ fn health_report(
 }
 
 fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
+    use hub_nats::HubHealthStatus;
+
     let (health, hub) = surface.health_snapshot_with_hub();
-    let hub = hub.map(|hub| match hub.reason {
-        Some(reason) => format!("bus_unreachable (hub: {})", reason.as_str()),
-        None => "bus_unreachable (hub)".to_string(),
-    });
-    let mut report = health_report(&health, hub.as_deref());
+    let hub_detail = match hub {
+        Some(HubHealthStatus::Unreachable(Some(reason))) => {
+            Some(format!("bus_unreachable (hub: {})", reason.as_str()))
+        }
+        Some(HubHealthStatus::Unreachable(None)) => Some("bus_unreachable (hub)".to_string()),
+        Some(HubHealthStatus::NotSetUp) | None => None,
+    };
+    let mut report = health_report(&health, hub_detail.as_deref());
     if let ModuleControlResponse::HealthCheck {
         metrics: Some(metrics),
         ..
     } = &mut report
     {
-        metrics
-            .as_object_mut()
-            .expect("health metrics object")
-            .extend(
-                surface
-                    .usage
-                    .metrics()
-                    .as_object()
-                    .expect("usage metrics object")
-                    .clone(),
-            );
+        let metrics = metrics.as_object_mut().expect("health metrics object");
+        metrics.extend(
+            surface
+                .usage
+                .metrics()
+                .as_object()
+                .expect("usage metrics object")
+                .clone(),
+        );
+        if matches!(hub, Some(HubHealthStatus::NotSetUp)) {
+            metrics.insert("hub".to_string(), json!("not_set_up"));
+        }
     }
     report
 }

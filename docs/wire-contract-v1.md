@@ -1788,10 +1788,12 @@ If the vault has been unable to connect to the federation hub continuously for a
 60 s, health is `degraded` and `detail` includes `bus_unreachable (hub)`. The timer starts
 on the first failed initial connection attempt or the first poll that sees an established
 connection unable to reach the hub. The next poll that sees a successful connection clears
-the reason. A typed reason from the bus client is included when available, for example
-`bus_unreachable (hub: moving)` (`not_set_up`, `unreachable`, or `moving`). A link that was
-never started, a deliberate idle disconnect, and a refusal because the vault lacks
-permission to connect to the hub are not outages.
+the reason. The detail is `bus_unreachable (hub: moving)` when a hub move is in progress, or
+`bus_unreachable (hub: unreachable)` when the bus client reports that a configured hub cannot
+be reached. `not_set_up` means this computer has no hub configured: it clears the outage
+timer, adds `metrics.hub: "not_set_up"`, and does not affect health status, `detail`, or
+`summary`. A link that was never started, a deliberate idle disconnect, and a refusal because
+the vault lacks permission to connect to the hub are also not outages.
 A `failing` store or refresher still takes precedence. The vault starts and continues to
 serve operations that don't need the hub.
 

@@ -2248,7 +2248,7 @@ pub struct ReadSurface {
     // this cached snapshot, never a fresh store scan. std::sync::Mutex (not the
     // tokio one) because every critical section here is a trivial clone/swap with
     // no await held across the lock.
-    health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubUnreachable>)>,
+    health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubHealthStatus>)>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -5017,7 +5017,7 @@ impl ReadSurface {
     /// [`Self::refresh_health_with_hub`] on a background cadence off this path.
     pub fn health_snapshot_with_hub(
         &self,
-    ) -> (VaultHealth, Option<crate::hub_nats::HubUnreachable>) {
+    ) -> (VaultHealth, Option<crate::hub_nats::HubHealthStatus>) {
         // Liveness is measured on the monotonic clock, LIVE on every probe (never
         // stored in the snapshot), so a wall-clock jump cannot fake a fresh refresher.
         let age = self
@@ -5039,7 +5039,7 @@ impl ReadSurface {
     fn health_snapshot_with_refresh_age(
         &self,
         age: Duration,
-    ) -> (VaultHealth, Option<crate::hub_nats::HubUnreachable>) {
+    ) -> (VaultHealth, Option<crate::hub_nats::HubHealthStatus>) {
         // The lock guards a trivial clone with no await held; poisoning can only
         // happen if a refresher panicked mid-write, in which case the last-good
         // snapshot under the guard is still a valid read.
@@ -5082,7 +5082,7 @@ impl ReadSurface {
     /// snapshot. Called OFF the probe path — at boot and on the background cadence —
     /// so the live store reads here never block a health.check reply. Stamps the
     /// last-refresh clock on success so the probe can detect a wedged/dead refresher.
-    pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubUnreachable>) {
+    pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubHealthStatus>) {
         let fresh = Self::compute_health(&self.engine);
         *self.health.lock().unwrap_or_else(|p| p.into_inner()) = (fresh, hub);
         *self.last_refresh.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();

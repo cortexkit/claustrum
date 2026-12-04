@@ -4,8 +4,9 @@ mod command_paths;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
 
+use cortexkit_test_support::{ckdev_binary, dev_command};
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const AUTH: &str = env!("CARGO_BIN_EXE_ck-auth");
 const DAEMON: &str = env!("CARGO_BIN_EXE_ck-claustrum");
@@ -23,7 +24,7 @@ impl Home {
     }
 
     fn run(&self, exe: &str, args: &[&str]) -> Output {
-        let mut command = Command::new(exe);
+        let mut command = dev_command(ckdev_binary(exe));
         isolated_cli::isolate_in(&mut command, &self.0)
             .current_dir(&self.0)
             .args(args)

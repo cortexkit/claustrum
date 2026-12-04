@@ -18,5 +18,5 @@
       "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiODYwN2U0ZmI1Zjc4YzU4YWUzN2FiMGM5ZmVkYmI3ZmM2NWM4YWNkMDFiNjk3NGFjMzU1NDkwMmY2MzVjOTk5NSIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0"
     }
   },
-  "summary": "Apply the bot repository changes for 1 bots."
+  "summary": "Let bot repo-bot use repository Octo/New."
 }

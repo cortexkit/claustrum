@@ -281,10 +281,11 @@ pub(in crate::store) fn access_summary(name: &str, operation: &str, selector: &s
     )
 }
 
+pub(in crate::store) const MAX_OPERATOR_SUMMARY_SCALARS: usize = 200;
+
 // Keep the fixed wording and suffixes intact. Allocate only the remaining scalars
 // to labels, letting short labels leave their unused space to the long ones.
 fn summary(literals: &[&str], labels: &[&str]) -> String {
-    const MAX_OPERATOR_SUMMARY_SCALARS: usize = 200;
     let mut budget =
         MAX_OPERATOR_SUMMARY_SCALARS - literals.iter().map(|s| s.chars().count()).sum::<usize>();
     let labels: Vec<String> = labels.iter().map(|label| clean_label(label)).collect();

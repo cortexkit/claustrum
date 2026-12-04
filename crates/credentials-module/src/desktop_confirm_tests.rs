@@ -930,6 +930,10 @@ fn plugin_op(rig: &Rig, label: &str, display_name: Option<&str>) -> AdminOpBody 
 }
 
 fn manifest_proposal(rig: &Rig) -> GhManifestProposal {
+    manifest_proposal_for(rig, "repo-bot", "Octo/New")
+}
+
+fn manifest_proposal_for(rig: &Rig, app_slug: &str, repo: &str) -> GhManifestProposal {
     use credentials_core::store::{GhManifestProposalInput, GhManifestSource, GhManifestVersion};
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
     let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
@@ -972,8 +976,8 @@ fn manifest_proposal(rig: &Rig) -> GhManifestProposal {
         .prepare_gh_manifest_proposal(GhManifestProposalInput {
             agent_id: AGENT.into(),
             app_id: 42,
-            app_slug: "repo-bot".into(),
-            repo: "Octo/New".into(),
+            app_slug: app_slug.into(),
+            repo: repo.into(),
             installation_permissions: std::collections::BTreeMap::from([
                 ("contents".into(), "write".into()),
                 ("metadata".into(), "read".into()),
@@ -1151,7 +1155,7 @@ async fn desktop_confirm_summary_uses_stored_requests_for_each_card() {
         &stand,
         "manifest.approve",
         manifest_params(&manifest_proposal(&rig)),
-        "Apply the bot repository changes for 1 bots.",
+        "Let bot repo-bot use repository Octo/New.",
     )
     .await;
     for (label, display, id) in [
@@ -1202,6 +1206,36 @@ async fn desktop_confirm_summary_accepts_200_scalars_and_shortens_201() {
             &stand,
             "secret.approve",
             use_params(&[item], COMPUTER_FP, NOW, "version"),
+            &expected,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_manifest_summary_omits_repo_above_200_scalars() {
+    let slug = "a".repeat(100);
+    for (name_len, show_repo) in [(70, true), (71, false)] {
+        let (rig, stand) = setup(
+            true,
+            true,
+            refused("operator_declined", json!({"reason":"person"})),
+        )
+        .await;
+        let repo = format!("Octo/{}", "x".repeat(name_len));
+        let proposal = manifest_proposal_for(&rig, &slug, &repo);
+        let detailed = format!("Let bot {slug} use repository {repo}.");
+        assert_eq!(detailed.chars().count(), if show_repo { 200 } else { 201 });
+        let expected = if show_repo {
+            detailed
+        } else {
+            format!("Let bot {slug} use one more repository.")
+        };
+        expect_summary(
+            &rig,
+            &stand,
+            "manifest.approve",
+            manifest_params(&proposal),
             &expected,
         )
         .await;

@@ -61,7 +61,7 @@ pub fn schema() -> serde_json::Value {
         "properties": {"login_sharing": {
             "type": "boolean", "default": true,
             "title": "Share logins with paired computers",
-            "description": "Share logins with paired computers; turning it off also removes the copies this computer received.",
+            "description": "Turn off to stop sharing this computer's logins and remove the logins it received from your other computers.",
             "x-ck-apply": "live", "x-ck-layers": ["user"]
         }}
     })

@@ -6996,8 +6996,15 @@ changes `admin.op` nor waives that method's master-key proof.
 
 `admin.secret_put` on the trusted desktop uses the same apply as `ck auth secret put`:
 the same name and scope validation, multi-host, Basic sign-in and local-program
-settings, and home-vault requirement. The request material is never included in
-diagnostics or replies. `admin.secret_revoke_grant` uses the same apply as
+settings, and home-vault requirement. A single-site login uses `kind: "site_login"`
+and `origin`. A sudo password uses `kind: "local_program"`, `program: "sudo"`,
+`use: "sudo_password"` and `targets` (for example, `[{"user":"root"}]`).
+`material_b64url` is unpadded base64url of the deposit plaintext, framed as in
+[§ 15, Binary byte layouts](#binary-byte-layouts). For a login, the fields after
+the tag are username, password and the `otpauth` URI (zero length if absent).
+For sudo, the only field after the tag is the UTF-8 password. The request
+material is never included in diagnostics or replies.
+`admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership or

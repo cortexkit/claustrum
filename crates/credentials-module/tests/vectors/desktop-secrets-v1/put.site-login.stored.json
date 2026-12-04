@@ -1,0 +1,23 @@
+{
+  "case": "put.site-login.stored",
+  "reply": {
+    "result": {
+      "incarnation": "de3af1c58d2570d9fd87c116eae639ef",
+      "status": "stored"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaW5jYXJuYXRpb24iOiJkZTNhZjFjNThkMjU3MGQ5ZmQ4N2MxMTZlYWU2MzllZiIsInN0YXR1cyI6InN0b3JlZCJ9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "69d28882de775ed628456252b4d5e7fd62f596b2646fa218b4d0e269efb22f84",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "kind": "site_login",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEMAAAAAAAAAGRlc2t0b3AtdXNlchUAAAAAAAAAZml4dHVyZS1vbmx5LXBhc3N3b3JkAAAAAAAAAAA",
+      "name": "desktop-site-login",
+      "op": "admin.secret_put",
+      "origin": "https://login.example.test",
+      "v": 2
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "case": "put.site-login.with-otp.stored",
+  "reply": {
+    "result": {
+      "incarnation": "e90ead75c54d5b8feff2380192b632c7",
+      "status": "stored"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaW5jYXJuYXRpb24iOiJlOTBlYWQ3NWM1NGQ1YjhmZWZmMjM4MDE5MmI2MzJjNyIsInN0YXR1cyI6InN0b3JlZCJ9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "84ae3269e1def9f81bdf6a1091afed12ba6d0d82e0a9b0ad8adf422ee1483e82",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "kind": "site_login",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEMAAAAAAAAAGRlc2t0b3AtdXNlchUAAAAAAAAAZml4dHVyZS1vbmx5LXBhc3N3b3JkSgAAAAAAAABvdHBhdXRoOi8vdG90cC9FeGFtcGxlOmRlc2t0b3AtdXNlcj9zZWNyZXQ9SkJTV1kzRFBFSFBLM1BYUCZpc3N1ZXI9RXhhbXBsZQ",
+      "name": "desktop-site-login-with-otp",
+      "op": "admin.secret_put",
+      "origin": "https://login.example.test",
+      "v": 2
+    }
+  }
+}

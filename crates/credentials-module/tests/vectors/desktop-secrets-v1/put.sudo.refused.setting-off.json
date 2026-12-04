@@ -1,0 +1,32 @@
+{
+  "case": "put.sudo.refused.setting-off",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_local_programs_disabled",
+        "message": "The vault refused the operation."
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2xvY2FsX3Byb2dyYW1zX2Rpc2FibGVkIiwibWVzc2FnZSI6IlRoZSB2YXVsdCByZWZ1c2VkIHRoZSBvcGVyYXRpb24uIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "3af11810b630b67fde53f12164a3d79f7446070ec34cb45d3bd4db4311b06c96",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "kind": "local_program",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEVAAAAAAAAAGZpeHR1cmUtb25seS1wYXNzd29yZA",
+      "name": "desktop-sudo",
+      "op": "admin.secret_put",
+      "program": "sudo",
+      "targets": [
+        {
+          "user": "root"
+        }
+      ],
+      "use": "sudo_password",
+      "v": 2
+    }
+  }
+}

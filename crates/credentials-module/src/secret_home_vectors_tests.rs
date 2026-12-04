@@ -512,7 +512,7 @@ mod secret_home_vectors {
         let pinned = dir.join(format!("{name}.json"));
         let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
         let with_sums = matches!(folder, "desktop-secrets-v1" | "secret-home-desktop-v1");
-        if name == "put.stored" {
+        if folder == "desktop-secrets-v1" && name.starts_with("put.") && name.ends_with(".stored") {
             // Each put mints a fresh incarnation. Keep the recorded one so the
             // pinned bytes (and their sums) are stable across regenerations;
             // a changed reply shape still lands on disk. A first-ever record
@@ -817,6 +817,90 @@ mod secret_home_vectors {
         assert_eq!(result(&reply), json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":HOME_MEMBER}}));
         remote.assert_phone_parity(method, &params, &reply).await;
         pin_secrets_case("list.refused.not-home", method, params, &reply);
+    }
+
+    fn site_login_put_params(name: &str, otpauth: Option<&str>) -> serde_json::Value {
+        use credentials_core::{
+            agent_secret::{deposit_plaintext, SecretMaterial},
+            secret::Secret,
+        };
+        let material = deposit_plaintext(&SecretMaterial::SiteLogin {
+            username: Secret::new("desktop-user".to_owned()),
+            password: Secret::new("fixture-only-password".to_owned()),
+            otpauth: otpauth.map(|uri| Secret::new(uri.to_owned())),
+        });
+        json!({
+            "op": "admin.secret_put", "v": 2, "name": name, "kind": "site_login",
+            "origin": "https://login.example.test",
+            "material_b64url": URL_SAFE_NO_PAD.encode(material.expose()),
+        })
+    }
+
+    fn sudo_put_params(user: &str) -> serde_json::Value {
+        use credentials_core::{
+            agent_secret::{deposit_plaintext, SecretMaterial},
+            secret::Secret,
+        };
+        let material = deposit_plaintext(&SecretMaterial::LocalProgram(Secret::new(
+            "fixture-only-password".to_owned(),
+        )));
+        json!({
+            "op": "admin.secret_put", "v": 2, "name": "desktop-sudo", "kind": "local_program",
+            "program": "sudo", "use": "sudo_password", "targets": [{"user": user}],
+            "material_b64url": URL_SAFE_NO_PAD.encode(material.expose()),
+        })
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_put_site_login_emits_samples() {
+        let rig = Rig::new(236).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+
+        for (case, name, otpauth) in [
+            ("put.site-login.stored", "desktop-site-login", None),
+            (
+                "put.site-login.with-otp.stored",
+                "desktop-site-login-with-otp",
+                Some("otpauth://totp/Example:desktop-user?secret=JBSWY3DPEHPK3PXP&issuer=Example"),
+            ),
+        ] {
+            let params = site_login_put_params(name, otpauth);
+            let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params.clone()).await;
+            let stored = result(&reply);
+            assert_eq!(stored["status"], "stored", "{case}: {stored}");
+            pin_secrets_case(case, OP_OPERATOR_OP, params, &reply);
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_secrets_put_sudo_emits_samples() {
+        let rig = Rig::new(237).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        let method = OP_OPERATOR_OP;
+        let valid = sudo_put_params("root");
+
+        let reply = rig.route(DESKTOP_CHANNEL, method, valid.clone()).await;
+        assert_eq!(
+            result(&reply)["error"]["code"],
+            "secret_local_programs_disabled",
+        );
+        pin_secrets_case("put.sudo.refused.setting-off", method, valid.clone(), &reply);
+
+        rig.store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let invalid = sudo_put_params("");
+        let reply = rig.route(DESKTOP_CHANNEL, method, invalid.clone()).await;
+        assert_eq!(result(&reply)["error"]["code"], "invalid_credential_id");
+        pin_secrets_case("put.sudo.refused.invalid-target", method, invalid, &reply);
+
+        let reply = rig.route(DESKTOP_CHANNEL, method, valid.clone()).await;
+        let stored = result(&reply);
+        assert_eq!(stored["status"], "stored", "{stored}");
+        pin_secrets_case("put.sudo.stored", method, valid, &reply);
     }
 
     fn delete_envelope(request: &serde_json::Value) -> serde_json::Value {

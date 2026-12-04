@@ -1,0 +1,29 @@
+{
+  "case": "put.sudo.stored",
+  "reply": {
+    "result": {
+      "incarnation": "fc3248bc323544b9f841c036f29ff019",
+      "status": "stored"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaW5jYXJuYXRpb24iOiJmYzMyNDhiYzMyMzU0NGI5Zjg0MWMwMzZmMjlmZjAxOSIsInN0YXR1cyI6InN0b3JlZCJ9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "b25a8b258ef8c1e89d247e1dae96828a4cc67014782919154e8fbcbf15f3b53d",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "kind": "local_program",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEVAAAAAAAAAGZpeHR1cmUtb25seS1wYXNzd29yZA",
+      "name": "desktop-sudo",
+      "op": "admin.secret_put",
+      "program": "sudo",
+      "targets": [
+        {
+          "user": "root"
+        }
+      ],
+      "use": "sudo_password",
+      "v": 2
+    }
+  }
+}

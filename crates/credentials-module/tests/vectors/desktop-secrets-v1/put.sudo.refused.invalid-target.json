@@ -1,0 +1,32 @@
+{
+  "case": "put.sudo.refused.invalid-target",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "invalid_credential_id",
+        "message": "The vault refused the operation."
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoiaW52YWxpZF9jcmVkZW50aWFsX2lkIiwibWVzc2FnZSI6IlRoZSB2YXVsdCByZWZ1c2VkIHRoZSBvcGVyYXRpb24uIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "710f4f32de676b119568c5ec83c8d2ab74e4963aa9100d4baff59bc05220a7f0",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "kind": "local_program",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEVAAAAAAAAAGZpeHR1cmUtb25seS1wYXNzd29yZA",
+      "name": "desktop-sudo",
+      "op": "admin.secret_put",
+      "program": "sudo",
+      "targets": [
+        {
+          "user": ""
+        }
+      ],
+      "use": "sudo_password",
+      "v": 2
+    }
+  }
+}

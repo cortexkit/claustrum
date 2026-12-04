@@ -22355,6 +22355,8 @@ mod tests {
     ///
     ///   println!  `--version`, before any connection exists
     ///   println!  constant `--help` usage, before any connection exists
+    ///   println!  `--manifest`: the registration manifest JSON (module id, operation
+    ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   eprintln! the logger failed to install (no request has been read yet)
     ///   eprintln! a corrupt KEM record's capped escaped id and fixed text only
@@ -22517,7 +22519,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (2, 2, 1, 40, 0),
+            (3, 2, 1, 40, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

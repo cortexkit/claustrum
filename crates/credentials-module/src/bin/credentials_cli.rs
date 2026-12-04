@@ -404,7 +404,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
     if let Some(page) = requested_help(&args) {
-        println!("{page}");
+        println!("{}", page?);
         return Ok(());
     }
 
@@ -419,11 +419,13 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         let page = match args.as_slice() {
             [] => usage_short(),
             [verb] if verb == "overrides" => usage_short(),
+            [flag, ..] if flag.starts_with('-') => return Err(unexpected_arg("help", flag)),
             [verb, rest @ ..] => {
+                check_verb(verb)?;
                 let mut path = verb.clone();
                 for arg in rest {
                     if !append_subcommand(&mut path, arg) {
-                        break;
+                        return Err(unexpected_arg(&path, arg));
                     }
                 }
                 help_verb(&path)
@@ -672,7 +674,7 @@ const HELP_FLAGS: &[&str] = &["--help", "-h"];
 
 // Select help before checking values or duplicates: even a partially typed
 // command must be able to explain itself without resolving any configuration.
-fn requested_help(args: &[String]) -> Option<String> {
+fn requested_help(args: &[String]) -> Option<Result<String, CliError>> {
     if !args.iter().any(|arg| HELP_FLAGS.contains(&arg.as_str())) {
         return None;
     }
@@ -694,6 +696,9 @@ fn requested_help(args: &[String]) -> Option<String> {
             if arg == "help" && !explicit_help {
                 explicit_help = true;
             } else if !arg.starts_with('-') {
+                if let Err(error) = check_verb(arg) {
+                    return Some(Err(error));
+                }
                 path.push_str(arg);
             }
         } else if !explicit_help && path == "put" && arg == "--payload-file" {
@@ -707,11 +712,11 @@ fn requested_help(args: &[String]) -> Option<String> {
     if !help {
         return None;
     }
-    Some(match path.as_str() {
+    Some(Ok(match path.as_str() {
         "" if explicit_help => help_verb("help"),
         "" => usage_short(),
         _ => help_verb(&path),
-    })
+    }))
 }
 
 fn append_subcommand(path: &mut String, word: &str) -> bool {
@@ -871,19 +876,12 @@ fn scan_verb_args(
             let allows_operand = match path.as_str() {
                 "set-providers" => true,
                 "set-identity" | "set-category" => args.is_empty(),
-                "federation self" | "ssh-key allow" | "ssh-key deny" | "secret home set" => {
-                    !positional
-                }
+                "transfer accept" | "transfer reject" | "federation self" | "ssh-key allow"
+                | "ssh-key deny" | "secret home set" => !positional,
                 // Let the secret parser check these operands without echoing any
                 // text the operator may have pasted in place of secret input.
                 "secret put" | "secret delete" => true,
-                _ => match command.as_str() {
-                    "transfer" => depth != 0,
-                    "enroll" | "member" | "remote" => {
-                        depth != 0 && command_paths::children(&command).contains(&arg.as_str())
-                    }
-                    _ => false,
-                },
+                _ => false,
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
                 if command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child {

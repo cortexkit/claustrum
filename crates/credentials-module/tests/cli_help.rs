@@ -151,10 +151,6 @@ fn check_refusal(output: Output, args: &[&str], token: &str, help: &str) {
 fn every_command_path_handles_json_or_names_it_in_the_refusal() {
     let home = Home::new();
     for path in paths(&home) {
-        if path == "help" {
-            // The help verb still accepts an unknown page name and prints the index.
-            continue;
-        }
         let mut args: Vec<_> = path.split_whitespace().collect();
         args.push("--json");
         match path.as_str() {
@@ -187,9 +183,6 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
 fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
     let home = Home::new();
     for path in paths(&home) {
-        if path == "help" {
-            continue;
-        }
         let mut args: Vec<_> = path.split_whitespace().collect();
         args.push("--census-bad-option");
         let help = format!("{} --help", format!("ck auth {path}").trim_end());
@@ -205,6 +198,43 @@ fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
         (&["list", "stray"][..], "ck auth list --help"),
     ] {
         check_refusal(home.run(AUTH, args), args, "stray", help);
+        home.assert_empty(args);
+    }
+}
+
+#[test]
+fn previously_ignored_arguments_are_refused_by_name() {
+    let home = Home::new();
+    for (args, token, help) in [
+        (
+            &["enroll", "list", "approve"][..],
+            "approve",
+            "ck auth enroll list --help",
+        ),
+        (
+            &["member", "list", "grant"][..],
+            "grant",
+            "ck auth member list --help",
+        ),
+        (
+            &["remote", "list", "remove"][..],
+            "remove",
+            "ck auth remote list --help",
+        ),
+        (
+            &["transfer", "receive", "stray"][..],
+            "stray",
+            "ck auth transfer receive --help",
+        ),
+        (&["help", "stray"][..], "stray", "ck auth --help"),
+        (&["stray", "--help"][..], "stray", "ck auth --help"),
+        (
+            &["help", "list", "stray"][..],
+            "stray",
+            "ck auth list --help",
+        ),
+    ] {
+        check_refusal(home.run(AUTH, args), args, token, help);
         home.assert_empty(args);
     }
 }

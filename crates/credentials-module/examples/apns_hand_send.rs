@@ -95,6 +95,27 @@ Submit one test notification to Apple Push Notification service.
   --dry-run          build the request without sending it
   --help, -h         show this usage and exit";
 
+fn validate_options(args: &[String]) -> Result<(), String> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--sandbox" | "--dry-run" => {}
+            "--key-file" | "--key-id" | "--team-id" | "--topic" | "--device-token"
+            | "--sealed-hex" | "--payload-hex" | "--title" | "--body" | "--push-type"
+            | "--priority" => {
+                args.next()
+                    .ok_or_else(|| format!("{arg} requires a value"))?;
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected argument {arg:?}; see `apns_hand_send --help`"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     args.iter()
@@ -273,12 +294,14 @@ fn parse_priority(raw: Option<&str>) -> Result<u8, String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     ensure_tls_provider();
-    if std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--help" || arg == "-h")
-    {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{HELP}");
         return;
+    }
+    if let Err(error) = validate_options(&args) {
+        eprintln!("apns_hand_send: {error}");
+        std::process::exit(2);
     }
     let key_file = require("--key-file");
     let key_id = require("--key-id");

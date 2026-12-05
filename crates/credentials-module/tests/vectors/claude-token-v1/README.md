@@ -10,6 +10,8 @@
 - `login-done-fallback.json` is the terminal `login.watch` StreamData body after
   a synthetic short grant, sent through the real browser sign-in handler.
 
+`SHA256SUMS` lists the five sample files; check them with `shasum -a 256 -c SHA256SUMS`.
+
 The recorder fixes the inventory's random row incarnations before capture.
 Route bodies are pretty-printed JSON; CLI stdout is pinned as emitted. The
 tests compare the recorded bytes without updating the older sample sets.

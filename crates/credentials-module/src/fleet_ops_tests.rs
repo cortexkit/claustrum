@@ -7,6 +7,84 @@ fn valid_fleet_open_params() -> serde_json::Value {
         "ciphertext":URL_SAFE_NO_PAD.encode([0;16]),"aad":""})
 }
 
+#[tokio::test]
+async fn fleet_refusal_log_pins_only_op_code_and_class_once() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use std::sync::Mutex;
+    use tracing::instrument::WithSubscriber;
+
+    struct Capture(Arc<Mutex<Vec<String>>>);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "fleet"
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Fields(String);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.0.push_str(&format!("{}={value:?};", field.name()));
+                }
+            }
+            assert_eq!(*event.metadata().level(), tracing::Level::WARN);
+            let mut fields = Fields(String::new());
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+
+    let (surface, admin, store) = scoped_rig(228);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    let own = "fed-computer:00000000000000000000000000000001";
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    fleet_ops::TEST_REFUSAL_LOG
+        .scope(Default::default(), async {
+            let aad = URL_SAFE_NO_PAD.encode(b"test-only aad marker");
+            let plaintext = URL_SAFE_NO_PAD.encode(b"test-only plaintext marker");
+            for _ in 0..2 {
+                assert_eq!(
+                    routed_json(&surface, &admin, 119, "fleet.epoch_mint", json!({"members": [own]})).await,
+                    uniform_not_found()
+                );
+                assert_eq!(
+                    routed_json(&surface, &admin, 120, "fleet.epoch_seal", json!({"aad": aad, "plaintext": plaintext})).await,
+                    json!({"result":{"error":{"code":"fleet_epoch_unavailable","class":"transient"}}})
+                );
+            }
+            assert_invalid_fleet_params(&surface, &admin, 120, "fleet.epoch_open", json!({"nonce":"test-only invalid nonce marker"})).await;
+
+            store.ensure_fleet_keys(1).unwrap();
+            store.set_federation_self_member_audited(own, credentials_core::audit::AuditCtx::vault(credentials_core::audit::AuditOp::FederationSelfSet)).unwrap();
+            let mint = store.fleet_epoch_mint(&[own.into()], &[]).unwrap();
+            store.fleet_epoch_commit(mint.epoch, &mint.mint_id).unwrap();
+            let missing = json!({"epoch": mint.epoch + 1, "aad": aad,
+                "nonce": URL_SAFE_NO_PAD.encode([1; 24]), "ciphertext": URL_SAFE_NO_PAD.encode([2; 16])});
+            for _ in 0..2 {
+                let reply = routed_json(&surface, &admin, 120, "fleet.epoch_open_batch", json!({"items": [missing, missing]})).await;
+                let missing = json!({"error":{"code":"fleet_epoch_unavailable","class":"transient"}});
+                assert_eq!(reply, json!({"result":{"items":[missing, missing]}}));
+            }
+        })
+        .with_subscriber(Capture(Arc::clone(&logs)))
+        .await;
+
+    assert_eq!(
+        *logs.lock().unwrap(),
+        [
+            "message=fleet operation refused;op=fleet.epoch_mint;code=not_found;class=permanent;",
+            "message=fleet operation refused;op=fleet.epoch_seal;code=fleet_epoch_unavailable;class=transient;",
+            "message=fleet operation refused;op=fleet.epoch_open;code=invalid_params;class=permanent;",
+            "message=fleet item refused;op=fleet.epoch_open_batch;code=fleet_epoch_unavailable;class=transient;",
+        ]
+    );
+}
+
 async fn assert_invalid_fleet_params(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,

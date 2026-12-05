@@ -2,7 +2,7 @@
 //! All epoch transitions and membership decisions belong to the encrypted store.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::fleet::{
@@ -75,6 +75,54 @@ pub enum Answer {
 
 fn body(error: FleetError) -> Value {
     json!({"error": {"code": error.code(), "class": error.class()}})
+}
+
+#[derive(Default)]
+pub(crate) struct RefusalLog(Mutex<BTreeSet<(&'static str, &'static str)>>);
+
+impl RefusalLog {
+    fn record(&self, op: &'static str, error: FleetError, item: bool) {
+        let code = error.code();
+        let first = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((op, code));
+        if first {
+            let message = if item {
+                "fleet item refused"
+            } else {
+                "fleet operation refused"
+            };
+            tracing::warn!(target: "fleet", %op, %code, class = %error.class(), "{message}");
+        }
+    }
+}
+
+static REFUSAL_LOG: RefusalLog = RefusalLog(Mutex::new(BTreeSet::new()));
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_REFUSAL_LOG: RefusalLog;
+}
+
+pub(crate) fn log_refusal(method: &str, error: FleetError) {
+    log_event(method, error, false);
+}
+
+fn log_event(method: &str, error: FleetError, item: bool) {
+    // Only canonical operations and typed codes can reach the log or its repeat set.
+    let Some(op) = OPS.into_iter().find(|op| *op == method) else {
+        return;
+    };
+    #[cfg(test)]
+    if TEST_REFUSAL_LOG
+        .try_with(|log| log.record(op, error, item))
+        .is_ok()
+    {
+        return;
+    }
+    REFUSAL_LOG.record(op, error, item);
 }
 
 #[derive(Deserialize)]
@@ -425,6 +473,7 @@ pub async fn serve(
     // Admission implies a sealer; checking both keeps a caller with no domain out
     // without a panic path, whatever the admission table says.
     let Some(sealer) = sealer(principal).filter(|_| admitted(principal, method)) else {
+        log_refusal(method, FleetError::NotFound);
         return Answer::Reply(body(FleetError::NotFound));
     };
     let result = async {
@@ -438,15 +487,29 @@ pub async fn serve(
             Vec::new()
         };
         // The store re-reads Self and removals in its transaction after the peer read.
-        tokio::task::spawn_blocking(move || execute(&store, sealer, command, &peers))
-            .await
-            .map_err(|_| FleetError::StoreError)?
+        tokio::task::spawn_blocking(move || {
+            let mut item_refusals = Vec::new();
+            let reply = execute(&store, sealer, command, &peers, &mut item_refusals)?;
+            Ok((reply, item_refusals))
+        })
+        .await
+        .map_err(|_| FleetError::StoreError)?
     }
     .await;
     match result {
-        Ok(reply) => Answer::Reply(reply),
-        Err(FleetError::InvalidParams) => Answer::InvalidParams,
-        Err(error) => Answer::Reply(body(error)),
+        Ok((reply, item_refusals)) => {
+            for error in item_refusals {
+                log_event(method, error, true);
+            }
+            Answer::Reply(reply)
+        }
+        Err(error) => {
+            log_refusal(method, error);
+            match error {
+                FleetError::InvalidParams => Answer::InvalidParams,
+                _ => Answer::Reply(body(error)),
+            }
+        }
     }
 }
 
@@ -455,6 +518,7 @@ fn execute(
     sealer: FleetSealer,
     command: Command,
     peers: &[FleetPeer],
+    item_refusals: &mut Vec<FleetError>,
 ) -> Result<Value, FleetError> {
     fn wire(value: impl serde::Serialize) -> Result<Value, FleetError> {
         serde_json::to_value(value).map_err(|_| FleetError::StoreError)
@@ -487,7 +551,10 @@ fn execute(
                     Ok(plaintext) => {
                         json!({"plaintext": URL_SAFE_NO_PAD.encode(plaintext.expose())})
                     }
-                    Err(error) => body(error),
+                    Err(error) => {
+                        item_refusals.push(error);
+                        body(error)
+                    }
                 })
                 .collect();
             Ok(json!({"items":replies}))

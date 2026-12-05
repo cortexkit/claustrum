@@ -2372,6 +2372,10 @@ async fn dispatch_request(
         if fleet_ops::is_op(&request.method)
             && !matches!(&caller, federation::RouteCaller::Principal(context) if fleet_ops::admitted(context.as_ref(), &request.method))
         {
+            fleet_ops::log_refusal(
+                &request.method,
+                credentials_core::fleet::FleetError::NotFound,
+            );
             return send_route_result(writer, header, uniform_not_found()).await;
         }
     }
@@ -22445,6 +22449,8 @@ mod tests {
     ///   warn!     fleet removal persistence failure: fixed retry text only, never
     ///             member ids, removal ids, wraps or error details
     ///   warn!     Callosum self member mismatch: fixed text only, never either member id
+    ///   warn!     fleet refusal: canonical operation, code and class only, with fixed
+    ///             text distinguishing an operation refusal from a batch item refusal
     ///   info!     hub sharing off on the legacy launch path: fixed text only
     ///   warn/info! hub connection: missing ck-bus grant, or hub unavailable and
     ///             retrying; fixed text only, never credential or connection details
@@ -22567,7 +22573,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 41, 0),
+            (3, 3, 1, 42, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22630,6 +22636,13 @@ mod tests {
                 "{op} must not log request or reply data"
             );
         }
+        assert_eq!(
+            output_site_arguments(sources[14], &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"".into(),
+            )]
+        );
         assert_eq!(output_site_arguments(sources[15], &shapes), vec![
             ("info".into(), "target: \"federation\", \"vault sharing snapshot reconciliation recovered\"".into()),
             ("warn".into(), "target: \"federation\", \"Callosum self member differs from the vault setting; keeping the stored member\"".into()),

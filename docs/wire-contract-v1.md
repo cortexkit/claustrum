@@ -7739,6 +7739,8 @@ The existing validator's `invalid_gateway_settings` refusal is a permanent
 `provider_id`. The admin-only `kind` rule cannot be reached because the desktop
 operation always constructs a static API-key record. See the
 [admin gateway rules](#company-ai-gateway-credentials) for validation details.
+A key that is empty after trimming gives the permanent refusal `empty_key`
+with `message: "Enter the API key."` before any store work.
 
 ### `apikey.create`
 
@@ -7752,6 +7754,7 @@ and do not contain whitespace or control characters; the provider cannot contain
 | `invalid_name` | The name fails the CLI naming rules; `message` carries the CLI's rule text. |
 | `gateway_name` | The provider segment contains `-gw-`; use `gateway.create`. |
 | `catalog_provider` | The provider is a catalog API-key offering, with or without a label. `login_id` names the catalog offering to open instead. |
+| `empty_key` | The key is empty after trimming. The vault replies before any store work with `message: "Enter the API key."`. |
 
 The normal static-key `put` create applies any saved categories and provider ids
 for that service in the same transaction, including the `set_providers` audit row

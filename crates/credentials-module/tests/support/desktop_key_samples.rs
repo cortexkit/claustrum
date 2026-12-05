@@ -52,6 +52,16 @@ async fn refused(rig: &Rig, method: &str, params: Value, code: &str) -> Value {
     captured
 }
 
+async fn empty_key(rig: &Rig, method: &str, mut params: Value) -> Value {
+    params["key"] = json!("   ");
+    let captured = refused(rig, method, params, "empty_key").await;
+    assert_eq!(
+        captured["body"]["result"]["error"],
+        json!({"code":"empty_key", "class":"permanent", "message":"Enter the API key."}),
+    );
+    captured
+}
+
 async fn unstamped(rig: &Rig, method: &str, params: Value) -> Value {
     let before = snapshot(rig);
     let frame = raw_reply(rig, method, params).await;
@@ -228,6 +238,7 @@ async fn capture_gateway() -> Value {
     params["auth"] = json!(["authorization", "bearer"]);
     refused(&rig, "gateway.create", params, "invalid_params").await;
 
+    let empty_key = empty_key(&rig, "gateway.create", gateway()).await;
     let success = created(&rig, "gateway.create", gateway(), GATEWAY_ID).await;
     let stored = rig.store.gateway_settings(GATEWAY_ID).unwrap().unwrap();
     assert_eq!(stored.settings.base_url, "https://gateway.example.com/v1");
@@ -245,7 +256,7 @@ async fn capture_gateway() -> Value {
     assert_audit(&rig, &[AuditOp::Put, AuditOp::GatewayCreate]);
     let exists = refused(&rig, "gateway.create", gateway(), "exists").await;
     json!({"success":success, "unstamped":unstamped, "invalid_gateway_settings":invalid,
-        "invalid_params":malformed, "exists":exists})
+        "invalid_params":malformed, "empty_key":empty_key, "exists":exists})
 }
 
 async fn capture_named() -> Value {
@@ -285,6 +296,7 @@ async fn capture_named() -> Value {
         catalog_provider["body"]["result"]["error"]["login_id"],
         "apikey:openai"
     );
+    let empty_key = empty_key(&rig, "apikey.create", named(NAMED)).await;
     let success = created(&rig, "apikey.create", named(NAMED), KEY_ID).await;
     assert_audit(&rig, &[AuditOp::Put]);
     let label_id = "apikey:unlisted-service:work";
@@ -314,7 +326,8 @@ async fn capture_named() -> Value {
     }
     json!({"success":success, "success_with_label":label, "inventory":inventory,
         "unstamped":unstamped, "invalid_params":malformed, "invalid_name":invalid_name,
-        "gateway_name":gateway_name, "catalog_provider":catalog_provider, "exists":exists})
+        "gateway_name":gateway_name, "catalog_provider":catalog_provider, "exists":exists,
+        "empty_key":empty_key})
 }
 
 pub(super) async fn capture() -> Value {

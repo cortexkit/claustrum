@@ -994,12 +994,17 @@ async fn create_key(
     let request = match method {
         Method::GatewayCreate => KeyCreate::gateway(params),
         Method::ApiKeyCreate => KeyCreate::named(params),
-        _ => unreachable!("only key creation methods are dispatched here"),
+        _ => Err(invalid_key_params()),
     };
     let request = match request {
         Ok(request) => request,
         Err(reply) => return wrap_result(reply),
     };
+    if request.key.expose().trim().is_empty() {
+        return wrap_result(json!({"error":{
+            "code":"empty_key", "class":"permanent", "message":"Enter the API key.",
+        }}));
+    }
     let engine = admin.login_engine();
     let guard = engine.acquire_admin_lock(&request.id).await;
     let store = Arc::clone(engine.store());

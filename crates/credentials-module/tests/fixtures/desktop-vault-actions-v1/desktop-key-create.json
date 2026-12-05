@@ -12,6 +12,18 @@
       },
       "frame": "Response"
     },
+    "empty_key": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "empty_key",
+            "message": "Enter the API key."
+          }
+        }
+      },
+      "frame": "Response"
+    },
     "exists": {
       "body": {
         "result": {
@@ -133,6 +145,18 @@
     }
   },
   "gateway.create": {
+    "empty_key": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "empty_key",
+            "message": "Enter the API key."
+          }
+        }
+      },
+      "frame": "Response"
+    },
     "exists": {
       "body": {
         "result": {

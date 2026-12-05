@@ -6,11 +6,11 @@ use super::spawn_browser;
 use super::{
     api_key_login, browser_login, check_deposit_provider_flags, commit_admin,
     commit_admin_with_key, commit_login_admin, google_login, has_flag, login_listener,
-    login_provider, login_shared, normalize_gateway_base_url, optional, parse_credential_id,
-    parse_gateway_header, parse_inventory, preflight_login, provider_id_flags, provider_login,
-    put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody,
-    CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode,
-    VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    login_provider, login_shared, optional, parse_credential_id, parse_gateway_header,
+    parse_inventory, preflight_login, provider_id_flags, provider_login, put_prompt,
+    request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody, CliError,
+    CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode, VaultRecord,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -648,28 +648,22 @@ fn cmd_other_api_key_login(
     Ok(())
 }
 
-const GATEWAY_KINDS: &[(&str, &str, &str)] = &[
-    ("LiteLLM", "authorization", "bearer"),
-    ("Portkey", "x-portkey-api-key", "raw"),
-    ("Cloudflare AI Gateway", "cf-aig-authorization", "bearer"),
-    ("Other", "", ""),
-];
-
 fn print_unchecked_api_key_note(reason: &str) {
     println!("NOTE: storing this API key without checking it: {reason}.");
 }
 
-fn gateway_login_vendors() -> Vec<&'static str> {
-    let mut ids: Vec<_> = credentials_core::catalog::MODEL_VENDOR_FUSIFORM_IDS
+fn gateway_kind_choices() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    credentials_core::gateway::GATEWAY_KINDS
         .iter()
-        .map(|(_, id)| *id)
-        .collect();
-    ids.sort_by_key(|id| (*id != "anthropic", *id));
-    ids
+        .map(|kind| (kind.name, kind.auth_header, kind.auth_scheme))
+        .chain([("Other", "", "")])
 }
 
 fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    use credentials_core::gateway::{validate_gateway_settings, GatewayAuth, GatewaySettings};
+    use credentials_core::gateway::{
+        gateway_login_vendors, normalize_gateway_base_url, normalize_gateway_header_name,
+        sort_gateway_headers, validate_gateway_settings, GatewayAuth, GatewaySettings,
+    };
     use dialoguer::{theme::ColorfulTheme, Confirm, Input, Password, Select};
 
     if !args.is_empty() {
@@ -681,13 +675,14 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
     }
     let cancelled = |e| CliError::Usage(format!("interactive gateway login cancelled: {e}"));
     let theme = ColorfulTheme::default();
+    let kinds: Vec<_> = gateway_kind_choices().collect();
     let kind = Select::with_theme(&theme)
         .with_prompt("Gateway kind")
-        .items(GATEWAY_KINDS.iter().map(|(name, _, _)| *name))
+        .items(kinds.iter().map(|(name, _, _)| *name))
         .default(0)
         .interact()
         .map_err(cancelled)?;
-    let (_, header, scheme) = GATEWAY_KINDS[kind];
+    let (_, header, scheme) = kinds[kind];
     let mut settings = GatewaySettings {
         base_url: "http://localhost".into(),
         auth: GatewayAuth {
@@ -706,12 +701,12 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
             .with_prompt("Key header name")
             .validate_with(|value: &String| {
                 let mut candidate = settings.clone();
-                candidate.auth.header = value.to_ascii_lowercase();
+                candidate.auth.header = normalize_gateway_header_name(value);
                 validate_gateway_settings(preview_id, &candidate, &preview_providers).map(|_| ())
             })
             .interact_text()
             .map_err(cancelled)?;
-        settings.auth.header = header.to_ascii_lowercase();
+        settings.auth.header = normalize_gateway_header_name(&header);
         let schemes = ["bearer", "raw"];
         let scheme = Select::with_theme(&theme)
             .with_prompt("Key header scheme")
@@ -743,7 +738,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
                 }
                 let mut next = settings.clone();
                 next.headers.push(parse_gateway_header(value)?);
-                next.headers.sort_by(|a, b| a.name.cmp(&b.name));
+                sort_gateway_headers(&mut next.headers);
                 validate_gateway_settings(preview_id, &next, &preview_providers)
                     .map_err(CliError::Store)?;
                 candidate = next;
@@ -759,7 +754,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
     let vendors = gateway_login_vendors();
     let vendor = Select::with_theme(&theme)
         .with_prompt("Whose models does the gateway serve?")
-        .items(&vendors)
+        .items(vendors.iter().map(|vendor| vendor.id))
         .default(0)
         .interact()
         .map_err(cancelled)?;
@@ -767,13 +762,13 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
         let name: String = Input::with_theme(&theme)
             .with_prompt("Gateway name (lowercase letters, digits, hyphens; starts with a letter)")
             .validate_with(|name: &String| {
-                let provider = format!("{}-gw-{name}", vendors[vendor]);
+                let provider = format!("{}-gw-{name}", vendors[vendor].id);
                 validate_gateway_settings(&format!("apikey:{provider}"), &settings, &[provider])
                     .map(|_| ())
             })
             .interact_text()
             .map_err(cancelled)?;
-        let provider = format!("{}-gw-{name}", vendors[vendor]);
+        let provider = format!("{}-gw-{name}", vendors[vendor].id);
         let id = format!("apikey:{provider}");
         match preflight_login(
             global,
@@ -1479,7 +1474,10 @@ mod login_regressions {
     #[test]
     fn gateway_login_vendor_menu_and_kind_presets_match_the_contract() {
         assert_eq!(
-            gateway_login_vendors(),
+            credentials_core::gateway::gateway_login_vendors()
+                .into_iter()
+                .map(|vendor| vendor.id)
+                .collect::<Vec<_>>(),
             [
                 "anthropic",
                 "alibaba",
@@ -1500,7 +1498,7 @@ mod login_regressions {
             ]
         );
         assert_eq!(
-            GATEWAY_KINDS,
+            gateway_kind_choices().collect::<Vec<_>>(),
             [
                 ("LiteLLM", "authorization", "bearer"),
                 ("Portkey", "x-portkey-api-key", "raw"),

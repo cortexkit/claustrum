@@ -479,28 +479,42 @@ async fn desktop_vault_actions_samples_are_producer_generated_and_pinned() {
             "sample unexpectedly contains private input or diagnostics"
         );
     }
-    pin_samples(bytes.as_bytes());
+    let keys = serde_json::to_string_pretty(&super::key_samples::capture().await).unwrap() + "\n";
+    pin_samples(&[
+        ("desktop-vault-actions.json", bytes.as_bytes()),
+        ("desktop-key-create.json", keys.as_bytes()),
+    ]);
 }
 
-fn pin_samples(bytes: &[u8]) {
-    const FILE: &str = "desktop-vault-actions.json";
+fn pin_samples(files: &[(&str, &[u8])]) {
     let directory =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desktop-vault-actions-v1");
-    let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let sums = format!("{digest}  {FILE}\n");
-    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    if emit {
         fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join(FILE), bytes).unwrap();
+    }
+    let mut sums = String::new();
+    for (filename, bytes) in files {
+        let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        sums.push_str(&format!("{digest}  {filename}\n"));
+        let path = directory.join(filename);
+        let current = fs::read(&path).unwrap_or_default();
+        if emit && current != *bytes {
+            fs::write(path, bytes).unwrap();
+        } else {
+            assert!(
+                current == *bytes,
+                "desktop action sample {filename} changed"
+            );
+        }
+    }
+    if emit {
         fs::write(directory.join("SHA256SUMS"), &sums).unwrap();
     } else {
-        assert!(
-            fs::read(directory.join(FILE)).unwrap() == bytes,
-            "desktop action sample changed"
-        );
         assert_eq!(
             fs::read_to_string(directory.join("SHA256SUMS")).unwrap(),
             sums

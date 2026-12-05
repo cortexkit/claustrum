@@ -9,7 +9,7 @@ use credentials_core::catalog::{
     default_provider_ids, ApiKeyProvider, AuthScheme, DeviceKind, ExchangeWire, KeyValidation,
     LoginProvider,
 };
-use credentials_core::credential_id::parse_credential_id;
+use credentials_core::credential_id::{parse_credential_id, valid_api_key_service_name};
 use credentials_core::device_flow::{
     authorize_device_flow, authorize_openai_device_flow, DeviceAbort, DeviceBodyEncoding,
     DeviceClock, DeviceFlowConfig, DeviceFlowError, DeviceTokens,
@@ -18,15 +18,35 @@ use credentials_core::oauth::OAuthCredential;
 use credentials_core::oauth_login::{
     access_token_expiry_ms, account_id_for_adapter, build_authorize_url, decode_jwt_claims,
     exchange_authorization_code, exchange_authorization_code_form, extract_chatgpt_account_id,
-    parse_callback, states_equal, Callback, LoginError, LoginTokens, Pkce,
+    login_id_is_valid, parse_callback, states_equal, Callback, LoginError, LoginTokens, Pkce,
 };
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::refresh_adapters::{
     github_copilot, kimi, meta, openai, HttpTransport, RefreshAdapter, RefreshError,
 };
 use credentials_core::secret::SecretBytes;
-use credentials_core::store::{RegisteredProvider, SetProvidersMode};
+use credentials_core::store::{
+    validate_deposit_credential_id, RegisteredProvider, SetProvidersMode,
+};
 use credentials_core::DeviceAuthorization;
+
+pub(crate) fn api_key_id(name: &str) -> Result<String, String> {
+    let provider = name.split(':').next().unwrap_or_default();
+    let label = name.split_once(':').map(|(_, label)| label);
+    let id = format!("apikey:{name}");
+    if !valid_api_key_service_name(provider)
+        || label.is_some_and(|label| {
+            label.contains(char::is_whitespace) || label.contains(char::is_control)
+        })
+        || !login_id_is_valid(&format!("apikey:{provider}"), &id)
+    {
+        return Err(
+            "use a provider name and optionally one non-empty :label, without spaces".into(),
+        );
+    }
+    validate_deposit_credential_id(&id).map_err(|error| error.to_string())?;
+    Ok(id)
+}
 
 pub(crate) enum CallbackInput {
     Code(Callback),

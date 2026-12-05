@@ -81,7 +81,7 @@ mod help_pages;
 use credential_cli::{
     attach_import_identity, build_import_record, cmd_import, cmd_invalidate, cmd_put,
     cmd_reactivate, cmd_reclassify, cmd_remove, cmd_set_category, cmd_set_identity,
-    has_gateway_flags, normalize_gateway_base_url, parse_gateway_header, IdentityFlags,
+    has_gateway_flags, parse_gateway_header, IdentityFlags,
 };
 
 #[path = "cli_support/login_cli.rs"]

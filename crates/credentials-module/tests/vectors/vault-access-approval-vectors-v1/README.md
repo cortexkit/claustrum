@@ -10,9 +10,10 @@ login id. The contract is `docs/wire-contract-v1.md`, sections 16a, 20a and 21.
 | `cases.json` | Recorded from the vault's real handlers. |
 | `contract-fixtures.json` | Labelled fixtures, not recordings: the Cingulate replies the vault's stand-in serves. |
 | `decoder-only.json` | One synthetic statement no vault mints. |
-| `SHA256SUMS` | SHA-256 of the three JSON files. |
+| `login-providers.gateway.json` | Current `login.providers` reply with the gateway form choices; the original catalog case in `cases.json` is unchanged. |
+| `SHA256SUMS` | SHA-256 of the four JSON files. |
 
-All four are written by
+These files are written by
 `access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte`
 (`crates/credentials-module/src/access_approval_samples_tests.rs`), which fails
 when a file differs from what the handlers produce. Never edit them by hand;

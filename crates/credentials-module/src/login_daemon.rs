@@ -7,18 +7,24 @@ use std::task::Poll;
 use std::time::Duration;
 
 use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
+use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
-    api_key_provider, login_provider, AccountIdFormat, ApiKeyProvider, DeviceKind, KeyValidation,
-    LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS,
+    api_key_provider, api_key_provider_for_credential, login_provider, AccountIdFormat,
+    ApiKeyProvider, DeviceKind, KeyValidation, LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
+};
+use credentials_core::gateway::{
+    gateway_login_vendors, normalize_gateway_base_url, normalize_gateway_header_name,
+    sort_gateway_headers, GatewayAuth, GatewayHeader, GatewaySettings, GatewaySettingsRule,
+    GATEWAY_KINDS,
 };
 use credentials_core::google_login::GoogleLoginProvider;
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
-use credentials_core::record::VaultRecord;
+use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::HttpTransport;
 use credentials_core::secret::SecretString;
 use credentials_core::store::{EncryptedStore, StoreOpError};
@@ -33,7 +39,7 @@ use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
-use crate::operator_admission::{while_live, OperatorBind};
+use crate::operator_admission::{store_refusal, while_live, OperatorBind};
 use crate::{
     route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
     ModuleError, RouteEpochs, RouteRequest,
@@ -57,6 +63,8 @@ pub(crate) enum Method {
     Complete,
     Cancel,
     Watch,
+    GatewayCreate,
+    ApiKeyCreate,
 }
 
 impl Method {
@@ -66,8 +74,14 @@ impl Method {
             "login.complete" => Self::Complete,
             "login.cancel" => Self::Cancel,
             "login.watch" => Self::Watch,
+            "gateway.create" => Self::GatewayCreate,
+            "apikey.create" => Self::ApiKeyCreate,
             _ => return None,
         })
+    }
+
+    fn is_key_create(self) -> bool {
+        matches!(self, Self::GatewayCreate | Self::ApiKeyCreate)
     }
 }
 
@@ -182,6 +196,31 @@ struct CompleteParams {
     session: String,
     callback: Option<SecretString>,
     key: Option<SecretString>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayCreateParams {
+    vendor: String,
+    name: String,
+    base_url: String,
+    auth: Value,
+    headers: std::collections::BTreeMap<String, String>,
+    key: SecretString,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayAuthParams {
+    header: String,
+    scheme: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiKeyCreateParams {
+    name: String,
+    key: SecretString,
 }
 
 struct Target {
@@ -742,10 +781,17 @@ pub(crate) fn serve(
         });
         return;
     };
+    // Key creation has a closed parameter schema, so an enrollment token is an
+    // invalid parameter there. Only the captured desktop bind can give authority.
+    let admission_params = if method.is_key_create() {
+        &Value::Null
+    } else {
+        &body.params
+    };
     if !bind.admits(
         header.channel,
         header.epoch,
-        &body.params,
+        admission_params,
         |channel, epoch| routes.matches(channel, epoch),
     ) {
         tokio::spawn(send_reply(writer, routes, header, uniform_not_found()));
@@ -753,6 +799,13 @@ pub(crate) fn serve(
     }
     let sessions = &routes.3;
     let reply = match method {
+        Method::GatewayCreate | Method::ApiKeyCreate => {
+            tokio::spawn(async move {
+                let result = create_key(method, body.params, &admin, &routes, bind).await;
+                send_reply(writer, routes, header, result).await
+            });
+            return;
+        }
         Method::Start => {
             tokio::spawn(async move {
                 let result = start(body.params, &admin, &routes, bind, route).await;
@@ -825,6 +878,153 @@ fn decode<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, Refusal> {
         return Err(Refusal::InvalidParams);
     }
     serde_json::from_value(params).map_err(|_| Refusal::InvalidParams)
+}
+
+enum KeySettings {
+    Gateway {
+        provider_id: String,
+        settings: GatewaySettings,
+    },
+    RegisteredDefaults,
+}
+
+struct KeyCreate {
+    id: String,
+    key: SecretString,
+    settings: KeySettings,
+}
+
+impl KeyCreate {
+    fn gateway(params: Value) -> Result<Self, Value> {
+        let params: GatewayCreateParams = decode(params).map_err(|_| invalid_key_params())?;
+        let auth: GatewayAuthParams = decode(params.auth).map_err(|_| invalid_key_params())?;
+        // The validator splits a provider id at its first marker. Do not let a
+        // caller put that marker inside the vendor and move the name boundary.
+        if params.vendor.contains("-gw-") {
+            return Err(gateway_refusal(GatewaySettingsRule::ProviderId));
+        }
+        let provider_id = format!("{}-gw-{}", params.vendor, params.name);
+        let mut headers: Vec<_> = params
+            .headers
+            .into_iter()
+            .map(|(name, value)| GatewayHeader::normalized(&name, &value))
+            .collect();
+        sort_gateway_headers(&mut headers);
+        let settings = GatewaySettings {
+            base_url: normalize_gateway_base_url(&params.base_url),
+            auth: GatewayAuth {
+                header: normalize_gateway_header_name(&auth.header),
+                scheme: auth.scheme,
+            },
+            headers,
+        };
+        Ok(Self {
+            id: format!("apikey:{provider_id}"),
+            key: params.key,
+            settings: KeySettings::Gateway {
+                provider_id,
+                settings,
+            },
+        })
+    }
+
+    fn named(params: Value) -> Result<Self, Value> {
+        let params: ApiKeyCreateParams = decode(params).map_err(|_| invalid_key_params())?;
+        let id = login_shared::api_key_id(&params.name).map_err(|message| {
+            json!({"error":{"code":"invalid_name", "class":"permanent", "message":message}})
+        })?;
+        if params
+            .name
+            .split(':')
+            .next()
+            .is_some_and(|service| service.contains("-gw-"))
+        {
+            return Err(json!({"error":{"code":"gateway_name", "class":"permanent"}}));
+        }
+        if let Some(provider) = api_key_provider_for_credential(&id) {
+            return Err(json!({"error":{
+                "code":"catalog_provider", "class":"permanent", "login_id":provider.default_id,
+            }}));
+        }
+        Ok(Self {
+            id,
+            key: params.key,
+            settings: KeySettings::RegisteredDefaults,
+        })
+    }
+
+    fn store(self, store: &EncryptedStore, actor: &str) -> Result<Value, StoreOpError> {
+        let record = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "login",
+            self.key.expose().trim().as_bytes().to_vec(),
+            None,
+        );
+        let ctx = AuditCtx::route_admin(AuditOp::Put, actor);
+        let incarnation = match self.settings {
+            KeySettings::Gateway {
+                provider_id,
+                settings,
+            } => store.gateway_create_audited(&self.id, &record, &settings, &[provider_id], ctx)?,
+            KeySettings::RegisteredDefaults => {
+                store.create_with_registered_defaults_audited(&self.id, &record, ctx)?
+            }
+        };
+        Ok(json!({"id":self.id, "incarnation":incarnation}))
+    }
+}
+
+fn invalid_key_params() -> Value {
+    json!({"error":{
+        "code":"invalid_params", "class":"permanent", "message":"The key creation parameters are invalid.",
+    }})
+}
+
+fn gateway_refusal(rule: GatewaySettingsRule) -> Value {
+    json!({"error":{"code":"invalid_gateway_settings", "class":"permanent", "rule":rule.as_str()}})
+}
+
+async fn create_key(
+    method: Method,
+    params: Value,
+    admin: &AdminSurface,
+    routes: &RouteEpochs,
+    bind: OperatorBind,
+) -> Value {
+    let request = match method {
+        Method::GatewayCreate => KeyCreate::gateway(params),
+        Method::ApiKeyCreate => KeyCreate::named(params),
+        _ => Err(invalid_key_params()),
+    };
+    let request = match request {
+        Ok(request) => request,
+        Err(reply) => return wrap_result(reply),
+    };
+    if request.key.expose().trim().is_empty() {
+        return wrap_result(json!({"error":{
+            "code":"empty_key", "class":"permanent", "message":"Enter the API key.",
+        }}));
+    }
+    let engine = admin.login_engine();
+    let guard = engine.acquire_admin_lock(&request.id).await;
+    let store = Arc::clone(engine.store());
+    let actor = bind.actor();
+    let worker = bind.while_live(&routes.0, || {
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            request.store(&store, actor)
+        })
+    });
+    let Some(worker) = worker else {
+        return uniform_not_found();
+    };
+    let reply = match worker.await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(StoreOpError::InvalidGatewaySettings { rule })) => gateway_refusal(rule),
+        Ok(Err(error)) => store_refusal(&error),
+        Err(_) => json!({"error":{"code":"store_error", "class":"transient"}}),
+    };
+    wrap_result(reply)
 }
 
 /// The provider for `login.start` without one: signing in again to the existing
@@ -924,7 +1124,10 @@ pub(crate) fn providers() -> Value {
         }));
     }
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    json!({ "providers": rows })
+    json!({
+        "providers": rows,
+        "gateway": {"kinds": GATEWAY_KINDS, "vendors": gateway_login_vendors()},
+    })
 }
 
 async fn start(

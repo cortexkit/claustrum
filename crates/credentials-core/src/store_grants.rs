@@ -1412,105 +1412,111 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
     ) -> Result<Vec<String>, StoreOpError> {
         crate::provider_ids::check_provider_ids(provider_ids)?;
-        let audit_key = self.audit_key.clone();
-        let outcome = self.fenced_write(|tx| {
-            let Some(tables) = metadata_tables_for(tx, credential_id)? else {
-                return Ok(Err(StoreOpError::NotFound));
-            };
-            let mut stmt = tx.prepare(&format!(
-                "SELECT provider_id FROM {} WHERE credential_id = ?1",
-                tables.provider_ids()
-            ))?;
-            let current = stmt
-                .query_map(rusqlite::params![credential_id], |row| {
-                    row.get::<_, String>(0)
-                })?
-                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-            drop(stmt);
-            let mut over_limit = None;
-            let resulting = match mode {
-                SetProvidersMode::Remove => {
-                    let mut resulting = current.clone();
-                    for id in provider_ids {
-                        resulting.remove(id);
-                    }
-                    resulting
+        self.fenced_write(|tx| {
+            self.set_providers_in_tx(tx, credential_id, mode, provider_ids, ctx)
+        })?
+    }
+
+    /// Apply a transition after the caller has checked the request's provider ids.
+    pub(super) fn set_providers_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        mode: SetProvidersMode,
+        provider_ids: &[String],
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<Result<Vec<String>, StoreOpError>> {
+        let Some(tables) = metadata_tables_for(tx, credential_id)? else {
+            return Ok(Err(StoreOpError::NotFound));
+        };
+        let mut stmt = tx.prepare(&format!(
+            "SELECT provider_id FROM {} WHERE credential_id = ?1",
+            tables.provider_ids()
+        ))?;
+        let current = stmt
+            .query_map(rusqlite::params![credential_id], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        drop(stmt);
+        let mut over_limit = None;
+        let resulting = match mode {
+            SetProvidersMode::Remove => {
+                let mut resulting = current.clone();
+                for id in provider_ids {
+                    resulting.remove(id);
                 }
-                SetProvidersMode::Set | SetProvidersMode::Add => {
-                    let mut resulting = match mode {
-                        SetProvidersMode::Set => BTreeSet::new(),
-                        _ => current.clone(),
-                    };
-                    // Grow the set in request order so the refusal names the first id
-                    // whose addition crosses the cap (31 stored + `n1 n2` names `n2`).
-                    for id in provider_ids {
-                        resulting.insert(id.clone());
-                        if over_limit.is_none()
-                            && resulting.len()
-                                > crate::provider_ids::MAX_PROVIDER_IDS_PER_CREDENTIAL
-                        {
-                            over_limit = Some(id.clone());
-                        }
-                    }
-                    resulting
-                }
-            };
-            if tables == MetadataTables::Local && gateway::has_settings(tx, credential_id)? {
-                if resulting != current {
-                    return Ok(Err(StoreOpError::GatewayFixed {
-                        rule: crate::gateway::GatewayFixedRule::ProviderId,
-                    }));
-                }
-            } else if mode != SetProvidersMode::Remove {
-                if let Err(error) = crate::provider_ids::check_reserved_provider_ids(provider_ids) {
-                    return Ok(Err(error));
-                }
+                resulting
             }
-            if let Some(value) = over_limit {
-                return Ok(Err(StoreOpError::InvalidProviderId {
-                    rule: crate::provider_ids::ProviderIdRule::Count,
-                    value,
+            SetProvidersMode::Set | SetProvidersMode::Add => {
+                let mut resulting = match mode {
+                    SetProvidersMode::Set => BTreeSet::new(),
+                    _ => current.clone(),
+                };
+                // Grow the set in request order so the refusal names the first id
+                // whose addition crosses the cap (31 stored + `n1 n2` names `n2`).
+                for id in provider_ids {
+                    resulting.insert(id.clone());
+                    if over_limit.is_none()
+                        && resulting.len() > crate::provider_ids::MAX_PROVIDER_IDS_PER_CREDENTIAL
+                    {
+                        over_limit = Some(id.clone());
+                    }
+                }
+                resulting
+            }
+        };
+        if tables == MetadataTables::Local && gateway::has_settings(tx, credential_id)? {
+            if resulting != current {
+                return Ok(Err(StoreOpError::GatewayFixed {
+                    rule: crate::gateway::GatewayFixedRule::ProviderId,
                 }));
             }
-            let resulting: Vec<String> = resulting.into_iter().collect();
-            if resulting.iter().eq(current.iter()) {
-                return Ok(Ok(resulting));
+        } else if mode != SetProvidersMode::Remove {
+            if let Err(error) = crate::provider_ids::check_reserved_provider_ids(provider_ids) {
+                return Ok(Err(error));
             }
+        }
+        if let Some(value) = over_limit {
+            return Ok(Err(StoreOpError::InvalidProviderId {
+                rule: crate::provider_ids::ProviderIdRule::Count,
+                value,
+            }));
+        }
+        let resulting: Vec<String> = resulting.into_iter().collect();
+        if resulting.iter().eq(current.iter()) {
+            return Ok(Ok(resulting));
+        }
+        tx.execute(
+            &format!(
+                "DELETE FROM {} WHERE credential_id = ?1",
+                tables.provider_ids()
+            ),
+            rusqlite::params![credential_id],
+        )?;
+        for id in &resulting {
             tx.execute(
                 &format!(
-                    "DELETE FROM {} WHERE credential_id = ?1",
+                    "INSERT INTO {} (credential_id, provider_id) VALUES (?1, ?2)",
                     tables.provider_ids()
                 ),
-                rusqlite::params![credential_id],
+                rusqlite::params![credential_id, id],
             )?;
-            for id in &resulting {
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {} (credential_id, provider_id) VALUES (?1, ?2)",
-                        tables.provider_ids()
-                    ),
-                    rusqlite::params![credential_id, id],
-                )?;
-            }
-            // Split on the LAST `|` to parse: provider ids cannot contain one, while
-            // the credential id before it is not constrained here.
-            append_audit_tx(
-                tx,
-                &audit_key,
-                &AuditRecord {
-                    op: ctx.op,
-                    credential_id: Some(format!(
-                        "providers:{credential_id}|{}",
-                        resulting.join(",")
-                    )),
-                    payload_hash: None,
-                    actor: ctx.actor.to_string(),
-                    alarm: ctx.alarm,
-                },
-            )?;
-            Ok(Ok(resulting))
-        })?;
-        outcome
+        }
+        // Split on the LAST `|` to parse: provider ids cannot contain one, while
+        // the credential id before it is not constrained here.
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: ctx.op,
+                credential_id: Some(format!("providers:{credential_id}|{}", resulting.join(","))),
+                payload_hash: None,
+                actor: ctx.actor.to_string(),
+                alarm: ctx.alarm,
+            },
+        )?;
+        Ok(Ok(resulting))
     }
 
     /// Set or clear a plaintext operator assertion without opening the envelope.

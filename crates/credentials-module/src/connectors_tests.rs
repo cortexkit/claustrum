@@ -1289,6 +1289,8 @@ mod connectors_contract {
                 | OP_ADMIN_OP
                 // The trusted desktop is admitted by the daemon's signed-app stamp, not a grant.
                 | OP_OPERATOR_OP
+                | "gateway.create"
+                | "apikey.create"
                 | "operator.request"
                 | "operator.request_status"
                 // Read on the same routes as `connectors.list`: names and states only, no grant.
@@ -2491,10 +2493,7 @@ mod connectors_contract {
             assert_operator_carrier_required(kind, &bytes, method);
             samples.insert(name, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
         }
-        // A vault holding one company AI gateway key created through the admin
-        // gateway path next to one ordinary catalog API key, so the two rows can
-        // be compared. The gateway row carries its llm-gateway group and no
-        // catalog-derived labels; the catalog row carries its usual ones.
+        // Compare a company AI gateway key with an ordinary catalog API key.
         let (gateway_surface, gateway_admin, gateway_store, gateway_db, _gateway_root) =
             rig(231);
         gateway_store
@@ -2552,10 +2551,27 @@ mod connectors_contract {
         let (_, gateway) =
             routed_reply(&gateway_surface, &gateway_admin, 77, "connectors.list", json!({}))
                 .await;
-        samples.insert(
-            "gateway.json",
-            serde_json::from_slice::<serde_json::Value>(&gateway).unwrap(),
-        );
+        let gateway: serde_json::Value = serde_json::from_slice(&gateway).unwrap();
+        let gateway_row = &gateway["result"]["rows"][1];
+        assert_eq!(gateway_row["id"], "apikey:openai-gw-acme");
+        assert_eq!(gateway_row["category"], "ai_models");
+        assert_eq!(gateway_row["groups"], json!(["llm-gateway"]));
+        assert!(gateway_row.get("fusiform_provider_id").is_none());
+        assert!(gateway["result"]["rows"][0].get("gateway").is_none());
+        assert_eq!(gateway_row["gateway"], json!({
+            "name":"acme", "vendor":"openai", "base_url":"https://gateway.example.com/v1",
+            "auth":{"header":"authorization","scheme":"bearer"},
+            "header_names":["x-acme-tenant"],
+        }));
+        // Keep the published recording in its original shape, including its rows hash.
+        let mut original = gateway.clone();
+        let rows = &mut original["result"]["rows"];
+        let row = rows[1].as_object_mut().unwrap();
+        row.remove("gateway");
+        row.remove("category");
+        original["result"]["version"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap())));
+        samples.insert("gateway.json", original);
+        samples.insert("gateway.metadata.json", gateway);
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/connectors-v1");
         let emit = std::env::var_os("CK_EMIT_CONNECTOR_VECTORS").is_some();
@@ -2566,10 +2582,12 @@ mod connectors_contract {
         for (name, value) in samples {
             let bytes = format!("{}\n", serde_json::to_string_pretty(&value).unwrap()).into_bytes();
             sums.push_str(&format!("{:x}  {name}\n", Sha256::digest(&bytes)));
-            if emit {
-                std::fs::write(dir.join(name), &bytes).unwrap();
+            let path = dir.join(name);
+            let pinned = std::fs::read(&path).unwrap_or_default();
+            if emit && pinned != bytes {
+                std::fs::write(path, &bytes).unwrap();
             } else {
-                assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+                assert_eq!(pinned, bytes, "{name}");
             }
         }
         if emit {

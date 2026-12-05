@@ -8,8 +8,8 @@ use credentials_core::store::validate_deposit_credential_id;
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Password, Select};
 
 use super::{
-    api_key_login, login_id_is_valid, parse_inventory, request_admin_status, CliError, GlobalArgs,
-    ParsedOptions,
+    api_key_login, login_shared::api_key_id, parse_inventory, request_admin_status, CliError,
+    GlobalArgs, ParsedOptions,
 };
 
 const KINDS: [&str; 4] = ["API key", "Cookie", "DSN", "Opaque secret"];
@@ -20,24 +20,6 @@ pub(super) fn is_terminal() -> bool {
 
 fn prompt_error(error: dialoguer::Error) -> CliError {
     CliError::Io(format!("interactive put cancelled: {error}"))
-}
-
-fn api_key_id(name: &str) -> Result<String, String> {
-    let provider = name.split(':').next().unwrap_or_default();
-    let label = name.split_once(':').map(|(_, label)| label);
-    let id = format!("apikey:{name}");
-    if !credentials_core::credential_id::valid_api_key_service_name(provider)
-        || label.is_some_and(|label| {
-            label.contains(char::is_whitespace) || label.contains(char::is_control)
-        })
-        || !login_id_is_valid(&format!("apikey:{provider}"), &id)
-    {
-        return Err(
-            "use a provider name and optionally one non-empty :label, without spaces".into(),
-        );
-    }
-    validate_deposit_credential_id(&id).map_err(|error| error.to_string())?;
-    Ok(id)
 }
 
 /// Keep the validated name and id together so callers need neither to recover the

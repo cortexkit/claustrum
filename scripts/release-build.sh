@@ -379,6 +379,8 @@ fi
 # The resolver's explicit keychain file is restricted to macOS unit tests (cfg(test)),
 # not a debug-assertions seam. Its pseudo-terminal test runs the unit test executable,
 # not a staged artifact.
+# The long_lived_plan.rs cadence test injects Tokio's paused clock and a profile
+# transport in-process (cfg(test)); it does not run against a staged daemon.
 #
 # A NEW seam silently NARROWS artifact verification while every line above still prints
 # green, so the count is pinned. Raising it means deciding what the matching test arm

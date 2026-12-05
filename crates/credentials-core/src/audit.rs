@@ -184,6 +184,8 @@ pub enum AuditOp {
     ProviderRemove,
     /// An operator assertion of a subscription tier changed or was cleared.
     SetPlan,
+    /// A provider observation changed the plan sealed with a long-lived login.
+    DetectedPlan,
     LearnOrg,
     /// Migration 10 assigned a category while converting schema-9 selectors.
     /// An operator approved a pending consumer enrollment.
@@ -350,6 +352,7 @@ impl AuditOp {
             AuditOp::ProviderSet => "provider_set",
             AuditOp::ProviderRemove => "provider_remove",
             AuditOp::SetPlan => "set_plan",
+            AuditOp::DetectedPlan => "detected_plan",
             AuditOp::LearnOrg => "learn_org",
             AuditOp::EnrollApprove => "enroll.approve",
             AuditOp::EnrollLabel => "enroll.label",
@@ -1134,6 +1137,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::ProviderSet => AuditOp::ProviderSet.as_str(),
                 AuditOp::ProviderRemove => AuditOp::ProviderRemove.as_str(),
                 AuditOp::SetPlan => AuditOp::SetPlan.as_str(),
+                AuditOp::DetectedPlan => AuditOp::DetectedPlan.as_str(),
                 AuditOp::LearnOrg => AuditOp::LearnOrg.as_str(),
                 AuditOp::EnrollApprove => AuditOp::EnrollApprove.as_str(),
                 AuditOp::EnrollLabel => AuditOp::EnrollLabel.as_str(),

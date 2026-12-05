@@ -46,6 +46,7 @@ mod login_daemon;
 #[allow(dead_code)]
 #[path = "login_shared.rs"]
 mod login_shared;
+mod long_lived_plan;
 mod manifest;
 mod manifest_active_report;
 mod manifest_identity;
@@ -746,6 +747,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     H: std::future::Future<Output = Option<Arc<dyn federation::hub::Hub>>> + Send + 'static,
 {
+    let started_at = tokio::time::Instant::now();
     // HELLO is a channel-0 control frame — send it on the control lane.
     send_hello(&egress.control, config).await?;
     let ack = expect_hello_ack(&mut read_half).await?;
@@ -784,8 +786,9 @@ where
 
     // Boot gate: build the vault from the resolved descriptor, then reconcile any
     // dangling refresh intents BEFORE accepting any request.
-    let (surface, admin, login_sharing, org_learner) =
+    let (surface, admin, login_sharing, (org_learner, plan_reader)) =
         build_surface(&ack, &config.module_id, config_path.clone()).await?;
+    let _plan_reader_guard = AbortOnDrop(tokio::spawn(plan_reader.run(started_at)));
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
@@ -1198,7 +1201,7 @@ async fn build_surface(
         ReadSurface,
         admin_surface::AdminSurface,
         federation::login_sharing::ConfigPoll,
-        org_learner::Learner,
+        (org_learner::Learner, long_lived_plan::PlanReader),
     ),
     ModuleError,
 > {
@@ -1288,6 +1291,7 @@ async fn build_surface(
     let http =
         Arc::new(ReqwestTransport::new().map_err(|e| ModuleError::Message(format!("http: {e}")))?);
     let org_learner = org_learner::Learner::new(Arc::clone(&store), http.clone());
+    let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&store), http.clone());
     let adapters = registered_refresh_adapters(kimi_device_id_file);
     // A remote record's home names its refresh adapter; this vault lists only one it
     // registers itself, so the remote read validates against exactly this set.
@@ -1332,7 +1336,7 @@ async fn build_surface(
             .with_refresh_adapter_names(adapter_names),
         admin,
         login_sharing,
-        org_learner,
+        (org_learner, plan_reader),
     ))
 }
 

@@ -102,6 +102,9 @@ pub use home_watch::HomeWatchCache;
 #[path = "store_orgs.rs"]
 mod orgs;
 pub use orgs::OrgProbeTarget;
+#[path = "store_detected_plan.rs"]
+mod detected_plan;
+pub use detected_plan::LongLivedPlanProbe;
 
 #[cfg(test)]
 use audit_store::row_to_audit;

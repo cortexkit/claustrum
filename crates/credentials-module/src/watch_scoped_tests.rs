@@ -858,6 +858,98 @@ mod scoped_watch {
         );
     }
 
+    const LONG_LIVED_ID: &str = "oauth:anthropic:plan-watch";
+
+    fn create_long_lived_login(rig: &Rig) {
+        let mut record = oauth_record_with_adapter("anthropic");
+        record.oauth.as_mut().unwrap().refresh_token = String::new().into();
+        rig.store.create(LONG_LIVED_ID, &record).unwrap();
+    }
+
+    fn write_detected_max_plan(store: &EncryptedStore) {
+        let probe = store.long_lived_plan_probe(LONG_LIVED_ID).unwrap().unwrap();
+        let plan = credentials_core::plan_detection::DetectedPlan::observed(
+            Some("default_claude_max_5x".into()),
+            Some("max_5x"),
+        );
+        assert!(store.commit_long_lived_plan(probe, plan).unwrap());
+    }
+
+    #[tokio::test]
+    async fn long_lived_plan_rewrite_updates_both_watch_views() {
+        let mut rig = Rig::new();
+        create_long_lived_login(&rig);
+        rig.grant("plan-watcher", LONG_LIVED_ID);
+        rig.bind(1, reserved("plan-watcher"));
+        rig.bind(2, reserved("cingulate"));
+
+        rig.open(1, 1, json!({})).await;
+        let before_scoped = rig.notice(1, 1, 1).await;
+        rig.dispatch(2, 2, FrameType::Request, "connectors.watch", json!({})).await;
+        let before_connectors = rig.next().await;
+        assert_eq!(before_connectors.header.ty, FrameType::StreamData);
+        let before_connectors: serde_json::Value = serde_json::from_slice(&before_connectors.body).unwrap();
+        assert_eq!(before_connectors["seq"], 1);
+
+        write_detected_max_plan(&rig.store);
+        let mut notices = std::collections::BTreeMap::new();
+        for _ in 0..2 {
+            let frame = rig.next().await;
+            assert_eq!(frame.header.ty, FrameType::StreamData);
+            let notice: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+            assert_eq!(notice["seq"], 2);
+            assert!(notices.insert(frame.header.corr, notice).is_none());
+        }
+        assert_ne!(notices[&1]["view"], before_scoped["view"]);
+        assert_eq!(notices[&1]["keys"], before_scoped["keys"]);
+        assert_ne!(notices[&2]["version"], before_connectors["version"]);
+
+        let scoped = routed_json(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        let row = &scoped["result"]["credentials"][0];
+        assert_eq!(row["id"], LONG_LIVED_ID);
+        assert_eq!(row["plan_tier"], "max_5x");
+        let connectors = routed_json(&rig.surface, &rig.admin, 2, "connectors.list", json!({})).await;
+        assert_eq!(connectors["result"]["version"], notices[&2]["version"]);
+        let row = connectors["result"]["rows"].as_array().unwrap().iter()
+            .find(|row| row["id"] == LONG_LIVED_ID).unwrap();
+        assert_eq!(row["plan"], json!({"tier":"max_5x","source":"detected"}));
+    }
+
+    #[tokio::test]
+    async fn long_lived_plan_rewrite_preserves_pending_report_and_fences_old_versions() {
+        for report_before_write in [true, false] {
+            let rig = Rig::new();
+            create_long_lived_login(&rig);
+            grant_for(&rig.store, "plan-reader", LONG_LIVED_ID, GrantOperation::Read);
+            rig.bind(1, reserved("plan-reader"));
+            let report = |version| routed_json(
+                &rig.surface, &rig.admin, 1, OP_REPORT_AUTH_FAILURE,
+                json!({"credential_id":LONG_LIVED_ID,"record_version":version,"provider_status":401}),
+            );
+
+            if report_before_write {
+                assert_eq!(report(1).await["result"]["accepted"], true);
+                assert!(rig.store.meta(LONG_LIVED_ID).unwrap().stale_pending);
+            }
+            write_detected_max_plan(&rig.store);
+            let meta = rig.store.meta(LONG_LIVED_ID).unwrap();
+            assert_eq!(meta.record_version, 2);
+            assert_eq!(meta.state, credentials_core::store::RecordState::Active);
+            assert_eq!(meta.stale_pending, report_before_write);
+            if !report_before_write {
+                assert_eq!(report(1).await["result"]["accepted"], true);
+                assert!(!rig.store.meta(LONG_LIVED_ID).unwrap().stale_pending);
+                assert_eq!(report(2).await["result"]["accepted"], true);
+                assert!(rig.store.meta(LONG_LIVED_ID).unwrap().stale_pending);
+            }
+            let next_read = routed_json(
+                &rig.surface, &rig.admin, 1, OP_GET_SCOPED, json!({"credential_id":LONG_LIVED_ID}),
+            ).await;
+            assert_eq!(next_read["result"]["error"]["code"], "needs_reauth");
+            assert_eq!(rig.store.meta(LONG_LIVED_ID).unwrap().state, credentials_core::store::RecordState::NeedsReauth);
+        }
+    }
+
     #[tokio::test]
     async fn watch_scoped_token_refresh_is_quiet() {
         let mut rig = Rig::new();

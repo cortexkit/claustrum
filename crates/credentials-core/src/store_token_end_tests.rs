@@ -1,6 +1,7 @@
 use super::super::migration_10_tests::{every_table_row, vault_schema_objects};
 use super::*;
 use crate::admin_ops::{apply, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1};
+use crate::plan_detection::DetectedPlan;
 
 const ID: &str = "oauth:anthropic:deadline";
 const END: i64 = 1_924_992_000_000;
@@ -37,6 +38,164 @@ fn assert_current_end(store: &EncryptedStore, version: u64, ends_at_ms: i64) -> 
     );
     assert_eq!(meta.token_ends_at_ms, Some(ends_at_ms));
     incarnation
+}
+
+fn profile(tier: Option<&str>, raw: &str, observed_at_ms: i64) -> DetectedPlan {
+    DetectedPlan {
+        tier: tier.map(str::to_owned),
+        raw: Some(raw.into()),
+        observed_at_ms,
+    }
+}
+
+fn plan_probe(store: &EncryptedStore) -> LongLivedPlanProbe {
+    store.long_lived_plan_probe(ID).unwrap().unwrap()
+}
+
+fn envelope_bytes(store: &EncryptedStore) -> Vec<u8> {
+    store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT envelope FROM credentials WHERE credential_id = ?1",
+                [ID],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn detected_plan_rewrites_one_version_and_preserves_tier_age_for_raw_only_changes() {
+    let (_root, store) = tmp_store(59);
+    let mut record = long_lived_record(END).with_identity(RecordIdentity {
+        account_id: Some("claude-account".into()),
+        email: Some("fixture@example.invalid".into()),
+        ..Default::default()
+    });
+    record.detected_plan = Some(profile(Some("pro"), "claude_pro", 100));
+    store.create(ID, &record).unwrap();
+    let original = store.get(ID).unwrap();
+    let incarnation = assert_current_end(&store, 1, END);
+    let audit_before = store.read_audit(None).unwrap().len();
+    let mut writes = store.subscribe_writes();
+
+    for (version, plan, tier_since) in [
+        (
+            2,
+            profile(Some("pro"), "default_claude_pro", 200),
+            Some(100),
+        ),
+        (
+            3,
+            profile(Some("max_5x"), "default_claude_max_5x", 300),
+            Some(300),
+        ),
+        (4, profile(None, "default_claude_future", 400), None),
+    ] {
+        assert!(store
+            .commit_long_lived_plan(plan_probe(&store), plan.clone())
+            .unwrap());
+        assert!(writes.has_changed().unwrap());
+        writes.borrow_and_update();
+        assert_eq!(assert_current_end(&store, version, END), incarnation);
+        let current = store.get(ID).unwrap();
+        assert_eq!(current.detected_plan.as_ref(), Some(&plan));
+        assert_eq!(current.detected_plan_tier_observed_at_ms, tier_since);
+        let mut expected = original.clone();
+        expected.record_version = version;
+        expected.detected_plan = Some(plan);
+        expected.detected_plan_tier_observed_at_ms = tier_since;
+        assert_eq!(current.encode().unwrap(), expected.encode().unwrap());
+    }
+    let audit = store.read_audit(None).unwrap();
+    assert_eq!(audit.len(), audit_before + 3);
+    assert_eq!(
+        audit.iter().filter(|row| row.op == "detected_plan").count(),
+        3
+    );
+    let bytes = envelope_bytes(&store);
+    assert!(!store
+        .commit_long_lived_plan(
+            plan_probe(&store),
+            profile(None, "default_claude_future", 500)
+        )
+        .unwrap());
+    assert_eq!(envelope_bytes(&store), bytes);
+    assert_eq!(store.read_audit(None).unwrap().len(), audit.len());
+    assert!(!writes.has_changed().unwrap());
+}
+
+#[test]
+fn detected_plan_cas_rejects_replaced_recreated_and_non_active_rows() {
+    for change in ["replace", "recreate", "invalidate", "logout"] {
+        let (_root, store) = tmp_store(59);
+        store.create(ID, &long_lived_record(END)).unwrap();
+        let probe = plan_probe(&store);
+        match change {
+            "replace" => store
+                .overwrite_unconditional_audited(
+                    ID,
+                    &long_lived_record(END + 1),
+                    AuditCtx::admin(AuditOp::Login),
+                )
+                .unwrap(),
+            "recreate" => {
+                store
+                    .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
+                    .unwrap();
+                store.create(ID, &long_lived_record(END + 1)).unwrap();
+            }
+            "invalidate" => store.invalidate(ID).unwrap(),
+            "logout" => {
+                store
+                    .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let meta = store.meta(ID).unwrap();
+        let bytes = envelope_bytes(&store);
+        let end = stored_end(&store);
+        let audit = store.read_audit(None).unwrap().len();
+        let writes = store.subscribe_writes();
+        assert!(
+            matches!(
+                store.commit_long_lived_plan(probe, profile(Some("pro"), "claude_pro", 100)),
+                Err(StoreOpError::CasMismatch)
+            ),
+            "{change}"
+        );
+        assert_eq!(store.meta(ID).unwrap(), meta);
+        assert_eq!(envelope_bytes(&store), bytes);
+        assert_eq!(stored_end(&store), end);
+        assert_eq!(store.read_audit(None).unwrap().len(), audit);
+        assert!(!writes.has_changed().unwrap());
+    }
+}
+
+#[test]
+fn detected_plan_losing_the_writer_fence_writes_nothing() {
+    let (_root, store) = tmp_store(59);
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let incarnation = assert_current_end(&store, 1, END);
+    let probe = plan_probe(&store);
+    let bytes = envelope_bytes(&store);
+    let audit = store.read_audit(None).unwrap().len();
+    let writes = store.subscribe_writes();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute("UPDATE cortexkit_fence SET epoch = 999 WHERE id = 0", [])
+        })
+        .unwrap();
+    assert!(matches!(
+        store.commit_long_lived_plan(probe, profile(Some("pro"), "claude_pro", 100)),
+        Err(StoreOpError::Fenced { .. })
+    ));
+    assert!(store.is_fenced_out());
+    assert_eq!(envelope_bytes(&store), bytes);
+    assert_eq!(assert_current_end(&store, 1, END), incarnation);
+    assert_eq!(store.read_audit(None).unwrap().len(), audit);
+    assert!(!writes.has_changed().unwrap());
 }
 
 fn store_admin(

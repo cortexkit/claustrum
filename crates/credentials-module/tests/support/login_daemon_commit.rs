@@ -57,7 +57,10 @@ struct AnthropicReplay {
 #[async_trait::async_trait]
 impl HttpTransport for AnthropicReplay {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
-        // The plan check occurs after the exchange and before the deposit.
+        // The only GET in this sign-in is the Claude profile read that detects the
+        // subscription plan. It runs after the token exchange and before the record
+        // is saved, so moving the clock here proves the token's end date is taken
+        // from the exchange time, not the save time.
         self.clock.wall_ms.fetch_add(60_000, Ordering::SeqCst);
         self.transport.get(url, headers).await
     }

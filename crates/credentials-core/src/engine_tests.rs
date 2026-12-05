@@ -1043,6 +1043,37 @@ async fn a_waiter_rechecks_a_short_admin_replacement_instead_of_treating_it_as_a
 }
 
 #[tokio::test]
+async fn a_queued_ttl_read_shares_the_committed_version_without_a_second_exchange() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 155);
+    let id = "oauth:stub";
+    store.create(id, &stale_oauth_record()).unwrap();
+    let gate = ProviderGate::default();
+    let mut adapter = StubAdapter::new("stub");
+    adapter.paused = Some(gate.clone());
+    let (engine, calls) = engine(store, adapter);
+    let flight = engine.clone();
+    let leader = tokio::spawn(async move { flight.get(id, None, false).await });
+    gate.entered.notified().await;
+    let (queued, waiting) = tokio::sync::oneshot::channel();
+    engine.set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
+    let waiter = tokio::spawn(async move {
+        engine
+            .get_with_refresh_status(id, Some(7_200_000), false)
+            .await
+    });
+    waiting.await.unwrap();
+    gate.release.notify_one();
+    let leader = leader.await.unwrap().unwrap();
+    gate.release.notify_one();
+    let waiter = waiter.await.unwrap().unwrap();
+    assert_eq!(leader.record_version, 2);
+    assert_eq!(waiter.record.record_version, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(waiter.refreshed_for_min_ttl);
+}
+
+#[tokio::test]
 async fn concurrent_gets_single_flight_one_upstream_call() {
     let (root, d) = tmp_descriptor();
     let store = open_store(&d, 2);
@@ -1095,6 +1126,17 @@ fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
 struct RefreshLogs(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
 
 impl tracing::Subscriber for RefreshLogs {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::always()
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(tracing::metadata::LevelFilter::TRACE)
+    }
+
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         metadata.target() == "claustrum.refresh"
     }
@@ -1108,6 +1150,9 @@ impl tracing::Subscriber for RefreshLogs {
     fn exit(&self, _: &tracing::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() != "claustrum.refresh" {
+            return;
+        }
         struct Fields(BTreeMap<String, String>);
         impl tracing::field::Visit for Fields {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -1265,6 +1310,133 @@ async fn queued_gets_behind_an_admin_lock_share_the_failed_refresh() {
     assert_transport_failure(leader.await.unwrap());
     assert_transport_failure(waiter.await.unwrap());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn queued_refusals_belong_to_the_admitted_version_and_incarnation() {
+    enum Change {
+        BeforeExchange,
+        DuringExchange,
+        Recreate,
+    }
+
+    for change in [
+        Change::BeforeExchange,
+        Change::DuringExchange,
+        Change::Recreate,
+    ] {
+        let (_root, descriptor) = tmp_descriptor();
+        let store = open_store(&descriptor, 155);
+        let id = "oauth:stub";
+        let record = stale_oauth_record();
+        store.create(id, &record).unwrap();
+        let gate = ProviderGate::default();
+        let mut adapter = StubAdapter::new("stub");
+        adapter.fail = Some("transport");
+        adapter.paused = Some(gate.clone());
+        let (engine, calls) = engine(store, adapter);
+        let replace = || {
+            engine
+                .store()
+                .overwrite_unconditional_audited(id, &record, AuditCtx::admin(AuditOp::Overwrite))
+                .unwrap();
+        };
+        let (leader, waiter, case) = match change {
+            Change::BeforeExchange => {
+                let admin = engine.acquire_admin_lock(id).await;
+                let leader = queue_get_for_refresh(&engine, id).await;
+                let waiter = queue_get_for_refresh(&engine, id).await;
+                replace();
+                drop(admin);
+                gate.entered.notified().await;
+                (leader, waiter, "waiter observed an earlier version")
+            }
+            Change::DuringExchange | Change::Recreate => {
+                let flight = engine.clone();
+                let leader = tokio::spawn(async move { flight.get(id, None, false).await });
+                gate.entered.notified().await;
+                if matches!(change, Change::Recreate) {
+                    engine
+                        .store()
+                        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+                        .unwrap();
+                    engine.store().create(id, &record).unwrap();
+                    let waiter = queue_get_for_refresh(&engine, id).await;
+                    (leader, waiter, "waiter observed a different incarnation")
+                } else {
+                    let waiter = queue_get_for_refresh(&engine, id).await;
+                    replace();
+                    (leader, waiter, "locked version changed during the exchange")
+                }
+            }
+        };
+        gate.release.notify_one();
+        assert_transport_failure(leader.await.unwrap());
+        gate.release.notify_one();
+        assert_transport_failure(waiter.await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn queued_readers_receive_only_their_flights_exact_refusal() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+
+    struct Refusals(AtomicUsize);
+
+    #[async_trait]
+    impl RefreshAdapter for Refusals {
+        fn name(&self) -> &str {
+            "stub"
+        }
+
+        async fn refresh(
+            &self,
+            _: &OAuthCredential,
+            _: &dyn HttpTransport,
+        ) -> Result<RefreshedTokens, RefreshError> {
+            Err(match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => RefreshError::Transport("transport".into()),
+                1 => RefreshError::Decode("decode".into()),
+                _ => RefreshError::Status(429, "status".into()),
+            })
+        }
+    }
+
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 155);
+    let id = "oauth:stub";
+    store.create(id, &stale_oauth_record()).unwrap();
+    let adapter = Arc::new(Refusals(AtomicUsize::new(0)));
+    let engine = RefreshEngine::new(Arc::new(store), vec![adapter.clone()], Arc::new(NoHttp));
+    let mut admin = engine.acquire_admin_lock(id).await;
+    for (index, expected) in [("transport", None), ("decode", None), ("status", Some(429))]
+        .into_iter()
+        .enumerate()
+    {
+        let leader = queue_get_for_refresh(&engine, id).await;
+        let waiter = queue_get_for_refresh(&engine, id).await;
+        let next_admin = engine.acquire_admin_lock(id);
+        tokio::pin!(next_admin);
+        poll_fn(|cx| {
+            assert!(next_admin.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(admin);
+        for read in [leader, waiter] {
+            let refusal = match read.await.unwrap() {
+                Err(EngineError::RefreshFailed(err)) => {
+                    Some((err.variant_name(), err.provider_status()))
+                }
+                _ => None,
+            };
+            assert_eq!(refusal, Some(expected));
+        }
+        assert_eq!(adapter.0.load(Ordering::SeqCst), index + 1);
+        admin = next_admin.await;
+    }
 }
 
 #[tokio::test]
@@ -1677,6 +1849,42 @@ async fn invalid_grant_marks_needs_reauth() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[tokio::test]
+async fn a_forced_read_ignores_the_report_cooldown() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 155);
+    let id = "oauth:stub";
+    store.create(id, &unexpired_oauth_record()).unwrap();
+    report_stale(&store, id, 1);
+    let clock = Arc::new(AtomicI64::new(written_at(&store, id)));
+    let (engine, calls) = engine(store, StubAdapter::new("stub"));
+    let engine = engine.with_clock(pinned_clock(&clock));
+    let result = engine
+        .get_with_refresh_status(id, None, true)
+        .await
+        .unwrap();
+    assert_eq!(result.record.record_version, 2);
+    assert_eq!(result.refresh_deferred_until_ms, None);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(deferral_rows(engine.store(), id).len(), 0);
+}
+
+#[tokio::test]
+async fn a_fresh_read_refuses_an_unresolved_refresh_intent() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 155);
+    let id = "oauth:stub";
+    store.create(id, &unexpired_oauth_record()).unwrap();
+    store.open_intent(id, 1, "old-hash").unwrap();
+    let (engine, calls) = engine(store, StubAdapter::new("stub"));
+    let result = engine.get(id, None, false).await;
+    assert!(matches!(
+        result,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fresh_read_observing_an_intent_rechecks_after_definitive_refusal() {
     let (_root, descriptor) = tmp_descriptor();
@@ -1983,6 +2191,34 @@ async fn reconcile_hash_mismatch_is_needs_reauth() {
         }
     ));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn an_invalid_recovery_probe_clears_the_intent_and_latches_needs_reauth() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 155);
+    let id = "oauth:stub";
+    let record = stale_oauth_record();
+    store.create(id, &record).unwrap();
+    let hash =
+        crate::store::refresh_token_hash(record.oauth.as_ref().unwrap().refresh_token.expose());
+    store.open_intent(id, 1, &hash).unwrap();
+    let mut adapter = StubAdapter::new("stub");
+    adapter.check = Some(Ok(ValidityOutcome::Invalid));
+    let (engine, calls) = engine(store, adapter);
+    assert!(matches!(
+        engine.reconcile().await.unwrap().as_slice(),
+        [Reconciliation::NeedsReauth {
+            reason: ReauthReason::CheckInvalid,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        engine.store().get(id),
+        Err(StoreOpError::NeedsReauth)
+    ));
+    assert_eq!(engine.store().read_intent(id).unwrap(), None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

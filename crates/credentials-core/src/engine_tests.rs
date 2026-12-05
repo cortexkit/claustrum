@@ -1126,6 +1126,17 @@ fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
 struct RefreshLogs(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
 
 impl tracing::Subscriber for RefreshLogs {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::always()
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(tracing::metadata::LevelFilter::TRACE)
+    }
+
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         metadata.target() == "claustrum.refresh"
     }
@@ -1139,6 +1150,9 @@ impl tracing::Subscriber for RefreshLogs {
     fn exit(&self, _: &tracing::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() != "claustrum.refresh" {
+            return;
+        }
         struct Fields(BTreeMap<String, String>);
         impl tracing::field::Visit for Fields {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {

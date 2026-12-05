@@ -1,7 +1,8 @@
 //! Fleet wire operations over real vault stores and the Callosum outbound route.
 
 use crate::support::{
-    temp_root, HomeStore, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE,
+    temp_root, wait_for_signal, wait_until, HomeStore, Reply, SharedCallosumStandIn, VaultFixture,
+    TARGET_MODULE,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_module_probe::fleet_ops::{self, Answer};
@@ -47,11 +48,19 @@ struct Vault {
 }
 impl Vault {
     fn new(root: &std::path::Path, n: usize, callosum: &SharedCallosumStandIn) -> Self {
+        let vault = Self::new_without_self(root, n, callosum);
+        set_self(&vault.store, n);
+        vault
+    }
+    fn new_without_self(
+        root: &std::path::Path,
+        n: usize,
+        callosum: &SharedCallosumStandIn,
+    ) -> Self {
         let fixture =
             VaultFixture::new(root, &format!("vault-{n}"), &format!("{n:032x}"), callosum);
         let store = HomeStore::open(&fixture.data_dir).store;
         store.ensure_fleet_keys(1).unwrap();
-        set_self(&store, n);
         Self { fixture, store, n }
     }
     fn peer(&self) -> Value {
@@ -147,6 +156,50 @@ async fn shared_epoch(a: &Vault, b: &Vault, callosum: &SharedCallosumStandIn) {
     a.commit(&mint).await;
     b.ok("fleet.epoch_import", json!({"wrap":rotation(&mint,b.n)}))
         .await;
+}
+
+#[tokio::test]
+async fn fleet_entorhinal_mints_and_commits_after_learning_self_from_callosum() {
+    let root = temp_root("fleet-learn-self");
+    let callosum = SharedCallosumStandIn::start(&root).await;
+    let vault = Vault::new_without_self(&root, 1, &callosum);
+    let own = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
+    let snapshot = json!({"devices": [], "self": {"static_public_key_hex": "01".repeat(32)}});
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.peer_keys_read",
+        Reply::Ok(json!({"peers": []})),
+    );
+    assert_eq!(vault.store.federation_self_member().unwrap(), None);
+    assert_eq!(
+        vault
+            .call("fleet.epoch_mint", json!({"members": [own]}))
+            .await,
+        json!({"error":{"code":"fleet_epoch_unavailable","class":"transient"}})
+    );
+
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_read",
+        Reply::Ok(snapshot.clone()),
+    );
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_watch",
+        Reply::Watch(snapshot),
+    );
+    let worker = tokio::spawn(claustrum_module_probe::federation::sharing::run(
+        Arc::clone(&vault.store),
+        vault.fixture.outbound.clone(),
+    ));
+    // The worker opens the watch only after processing the startup read.
+    wait_until(|| callosum.saw_method("callosum.paired_devices_watch")).await;
+    let mint = vault
+        .ok("fleet.epoch_mint", json!({"members": [own]}))
+        .await;
+    vault.commit(&mint).await;
+    worker.abort();
+    assert!(wait_for_signal(worker).await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

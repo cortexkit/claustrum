@@ -2105,10 +2105,10 @@ with `ck auth login`, so each computer holds its own refresh token. Never copy
 refresh tokens revoke the whole login when two holders refresh it. A static API key does
 not rotate, so storing the same key on both computers with `ck auth put` is safe.
 
-Keep each rotating login on one home vault A. On each computer, obtain its own canonical
-member id from callosum (`fed-computer:<32 lowercase hex>`), pair the computers and run
-`ck auth transfer init --self <own-member>`. Callosum announces that vault's transfer
-public key. A mistaken self id is repaired with `ck auth federation self <own-member>`;
+Keep each rotating login on one home vault A. Each vault learns its own canonical member
+id (`fed-computer:<32 lowercase hex>`) from Callosum if it has none. Pair the computers
+and run `ck auth transfer init --self <own-member>`; Callosum announces that vault's
+transfer public key. To correct a mistaken self id, run `ck auth federation self <own-member>`;
 do not replace a healthy transfer key to change the self id.
 
 Deploy in producer-first order: release-1 harness recording, callosum's `callosum-self`,

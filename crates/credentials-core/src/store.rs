@@ -1773,7 +1773,7 @@ mod plan_tier_store_tests;
 
 #[path = "store_federation.rs"]
 mod federation_store;
-pub use federation_store::{HubLoginApply, HubLoginApplyMode};
+pub use federation_store::{HubLoginApply, HubLoginApplyMode, LearnSelfMemberOutcome};
 
 #[cfg(test)]
 #[path = "store_federation_tests.rs"]

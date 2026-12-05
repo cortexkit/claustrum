@@ -3,8 +3,7 @@
 //! another member's vault may do here).
 //!
 //! Every write here is a fenced transaction that commits its audit row with the
-//! mutation, as everywhere else in the store. Settings are changed by audited admin
-//! operations or by the daemon's config-file reader.
+//! mutation, as everywhere else in the store.
 
 use super::conditions::{remote_condition_conn, write_remote_condition_tx};
 use super::*;
@@ -30,6 +29,13 @@ use crate::refresh_adapters::anthropic::ADAPTER_NAME as ANTHROPIC_ADAPTER;
 /// The longest fetch-outcome code stored. Outcomes are refusal codes this vault
 /// chose (or `ok`), never text from a peer, so this bounds a column, not a format.
 const MAX_FETCH_OUTCOME_LEN: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LearnSelfMemberOutcome {
+    Learned,
+    AlreadySet,
+    Mismatch,
+}
 
 /// The longest pairing id stored. Callosum's pairing id is opaque and compared for
 /// equality only, so this bounds a column, not a format.
@@ -675,11 +681,38 @@ impl EncryptedStore {
         member: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.write_federation_self_member_audited(member, ctx, true)
+            .map(|outcome| outcome == LearnSelfMemberOutcome::Learned)
+    }
+
+    /// Learn the Callosum identity without replacing an operator's setting, even
+    /// when the operator sets it concurrently with the roster worker.
+    pub fn learn_federation_self_member_if_unset(
+        &self,
+        member: &str,
+    ) -> Result<LearnSelfMemberOutcome, StoreOpError> {
+        self.write_federation_self_member_audited(
+            member,
+            AuditCtx::vault(AuditOp::FederationSelfSet),
+            false,
+        )
+    }
+
+    fn write_federation_self_member_audited(
+        &self,
+        member: &str,
+        ctx: AuditCtx<'_>,
+        replace: bool,
+    ) -> Result<LearnSelfMemberOutcome, StoreOpError> {
         check_member_id(member)?;
         let audit_key = self.audit_key.clone();
         self.fenced_write(|tx| {
-            if read_setting(tx, SELF_MEMBER_SETTING)?.as_deref() == Some(member) {
-                return Ok(false);
+            match read_setting(tx, SELF_MEMBER_SETTING)?.as_deref() {
+                Some(current) if current == member => {
+                    return Ok(LearnSelfMemberOutcome::AlreadySet)
+                }
+                Some(_) if !replace => return Ok(LearnSelfMemberOutcome::Mismatch),
+                _ => {}
             }
             write_setting_tx(tx, SELF_MEMBER_SETTING, member)?;
             append_audit_tx(
@@ -693,7 +726,7 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            Ok(true)
+            Ok(LearnSelfMemberOutcome::Learned)
         })
         .map_err(StoreOpError::from)
     }

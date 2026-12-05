@@ -200,7 +200,10 @@ async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
         ),
         Err(credentials_core::store::StoreOpError::AlreadyExists)
     ));
-    assert_eq!(rig.home.store.federation_self_member().unwrap(), None);
+    assert_eq!(
+        rig.home.store.federation_self_member().unwrap().as_deref(),
+        Some("fed-computer:300c9c9603b92a4b39ed3958bf924011")
+    );
     assert!(!rig.home.store.federation_member_mapping().unwrap());
     assert_eq!(rig.home.store.verify_audit_chain().unwrap(), None);
     rig.stop().await;
@@ -864,6 +867,109 @@ fn method_count(rig: &Rig, method: &str) -> usize {
         .iter()
         .filter(|seen| seen.as_str() == method)
         .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn roster_learns_self_once_and_warns_once_without_overwriting() {
+    use claustrum_module_probe::federation::sharing::{
+        run_with_retry_timing_for_test, RetryTimingForTest,
+    };
+    use tracing::instrument::WithSubscriber;
+
+    let own = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
+    let first = json!({"devices": [], "self": {"static_public_key_hex": "01".repeat(32)}});
+    let other = json!({"devices": [], "self": {"static_public_key_hex": "02".repeat(32)}});
+    let rig = Rig::new("sharing-learn-self", first).await;
+    let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = &rig.home.store;
+    let before = store.read_audit(None).unwrap();
+    assert_eq!(store.federation_self_member().unwrap(), None);
+
+    let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(
+        run_with_retry_timing_for_test(Arc::clone(store), rig.vault.outbound.clone(), timing)
+            .with_subscriber(WarnCapture {
+                logs: Arc::clone(&warnings),
+                module: "federation::sharing",
+            }),
+    );
+    wait_until(|| rig.callosum.saw_method(WATCH)).await;
+    assert_eq!(
+        store.federation_self_member().unwrap().as_deref(),
+        Some(own)
+    );
+    let learned = store.read_audit(None).unwrap();
+    let [entry] = &learned[before.len()..] else {
+        panic!("expected one self-member audit row");
+    };
+    assert_eq!(entry.op, "federation_self_set");
+    assert_eq!(entry.actor, "vault");
+
+    // The watch starts with the same identity, then reports a different one twice.
+    assert_eq!(rig.callosum.watch_snapshot(Some(other.clone())).await, 1);
+    assert_eq!(rig.callosum.watch_snapshot(Some(other)).await, 1);
+    assert_eq!(rig.callosum.watch_snapshot(None).await, 1);
+    assert!(matches!(
+        wait_for_signal(retries.recv()).await,
+        Some(RetryTimingForTest::Sleeping(_))
+    ));
+    task.abort();
+    assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
+
+    assert_eq!(
+        store.federation_self_member().unwrap().as_deref(),
+        Some(own)
+    );
+    assert_eq!(store.read_audit(None).unwrap(), learned);
+    assert_eq!(
+        *warnings.lock().unwrap(),
+        ["message=Callosum self member differs from the vault setting; keeping the stored member;"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn roster_does_not_learn_an_absent_or_unavailable_self() {
+    use claustrum_module_probe::federation::sharing::{
+        run_with_retry_timing_for_test, RetryTimingForTest,
+    };
+
+    let rig = Rig::new("sharing-no-self", json!({"devices": []})).await;
+    let store = &rig.home.store;
+    let before = store.read_audit(None).unwrap();
+    let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(run_with_retry_timing_for_test(
+        Arc::clone(store),
+        rig.vault.outbound.clone(),
+        timing,
+    ));
+    assert!(matches!(
+        wait_for_signal(retries.recv()).await,
+        Some(RetryTimingForTest::Sleeping(_))
+    ));
+    assert_eq!(store.federation_self_member().unwrap(), None);
+    assert_eq!(store.read_audit(None).unwrap(), before);
+
+    rig.callosum.answer(
+        TARGET_MODULE,
+        READ,
+        Reply::Ok(json!({
+            "code": "fed_not_ready", "self": {"static_public_key_hex": "01".repeat(32)}
+        })),
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(matches!(
+        wait_for_signal(retries.recv()).await,
+        Some(RetryTimingForTest::Woke(_))
+    ));
+    assert!(matches!(
+        wait_for_signal(retries.recv()).await,
+        Some(RetryTimingForTest::Sleeping(_))
+    ));
+    assert_eq!(method_count(&rig, READ), 2);
+    assert_eq!(store.federation_self_member().unwrap(), None);
+    assert_eq!(store.read_audit(None).unwrap(), before);
+    task.abort();
+    assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
 }
 
 async fn paired_device_read_warning(reply: Reply) -> String {

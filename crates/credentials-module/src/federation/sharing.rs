@@ -10,10 +10,11 @@ use credentials_core::federation::{
     is_lower_hex_16_bytes, is_lower_hex_sha256, valid_pairing_id, VaultSharingMember,
 };
 use credentials_core::fleet::{FleetError, FleetRemoval};
-use credentials_core::store::EncryptedStore;
+use credentials_core::store::{EncryptedStore, LearnSelfMemberOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::ingress::{decode_self_member, Lookup};
 use super::outbound::{
     management_surface, OutboundClient, OutboundError, RouteCall, ADMIN_OP_BUDGET,
 };
@@ -176,6 +177,27 @@ fn request(method: &str) -> RouteCall {
         prelude: None,
         request: json!({"method": method, "params": {}}),
     }
+}
+
+async fn learn_self_member(
+    store: &Arc<EncryptedStore>,
+    body: &Value,
+    warned_mismatch: &mut bool,
+) -> Result<(), String> {
+    let Lookup::Found(member) = decode_self_member(body) else {
+        return Ok(());
+    };
+    let store = Arc::clone(store);
+    let outcome =
+        tokio::task::spawn_blocking(move || store.learn_federation_self_member_if_unset(&member))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+    if outcome == LearnSelfMemberOutcome::Mismatch && !*warned_mismatch {
+        *warned_mismatch = true;
+        tracing::warn!(target: "federation", "Callosum self member differs from the vault setting; keeping the stored member");
+    }
+    Ok(())
 }
 
 /// Validate the whole roster, commit its grant changes, and only then publish it.
@@ -427,6 +449,7 @@ async fn reconcile(
     removals: &Arc<PendingRemovals>,
 ) {
     let mut retries = RetryState::default();
+    let mut warned_mismatch = false;
     let mut writes = store.subscribe_writes();
     let mut enables = store.login_sharing_enables();
     'watching: loop {
@@ -438,6 +461,7 @@ async fn reconcile(
                 removals,
                 manifest_watches.as_deref(),
                 hub_pairings.as_ref(),
+                &mut warned_mismatch,
             );
             tokio::pin!(attempt);
             loop {
@@ -494,6 +518,7 @@ async fn watch(
     removals: &Arc<PendingRemovals>,
     manifest_watches: Option<&super::manifest_watch_ingress::ManifestWatchHub>,
     hub_pairings: Option<&PairingSnapshots>,
+    warned_mismatch: &mut bool,
 ) -> Result<(), String> {
     let snapshot = client
         .call(
@@ -508,6 +533,7 @@ async fn watch(
             }
             _ => error.message().to_string(),
         })?;
+    learn_self_member(&store, &snapshot, warned_mismatch).await?;
     apply(
         Arc::clone(&store),
         snapshot,
@@ -531,6 +557,7 @@ async fn watch(
             None => return Ok(()),
         };
         first = false;
+        learn_self_member(&store, &snapshot, warned_mismatch).await?;
         apply(
             Arc::clone(&store),
             snapshot,

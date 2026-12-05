@@ -1122,23 +1122,18 @@ fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
     );
 }
 
-#[derive(Clone, Default)]
-struct RefreshLogs(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+enum RefreshLogs {
+    Disabled,
+    Capture(Arc<Mutex<Vec<BTreeMap<String, String>>>>),
+}
 
 impl tracing::Subscriber for RefreshLogs {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        matches!(self, Self::Capture(_)) && metadata.target() == "claustrum.refresh"
     }
 
     fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-        Some(tracing::metadata::LevelFilter::TRACE)
-    }
-
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "claustrum.refresh"
+        matches!(self, Self::Disabled).then_some(tracing::metadata::LevelFilter::OFF)
     }
 
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
@@ -1150,9 +1145,7 @@ impl tracing::Subscriber for RefreshLogs {
     fn exit(&self, _: &tracing::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        if event.metadata().target() != "claustrum.refresh" {
-            return;
-        }
+        let Self::Capture(logs) = self else { return };
         struct Fields(BTreeMap<String, String>);
         impl tracing::field::Visit for Fields {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -1164,16 +1157,45 @@ impl tracing::Subscriber for RefreshLogs {
         }
         let mut fields = Fields(BTreeMap::new());
         event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
+        logs.lock().unwrap().push(fields.0);
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
     let (_root, descriptor) = tmp_descriptor();
     let id = "oauth:stub";
-    let logs = RefreshLogs::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    // With just one registered dispatcher, tracing caches new callsites using
+    // the registering thread's own default. Register a disabled dispatcher
+    // first so logging stays off until both dispatchers are in the registry.
+    let _disabled = tracing::Dispatch::new(RefreshLogs::Disabled);
+    let logs = Arc::default();
+    let _capture = tracing::subscriber::set_default(RefreshLogs::Capture(Arc::clone(&logs)));
+
+    // Let a thread without the capture hit the onset callsite first, as a
+    // parallel test could. Use a separate runtime so the test's own spawned
+    // refreshes still run on the thread that installed the capture.
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (_root, descriptor) = tmp_descriptor();
+                let store = open_store(&descriptor, 2);
+                store.create(id, &stale_oauth_record()).unwrap();
+                let mut adapter = StubAdapter::new("stub");
+                adapter.fail = Some("decode");
+                let (unobserved, _) = engine(store, adapter);
+                assert!(matches!(
+                    unobserved.get(id, None, false).await,
+                    Err(EngineError::RefreshFailed(RefreshError::Decode(_)))
+                ));
+            });
+    })
+    .join()
+    .unwrap();
+
     let now = Arc::new(AtomicI64::new(10_000));
 
     let store = open_store(&descriptor, 2);
@@ -1185,7 +1207,7 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
     for _ in 0..100 {
         assert_transport_failure(first.get(id, None, false).await);
     }
-    assert_eq!(logs.0.lock().unwrap().len(), 1);
+    assert_eq!(logs.lock().unwrap().len(), 1);
     drop(first);
 
     let mut adapter = StubAdapter::new("stub");
@@ -1199,7 +1221,7 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
             Err(EngineError::RefreshFailed(RefreshError::Decode(_)))
         ));
     }
-    assert_eq!(logs.0.lock().unwrap().len(), 1);
+    assert_eq!(logs.lock().unwrap().len(), 1);
     let recorded: (i64, i64, String) = restarted.store().with_raw_conn(|conn| conn.query_row(
         "SELECT started_at_ms, attempts, first_error_kind FROM refresh_outages WHERE credential_id = ?1", [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -1244,7 +1266,7 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
             b"refreshed-access"
         );
     }
-    let lines = logs.0.lock().unwrap();
+    let lines = logs.lock().unwrap();
     assert_eq!(
         lines.len(),
         2,

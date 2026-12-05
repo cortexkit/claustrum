@@ -3453,6 +3453,216 @@ fn refresh_commit_cannot_restore_non_active_records() {
 }
 
 #[test]
+fn refresh_commit_preserves_first_seen_for_a_reobserved_plan() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    let mut record = oauth_record();
+    let plan = crate::plan_detection::DetectedPlan {
+        tier: Some("pro".into()),
+        raw: None,
+        observed_at_ms: 100,
+    };
+    record.detected_plan = Some(plan);
+    store.create(id, &record).unwrap();
+    store
+        .open_intent(id, 1, &refresh_token_hash("refresh"))
+        .unwrap();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    record.detected_plan.as_mut().unwrap().observed_at_ms = 200;
+    store
+        .commit_refresh(id, 1, &incarnation, &record, None)
+        .unwrap();
+    let refreshed = store.get(id).unwrap();
+    assert_eq!(refreshed.detected_plan.unwrap().observed_at_ms, 200);
+    assert_eq!(refreshed.detected_plan_tier_observed_at_ms, Some(100));
+}
+
+#[test]
+fn refresh_commit_records_the_rotated_payload_in_audit() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    let mut record = oauth_record();
+    store.create(id, &record).unwrap();
+    store
+        .open_intent(id, 1, &refresh_token_hash("refresh"))
+        .unwrap();
+    record.oauth.as_mut().unwrap().access_token = "rotated-access".to_string().into();
+    record.payload = b"rotated-access".to_vec().into();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    let before = store.read_audit(None).unwrap().len();
+    store
+        .commit_refresh(id, 1, &incarnation, &record, None)
+        .unwrap();
+    let rows = store.read_audit(None).unwrap();
+    assert_eq!(rows.len(), before + 1);
+    let event = rows.last().unwrap();
+    assert_eq!(event.op, "refresh_commit");
+    let hash = hex32(&audit::payload_fingerprint(
+        &store.audit_key,
+        record.payload.expose(),
+    ));
+    assert_eq!(event.payload_hash.as_deref(), Some(hash.as_str()));
+}
+
+#[test]
+fn refresh_commit_rolls_back_if_the_intent_cannot_clear() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    let record = oauth_record();
+    store.create(id, &record).unwrap();
+    store.open_intent(id, 1, "old-hash").unwrap();
+    let intent = store.read_intent(id).unwrap();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    let before = store.read_audit(None).unwrap().len();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_intent_clear BEFORE DELETE ON refresh_intent \
+                 BEGIN SELECT RAISE(ABORT, 'test intent clear failure'); END;",
+            )
+        })
+        .unwrap();
+
+    let result = store.commit_refresh(id, 1, &incarnation, &record, None);
+    assert!(
+        matches!(result, Err(StoreOpError::Store(_))),
+        "expected a store error from intent deletion, got {result:?}"
+    );
+    assert_eq!(store.get(id).unwrap().record_version, 1);
+    assert_eq!(store.read_intent(id).unwrap(), intent);
+    assert_eq!(store.read_audit(None).unwrap().len(), before);
+}
+
+#[test]
+fn confirming_a_refresh_intent_requires_the_same_marker_and_record() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    store.create(id, &oauth_record()).unwrap();
+    store.open_intent(id, 1, "old-hash").unwrap();
+    let current = store.read_intent(id).unwrap().unwrap();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    let cases = [
+        (
+            "intent version",
+            RefreshIntent {
+                record_version: 2,
+                ..current.clone()
+            },
+            incarnation.as_str(),
+            1,
+        ),
+        (
+            "intent hash",
+            RefreshIntent {
+                old_refresh_hash: "earlier-hash".into(),
+                ..current.clone()
+            },
+            incarnation.as_str(),
+            1,
+        ),
+        (
+            "intent epoch",
+            RefreshIntent {
+                lease_epoch: current.lease_epoch + 1,
+                ..current.clone()
+            },
+            incarnation.as_str(),
+            1,
+        ),
+        (
+            "intent time",
+            RefreshIntent {
+                started_at_ms: current.started_at_ms - 1,
+                ..current.clone()
+            },
+            incarnation.as_str(),
+            1,
+        ),
+        (
+            "record incarnation",
+            current.clone(),
+            "11223344556677889900112233445566",
+            1,
+        ),
+        ("record version", current.clone(), incarnation.as_str(), 2),
+    ];
+    for (guard, checked, incarnation, version) in cases {
+        let result = store.confirm_refresh_intent_valid(&checked, incarnation, version);
+        assert!(
+            matches!(result, Err(StoreOpError::CasMismatch)),
+            "{guard}: {result:?}"
+        );
+        assert_eq!(
+            store.read_intent(id).unwrap().as_ref(),
+            Some(&current),
+            "{guard}"
+        );
+    }
+    store.mark_needs_reauth_retaining_intent(id).unwrap();
+    store
+        .confirm_refresh_intent_valid(&current, &incarnation, 1)
+        .unwrap();
+    assert_eq!(store.read_intent(id).unwrap(), None);
+    assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
+}
+
+#[test]
+fn confirming_a_refresh_intent_refuses_a_retired_record() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    store.create(id, &oauth_record()).unwrap();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    store
+        .retire_and_revoke_all_audited(id, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    store.open_intent(id, 1, "old-hash").unwrap();
+    let checked = store.read_intent(id).unwrap().unwrap();
+    let result = store.confirm_refresh_intent_valid(&checked, &incarnation, 1);
+    assert!(matches!(result, Err(StoreOpError::CasMismatch)));
+    assert_eq!(store.read_intent(id).unwrap(), Some(checked));
+}
+
+#[test]
+fn opening_a_refresh_intent_replaces_the_previous_version_and_hash() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    store.create(id, &oauth_record()).unwrap();
+    store.open_intent(id, 1, "old-hash").unwrap();
+    store.open_intent(id, 2, "new-hash").unwrap();
+    let current = store.read_intent(id).unwrap().unwrap();
+    assert_eq!(
+        (current.record_version, current.old_refresh_hash.as_str()),
+        (2, "new-hash")
+    );
+}
+
+#[test]
+fn reconcile_only_opens_a_parked_record_for_its_current_intent_version() {
+    let (_root, store) = tmp_store(155);
+    let id = "oauth:stub";
+    store.create(id, &oauth_record()).unwrap();
+    store.open_intent(id, 2, "old-hash").unwrap();
+    store.mark_needs_reauth_retaining_intent(id).unwrap();
+    let stale_version = store.read_intent(id).unwrap().unwrap();
+    assert!(matches!(
+        store.get_for_reconciliation(&stale_version),
+        Err(StoreOpError::NeedsReauth)
+    ));
+    store.open_intent(id, 1, "old-hash").unwrap();
+    let current = store.read_intent(id).unwrap().unwrap();
+    let result = store.get_for_reconciliation(&current);
+    assert!(
+        matches!(result, Ok((record, _)) if record.record_version == 1),
+        "expected parked record version 1 with its current intent"
+    );
+    store.clear_intent(id).unwrap();
+    assert!(matches!(
+        store.get_for_reconciliation(&current),
+        Err(StoreOpError::NeedsReauth)
+    ));
+}
+
+#[test]
 fn removal_reports_only_live_handles_and_revoke_all_is_idempotent() {
     let (_root, store) = tmp_store(156);
     store.create("id", &oauth_record()).unwrap();

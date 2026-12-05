@@ -1268,7 +1268,12 @@ fn now_ms() -> i64 {
 mod lock_registry_tests {
     use super::*;
     use crate::{
-        key::MasterKey, refresh_adapters::fixture::FixtureTransport, test_support::TestTempDir,
+        engine_tests::{
+            engine as stub_engine, open_store, tmp_descriptor, unexpired_oauth_record, StubAdapter,
+        },
+        key::MasterKey,
+        refresh_adapters::fixture::FixtureTransport,
+        test_support::TestTempDir,
     };
     use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
     use std::future::Future;
@@ -1348,6 +1353,60 @@ mod lock_registry_tests {
         drop(engine.inflight_lock("churn"));
         assert!(engine.inflight_lock("same").try_lock().is_err());
         drop(waiter_guard);
+    }
+
+    #[tokio::test]
+    async fn a_last_refresh_stamp_cannot_satisfy_a_new_forced_read() {
+        let (_root, descriptor) = tmp_descriptor();
+        let store = open_store(&descriptor, 155);
+        let id = "oauth:stub";
+        store.create(id, &unexpired_oauth_record()).unwrap();
+        let (engine, calls) = stub_engine(store, StubAdapter::new("stub"));
+        let _entry = engine.inflight_lock(id);
+        assert_eq!(engine.get(id, None, true).await.unwrap().record_version, 2);
+        assert_eq!(engine.get(id, None, true).await.unwrap().record_version, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_last_refresh_stamp_cannot_satisfy_a_replaced_record() {
+        for recreate in [false, true] {
+            let (_root, descriptor) = tmp_descriptor();
+            let store = open_store(&descriptor, 155);
+            let id = "oauth:stub";
+            let record = unexpired_oauth_record();
+            store.create(id, &record).unwrap();
+            let (engine, calls) = stub_engine(store, StubAdapter::new("stub"));
+            let _entry = engine.inflight_lock(id);
+            assert_eq!(engine.get(id, None, true).await.unwrap().record_version, 2);
+
+            let admin = engine.acquire_admin_lock(id).await;
+            if recreate {
+                engine
+                    .store()
+                    .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+                    .unwrap();
+                engine.store().create(id, &record).unwrap();
+            }
+            let (queued, waiting) = tokio::sync::oneshot::channel();
+            engine.set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
+            let flight = engine.clone();
+            let read = tokio::spawn(async move { flight.get(id, None, true).await });
+            waiting.await.unwrap();
+            engine
+                .store()
+                .overwrite_unconditional_audited(id, &record, AuditCtx::admin(AuditOp::Overwrite))
+                .unwrap();
+            drop(admin);
+
+            let refreshed = read.await.unwrap().unwrap();
+            assert_eq!(
+                refreshed.record_version,
+                if recreate { 3 } else { 4 },
+                "recreate={recreate}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
     }
 
     #[tokio::test]

@@ -8,6 +8,9 @@ use super::{
     AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs, ParsedOptions, RecordIdentity,
     SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
+use credentials_core::gateway::{
+    normalize_gateway_base_url, normalize_gateway_header_name, sort_gateway_headers, GatewayHeader,
+};
 use credentials_core::secret::Secret;
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -64,53 +67,22 @@ fn put_gateway_settings(
     let mut headers = put_option_values(args, "--gateway-header")
         .map(parse_gateway_header)
         .collect::<Result<Vec<_>, _>>()?;
-    headers.sort_by(|a, b| a.name.cmp(&b.name));
-    // Do not deduplicate: the shared validator refuses repeated names, including
-    // names that become equal after lowercasing.
+    sort_gateway_headers(&mut headers);
     Ok(Some(GatewaySettings {
         base_url,
         auth: GatewayAuth {
-            header: auth_header.to_ascii_lowercase(),
+            header: normalize_gateway_header_name(&auth_header),
             scheme: auth_scheme,
         },
         headers,
     }))
 }
 
-pub(super) fn parse_gateway_header(
-    value: &str,
-) -> Result<credentials_core::gateway::GatewayHeader, CliError> {
+pub(super) fn parse_gateway_header(value: &str) -> Result<GatewayHeader, CliError> {
     let (name, value) = value
         .split_once('=')
         .ok_or_else(|| CliError::Usage("--gateway-header needs name=value".into()))?;
-    Ok(credentials_core::gateway::GatewayHeader {
-        name: name.to_ascii_lowercase(),
-        value: value.trim().to_string(),
-    })
-}
-
-pub(super) fn normalize_gateway_base_url(base_url: &str) -> String {
-    // Preserve the path and explicit port spelling: URL parsers can repair invalid
-    // paths or discard default ports before the core validator sees them.
-    match base_url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-            let path = if path.is_empty() {
-                String::new()
-            } else {
-                format!("/{path}")
-            };
-            format!(
-                "{}://{}{}",
-                scheme.to_ascii_lowercase(),
-                authority.to_ascii_lowercase(),
-                path
-            )
-        }
-        None => base_url.to_string(),
-    }
-    .trim_end_matches('/')
-    .to_string()
+    Ok(GatewayHeader::normalized(name, value))
 }
 
 fn put_generate_hex(options: &ParsedOptions) -> Result<Option<usize>, CliError> {

@@ -1,0 +1,65 @@
+{
+  "result": {
+    "computer": "fed-computer:11111111111111111111111111111111",
+    "rows": [
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "api_key",
+        "name": "OpenAI (API Key)",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "category": "ai_models",
+        "gateway": {
+          "auth": {
+            "header": "authorization",
+            "scheme": "bearer"
+          },
+          "base_url": "https://gateway.example.com/v1",
+          "header_names": [
+            "x-acme-tenant"
+          ],
+          "name": "acme",
+          "vendor": "openai"
+        },
+        "groups": [
+          "llm-gateway"
+        ],
+        "id": "apikey:openai-gw-acme",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "api_key",
+        "name": "apikey:openai-gw-acme",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "90462d90012f3f7e1f044920b8c5a3f49ba4daa0b49566999907819fddb7512e",
+    "watch": true
+  }
+}

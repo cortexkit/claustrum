@@ -14,7 +14,9 @@ use tokio::sync::mpsc;
 
 use crate::{
     admin_surface::{AdminSurface, ConnectorAdmission as Admission},
-    read_surface::{project_inventory_provider, ReadError, ReadSurface},
+    read_surface::{
+        project_inventory_provider, InventoryProviderProjection, ReadError, ReadSurface,
+    },
     ModuleError,
 };
 
@@ -162,7 +164,12 @@ async fn answer_admission(
 fn category(groups: &[String], catalog: Option<&str>) -> Option<String> {
     for (names, category) in [
         (
-            &["llm-provider", "media-provider", "embedding-provider"][..],
+            &[
+                "llm-provider",
+                "llm-gateway",
+                "media-provider",
+                "embedding-provider",
+            ][..],
             "ai_models",
         ),
         (&["web-search"][..], "search"),
@@ -257,7 +264,7 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     let inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;
-    let attach_provider_id = |row: &mut Value, id: &str, incarnation: &str| {
+    let attach_provider = |row: &mut Value, id: &str, incarnation: &str, local: bool| {
         // Login adapters supply receiving hosts, not the Fusiform provider id.
         let provider = project_inventory_provider(
             id,
@@ -268,6 +275,19 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
         );
         if let Some(id) = provider.fusiform_provider_id() {
             row["fusiform_provider_id"] = json!(id);
+        }
+        if let (true, InventoryProviderProjection::Gateway(gateway)) = (local, provider) {
+            // The gateway validator matches this service to the stored provider id.
+            if let Some((vendor, name)) = id.split(':').nth(1).and_then(|s| s.split_once("-gw-")) {
+                let settings = &gateway.settings;
+                row["gateway"] = json!({
+                    "name": name,
+                    "vendor": vendor,
+                    "base_url": settings.base_url,
+                    "auth": settings.auth,
+                    "header_names": settings.headers.iter().map(|header| &header.name).collect::<Vec<_>>(),
+                });
+            }
         }
     };
     let mut rows = Vec::new();
@@ -282,7 +302,7 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             entry.permissions,
             None,
         );
-        attach_provider_id(&mut value, &record.id, &record.incarnation);
+        attach_provider(&mut value, &record.id, &record.incarnation, true);
         labels(
             &mut value,
             &record.identity,
@@ -305,7 +325,12 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                 json!({"step":"home", "state":match record.last_fetch_outcome.as_deref() {None => "unknown", Some("ok") => "done", Some(_) => "needed"}, "where":"computer"}),
             ),
         );
-        attach_provider_id(&mut value, &record.credential_id, &record.incarnation);
+        attach_provider(
+            &mut value,
+            &record.credential_id,
+            &record.incarnation,
+            false,
+        );
         labels(
             &mut value,
             &record.identity,

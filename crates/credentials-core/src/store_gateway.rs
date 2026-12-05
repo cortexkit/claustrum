@@ -131,6 +131,7 @@ impl EncryptedStore {
     /// Create a gateway key and its fixed metadata atomically under the writer lease,
     /// refusing a writer superseded by a newer lease holder.
     /// Unlike an ordinary deposit, catalog and registry category defaults do not apply.
+    /// Returns the incarnation of the row created by this transaction.
     pub fn gateway_create_audited(
         &self,
         credential_id: &str,
@@ -138,7 +139,7 @@ impl EncryptedStore {
         settings: &GatewaySettings,
         provider_ids: &[String],
         ctx: AuditCtx<'_>,
-    ) -> Result<(), StoreOpError> {
+    ) -> Result<String, StoreOpError> {
         refuse_incoming_agent_ssh(record)?;
         validate_gateway_settings(credential_id, settings, provider_ids)?;
         if record.kind != CredentialKind::ApiKey || record.refresh_adapter.is_some() {
@@ -178,7 +179,7 @@ impl EncryptedStore {
         let headers_json = serde_json::to_string(&settings.headers)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
 
-        let changed = self.fenced_write(|tx| {
+        let incarnation = self.fenced_write(|tx| {
             let n = tx.execute(
                 "INSERT INTO credentials \
                  (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) \
@@ -187,13 +188,13 @@ impl EncryptedStore {
                 rusqlite::params![credential_id, key_id_hex, blob, now],
             )?;
             if n == 0 {
-                return Ok(0);
+                return Ok(None);
             }
-            tx.execute(
+            let incarnation = tx.query_row(
                 "INSERT INTO credential_gateway_settings \
                  (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json) \
                  SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials \
-                 WHERE credential_id = ?1",
+                 WHERE credential_id = ?1 RETURNING incarnation",
                 rusqlite::params![
                     credential_id,
                     settings.base_url,
@@ -201,6 +202,7 @@ impl EncryptedStore {
                     settings.auth.scheme,
                     headers_json
                 ],
+                |row| row.get::<_, String>(0),
             )?;
             tx.execute(
                 "INSERT INTO credential_categories (credential_id, category) VALUES (?1, 'llm-gateway')",
@@ -236,11 +238,8 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            Ok(n)
+            Ok(Some(incarnation))
         })?;
-        if changed == 0 {
-            return Err(StoreOpError::AlreadyExists);
-        }
-        Ok(())
+        incarnation.ok_or(StoreOpError::AlreadyExists)
     }
 }

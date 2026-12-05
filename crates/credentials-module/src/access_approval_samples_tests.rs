@@ -1673,7 +1673,7 @@ async fn plugins_cases(s: &mut Samples) {
 }
 
 /// The sign-in catalog and starting a sign-in again by login id alone.
-async fn login_cases(s: &mut Samples) {
+async fn login_cases(s: &mut Samples) -> Value {
     let rig = desktop_rig().await;
     s.desktop(
         &rig,
@@ -1683,6 +1683,13 @@ async fn login_cases(s: &mut Samples) {
         Expect::Ok,
     )
     .await;
+    let catalog_with_gateway = s.cases.last().unwrap().clone();
+    // Keep the historical catalog case byte-identical while pinning the new reply separately.
+    s.cases.last_mut().unwrap()["body"]["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gateway")
+        .unwrap();
     for id in ["apikey:google", "oauth:google", "oauth:snowflake"] {
         rig.store
             .create(
@@ -1740,6 +1747,7 @@ async fn login_cases(s: &mut Samples) {
         Expect::Refused("invalid_params", "permanent"),
     )
     .await;
+    catalog_with_gateway
 }
 
 /// A statement no vault mints: one grant has a selector kind the contract does not
@@ -1758,7 +1766,7 @@ fn decoder_only(four: &Value) -> Value {
         "statement_sha256":sha256_hex(&bytes)})
 }
 
-async fn generate() -> (Samples, Value) {
+async fn generate() -> (Samples, Value, Value) {
     let mut s = Samples::default();
     s.at(NOW);
     let main = Vault::new("main").await;
@@ -1783,7 +1791,7 @@ async fn generate() -> (Samples, Value) {
     role_cases(&mut s).await;
     limit_cases(&mut s).await;
     plugins_cases(&mut s).await;
-    login_cases(&mut s).await;
+    let catalog_with_gateway = login_cases(&mut s).await;
     main.rig
         .bind(1, subc_protocol::Principal::Direct, None, None)
         .await;
@@ -1818,7 +1826,7 @@ async fn generate() -> (Samples, Value) {
     let without = &s.statements.last().unwrap()["statement_utf8"];
     assert!(!without.as_str().unwrap().contains("\"computer\""));
     let synthetic = decoder_only(&cards["four"]);
-    (s, synthetic)
+    (s, synthetic, catalog_with_gateway)
 }
 
 fn pretty(value: &Value) -> Vec<u8> {
@@ -1829,7 +1837,7 @@ fn pretty(value: &Value) -> Vec<u8> {
 
 #[tokio::test]
 async fn vault_access_approval_samples_regenerate_byte_for_byte() {
-    let (samples, synthetic) = generate().await;
+    let (samples, synthetic, catalog_with_gateway) = generate().await;
     let public_key = signer()
         .verifying_key()
         .to_encoded_point(false)
@@ -1856,6 +1864,10 @@ async fn vault_access_approval_samples_regenerate_byte_for_byte() {
         ("cases.json", cases),
         ("contract-fixtures.json", fixtures),
         ("decoder-only.json", synthetic),
+        (
+            "login-providers.gateway.json",
+            pretty(&catalog_with_gateway),
+        ),
     ];
     let sums: String = files
         .iter()
@@ -1873,11 +1885,12 @@ async fn vault_access_approval_samples_regenerate_byte_for_byte() {
         .chain([("SHA256SUMS", sums.as_bytes())])
     {
         let path = dir.join(name);
-        if emit {
+        let pinned = std::fs::read(&path).unwrap_or_default();
+        if emit && pinned != bytes {
             std::fs::write(&path, bytes).unwrap();
         } else {
             assert!(
-                std::fs::read(&path).unwrap_or_default() == bytes,
+                pinned == bytes,
                 "{name} differs; regenerate with CK_EMIT_SECRET_VECTORS=1"
             );
         }

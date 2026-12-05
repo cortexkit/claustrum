@@ -13,6 +13,49 @@ pub const MAX_GATEWAY_HEADER_NAME_BYTES: usize = 64;
 pub const MAX_GATEWAY_HEADER_VALUE_BYTES: usize = 1024;
 pub const MAX_GATEWAY_SLUG_BYTES: usize = 32;
 
+#[derive(Serialize)]
+pub struct GatewayKind {
+    pub name: &'static str,
+    pub auth_header: &'static str,
+    pub auth_scheme: &'static str,
+}
+
+pub const GATEWAY_KINDS: &[GatewayKind] = &[
+    GatewayKind {
+        name: "LiteLLM",
+        auth_header: "authorization",
+        auth_scheme: "bearer",
+    },
+    GatewayKind {
+        name: "Portkey",
+        auth_header: "x-portkey-api-key",
+        auth_scheme: "raw",
+    },
+    GatewayKind {
+        name: "Cloudflare AI Gateway",
+        auth_header: "cf-aig-authorization",
+        auth_scheme: "bearer",
+    },
+];
+
+#[derive(Serialize)]
+pub struct GatewayLoginVendor {
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+pub fn gateway_login_vendors() -> Vec<GatewayLoginVendor> {
+    let mut vendors: Vec<_> = MODEL_VENDOR_FUSIFORM_IDS
+        .iter()
+        .map(|(vendor, id)| GatewayLoginVendor {
+            id,
+            name: vendor.display_name(),
+        })
+        .collect();
+    vendors.sort_by_key(|vendor| (vendor.id != "anthropic", vendor.id));
+    vendors
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayAuth {
     pub header: String,
@@ -23,6 +66,15 @@ pub struct GatewayAuth {
 pub struct GatewayHeader {
     pub name: String,
     pub value: String,
+}
+
+impl GatewayHeader {
+    pub fn normalized(name: &str, value: &str) -> Self {
+        Self {
+            name: normalize_gateway_header_name(name),
+            value: value.trim().to_string(),
+        }
+    }
 }
 
 impl std::fmt::Debug for GatewayHeader {
@@ -40,6 +92,39 @@ pub struct GatewaySettings {
     pub auth: GatewayAuth,
     /// Kept as pairs so duplicate and misordered names reach validation unchanged.
     pub headers: Vec<GatewayHeader>,
+}
+
+pub fn normalize_gateway_header_name(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+pub fn sort_gateway_headers(headers: &mut [GatewayHeader]) {
+    // Keep duplicates so the validator can refuse names that collide after lowercasing.
+    headers.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+pub fn normalize_gateway_base_url(base_url: &str) -> String {
+    // Preserve the path and explicit port spelling: URL parsers can repair invalid
+    // paths or discard default ports before the validator sees them.
+    match base_url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let path = if path.is_empty() {
+                String::new()
+            } else {
+                format!("/{path}")
+            };
+            format!(
+                "{}://{}{}",
+                scheme.to_ascii_lowercase(),
+                authority.to_ascii_lowercase(),
+                path
+            )
+        }
+        None => base_url.to_string(),
+    }
+    .trim_end_matches('/')
+    .to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -673,6 +758,19 @@ mod tests {
             validate_gateway_settings(&format!("apikey:{too_long}"), &s, &[too_long]).unwrap_err(),
             GatewaySettingsRule::ProviderId,
         );
+    }
+
+    #[test]
+    fn gateway_login_vendors_have_one_named_entry_for_each_model_vendor() {
+        let vendors = gateway_login_vendors();
+        assert_eq!(vendors.len(), ModelVendor::ALL.len());
+        for vendor in ModelVendor::ALL {
+            let name = vendor.display_name();
+            assert!(!name.is_empty());
+            assert_eq!(vendors.iter().filter(|row| row.name == name).count(), 1);
+        }
+        assert_eq!(vendors[0].id, "anthropic");
+        assert!(vendors[1..].windows(2).all(|pair| pair[0].id < pair[1].id));
     }
 
     #[test]

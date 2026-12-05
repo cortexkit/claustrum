@@ -154,7 +154,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
     )
 }
 
-fn store_refusal(error: &StoreOpError) -> Value {
+pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
     use StoreOpError as E;
 
     if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {

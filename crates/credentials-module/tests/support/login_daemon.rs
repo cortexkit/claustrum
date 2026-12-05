@@ -22,6 +22,9 @@ mod commit_tests;
 #[path = "desktop_login_samples.rs"]
 mod desktop_samples;
 
+#[path = "desktop_key_samples.rs"]
+mod key_samples;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -1328,7 +1331,7 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
 }
 
 #[tokio::test]
-async fn login_params_are_never_in_request_debug_or_decode_refusals() {
+async fn desktop_login_and_key_params_are_never_in_request_debug_or_decode_refusals() {
     let rig = rig(TestHooks::default());
     bind_desktop(&rig).await;
     let marker = "never-print-inert-input";
@@ -1337,6 +1340,8 @@ async fn login_params_are_never_in_request_debug_or_decode_refusals() {
         "login.start",
         "login.watch",
         "login.cancel",
+        "gateway.create",
+        "apikey.create",
     ] {
         let malformed = json!({"key":marker,"session":false});
         let request = ReadRequest {

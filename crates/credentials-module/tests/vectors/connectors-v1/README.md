@@ -8,7 +8,11 @@ bodies, `watch.json` is the first StreamData body (with a fixed watch epoch), an
 The `*.refused.unstamped.json` files are route Error bodies with code
 `operator_carrier_required`, recorded from direct binds with no desktop stamp:
 one each for `connectors.list`, `connectors.watch`, `enrollment.list`, and
-`login.providers`. `gateway.json` is a `connectors.list` Response body for a vault holding one company AI gateway key (`apikey:openai-gw-acme`) next to one ordinary catalog API key (`apikey:openai`): the gateway row has `kind: "api_key"`, `name` equal to the id, `groups: ["llm-gateway"]`, and neither `fusiform_provider_id` nor `category`. `SHA256SUMS` covers the nine JSON files.
+`login.providers`. `gateway.json` is the original `connectors.list` Response body
+for a vault holding a company AI gateway key next to a catalog API key.
+`gateway.metadata.json` records the same rows with `category: "ai_models"` and
+the new `gateway` metadata on the gateway row, including fixed-header names only.
+`SHA256SUMS` covers all ten JSON files.
 
 Regenerate through the route handlers:
 

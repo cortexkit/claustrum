@@ -4694,8 +4694,9 @@ and the vault's health counts.
 | `kind` | `account` or `api_key`. |
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
+| `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
+| `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
@@ -4758,6 +4759,8 @@ and no row for the signing key. The Anthropic login and its copy carry
 carries `embedding-provider` among its `groups`; the unmapped key carries `[]`.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other admitted
 shapes. The `*.refused.unstamped.json` samples record carrier refusals here and in § 16a.
+`gateway.metadata.json` shows the current gateway row beside a catalog API key;
+`gateway.json` is the original recording without the added fields.
 `CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
 only the random watch epoch is normalized to the sample's fixed value.
 
@@ -4793,7 +4796,8 @@ plugin's time. A failed last-use write does not change the call's reply.
 
 ### `login.providers`
 
-Returns `{"providers": [...]}`: one row per sign-in the desktop can start, from the
+Returns `{"providers": [...], "gateway"?: {...}}`. `providers` has one row per
+sign-in the desktop can start, from the
 login table and the API-key table, sorted by `id`. Several rows may share a
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 exactly when `login.start` with that `provider` and `id` would start it; Google
@@ -4808,9 +4812,17 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 
+`gateway`, when present, supplies the desktop's company AI gateway form choices:
+
+- `kinds`: `{name, auth_header, auth_scheme}` entries for LiteLLM, Portkey, and
+  Cloudflare AI Gateway. The app supplies its own “Other” choice for manual auth.
+- `vendors`: `{id, name}` entries with the model vendors' routing ids and display
+  names, Anthropic first and then ascending by id. Send `id` as `gateway.create`
+  `vendor`, not the display name.
+
 Samples of both, recorded from the handlers, are in
 `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`
-(§ 20a).
+(§ 20a). `login-providers.gateway.json` records the reply with the optional member.
 
 ## 17. GitHub manifest bindings and activation
 
@@ -7691,6 +7703,64 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 
 Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
 are on master and CI is green. The tag is immutable once created.
+
+## 22. Desktop key creation (`gateway.create`, `apikey.create`)
+
+Both are create-only mutations on the trusted desktop route (§ 20). Without
+the daemon's `operator_app` stamp the caller gets an `operator_carrier_required`
+route `Error` before parameter validation or lookup. A person confirms in the
+app; no approving-device signature is needed. The key is a string sent on the
+local route. The vault does not echo it or run a live check.
+
+Params are closed JSON objects. Unknown fields, including fields in `auth`, or
+the wrong shape or types give `result.error {code:"invalid_params", class:"permanent"}`.
+Success is `result {id, incarnation}` for the new row. A taken id gives `exists`
+without replacing the record. These refusals leave the vault unchanged. Both
+writes use the same `operator_app:alfonso-desktop` audit actor as desktop actions.
+
+### `gateway.create`
+
+Send `{vendor, name, base_url, auth: {header, scheme}, headers, key}`, with
+`headers` an object mapping fixed-header names to values (use `{}` for none).
+The vault derives `apikey:<vendor>-gw-<name>` and provider id
+`<vendor>-gw-<name>`. It lowercases the address scheme, host, and header names,
+removes trailing slashes, trims fixed-header values, and sorts the fixed headers
+by name, as `ck auth` does. The address must be an API root: `https`, or `http`
+only on `localhost`, decimal IPv4 loopback (`127.x.x.x`) or `[::1]`, at most
+512 bytes, with no user info, query, fragment, or percent escapes. A URL ending
+in `/messages` or `/v1/messages` is refused.
+
+The existing `admin.gateway_create` transaction saves the key and fixed settings,
+adds group `llm-gateway` and the derived provider id, and records the `put` and
+`gateway_create` audit rows. The new row appears in `connectors.list` (§ 16).
+The existing validator's `invalid_gateway_settings` refusal is a permanent
+`result.error` with a `rule` field: `credential_id`, `base_url`, `base_url_path`,
+`base_url_length`, `auth`, `header_count`, `header_name`, `header_value`, or
+`provider_id`. The admin-only `kind` rule cannot be reached because the desktop
+operation always constructs a static API-key record. See the
+[admin gateway rules](#company-ai-gateway-credentials) for validation details.
+
+### `apikey.create`
+
+Send `{name, key}`. `name` is `provider` or `provider:label`, as accepted by
+the `ck auth` API-key naming prompt. The provider and optional label are nonempty
+and do not contain whitespace or control characters; the provider cannot contain
+`|`, and a label cannot contain another `:`. The vault derives `apikey:<name>`.
+
+| Permanent refusal (`result.error.code`) | Meaning |
+|---|---|
+| `invalid_name` | The name fails the CLI naming rules; `message` carries the CLI's rule text. |
+| `gateway_name` | The provider segment contains `-gw-`; use `gateway.create`. |
+| `catalog_provider` | The provider is a catalog API-key offering, with or without a label. `login_id` names the catalog offering to open instead. |
+
+The normal static-key `put` create applies any saved categories and provider ids
+for that service in the same transaction, including the `set_providers` audit row
+when ids are applied. An unregistered service has no groups or provider ids.
+Neither case changes the provider's registration.
+
+`desktop-key-create.json` in `crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/`
+records both handlers, including the unstamped refusals and a named key's inventory
+row without groups. Regenerate it with the desktop samples command above.
 
 ## Development desktop approvals
 

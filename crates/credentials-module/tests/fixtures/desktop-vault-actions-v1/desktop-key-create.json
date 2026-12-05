@@ -1,0 +1,288 @@
+{
+  "apikey.create": {
+    "catalog_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "catalog_provider",
+            "login_id": "apikey:openai"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "The requested item already exists."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "gateway_name": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "gateway_name"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_name": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_name",
+            "message": "use a provider name and optionally one non-empty :label, without spaces"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_params": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The key creation parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "inventory": {
+      "body": {
+        "result": {
+          "rows": [
+            {
+              "groups": [],
+              "id": "apikey:unlisted-service",
+              "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "kind": "api_key",
+              "name": "apikey:unlisted-service",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "groups": [],
+              "id": "apikey:unlisted-service:work",
+              "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "kind": "api_key",
+              "name": "apikey:unlisted-service:work",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "bf2e18f95a9f768c0e9cb4308dd5d42c00d9779035e5f15ad3aa6bcefc6046dc",
+          "watch": true
+        }
+      },
+      "frame": "Response"
+    },
+    "success": {
+      "body": {
+        "result": {
+          "id": "apikey:unlisted-service",
+          "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "frame": "Response"
+    },
+    "success_with_label": {
+      "body": {
+        "result": {
+          "id": "apikey:unlisted-service:work",
+          "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "frame": "Response"
+    },
+    "unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    }
+  },
+  "gateway.create": {
+    "exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "The requested item already exists."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_gateway_settings": {
+      "auth": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "auth"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "base_url": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "base_url"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "base_url_length": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "base_url_length"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "base_url_path": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "base_url_path"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "credential_id": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "credential_id"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "header_count": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "header_count"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "header_name": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "header_name"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "header_value": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "header_value"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "provider_id": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_gateway_settings",
+              "rule": "provider_id"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "invalid_params": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The key creation parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "success": {
+      "body": {
+        "result": {
+          "id": "apikey:openai-gw-acme",
+          "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "frame": "Response"
+    },
+    "unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    }
+  },
+  "v": "ck-desktop-key-create-samples/v1"
+}

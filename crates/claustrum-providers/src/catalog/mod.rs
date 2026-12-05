@@ -108,6 +108,27 @@ impl ModelVendor {
             Self::Inception => "inception",
         }
     }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAI => "OpenAI",
+            Self::Google => "Google",
+            Self::XAI => "xAI",
+            Self::DeepSeek => "DeepSeek",
+            Self::Mistral => "Mistral AI",
+            Self::Moonshot => "Moonshot AI",
+            Self::Zhipu => "Zhipu AI",
+            Self::Meta => "Meta",
+            Self::Qwen => "Qwen (Alibaba)",
+            Self::Perplexity => "Perplexity",
+            Self::Nvidia => "NVIDIA",
+            Self::MiniMax => "MiniMax",
+            Self::Xiaomi => "Xiaomi",
+            Self::StepFun => "StepFun",
+            Self::Inception => "Inception Labs",
+        }
+    }
 }
 
 /// Provider identities used to resolve model-family routing aliases, not key offerings.

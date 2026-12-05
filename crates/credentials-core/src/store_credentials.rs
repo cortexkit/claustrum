@@ -357,7 +357,51 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<RecordIdentity, StoreOpError> {
-        self.create_with_category_selection_audited(credential_id, record, ctx, None)
+        self.create_with_category_selection_audited(
+            credential_id,
+            record,
+            ctx,
+            None,
+            |_, identity| Ok(Ok(identity)),
+        )
+    }
+
+    /// Create a new record with its registered category and provider-id defaults,
+    /// returning the incarnation from the same transaction as the deposit.
+    pub fn create_with_registered_defaults_audited(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+    ) -> Result<String, StoreOpError> {
+        self.create_with_category_selection_audited(credential_id, record, ctx, None, |tx, _| {
+            let registered = registered_providers::from_conn(tx)?;
+            if let Some(provider) =
+                registered_providers::RegisteredProvider::for_id(&registered, credential_id)
+            {
+                let ids = &provider.provider_ids;
+                if !ids.is_empty() {
+                    if let Err(error) = crate::provider_ids::check_provider_ids(ids) {
+                        return Ok(Err(error));
+                    }
+                    if let Err(error) = self.set_providers_in_tx(
+                        tx,
+                        credential_id,
+                        SetProvidersMode::Add,
+                        ids,
+                        AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor),
+                    )? {
+                        return Ok(Err(error));
+                    }
+                }
+            }
+            let incarnation = tx.query_row(
+                "SELECT incarnation FROM credentials WHERE credential_id = ?1",
+                [credential_id],
+                |row| row.get(0),
+            )?;
+            Ok(Ok(incarnation))
+        })
     }
 
     /// Deposit a static credential with an explicit category set instead of defaults.
@@ -395,17 +439,21 @@ impl EncryptedStore {
             record,
             AuditCtx::route_admin(AuditOp::Put, actor),
             Some(&categories),
+            |_, _| Ok(Ok(())),
         )
-        .map(|_| ())
     }
 
-    fn create_with_category_selection_audited(
+    fn create_with_category_selection_audited<T>(
         &self,
         credential_id: &str,
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         categories: Option<&[String]>,
-    ) -> Result<RecordIdentity, StoreOpError> {
+        finish: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            RecordIdentity,
+        ) -> rusqlite::Result<Result<T, StoreOpError>>,
+    ) -> Result<T, StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         // A retry as create must not bypass the write check for the vault's
         // active transfer key.
@@ -414,14 +462,17 @@ impl EncryptedStore {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
-            self.create_with_category_selection_in_tx(
+            match self.create_with_category_selection_in_tx(
                 tx,
                 credential_id,
                 record,
                 ctx,
                 now_ms(),
                 categories,
-            )
+            )? {
+                Ok(identity) => finish(tx, identity),
+                Err(error) => Ok(Err(error)),
+            }
         })
     }
 

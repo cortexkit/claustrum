@@ -1,0 +1,327 @@
+use super::*;
+use crate::operator_op_tests::desktop_samples::sample;
+
+const KEY: &str = "fixture-private-desktop-key";
+const HEADER_VALUE: &str = "fixture-fixed-header-value";
+const GATEWAY_ID: &str = "apikey:openai-gw-acme";
+const KEY_ID: &str = "apikey:unlisted-service";
+const NAMED: &str = "unlisted-service";
+const INCARNATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn key_rig() -> Rig {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    for seed in ["apikey:active", "apikey:dead"] {
+        rig.store
+            .remove_audited(seed, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+    }
+    rig
+}
+
+fn gateway() -> Value {
+    json!({
+        "vendor":"openai", "name":"acme", "base_url":"HTTPS://Gateway.Example.Com/v1/",
+        "auth":{"header":"Authorization", "scheme":"bearer"},
+        "headers":{"Z-Team":format!(" {HEADER_VALUE} "), "a-project":"project"},
+        "key":KEY,
+    })
+}
+
+fn named(name: &str) -> Value {
+    json!({"name":name, "key":KEY})
+}
+
+fn snapshot(rig: &Rig) -> (Option<(i64, String)>, u64, Value) {
+    (
+        rig.store.audit_tip().unwrap(),
+        rig.store.grants_generation().unwrap(),
+        crate::connectors::list(&rig.store).unwrap(),
+    )
+}
+
+async fn refused(rig: &Rig, method: &str, params: Value, code: &str) -> Value {
+    let before = snapshot(rig);
+    let frame = raw_reply(rig, method, params).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let captured = sample(&frame);
+    assert_eq!(captured["body"]["result"]["error"]["code"], code);
+    assert_eq!(snapshot(rig), before, "{method}: {code} changed the vault");
+    captured
+}
+
+async fn unstamped(rig: &Rig, method: &str, params: Value) -> Value {
+    let before = snapshot(rig);
+    let frame = raw_reply(rig, method, params).await;
+    assert_operator_carrier_required(frame.header.ty, &frame.body, method);
+    assert_eq!(
+        snapshot(rig),
+        before,
+        "{method} wrote without a desktop stamp"
+    );
+    sample(&frame)
+}
+
+#[tokio::test]
+async fn gateway_create_refuses_unstamped_route_before_parameter_validation() {
+    let rig = key_rig();
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    unstamped(&rig, "gateway.create", gateway()).await;
+    unstamped(&rig, "gateway.create", json!({})).await;
+    assert!(matches!(
+        rig.store.meta(GATEWAY_ID),
+        Err(StoreOpError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn apikey_create_refuses_catalog_provider_even_with_a_label() {
+    let rig = key_rig();
+    bind_desktop(&rig).await;
+    for (name, id) in [
+        ("openai", "apikey:openai"),
+        ("openai:work", "apikey:openai:work"),
+    ] {
+        let captured = refused(&rig, "apikey.create", named(name), "catalog_provider").await;
+        assert_eq!(
+            captured["body"]["result"]["error"]["login_id"],
+            "apikey:openai"
+        );
+        assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
+    }
+}
+
+fn assert_audit(rig: &Rig, ops: &[AuditOp]) {
+    let entries = rig.store.read_audit(Some(ops.len())).unwrap();
+    assert_eq!(entries.len(), ops.len());
+    for (entry, op) in entries.iter().zip(ops) {
+        assert_eq!(entry.op, op.as_str());
+        assert_eq!(entry.actor, "operator_app:alfonso-desktop");
+    }
+}
+
+async fn created(rig: &Rig, method: &str, params: Value, expected_id: &str) -> Value {
+    let frame = raw_reply(rig, method, params).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let mut captured = sample(&frame);
+    let incarnation = rig.store.credential_incarnation(expected_id).unwrap();
+    assert!(incarnation.len() == 32 && incarnation.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        captured["body"]["result"],
+        json!({"id":expected_id, "incarnation":incarnation})
+    );
+    assert!(rig.store.get(expected_id).unwrap().payload.expose() == KEY.as_bytes());
+    // Sample files use a stable incarnation, after checking the actual write's receipt.
+    captured["body"]["result"]["incarnation"] = json!(INCARNATION);
+    captured
+}
+
+#[tokio::test]
+async fn apikey_create_uses_saved_defaults_and_rolls_back_if_stamping_ids_fails() {
+    let rig = key_rig();
+    bind_desktop(&rig).await;
+    rig.store
+        .set_registered_provider_audited(
+            NAMED,
+            &["web-search".into()],
+            &["saved-route".into()],
+            AuditCtx::admin(AuditOp::ProviderSet),
+        )
+        .unwrap();
+    let registered = rig.store.registered_providers().unwrap();
+    created(&rig, "apikey.create", named(NAMED), KEY_ID).await;
+    let meta = rig.store.meta(KEY_ID).unwrap();
+    assert_eq!(meta.categories, ["web-search"]);
+    assert_eq!(meta.provider_ids, ["saved-route"]);
+    assert_audit(&rig, &[AuditOp::Put, AuditOp::SetProviders]);
+
+    // Fail after the ordinary create has inserted the record and audit row.
+    rig.db()
+        .execute_batch(
+            "CREATE TRIGGER reject_test_provider_id BEFORE INSERT ON credential_provider_ids \
+         BEGIN SELECT RAISE(ABORT, 'fixture provider-id failure'); END;",
+        )
+        .unwrap();
+    refused(
+        &rig,
+        "apikey.create",
+        named("unlisted-service:rollback"),
+        "store_error",
+    )
+    .await;
+    assert!(matches!(
+        rig.store.meta("apikey:unlisted-service:rollback"),
+        Err(StoreOpError::NotFound)
+    ));
+    assert_eq!(rig.store.registered_providers().unwrap(), registered);
+}
+
+async fn capture_gateway() -> Value {
+    let rig = key_rig();
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let unstamped = unstamped(&rig, "gateway.create", gateway()).await;
+    bind_desktop(&rig).await;
+
+    let mut invalid = serde_json::Map::new();
+    for (rule, field, value) in [
+        ("credential_id", "name", json!("two words")),
+        ("base_url", "base_url", json!("http://gateway.example.com")),
+        (
+            "base_url_path",
+            "base_url",
+            json!("https://gateway.example.com/v1/messages"),
+        ),
+        (
+            "base_url_length",
+            "base_url",
+            json!(format!("https://gateway.example.com/{}", "x".repeat(512))),
+        ),
+        (
+            "auth",
+            "auth",
+            json!({"header":"authorization","scheme":"basic"}),
+        ),
+        (
+            "header_count",
+            "headers",
+            json!((0..9)
+                .map(|i| (format!("x-{i}"), HEADER_VALUE))
+                .collect::<std::collections::BTreeMap<_, _>>()),
+        ),
+        (
+            "header_name",
+            "headers",
+            json!({"authorization":HEADER_VALUE}),
+        ),
+        (
+            "header_value",
+            "headers",
+            json!({"x-team":format!(r#"{{"example":"{HEADER_VALUE}"}}"#)}),
+        ),
+        ("provider_id", "vendor", json!("unlisted-vendor")),
+    ] {
+        let mut params = gateway();
+        params[field] = value;
+        let captured = refused(&rig, "gateway.create", params, "invalid_gateway_settings").await;
+        assert_eq!(captured["body"]["result"]["error"]["rule"], rule);
+        invalid.insert(rule.into(), captured);
+    }
+    for (field, value, rule) in [
+        (
+            "headers",
+            json!({"X-Team":"one", "x-team":"two"}),
+            "header_name",
+        ),
+        ("vendor", json!("openai-gw-other"), "provider_id"),
+    ] {
+        let mut params = gateway();
+        params[field] = value;
+        let captured = refused(&rig, "gateway.create", params, "invalid_gateway_settings").await;
+        assert_eq!(captured["body"]["result"]["error"]["rule"], rule);
+    }
+    let mut params = gateway();
+    params["auth"]["extra"] = json!(true);
+    let malformed = refused(&rig, "gateway.create", params, "invalid_params").await;
+    let mut params = gateway();
+    params["auth"] = json!(["authorization", "bearer"]);
+    refused(&rig, "gateway.create", params, "invalid_params").await;
+
+    let success = created(&rig, "gateway.create", gateway(), GATEWAY_ID).await;
+    let stored = rig.store.gateway_settings(GATEWAY_ID).unwrap().unwrap();
+    assert_eq!(stored.settings.base_url, "https://gateway.example.com/v1");
+    assert_eq!(stored.settings.auth.header, "authorization");
+    let headers: Vec<_> = stored
+        .settings
+        .headers
+        .iter()
+        .map(|h| (h.name.as_str(), h.value.as_str()))
+        .collect();
+    assert!(headers == [("a-project", "project"), ("z-team", HEADER_VALUE)]);
+    let meta = rig.store.meta(GATEWAY_ID).unwrap();
+    assert_eq!(meta.categories, ["llm-gateway"]);
+    assert_eq!(meta.provider_ids, ["openai-gw-acme"]);
+    assert_audit(&rig, &[AuditOp::Put, AuditOp::GatewayCreate]);
+    let exists = refused(&rig, "gateway.create", gateway(), "exists").await;
+    json!({"success":success, "unstamped":unstamped, "invalid_gateway_settings":invalid,
+        "invalid_params":malformed, "exists":exists})
+}
+
+async fn capture_named() -> Value {
+    let rig = key_rig();
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let unstamped = unstamped(&rig, "apikey.create", named(NAMED)).await;
+    bind_desktop(&rig).await;
+    let malformed = refused(
+        &rig,
+        "apikey.create",
+        json!({"name":NAMED, "key":KEY, "extra":true}),
+        "invalid_params",
+    )
+    .await;
+    refused(
+        &rig,
+        "apikey.create",
+        json!({"name":NAMED, "key":KEY, "enrollment_token":"fixture"}),
+        "invalid_params",
+    )
+    .await;
+    let invalid_name = refused(&rig, "apikey.create", named("two words"), "invalid_name").await;
+    assert_eq!(
+        invalid_name["body"]["result"]["error"]["message"],
+        "use a provider name and optionally one non-empty :label, without spaces"
+    );
+    let gateway_name = refused(
+        &rig,
+        "apikey.create",
+        named("openai-gw-acme"),
+        "gateway_name",
+    )
+    .await;
+    let catalog_provider =
+        refused(&rig, "apikey.create", named("openai"), "catalog_provider").await;
+    assert_eq!(
+        catalog_provider["body"]["result"]["error"]["login_id"],
+        "apikey:openai"
+    );
+    let success = created(&rig, "apikey.create", named(NAMED), KEY_ID).await;
+    assert_audit(&rig, &[AuditOp::Put]);
+    let label_id = "apikey:unlisted-service:work";
+    let label = created(
+        &rig,
+        "apikey.create",
+        named("unlisted-service:work"),
+        label_id,
+    )
+    .await;
+    let exists = refused(&rig, "apikey.create", named(NAMED), "exists").await;
+    assert!(rig.store.registered_providers().unwrap().is_empty());
+
+    for id in [KEY_ID, label_id] {
+        assert!(rig.store.provider_ids(id).unwrap().is_empty());
+        rig.store
+            .force_credential_incarnation_for_test(id, INCARNATION);
+    }
+    let inventory = sample(&raw_reply(&rig, "connectors.list", json!({})).await);
+    let rows = inventory["body"]["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, id) in rows.iter().zip([KEY_ID, label_id]) {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["groups"], json!([]));
+        assert!(row.get("gateway").is_none());
+        assert!(row.get("category").is_none());
+    }
+    json!({"success":success, "success_with_label":label, "inventory":inventory,
+        "unstamped":unstamped, "invalid_params":malformed, "invalid_name":invalid_name,
+        "gateway_name":gateway_name, "catalog_provider":catalog_provider, "exists":exists})
+}
+
+pub(super) async fn capture() -> Value {
+    let captures = json!({"v":"ck-desktop-key-create-samples/v1",
+        "gateway.create":capture_gateway().await, "apikey.create":capture_named().await});
+    let samples = captures.to_string();
+    assert!(!samples.contains(KEY));
+    assert!(!samples.contains(HEADER_VALUE));
+    captures
+}

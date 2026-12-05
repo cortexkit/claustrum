@@ -1,0 +1,55 @@
+{
+  "result": {
+    "rows": [
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:dated",
+        "incarnation": "11111111111111111111111111111111",
+        "kind": "account",
+        "name": "Claude",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "token_ends_at_ms": 1735689600000
+      },
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:refreshing",
+        "incarnation": "22222222222222222222222222222222",
+        "kind": "account",
+        "name": "Claude",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "0a50c3951afb461fb468285e1e54c73da36c8ac6b7164e382bcd3c1ca94808e4",
+    "watch": true
+  }
+}

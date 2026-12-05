@@ -10,6 +10,8 @@
 #[path = "support/payload_file.rs"]
 mod payload_file;
 use payload_file::payload_file;
+#[path = "support/claude_token_samples.rs"]
+mod claude_token_samples;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -134,6 +136,29 @@ fn malformed_key_before_bootstrap_grant_leaves_no_vault() {
         "--operation",
         "list",
     ]);
+}
+
+#[test]
+fn claude_token_list_json_sample_is_recorded_through_cli() {
+    use claude_token_samples::{pin_sample, seed_inventory, DATED_ID, ENDS_AT_MS, REFRESHING_ID};
+
+    let vault = JsonVault::new("claude-token-list-json");
+    vault.bootstrap();
+    seed_inventory(&vault.store(), &vault.data_dir.join("store.db"));
+    let out = vault.run(&["list", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = doc["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], DATED_ID);
+    assert_eq!(rows[0]["token_ends_at_ms"], ENDS_AT_MS);
+    assert_eq!(rows[1]["id"], REFRESHING_ID);
+    assert!(rows[1].get("token_ends_at_ms").is_none());
+    pin_sample("cli-list.json", &out.stdout);
 }
 
 #[test]

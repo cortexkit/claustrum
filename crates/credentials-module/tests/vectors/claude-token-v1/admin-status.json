@@ -1,0 +1,54 @@
+{
+  "result": {
+    "active": 2,
+    "corrupt": 0,
+    "corrupt_ids": [],
+    "credentials": [
+      {
+        "categories": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:dated",
+        "incarnation": "11111111111111111111111111111111",
+        "plan_tier": null,
+        "plan_tier_observed_at_ms": null,
+        "plan_tier_since_ms": null,
+        "provider": "anthropic",
+        "provider_ids": [],
+        "record_version": 1,
+        "state": "active",
+        "token_ends_at_ms": 1735689600000
+      },
+      {
+        "categories": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:refreshing",
+        "incarnation": "22222222222222222222222222222222",
+        "plan_tier": null,
+        "plan_tier_observed_at_ms": null,
+        "plan_tier_since_ms": null,
+        "provider": "anthropic",
+        "provider_ids": [],
+        "record_version": 1,
+        "state": "active"
+      }
+    ],
+    "credentials_total": 2,
+    "fenced_out": false,
+    "needs_reauth": 0,
+    "needs_reauth_ids": [],
+    "open_intents": 0,
+    "read_grants": [],
+    "remote_credentials": [],
+    "retired": 0,
+    "retired_ids": [],
+    "status": "degraded",
+    "token_ends_soon": 1,
+    "token_ends_soon_ids": [
+      "oauth:anthropic:dated"
+    ]
+  }
+}

@@ -31,6 +31,9 @@ mod access_request;
 mod account_token_mint;
 mod admin_surface;
 mod broker_action;
+#[cfg(test)]
+#[path = "../tests/support/claude_token_samples.rs"]
+mod claude_token_samples;
 mod connectors;
 mod desktop_confirm;
 mod error_class;

@@ -823,6 +823,9 @@ export interface ScopedInventoryRow {
   readonly planTierObservedAtMs?: number
   /** Operator's effective start; fall back to planTierObservedAtMs when absent. */
   readonly planTierSinceMs?: number
+  /** End of a local long-lived token in Unix milliseconds, when known and visible.
+   * Values outside JavaScript's safe integer range may be rounded. */
+  readonly tokenEndsAtMs?: number
   /** A provider condition separate from state. Future reasons are open strings. */
   readonly condition?: { readonly reason: string; readonly sinceMs: number }
   /** Recorded GitHub App identity. The decimal App ID stays a string to preserve precision. */
@@ -988,6 +991,10 @@ export function decodeScopedInventory(
       (typeof planTierSinceMs !== 'number' || !Number.isSafeInteger(planTierSinceMs) || planTierSinceMs < 0)) {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    const tokenEndsAtMs = row.token_ends_at_ms
+    if (tokenEndsAtMs !== undefined && (typeof tokenEndsAtMs !== 'number' || !Number.isInteger(tokenEndsAtMs))) {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
     const rawCondition = row.condition
     let condition: ScopedInventoryRow['condition']
     if (rawCondition !== undefined) {
@@ -1046,6 +1053,7 @@ export function decodeScopedInventory(
       incarnation,
       planTierObservedAtMs,
       planTierSinceMs,
+      ...(tokenEndsAtMs === undefined ? {} : { tokenEndsAtMs }),
       ...(condition === undefined ? {} : { condition }),
       ...(githubApp === undefined ? {} : { githubApp }),
       categories: strings(row.categories),

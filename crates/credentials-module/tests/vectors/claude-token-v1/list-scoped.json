@@ -1,0 +1,73 @@
+{
+  "result": {
+    "credentials": [
+      {
+        "auth_method": "oauth",
+        "categories": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "fusiform_provider_id": "anthropic",
+        "hosts": [
+          "api.anthropic.com"
+        ],
+        "id": "oauth:anthropic:dated",
+        "incarnation": "11111111111111111111111111111111",
+        "operations": [
+          "list"
+        ],
+        "plan_tier_observed_at_ms": null,
+        "provider": "anthropic",
+        "provider_ids": [],
+        "record_version": 1,
+        "refresh_adapter": "anthropic",
+        "serves": [
+          "anthropic"
+        ],
+        "state": "active",
+        "token_ends_at_ms": 1735689600000,
+        "type": "oauth"
+      },
+      {
+        "auth_method": "oauth",
+        "categories": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "fusiform_provider_id": "anthropic",
+        "hosts": [
+          "api.anthropic.com"
+        ],
+        "id": "oauth:anthropic:refreshing",
+        "incarnation": "22222222222222222222222222222222",
+        "operations": [
+          "list"
+        ],
+        "plan_tier_observed_at_ms": null,
+        "provider": "anthropic",
+        "provider_ids": [],
+        "record_version": 1,
+        "refresh_adapter": "anthropic",
+        "serves": [
+          "anthropic"
+        ],
+        "state": "active",
+        "type": "oauth"
+      }
+    ],
+    "grant_tuples": [
+      {
+        "operation": "list",
+        "selector": "oauth:anthropic:dated",
+        "selector_kind": "exact"
+      },
+      {
+        "operation": "list",
+        "selector": "oauth:anthropic:refreshing",
+        "selector_kind": "exact"
+      }
+    ],
+    "grants": 2,
+    "view": "TxrIVfAMwOQETcP9LMVEWeiTr1iFwVrGri9xhyCj1Wg="
+  }
+}

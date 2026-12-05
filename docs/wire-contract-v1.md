@@ -1002,6 +1002,20 @@ explicit `null` both mean absent. The TypeScript names for them are `provider`,
 `plan_tier_since_ms`, in each ordinary row.
 Gateway rows additionally carry `base_url` and `headers`.
 
+`token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
+a signed integer in Unix milliseconds. It appears only when the vault has an end-date
+row matching the credential's incarnation and record version and the caller may `read`
+or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
+and refreshing logins omit the field rather than returning `null`. Migration 59 adds the
+end-date table without a backfill, so pre-existing long-lived records may omit the field
+until the next sealed write. `ck auth list --json` carries the same integer when present
+in the operator inventory. The Rust client exposes `token_ends_at_ms`; TypeScript exposes
+`tokenEndsAtMs` as a number, which may round dates outside JavaScript's safe integer range.
+
+A response with both a dated and an undated row is recorded from the handler in
+[`claude-token-v1/list-scoped.json`](../crates/credentials-module/tests/vectors/claude-token-v1/list-scoped.json),
+alongside the connector, admin status, CLI inventory and fallback sign-in samples.
+
 A local `github_app:<slug>` row covered by `read` or `list` carries
 `"github_app": {"app_id": "12345", "slug": "<slug>"}` once a hand-added App's
 refresh has recorded these values from the matched installation. A vault-created
@@ -1080,7 +1094,8 @@ byte 0 when absent, or byte 1, a u32 host count, and each host as a length-prefi
 string in served order. The absent optional frame is used whenever the JSON key is
 omitted, never an empty string. After `hosts`, append byte 7 and a length-prefixed
 `org_id` string only when `org_id` is present. Rows without `org_id` add no bytes
-and retain the same view framing. Adding the provider-id count and the auth-method
+and retain the same view framing. After that, append byte 8 and a length-prefixed
+decimal string only when `token_ends_at_ms` is present. Adding the provider-id count and the auth-method
 presence byte changed every nonempty view once, even when provider ids and methods
 were unset. Empty views were unchanged. Subsequent edits move only views whose
 returned rows include that credential. A committed registry
@@ -1305,17 +1320,28 @@ Unknown provider strings, empty or missing claims yield no tier, never a guessed
 (including a future OpenAI $500 plan). A successful unknown observation clears the old
 detected tier. Network, non-200 and malformed profile responses keep the old observation.
 
-Claude login bounds its profile request at five seconds before deposit; failure prints a
-note and still deposits tokens. Refresh commits tokens immediately, then starts one
-five-second-bounded profile request in the background. Its result is held in a separate
-durable table, bound to the credential's version, access-token hash, and identity, and
+Claude login bounds its profile request at five seconds before deposit; failure produces a
+note and still deposits tokens. For refreshing Claude logins, refresh commits tokens
+immediately, then starts a five-second-bounded profile request in the background. Its
+result is held in a separate durable table, bound to the credential's version,
+access-token hash, and identity, and
 folded into the **next** refresh commit, never an extra sealed write/version bump or
 audit entry. A saved observation survives a restart; a best-effort persistence failure
 only loses that observation. Applying it, replacing or removing the credential, or
 finding a mismatched binding discards the held row.
 
-Staleness follows token renewal: ChatGPT access tokens live about **10 days**, so a plan
-change may take that long to appear. Claude tokens live about **8 hours**; profile work
+Long-lived Claude logins do not refresh. The daemon checks the bearer profile for active
+local long-lived logins five minutes after startup and then every 24 hours, with the same
+timeout and plan mapping. A changed tier or raw plan value replaces the sealed detection,
+increments `record_version`, updates the end-date row and appends one `detected_plan`
+audit entry with actor `vault` targeting the credential id, all in one transaction. Identity and token bytes
+are unchanged. An unchanged plan, a failed read (including a 401), a row that no longer
+matches the active incarnation and version, or a lost writer lease produces no rewrite or
+audit entry. A failed profile read does not mark the login as needing re-authentication.
+
+For refreshing logins, staleness follows token renewal: ChatGPT access tokens live about
+**10 days**, so a plan change may take that long to appear. Refreshing Claude access
+tokens live about **8 hours**; profile work
 runs each renewal (roughly three requests per account per day), but folding the result
 into the following renewal can add another interval (about **16 hours** after a change
 in normal use). Idle accounts or repeated profile failures have no fixed wall-clock bound.
@@ -1325,7 +1351,8 @@ Operator overrides always win until cleared and can remain stale indefinitely.
 otherwise the detected tier. `plan_tier_source` is `operator` or `detected`, omitted when
 there is no tier. Both fields require `read` or `list` authority and follow **identity**,
 not `provider_ids`: sign/open-only rows omit both. Absent values are omitted, never null
-or empty. Operator edits do not bump `record_version`; detection rides token writes only.
+or empty. Operator edits do not bump `record_version`. Detection rides token writes for
+refreshing logins; a changed detection on a long-lived Claude login bumps the version.
 The scoped `view` frames the optional tier then optional source after `auth_method`,
 followed by the service, incarnation and current-value observation time above.
 Both omitted values contribute absence bytes; switching source changes the view even
@@ -1808,6 +1835,21 @@ bound; to fit, the vault may omit IDs, use the placeholder command, or compact t
 In this state `detail` holds only the operator suffixes -- the overdue-intent text and the
 hub text, joined with `"; "` -- and never a backticked command. The metric counts and ID
 samples do not change.
+
+An active local row with a current token end date counts as ending soon when the end is
+within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
+sign-in-again group. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+`metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
+sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
+`0` and `[]` when no rows qualify; both are absent on an unreadable store.
+
+The summary names the earliest UTC end date and may suggest replacing the sign-in. It
+has at most one backticked command, always last. If a login already needs sign-in again,
+the ending-soon sentence comes first with plain-text commands, and the sign-in-again
+command keeps the backticks. A two-step create-then-remove remedy is always plain text;
+an ID that is not safe as a single shell argument is shown as `<id>` in commands. To fit
+the summary bound, the vault may shorten or omit the ending-soon advice before shortening
+the sign-in-again advice.
 
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a
 database outage must not be plottable as "0 active credentials", which is
@@ -2548,6 +2590,12 @@ before sealing. The opened reply contains only:
 | `categories` | Home categories, used only to seed remote add. |
 | `refresh_adapter` | Required non-null adapter-name string, registered in the receiving vault's adapter registry. |
 | `detected_plan` | Optional object `{tier, raw, observed_at_ms}`; tier/raw may be null. |
+
+Long-lived Claude logins remain eligible for `federation.remote_token`. The home sends
+their real remaining lifetime in `expires_in_ms` and omits `recheck_in_ms`: no refresh is
+awaiting the cooldown. The ordinary member cache cap still applies even when the token
+has months left. At the cap a member must fetch again and cannot fall back to the old
+token if the home refuses or cannot be reached.
 
 B validates payload, identity, detected tier and its own adapter registry before applying
 anything. Its ordinary `get_scoped` reply echoes `credential_id`, uses local get fields
@@ -4702,6 +4750,7 @@ and the vault's health counts.
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. |
+| `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and other rows omit it. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 
@@ -4743,7 +4792,8 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. Notices may be
+changes the version. A change to `token_ends_at_ms`, including appearance or omission,
+also changes the version. Notices may be
 dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.
@@ -7040,6 +7090,13 @@ existing audit chain and the actor `operator_app:alfonso-desktop`. An epoch
 change before the store-worker hand-off prevents a write. After the hand-off
 the mutation can commit, but no reply is delivered to the new epoch.
 
+An `admin.status` credential row includes `token_ends_at_ms` only for a local
+long-lived token with a current end-date row. The same result carries `token_ends_soon`
+and `token_ends_soon_ids` alongside the existing health fields when the count is
+positive. The count and bounded ID sample have the supervisor [health](#6-health)
+semantics above. At zero, both keys are omitted from `admin.status` (unlike the
+supervisor metrics).
+
 ### `operator.op` failure mapping
 
 For decoded, allowed bodies, the following store-error rules apply in order.
@@ -7623,7 +7680,12 @@ comes from the deposited record. The closed list of notes is ordered as follows:
    row, otherwise `key_check_incomplete` for a validation warning or
    `key_unchecked` for an unchecked outcome.
 2. `plan_unavailable` if Anthropic plan detection failed.
-3. `provider_ids_failed` if adding default provider ids failed after deposit;
+3. `long_lived_not_granted` if Claude sign-in requested a 1-year token but successfully
+   deposited a refreshing login instead. The provider grant did not qualify as long-lived:
+   it was shorter than 300 days or its deadline did not fit in a signed 64-bit Unix
+   millisecond timestamp. The fallback needs a nonempty refresh token; a refused exchange
+   produces `failed`, not `done` with a note.
+4. `provider_ids_failed` if adding default provider ids failed after deposit;
    otherwise `no_provider_ids` if no ids were resolved to add and the deposited
    `llm-provider` record has no ids. A failed metadata read omits that note.
 

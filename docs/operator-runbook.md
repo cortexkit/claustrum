@@ -319,10 +319,34 @@ ck auth login --provider anthropic --id oauth:anthropic:work   # a second, label
 
 Default ids include `oauth:anthropic`, `chatgpt:openai`, `oauth:xai` and `oauth:meta`. A
 bare `--provider openai` means the ChatGPT subscription login, not `apikey:openai`. Each
-labeled account has its own refresh chain and its own handles. `--replace` swaps the
+labeled account has its own credential and handles. `--replace` swaps the
 credential on an existing id and **keeps its handles**; it is the usual repair for a
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
+
+#### Claude: sign in again before the token ends
+
+Every Claude browser sign-in through `ck auth` or the desktop requests a 1-year token;
+there is no extra flag. When Anthropic grants a long-lived token, the vault keeps no
+refresh token and cannot extend the end date. If the grant does not qualify but contains
+a usable refresh token, the vault stores a refreshing login instead. The CLI reports:
+
+> NOTE: Claude did not grant a 1-year token; storing a refreshing login.
+
+Existing refreshing logins are not converted automatically. Use `ck auth list` or
+`ck auth status` to see `token ends YYYY-MM-DD` in UTC on dated rows. The vault warns
+when an active token has 30 days or less left (including when it has already ended).
+On the computer that holds the login, sign in again before that date. Replace the ID in
+this example with the one from the inventory and use the same Claude account:
+
+```sh
+ck auth login --provider anthropic --id oauth:anthropic:work --replace
+```
+
+If the old ID is not a Claude login ID (`oauth:anthropic` or `oauth:anthropic:<label>`),
+choose an unused `oauth:anthropic:<label>` and sign in without `--replace`. Move any
+consumers to the new credential before removing the old one with `ck auth remove --id <id>`.
+`ck auth reactivate` cannot extend a token's life or repair an expired token.
 
 **Kiro.** Create a long-lived `ksk_` key at https://app.kiro.dev under Account → Settings →
 API Keys, then run `ck auth login --provider kiro` to store it as `apikey:kiro` (or a
@@ -722,15 +746,16 @@ ROTATES  -> one custodian only; a second holder is a live revocation hazard
 OMITS    -> a second holder is redundancy, not a race
 ```
 
-Anthropic rotates and revokes the whole token family when a rotated-away refresh token is
-presented, so keep one custodian. Google's installed-app OAuth omits the refresh token from
-the response and the old one stays valid (`antigravity.rs` keeps the stored token when the
-response omits one). xAI rotates but does not revoke the predecessor.
+Refreshing Anthropic logins rotate and revoke the whole token family when a rotated-away
+refresh token is presented, so keep one custodian. Google's installed-app OAuth omits the
+refresh token from the response and the old one stays valid (`antigravity.rs` keeps the
+stored token when the response omits one). xAI rotates but does not revoke the predecessor.
 
-Anthropic subscription logins are also revoked by the provider roughly a month after login,
-independent of how often they refresh. The vault discovers this as `invalid_grant`, latches
-`needs_reauth`, and the repair is `ck auth login --provider anthropic --id <id> --replace`.
-`ck auth reactivate` does not fix it: that clears a wrong verdict, and this one is right.
+Refreshing Claude subscription logins can still be revoked by the provider roughly a month
+after sign-in, independent of how often they refresh. The vault discovers this as
+`invalid_grant` and latches `needs_reauth`. Sign in again to repair it; `ck auth reactivate`
+does not repair a revoked token. Long-lived Claude logins do not refresh: follow the
+[end date in the inventory](#claude-sign-in-again-before-the-token-ends) instead.
 
 ---
 
@@ -799,11 +824,14 @@ unknown, not a default plan.** Replacements into a different account and `set-id
 clear both the old override and the old detection.
 
 Automatic detection reads ChatGPT's access-token JWT at login and every refresh, and makes
-one bearer profile request for Claude at login and after each successful refresh; unknown
-plan strings give no tier rather than a guess. The post-refresh Claude observation is
+one bearer profile request for Claude at login. For refreshing Claude logins it also
+checks after each successful refresh. The post-refresh observation is
 held durably across vault restarts and lands only with the next refresh's token commit,
 without an extra record-version bump. A failed observation write only loses that reading;
-replacing or removing the credential discards it. The exact mapping, timing and staleness
+replacing or removing the credential discards it. Active long-lived Claude logins instead
+get a profile check five minutes after the daemon starts and then daily. A changed plan is
+saved with a new record version, without changing the token. Unknown plan strings give no
+tier rather than a guess. The exact mapping, timing and staleness
 bounds are in [the wire contract](wire-contract-v1.md#operator-asserted-plan_tier-migration-16).
 Overrides do not update automatically: reassert or clear one after an out-of-band plan change.
 
@@ -1161,8 +1189,8 @@ the store directly when it is not.
 
 | status | meaning | what to do |
 |--------|---------|------------|
-| `ok` | store readable, lease held, every credential active or retired | — |
-| `degraded` | serving, but ≥1 credential is `needs_reauth` or `corrupt` | repair the named credential ([section 8](#8-repair-or-retire-a-credential)) |
+| `ok` | store readable, lease held, no credential needs action | — |
+| `degraded` | serving, but a credential needs re-authentication, is corrupt, or has a token ending soon | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
 | `failing` | the store is unreadable, **or** this daemon lost write authority to a newer instance, **or** its background health refresher stalled | check disk and lease; a stalled refresher means restart the module |
 
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
@@ -1356,6 +1384,7 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
+| `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |

@@ -234,6 +234,77 @@ impl Rig {
     }
 }
 
+#[tokio::test]
+async fn claude_token_inventory_samples_are_recorded_through_handlers() {
+    use crate::claude_token_samples::{
+        pin_sample, seed_inventory, DATED_ID, ENDS_AT_MS, REFRESHING_ID,
+    };
+
+    let rig = Rig::new(vec![]);
+    for id in ["apikey:active", "apikey:dead"] {
+        rig.store
+            .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+    }
+    seed_inventory(&rig.store, &rig.db_path);
+    rig.bind_desktop().await;
+    // Capture status before creating the scoped reader's grants, which carry wall timestamps.
+    let status = rig
+        .request(OP_OPERATOR_OP, json!({"op":"admin.status","v":1}))
+        .await;
+    let connectors = rig.request("connectors.list", json!({})).await;
+
+    let reader = "claude-sample-reader";
+    for id in [DATED_ID, REFRESHING_ID] {
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                reader,
+                credentials_core::SelectorKind::Exact,
+                id,
+                GrantOperation::List,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    rig.bind(
+        EPOCH,
+        Principal::Reserved {
+            module_id: reader.into(),
+        },
+        None,
+        None,
+    )
+    .await;
+    let scoped = rig.request(OP_LIST_SCOPED, json!({})).await;
+
+    for (frame, filename, rows_key) in [
+        (status, "admin-status.json", "credentials"),
+        (connectors, "connectors-list.json", "rows"),
+        (scoped, "list-scoped.json", "credentials"),
+    ] {
+        assert_eq!(frame.header.ty, FrameType::Response, "{filename}");
+        let reply: Value = serde_json::from_slice(&frame.body).unwrap();
+        let result = &reply["result"];
+        let rows = result[rows_key].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{filename}");
+        let row = |id| rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row(DATED_ID)["token_ends_at_ms"], ENDS_AT_MS, "{filename}");
+        assert!(
+            row(REFRESHING_ID).get("token_ends_at_ms").is_none(),
+            "{filename}"
+        );
+        if filename == "admin-status.json" {
+            assert_eq!(result["token_ends_soon"], 1);
+            assert_eq!(result["token_ends_soon_ids"], json!([DATED_ID]));
+        }
+        pin_sample(
+            filename,
+            (serde_json::to_string_pretty(&reply).unwrap() + "\n").as_bytes(),
+        );
+    }
+}
+
 fn frame(method: &str, params: Value) -> Frame {
     Frame::build_with_version(
         PROTOCOL_VERSION,

@@ -145,6 +145,23 @@ async fn anthropic_sign_in(rig: &Rig, paste: bool, replace: bool) -> (Value, Str
 }
 
 #[tokio::test]
+async fn claude_token_fallback_sample_is_recorded_through_login_watch() {
+    let (rig, _) = anthropic_rig(
+        true,
+        vec![
+            anthropic_reply(oracle::anthropic_tokens(28_800)),
+            anthropic_reply(oracle::anthropic_profile()),
+        ],
+    );
+    bind_desktop(&rig).await;
+    let (event, _) = anthropic_sign_in(&rig, true, false).await;
+    assert_eq!(event["event"], "done");
+    assert_eq!(event["notes"], json!(["long_lived_not_granted"]));
+    let sample = serde_json::to_string_pretty(&event).unwrap() + "\n";
+    crate::claude_token_samples::pin_sample("login-done-fallback.json", sample.as_bytes());
+}
+
+#[tokio::test]
 async fn anthropic_daemon_sign_in_persists_the_grant_and_serves_only_the_access_token() {
     use crate::read_surface::{GetOutcome, GetParams};
     use credentials_core::store::mint_handle;

@@ -547,6 +547,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("google".into()),
@@ -576,6 +577,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openrouter".into()),
@@ -622,6 +624,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openai".into()),
@@ -648,6 +651,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     condition: None,
                     github_app: Some(ListedGitHubApp {
                         app_id: "4617236".into(),
@@ -680,6 +684,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("anthropic".into()),
@@ -886,6 +891,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
+                token_ends_at_ms: None,
                 condition: None,
                 github_app: None,
                 fusiform_provider_id: Some("anthropic".into()),
@@ -916,6 +922,27 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
             undecodable_credentials: vec![],
             undecodable_grants: vec![],
         }
+    );
+}
+
+#[test]
+fn producer_list_scoped_decodes_optional_token_end_dates() {
+    let response = serde_json::from_slice(include_bytes!(
+        "../../credentials-module/tests/vectors/claude-token-v1/list-scoped.json"
+    ))
+    .unwrap();
+    let listing = decode_list_scoped_reply(response).unwrap();
+    assert!(listing.undecodable_credentials.is_empty());
+    assert_eq!(
+        listing
+            .credentials
+            .iter()
+            .map(|row| (row.id.as_str(), row.token_ends_at_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("oauth:anthropic:dated", Some(1_735_689_600_000)),
+            ("oauth:anthropic:refreshing", None),
+        ]
     );
 }
 

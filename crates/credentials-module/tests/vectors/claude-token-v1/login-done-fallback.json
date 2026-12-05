@@ -1,0 +1,12 @@
+{
+  "event": "done",
+  "id": "oauth:anthropic",
+  "identity": {
+    "account_id": "fixture-account",
+    "email": "fixture@example.test",
+    "org_name": "Fixture Organization"
+  },
+  "notes": [
+    "long_lived_not_granted"
+  ]
+}

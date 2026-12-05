@@ -732,6 +732,8 @@ pub struct ScopedListRow {
     pub incarnation: String,
     pub plan_tier_observed_at_ms: Option<i64>,
     pub plan_tier_since_ms: Option<i64>,
+    /// Current local token end date, disclosed only with read or list coverage.
+    pub token_ends_at_ms: Option<i64>,
     pub id: String,
     pub categories: Vec<String>,
     pub state: RecordState,

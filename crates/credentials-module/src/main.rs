@@ -4335,6 +4335,7 @@ mod tests {
     include!("secret_flow_contract_tests.rs");
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
+    include!("federation/long_lived_remote_tests.rs");
     mod consumer_condition_tests {
         include!("../tests/fixtures/login_conditions_producer.rs");
     }
@@ -12016,6 +12017,7 @@ mod tests {
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
             org_id: None,
+            token_ends_at_ms: None,
             provider: credentials_core::catalog::provider(stored.id).map(str::to_owned),
             github_app: (stored.id == "github_app:plex-alfonso").then(|| ListedGitHubApp {
                 app_id: "4617236".into(),

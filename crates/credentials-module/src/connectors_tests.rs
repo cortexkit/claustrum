@@ -1701,6 +1701,71 @@ mod connectors_contract {
     }
 
     #[tokio::test]
+    async fn token_end_is_listed_only_for_current_local_rows_with_list_or_read_visibility() {
+        const CURRENT: &str = "oauth:anthropic:current";
+        const OLD: &str = "oauth:anthropic:old-version";
+        const REFRESHING: &str = "oauth:anthropic:refreshing";
+        const REMOTE: &str = "oauth:anthropic:copy";
+
+        fn row<'a>(rows: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+            rows.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()
+        }
+
+        let (surface, admin, store, db, _root) = rig(219);
+        let refreshing = oauth_record_with_adapter("anthropic");
+        let mut long_lived = oauth_record_with_adapter("anthropic");
+        long_lived.expires_at_ms = Some(i64::MAX);
+        let oauth = long_lived.oauth.as_mut().unwrap();
+        oauth.expires_at_ms = long_lived.expires_at_ms;
+        oauth.refresh_token = String::new().into();
+        for (id, record) in [(CURRENT, &long_lived), (OLD, &long_lived), (REFRESHING, &refreshing)] {
+            store.create(id, record).unwrap();
+        }
+        rusqlite::Connection::open(db).unwrap().execute(
+            "UPDATE credential_token_ends SET record_version = record_version + 1 WHERE credential_id = ?1",
+            [OLD],
+        ).unwrap();
+        store.remote_add_audited(&NewRemoteRecord {
+            provider_ids: Vec::new(), credential_id: REMOTE.into(),
+            home_member: "fed-computer:22222222222222222222222222222222".into(),
+            refresh_adapter: Some("anthropic".into()), detected_plan: None, identity: RecordIdentity::default(),
+            home_version: 1, categories: Vec::new(),
+        }).unwrap();
+
+        let connectors = reply(&surface, &admin).await;
+        let status = credentials_core::admin_ops::status_result(&store.list_meta().unwrap(), &[], 0, false);
+        for rows in [&connectors["rows"], &status["credentials"]] {
+            assert_eq!(row(rows, CURRENT)["token_ends_at_ms"], i64::MAX);
+            for id in [OLD, REFRESHING] {
+                assert!(row(rows, id).get("token_ends_at_ms").is_none(), "{id}");
+            }
+        }
+        assert!(row(&connectors["rows"], REMOTE).get("token_ends_at_ms").is_none());
+
+        for (channel, principal, operation) in [
+            (78, "date-list", GrantOperation::List),
+            (79, "date-read", GrantOperation::Read),
+            (80, "date-reduced", GrantOperation::Sign),
+        ] {
+            admin.record_bind_at(channel, 1, reserved(principal), "");
+            for id in [CURRENT, OLD, REFRESHING, REMOTE] {
+                grant_for(&store, principal, id, operation);
+            }
+            let listing = routed_json(&surface, &admin, channel, OP_LIST_SCOPED, json!({})).await;
+            let rows = &listing["result"]["credentials"];
+            let current = row(rows, CURRENT);
+            if operation == GrantOperation::Sign {
+                assert!(current.get("token_ends_at_ms").is_none());
+            } else {
+                assert_eq!(current["token_ends_at_ms"], i64::MAX);
+            }
+            for id in [OLD, REFRESHING, REMOTE] {
+                assert!(row(rows, id).get("token_ends_at_ms").is_none(), "{id}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn connectors_fusiform_provider_id_matches_list_scoped() {
         use credentials_core::store::{RegisteredProviderSettings, SetProvidersMode};
 

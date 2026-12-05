@@ -2998,6 +2998,9 @@ pub fn status_result(
                 "plan_tier_since_ms": m.plan_tier_since_ms,
                 "provider": crate::catalog::provider(id),
             });
+            if let Some(ends_at_ms) = m.token_ends_at_ms {
+                row["token_ends_at_ms"] = serde_json::json!(ends_at_ms);
+            }
             if let Some(gateway) = &m.gateway {
                 row["base_url"] = serde_json::json!(gateway.settings.base_url);
                 row["headers"] = serde_json::json!(gateway

@@ -1173,8 +1173,8 @@ pub struct HomeVault {
     /// The outbound client the home uses to ask callosum about pairings and keys. Set
     /// once at startup; until then every lookup is unavailable (transient).
     callosum: OnceLock<OutboundClient>,
-    /// The clock the engine's report cooldown runs on, so `recheck_in_ms` is measured
-    /// on the same clock that decided to defer. Real time unless a test replaces both.
+    /// The engine's clock for the report cooldown and long-lived token lifetime.
+    /// Real time unless a test replaces both clocks.
     cooldown_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// The clock forwarded secret ops decide grant, request and receipt expiry on. Real
     /// time unless a test replaces it.
@@ -1215,8 +1215,8 @@ impl HomeVault {
         }
     }
 
-    /// Measure `recheck_in_ms` on `clock`. It must be the clock the engine's report
-    /// cooldown runs on (`RefreshEngine::with_clock`); only tests change either.
+    /// Measure the report cooldown and long-lived token lifetime on `clock`.
+    /// It must match `RefreshEngine::with_clock`; only tests change either.
     pub fn with_cooldown_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.cooldown_clock = clock;
         self
@@ -2173,10 +2173,9 @@ impl HomeVault {
         }
     }
 
-    /// Step 8: the record is a local rotating login (`is_refreshable`) outside the
-    /// transfer-key fence. A remote id has no local row, so it reads as not found. A
-    /// record whose state refuses a read (`needs_reauth`, quarantined) answers its own
-    /// error, as a local read does for a caller already authorized by its grant.
+    /// Remote token reads require a local OAuth login with a refresh adapter, never a
+    /// vault transfer key. A remote copy reads as not found. A login that needs reauth
+    /// or has been quarantined returns the same error as an authorized local read.
     fn require_eligible(
         &self,
         member: &str,
@@ -2243,10 +2242,16 @@ impl HomeVault {
             return Err(Refusal::NotFound);
         };
         let oauth = record.oauth.as_ref();
-        let expires_at_ms = oauth
-            .and_then(|oauth| oauth.expires_at_ms)
-            .or(record.expires_at_ms);
-        let expires_in_ms = expires_at_ms.map(|at| at.saturating_sub(wall_now_ms()).max(0));
+        let expires_in_ms = if record.is_long_lived() {
+            record
+                .expires_at_ms
+                .map(|at| at.saturating_sub((self.cooldown_clock)()).max(0))
+        } else {
+            oauth
+                .and_then(|oauth| oauth.expires_at_ms)
+                .or(record.expires_at_ms)
+                .map(|at| at.saturating_sub(wall_now_ms()).max(0))
+        };
         let recheck_in_ms = served
             .refresh_deferred_until_ms
             .map(|until| until.saturating_sub((self.cooldown_clock)()).max(0));

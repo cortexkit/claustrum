@@ -342,7 +342,16 @@ pub(super) fn render_inventory_row(
         })
         .unwrap_or_default();
     let condition = entry.and_then(inventory_condition_text).unwrap_or_default();
-    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}")
+    let token_end = entry
+        .and_then(|row| row["token_ends_at_ms"].as_i64())
+        .map(|ends_at_ms| {
+            format!(
+                "  token ends {}",
+                credentials_core::health::token_end_date_utc(ends_at_ms)
+            )
+        })
+        .unwrap_or_default();
+    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}")
 }
 
 fn inventory_condition_text(row: &serde_json::Value) -> Option<String> {
@@ -833,6 +842,9 @@ fn inventory_json_rows(
                 if let Some(condition) = condition {
                     row["condition"] = condition;
                 }
+                if let Some(ends_at_ms) = entry.and_then(|row| row["token_ends_at_ms"].as_i64()) {
+                    row["token_ends_at_ms"] = serde_json::json!(ends_at_ms);
+                }
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();
@@ -1130,6 +1142,105 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_end_inventory_preserves_json_millis_and_renders_every_utc_date() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            resolver::KeySource, test_support::TestTempDir, OAuthCredential, VaultRecord,
+        };
+
+        let root = TestTempDir::new("token-end-cli-inventory");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(vec![
+            "bootstrap".into(),
+            "--data-dir".into(),
+            data_dir.display().to_string(),
+            "--key-path".into(),
+            key_path.display().to_string(),
+        ])
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+        let cases = [
+            (
+                "oauth:anthropic:date",
+                1_893_456_000_001_i64,
+                "",
+                Some("token ends 2030-01-01"),
+            ),
+            (
+                "oauth:anthropic:far",
+                i64::MAX,
+                "",
+                Some("token ends after 9999-12-31"),
+            ),
+            (
+                "oauth:anthropic:last-date",
+                253_402_300_799_999,
+                "",
+                Some("token ends 9999-12-31"),
+            ),
+            (
+                "oauth:anthropic:next-year",
+                253_402_300_800_000,
+                "",
+                Some("token ends after 9999-12-31"),
+            ),
+            (
+                "oauth:anthropic:refreshing",
+                1_893_456_000_001,
+                "synthetic-refresh",
+                None,
+            ),
+        ];
+        for (id, ends_at_ms, refresh_token, _) in cases {
+            store
+                .create(
+                    id,
+                    &VaultRecord::new_oauth(
+                        "test",
+                        "anthropic",
+                        OAuthCredential {
+                            access_token: "synthetic-access".to_owned().into(),
+                            refresh_token: refresh_token.to_owned().into(),
+                            expires_at_ms: Some(ends_at_ms),
+                            token_url: String::new(),
+                            client_id: None,
+                            client_secret: None,
+                            scopes: vec![],
+                        },
+                        b"synthetic-access".to_vec(),
+                    ),
+                )
+                .unwrap();
+        }
+
+        let (report, _) = request_admin_status_with_schema(&global).unwrap();
+        let json_rows = inventory_json_rows(&report, &global).unwrap();
+        let human_rows = parse_inventory(&report).unwrap();
+        assert_eq!(json_rows.len(), cases.len());
+        assert_eq!(human_rows.len(), cases.len());
+        for ((id, ends_at_ms, _, suffix), (json, human)) in
+            cases.into_iter().zip(json_rows.iter().zip(&human_rows))
+        {
+            assert_eq!(json["id"], id);
+            assert_eq!(human.2, id);
+            let display = render_inventory_row(human, &report);
+            if let Some(suffix) = suffix {
+                assert_eq!(json["token_ends_at_ms"], ends_at_ms);
+                assert_eq!(display.rsplit("  ").next(), Some(suffix));
+            } else {
+                assert!(json.get("token_ends_at_ms").is_none());
+                assert!(!display.contains("token ends"));
+            }
+        }
+    }
 
     /// The categories note fires only on a store that lacks categories. A store past the
     /// category migration but behind a later one must not be told categories are missing.

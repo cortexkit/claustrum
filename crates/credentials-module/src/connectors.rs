@@ -309,6 +309,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             record.plan_tier,
             record.detected_plan.as_ref(),
         );
+        if let Some(ends_at_ms) = record.token_ends_at_ms {
+            value["token_ends_at_ms"] = json!(ends_at_ms);
+        }
         attach_condition(&mut value, entry.condition);
         rows.push(value);
     }

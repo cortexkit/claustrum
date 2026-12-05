@@ -120,6 +120,7 @@ pub struct ConnectorRecordMetadata {
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,
+    pub token_ends_at_ms: Option<i64>,
 }
 
 pub struct ConnectorRow<T> {

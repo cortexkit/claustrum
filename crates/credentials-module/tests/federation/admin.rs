@@ -1807,6 +1807,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/manifest_watch_ingress.rs",
         "federation/home_watch_projection_tests.rs",
         "federation/home_watch_route_tests.rs",
+        "federation/long_lived_remote_tests.rs",
         "federation/manifest_watch.rs",
     ];
     let mut on_disk = Vec::new();

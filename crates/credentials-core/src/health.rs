@@ -41,6 +41,16 @@
 //!   or overdue refresh intents.
 
 use crate::store::{RecordMeta, RecordState};
+use chrono::{DateTime, Datelike};
+
+/// A UTC calendar date for display in token-end notices, without changing the wire timestamp.
+pub fn token_end_date_utc(ends_at_ms: i64) -> String {
+    match DateTime::from_timestamp_millis(ends_at_ms) {
+        Some(date) if (0..=9999).contains(&date.year()) => date.format("%Y-%m-%d").to_string(),
+        _ if ends_at_ms < 0 => "before 0000-01-01".to_owned(),
+        _ => "after 9999-12-31".to_owned(),
+    }
+}
 
 /// Cap on how many affected credential ids the snapshot carries per bucket. The
 /// counts (`needs_reauth`/`retired`/`corrupt`) remain the true totals; the id lists are a

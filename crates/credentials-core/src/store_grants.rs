@@ -79,6 +79,7 @@ fn scoped_remote_rows(
         rows.push(ScopedListRow {
             github_app: None,
             org_id: None,
+            token_ends_at_ms: None,
             plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") {
                 entry.plan_tier_since_ms
             } else {
@@ -1060,7 +1061,7 @@ impl EncryptedStore {
                     "SELECT credential_id, record_version, state, envelope, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                           SELECT category FROM credential_categories WHERE credential_id = credentials.credential_id ORDER BY category\
-                        )), ''), {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1",
+                        )), ''), {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1",
                     provider_ids_column(schema_version), plan_tier_column(schema_version),
                     if schema_version >= 33 { "incarnation" } else { "''" },
                     plan_tier_observed_column(schema_version), plan_tier_since_column(schema_version),
@@ -1072,6 +1073,7 @@ impl EncryptedStore {
                          "NULL, NULL, NULL, NULL"
                     },
                     if schema_version >= CREDENTIAL_ORG_SCHEMA_VERSION { orgs::ORG_ID_COLUMN } else { "NULL" },
+                     metadata::token_ends_at_column(schema_version),
                 ))?;
 
                 for (id, operations) in covered {
@@ -1094,6 +1096,7 @@ impl EncryptedStore {
                              row.get::<_, Option<i64>>(12)?,
                              row.get::<_, Option<String>>(13)?,
                              row.get::<_, Option<String>>(14)?,
+                             row.get::<_, Option<i64>>(15)?,
                         ))
                     }).optional()?;
                     let Some((
@@ -1111,6 +1114,7 @@ impl EncryptedStore {
                          github_app_created_at_ms,
                          github_app_agent,
                          org_id,
+                         token_ends_at_ms,
                     )) = candidate else {
                         // An exact selector can name a row that is not stored locally.
                         continue;
@@ -1201,6 +1205,7 @@ impl EncryptedStore {
                     );
                     rows.push(ScopedListRow {
                         github_app,
+                        token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),
                         incarnation,

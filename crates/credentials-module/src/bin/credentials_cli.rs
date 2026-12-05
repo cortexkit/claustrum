@@ -947,8 +947,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            login               OAuth/device/API-key login; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
-       status              vault health + credential inventory (no secrets)\n\
-        list                credential inventory + gateway settings (no secrets)\n\
+       status              vault health, credential inventory and token end dates\n\
+        list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
        provider            list, set or remove operator provider defaults\n\
        grants [--declared]  hand-made or declared grants (no secrets)\n\
@@ -1285,6 +1285,7 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
+             Long-lived local logins with a stored end date show when the token ends (UTC).\n\
              Reads the running daemon when one is up, otherwise the offline store."
         }
         "list" => {
@@ -1305,6 +1306,8 @@ fn help_verb(verb: &str) -> String {
              condition: an object with reason, since_ms and, when there is one,\n\
              action_url; other rows omit it. The human table also shows conditions\n\
              on shared copies.\n\
+             A long-lived local login with a stored end date carries token_ends_at_ms\n\
+             in JSON. The human table prints the token's end date in UTC.\n\
              auth_method is apikey, chatgpt, antigravity, oauth or gateway, and null when the\n\
              credential has no subscription or API plane. plan_tier and plan_tier_source\n\
              are null when unset; creator is null when none. No payloads, tokens,\n\

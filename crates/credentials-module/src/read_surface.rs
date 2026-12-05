@@ -347,6 +347,9 @@ pub struct ListScopedCredential {
     pub plan_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_tier_source: Option<String>,
+    /// Current end date for a local token the caller may read or list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_ends_at_ms: Option<i64>,
     /// How this credential authenticates, from the closed set `apikey`, `chatgpt`,
     /// `antigravity`, `oauth`, `gateway`. A gateway settings row takes precedence;
     /// otherwise derived from the unsealed record's kind and refresh adapter, not its id.
@@ -2420,6 +2423,10 @@ pub(crate) fn list_scoped_view(
             digest_input.push(7);
             push_string(&mut digest_input, org_id);
         }
+        if let Some(ends_at_ms) = credential.token_ends_at_ms {
+            digest_input.push(8);
+            push_string(&mut digest_input, &ends_at_ms.to_string());
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2620,6 +2627,7 @@ fn project_list_scoped_with_providers(
                 provider_ids: row.provider_ids,
                 plan_tier: row.plan_tier,
                 plan_tier_source: row.plan_tier_source,
+                token_ends_at_ms: row.token_ends_at_ms,
                 auth_method: row.auth_method.map(|method| method.as_str().to_string()),
             }
         })
@@ -5975,6 +5983,7 @@ mod list_scoped_tests {
         ScopedListRow {
             github_app: None,
             org_id: None,
+            token_ends_at_ms: None,
             provider: credentials_core::catalog::provider(id).map(str::to_owned),
             incarnation: "0123456789abcdef0123456789abcdef".into(),
             plan_tier_observed_at_ms: None,
@@ -6055,6 +6064,7 @@ mod list_scoped_tests {
         ScopedListRow {
             github_app: None,
             org_id: None,
+            token_ends_at_ms: None,
             provider: credentials_core::catalog::provider(id).map(str::to_owned),
             incarnation: "0123456789abcdef0123456789abcdef".into(),
             plan_tier_observed_at_ms: None,
@@ -6371,6 +6381,7 @@ mod list_scoped_tests {
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
             github_app: None,
             org_id: None,
+            token_ends_at_ms: None,
             fusiform_provider_id: None,
             hosts: None,
             provider: None,

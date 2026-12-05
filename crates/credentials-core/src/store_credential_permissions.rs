@@ -91,15 +91,18 @@ impl EncryptedStore {
         tests::after_first_read()?;
         let permissions = PermissionIndex::new(visible_grants_for_runtime(conn, &runtime)?);
         let mut local = Vec::new();
-        let mut stmt = conn.prepare(
+        let schema_version = read_schema_version(conn)?;
+        let token_end = metadata::token_ends_at_column(schema_version);
+        let mut stmt = conn.prepare(&format!(
             "SELECT credential_id, record_version, envelope, incarnation, state,
                 COALESCE((SELECT group_concat(category, ',') FROM (
                     SELECT category FROM credential_categories
                     WHERE credential_id=credentials.credential_id ORDER BY category
                 )), ''),
-                (SELECT plan_tier FROM credential_plan_tiers WHERE credential_id=credentials.credential_id)
+                (SELECT plan_tier FROM credential_plan_tiers WHERE credential_id=credentials.credential_id),
+                {token_end}
              FROM credentials ORDER BY credential_id",
-        )?;
+        ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
@@ -154,6 +157,7 @@ impl EncryptedStore {
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,
+                    token_ends_at_ms: row.get(7)?,
                 },
             });
         }
@@ -174,9 +178,7 @@ impl EncryptedStore {
             }
         }
         let local_ids: BTreeSet<_> = local.iter().map(|entry| entry.record.id.as_str()).collect();
-        let gateways = gateway::scoped_settings(conn, read_schema_version(conn)?, |id| {
-            local_ids.contains(id)
-        })?;
+        let gateways = gateway::scoped_settings(conn, schema_version, |id| local_ids.contains(id))?;
         let providers = registered_providers::from_conn(conn)?;
         let computer =
             federation_store::read_setting(conn, crate::federation::SELF_MEMBER_SETTING)?;

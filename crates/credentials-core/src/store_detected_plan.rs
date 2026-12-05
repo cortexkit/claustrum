@@ -120,7 +120,7 @@ impl EncryptedStore {
                         &self.audit_key,
                         updated.payload.expose(),
                     ))),
-                    actor: "daemon".into(),
+                    actor: "vault".into(),
                     alarm: None,
                 },
             )?;

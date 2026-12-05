@@ -529,19 +529,18 @@ pub(crate) async fn exchange_code_with_pkce(
     now_ms: i64,
 ) -> Result<LoginTokens, LoginError> {
     match wire.exchange {
-        ExchangeWire::AnthropicJson => {
-            exchange_authorization_code(
-                http,
-                wire.token_url,
-                wire.client_id,
-                plan.redirect_uri,
-                callback,
-                state,
-                verifier,
-                now_ms,
-            )
-            .await
-        }
+        ExchangeWire::AnthropicJson => exchange_authorization_code(
+            http,
+            wire.token_url,
+            wire.client_id,
+            plan.redirect_uri,
+            callback,
+            state,
+            verifier,
+            now_ms,
+        )
+        .await
+        .map(|exchange| exchange.tokens),
         ExchangeWire::RfcForm => {
             // xAI echoes the PKCE challenge alongside the verifier; OpenAI does not.
             let extra_body: &[(&str, &str)] = if wire.exchange_echoes_challenge {
@@ -748,20 +747,31 @@ fn device_oauth_record_with_identity(
     ))
 }
 
-/// Return the record and the display identity from before record normalization.
-pub(crate) fn browser_record(
-    wire: &LoginProvider,
-    tokens: LoginTokens,
-) -> (VaultRecord, RecordIdentity) {
+pub(crate) struct BrowserRecord {
+    pub(crate) record: VaultRecord,
+    /// Display identity from before record normalization.
+    pub(crate) identity: RecordIdentity,
+    pub(crate) long_lived_not_granted: bool,
+}
+
+pub(crate) fn browser_record(wire: &LoginProvider, tokens: LoginTokens) -> BrowserRecord {
+    let anthropic = matches!(wire.exchange, ExchangeWire::AnthropicJson);
+    // The Anthropic exchange only keeps a refresh token on the fallback path.
+    let long_lived_not_granted = anthropic && !tokens.refresh_token.is_empty();
     // OpenAI's browser exchange can omit expires_in; its JWT holds the absolute expiry.
-    let expires_at_ms = tokens
-        .expires_at_ms
-        .or_else(|| access_token_expiry_ms(&tokens.access_token));
+    let expires_at_ms = if anthropic {
+        tokens.expires_at_ms
+    } else {
+        tokens
+            .expires_at_ms
+            .or_else(|| access_token_expiry_ms(&tokens.access_token))
+    };
     let identity = login_identity(wire.key, &tokens);
-    (
-        wire_oauth_record(wire, tokens, expires_at_ms, identity.clone()),
+    BrowserRecord {
+        record: wire_oauth_record(wire, tokens, expires_at_ms, identity.clone()),
         identity,
-    )
+        long_lived_not_granted,
+    }
 }
 
 pub(crate) async fn browser_plan_unavailable(

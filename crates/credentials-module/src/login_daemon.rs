@@ -1560,11 +1560,18 @@ async fn prepare_record(
             if aborted() {
                 return Err("cancelled");
             }
-            let (mut record, _) = login_shared::browser_record(&browser.wire, tokens);
+            let login_shared::BrowserRecord {
+                mut record,
+                long_lived_not_granted,
+                ..
+            } = login_shared::browser_record(&browser.wire, tokens);
             if login_shared::browser_plan_unavailable(http.as_ref(), &browser.wire, &mut record)
                 .await
             {
                 notes.push("plan_unavailable");
+            }
+            if long_lived_not_granted {
+                notes.push("long_lived_not_granted");
             }
             record
         }

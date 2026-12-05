@@ -191,7 +191,7 @@ pub fn parse_callback(input: &str) -> Option<Callback> {
 
 /// The tokens minted by a successful login. Same shape as a refresh result, so the
 /// caller stores them through the existing `OAuthCredential`/`VaultRecord` path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoginTokens {
     pub access_token: String,
     pub refresh_token: String,
@@ -205,6 +205,22 @@ pub struct LoginTokens {
     /// this empty and identity comes from id_token claims instead).
     pub account: Option<ExchangeAccount>,
     pub organization: Option<ExchangeOrganization>,
+}
+
+impl std::fmt::Debug for LoginTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginTokens")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Anthropic always returns a relative lifetime, including when it declines to
+/// grant a year. `tokens` keeps a refresh token only for a refreshing login.
+#[derive(Debug)]
+pub struct AnthropicLoginTokens {
+    pub tokens: LoginTokens,
+    pub expires_in: i64,
 }
 
 /// A login id is either the provider's default or that id with one nonempty label.
@@ -282,12 +298,9 @@ impl From<RefreshError> for LoginError {
     }
 }
 
-/// The success response body of the authorization-code exchange. `refresh_token` is
-/// REQUIRED here (unlike a refresh response, where it is optional) — a login that
-/// returns no refresh token cannot become a custodied credential. The optional
-/// `account`/`organization` identity blocks are Anthropic's (uuid + email, org name);
-/// they ride the same response and are captured as non-secret metadata.
-#[derive(Debug, Deserialize)]
+/// Anthropic's authorization-code reply. Both token fields and the integer
+/// lifetime must be present. The refresh token is only used on a fallback grant.
+#[derive(Deserialize)]
 struct ExchangeResponseBody {
     access_token: String,
     refresh_token: String,
@@ -301,7 +314,7 @@ struct ExchangeResponseBody {
 /// The success response body of the STANDARD (RFC 6749/7636) form-encoded exchange
 /// (OpenAI Codex). `id_token` is present for OIDC providers; `expires_in` is not
 /// guaranteed by the official Codex browser flow, so it is optional.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct FormExchangeResponseBody {
     access_token: String,
     refresh_token: String,
@@ -350,14 +363,15 @@ fn decode_exchange_response<T: serde::de::DeserializeOwned>(
     })
 }
 
+const ANTHROPIC_REQUESTED_LIFETIME_SECS: i64 = 365 * 24 * 60 * 60;
+const ANTHROPIC_LONG_LIVED_MIN_SECS: i64 = 300 * 24 * 60 * 60;
+
 /// Validate the callback's state against the expected state, then exchange the code
 /// for tokens at the provider's token endpoint. State is checked BEFORE the network
 /// call so a mismatched callback never reaches the provider.
 ///
-/// The request body mirrors the first-party plugin verbatim (incl. the non-standard
-/// `state` field the provider expects): JSON `{code, state, grant_type, client_id,
-/// redirect_uri, code_verifier}`. `now_ms` is injected so the conformance test can
-/// assert a deterministic `expires_at_ms`.
+/// The Anthropic JSON exchange includes the non-standard `state` field and
+/// requests a one-year lifetime. Expiry is anchored to the exchange clock.
 #[allow(clippy::too_many_arguments)]
 pub async fn exchange_authorization_code(
     http: &dyn HttpTransport,
@@ -368,7 +382,7 @@ pub async fn exchange_authorization_code(
     expected_state: &str,
     verifier: &str,
     now_ms: i64,
-) -> Result<LoginTokens, LoginError> {
+) -> Result<AnthropicLoginTokens, LoginError> {
     if !states_equal(&callback.state, expected_state) {
         return Err(LoginError::StateMismatch);
     }
@@ -380,6 +394,7 @@ pub async fn exchange_authorization_code(
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "code_verifier": verifier,
+        "expires_in": ANTHROPIC_REQUESTED_LIFETIME_SECS,
     });
     let body = serde_json::to_vec(&body).expect("serializing a fixed-shape json body never fails");
 
@@ -387,15 +402,40 @@ pub async fn exchange_authorization_code(
 
     let parsed: ExchangeResponseBody = decode_exchange_response(resp)?;
 
-    Ok(LoginTokens {
-        access_token: parsed.access_token,
-        refresh_token: parsed.refresh_token,
-        expires_at_ms: relative_expiry_ms(now_ms, Some(parsed.expires_in)),
-        // Anthropic's exchange issues no id_token; its identity rides the response's
-        // account/organization blocks instead.
-        id_token: None,
-        account: parsed.account,
-        organization: parsed.organization,
+    let expires_in = parsed.expires_in;
+    let long_lived_deadline = (expires_in >= ANTHROPIC_LONG_LIVED_MIN_SECS)
+        .then(|| expires_in.checked_mul(1000)?.checked_add(now_ms))
+        .flatten();
+    let (refresh_token, expires_at_ms) = if let Some(deadline) = long_lived_deadline {
+        if parsed.access_token.is_empty() {
+            return Err(LoginError::Decode(
+                "long-lived login has no access token".into(),
+            ));
+        }
+        (String::new(), Some(deadline))
+    } else {
+        if parsed.refresh_token.is_empty() {
+            return Err(LoginError::Decode(
+                "refreshing login has no refresh token".into(),
+            ));
+        }
+        (
+            parsed.refresh_token,
+            relative_expiry_ms(now_ms, Some(expires_in)),
+        )
+    };
+
+    Ok(AnthropicLoginTokens {
+        tokens: LoginTokens {
+            access_token: parsed.access_token,
+            refresh_token,
+            expires_at_ms,
+            // Anthropic sends identity in the account/organization blocks, not an id_token.
+            id_token: None,
+            account: parsed.account,
+            organization: parsed.organization,
+        },
+        expires_in,
     })
 }
 
@@ -635,11 +675,13 @@ mod tests {
                         0,
                     )
                     .await
+                    .map(|_| ())
                 } else {
                     exchange_authorization_code(
                         &http, "unused", "client", "redirect", &callback, "state", verifier, 0,
                     )
                     .await
+                    .map(|_| ())
                 };
                 let Err(error) = result else {
                     panic!("exchange must fail");
@@ -673,14 +715,6 @@ mod tests {
     const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
     const CALLBACK_URL: &str = "https://platform.claude.com/oauth/code/callback";
     const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-    const SCOPES: &[&str] = &[
-        "org:create_api_key",
-        "user:profile",
-        "user:inference",
-        "user:sessions:claude_code",
-        "user:mcp_servers",
-        "user:file_upload",
-    ];
 
     #[test]
     fn pkce_challenge_is_sha256_of_verifier() {
@@ -713,7 +747,7 @@ mod tests {
             AUTHORIZE_URL,
             CLIENT_ID,
             CALLBACK_URL,
-            SCOPES,
+            crate::refresh_adapters::anthropic::LOGIN_SCOPES,
             "CHALLENGE",
             "STATE123",
             &[("code", "true")],
@@ -725,10 +759,7 @@ mod tests {
         assert_eq!(pairs["client_id"], CLIENT_ID);
         assert_eq!(pairs["response_type"], "code");
         assert_eq!(pairs["redirect_uri"], CALLBACK_URL);
-        assert_eq!(
-            pairs["scope"],
-            "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
-        );
+        assert_eq!(pairs["scope"], "user:profile user:inference");
         assert_eq!(pairs["code_challenge"], "CHALLENGE");
         assert_eq!(pairs["code_challenge_method"], "S256");
         assert_eq!(pairs["state"], "STATE123");
@@ -838,7 +869,7 @@ mod tests {
             code: "the-code".into(),
             state: "STATE".into(),
         };
-        let tokens = exchange_authorization_code(
+        let exchange = exchange_authorization_code(
             &http,
             TOKEN_URL,
             CLIENT_ID,
@@ -851,6 +882,14 @@ mod tests {
         .await
         .unwrap();
 
+        assert_eq!(exchange.expires_in, 28_800);
+        let debug = format!("{exchange:?}");
+        assert!(!debug.contains("acc-NEW"), "Debug exposed the access token");
+        assert!(
+            !debug.contains("ref-NEW"),
+            "Debug exposed the refresh token"
+        );
+        let tokens = exchange.tokens;
         assert_eq!(tokens.access_token, "acc-NEW");
         assert_eq!(tokens.refresh_token, "ref-NEW");
         assert_eq!(tokens.expires_at_ms, Some(1_000_000 + 28_800 * 1000));
@@ -858,19 +897,62 @@ mod tests {
         assert!(tokens.account.is_none());
         assert!(tokens.organization.is_none());
 
-        // Assert the EXACT bytes sent: JSON to the token endpoint with the pinned
-        // field set (incl. the non-standard `state` field the provider expects).
+        // Pin the JSON field set, including Anthropic's non-standard state and lifetime.
         let reqs = http.requests();
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].url, TOKEN_URL);
         assert_eq!(reqs[0].content_type, "application/json");
         let sent: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
-        assert_eq!(sent["grant_type"], "authorization_code");
-        assert_eq!(sent["code"], "the-code");
-        assert_eq!(sent["state"], "STATE");
-        assert_eq!(sent["client_id"], CLIENT_ID);
-        assert_eq!(sent["redirect_uri"], CALLBACK_URL);
-        assert_eq!(sent["code_verifier"], "the-verifier");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "grant_type": "authorization_code",
+                "code": "the-code",
+                "state": "STATE",
+                "client_id": CLIENT_ID,
+                "redirect_uri": CALLBACK_URL,
+                "code_verifier": "the-verifier",
+                "expires_in": 31_536_000,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_grant_switches_to_long_lived_at_300_days() {
+        let cb = Callback {
+            code: "c".into(),
+            state: "STATE".into(),
+        };
+        for (seconds, exchange_ms, refresh, deadline) in [
+            (25_919_999, 1_755_000_000_000, "ref", 1_780_919_999_000),
+            (25_920_000, 1_755_000_000_000, "", 1_780_920_000_000),
+            (25_920_000, i64::MAX - 25_920_000_000, "", i64::MAX),
+            (25_920_000, i64::MAX - 25_919_999_999, "ref", i64::MAX),
+        ] {
+            let http = FixtureTransport::ok(
+                200,
+                serde_json::to_vec(&serde_json::json!({
+                    "access_token": "acc", "refresh_token": "ref", "expires_in": seconds,
+                }))
+                .unwrap(),
+            );
+            let exchange = exchange_authorization_code(
+                &http,
+                TOKEN_URL,
+                CLIENT_ID,
+                CALLBACK_URL,
+                &cb,
+                "STATE",
+                "v",
+                exchange_ms,
+            )
+            .await
+            .unwrap();
+            assert_eq!(exchange.expires_in, seconds);
+            assert_eq!(exchange.tokens.access_token, "acc");
+            assert_eq!(exchange.tokens.refresh_token, refresh, "grant: {seconds} s");
+            assert_eq!(exchange.tokens.expires_at_ms, Some(deadline));
+        }
     }
 
     #[tokio::test]
@@ -898,10 +980,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let account = tokens.account.expect("account captured");
+        let account = tokens.tokens.account.expect("account captured");
         assert_eq!(account.uuid.as_deref(), Some("acct-uuid-1"));
         assert_eq!(account.email_address.as_deref(), Some("op@example.com"));
-        let org = tokens.organization.expect("organization captured");
+        let org = tokens.tokens.organization.expect("organization captured");
         assert_eq!(org.name.as_deref(), Some("op@example.com's Organization"));
     }
 
@@ -1384,6 +1466,7 @@ mod lifetime_rules {
                 )
                 .await
                 .unwrap()
+                .tokens
                 .expires_at_ms,
                 expected
             );

@@ -1240,8 +1240,15 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     ))
     .map_err(|e| CliError::Io(e.to_string()))?;
 
-    let (mut record, identity) = login_shared::browser_record(wire, tokens);
+    let login_shared::BrowserRecord {
+        mut record,
+        identity,
+        long_lived_not_granted,
+    } = login_shared::browser_record(wire, tokens);
     print_login_identity(&provider, &identity);
+    if long_lived_not_granted {
+        println!("NOTE: Claude did not grant a 1-year token; storing a refreshing login.");
+    }
     if tokio_block_on(login_shared::browser_plan_unavailable(
         http,
         wire,

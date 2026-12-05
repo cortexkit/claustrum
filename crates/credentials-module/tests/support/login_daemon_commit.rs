@@ -2,6 +2,7 @@ use std::sync::{atomic::AtomicBool, OnceLock};
 
 use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2};
 use credentials_core::record::RecordIdentity;
+use credentials_core::refresh_adapters::fixture::FixtureTransport;
 use credentials_core::store::SetProvidersMode;
 use tokio::sync::Barrier;
 
@@ -44,6 +45,255 @@ fn browser_tokens() -> Value {
 
 fn audit_count(rig: &Rig) -> usize {
     rig.store.read_audit(None).unwrap().len()
+}
+
+const ANTHROPIC_ID: &str = "oauth:anthropic";
+
+struct AnthropicReplay {
+    transport: FixtureTransport,
+    clock: Arc<Clock>,
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for AnthropicReplay {
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        // The plan check occurs after the exchange and before the deposit.
+        self.clock.wall_ms.fetch_add(60_000, Ordering::SeqCst);
+        self.transport.get(url, headers).await
+    }
+
+    async fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        self.transport.post(url, headers, content_type, body).await
+    }
+}
+
+fn anthropic_reply(body: Value) -> Result<HttpResponse, RefreshError> {
+    Ok(HttpResponse {
+        status: 200,
+        body: serde_json::to_vec(&body).unwrap(),
+    })
+}
+
+fn anthropic_rig(
+    paste: bool,
+    replies: Vec<Result<HttpResponse, RefreshError>>,
+) -> (Rig, Arc<AnthropicReplay>) {
+    let (clock, _) = Clock::at(chrono::Utc::now().timestamp_millis());
+    let replay = Arc::new(AnthropicReplay {
+        transport: FixtureTransport::new(replies),
+        clock,
+    });
+    let rig = rig(TestHooks {
+        fail_listener: paste,
+        transport: Some(replay.clone()),
+        clock: Some(replay.clock.clone()),
+        ..TestHooks::default()
+    });
+    (rig, replay)
+}
+
+async fn anthropic_sign_in(rig: &Rig, paste: bool, replace: bool) -> (Value, String) {
+    let params = if replace {
+        json!({"provider":"anthropic","id":ANTHROPIC_ID,"replace":true})
+    } else {
+        json!({"provider":"anthropic","replace":false})
+    };
+    let started = call(rig, "login.start", params).await;
+    assert_eq!(started["mode"], if paste { "paste" } else { "loopback" });
+    let url = reqwest::Url::parse(started["url"].as_str().unwrap()).unwrap();
+    let params: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(params["scope"], "user:profile user:inference");
+    let redirect = params["redirect_uri"].clone();
+    let session = id(&started);
+    let mut watch = watch_waiting(rig, session, 53).await;
+    if paste {
+        assert_eq!(
+            call(
+                rig,
+                "login.complete",
+                json!({"session":session,"callback":format!("{CODE}#{}",params["state"])})
+            )
+            .await,
+            json!({})
+        );
+    } else {
+        let port = browser_port(rig, session);
+        let query = format!("code={CODE}&state={}", params["state"]);
+        assert!(
+            browser_callback(port, login_shared::redirect_path(&redirect), &query)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+    }
+    let frame = next_reply(&mut watch, "Anthropic terminal event").await;
+    assert_eq!(
+        (frame.header.ty, frame.header.corr),
+        (FrameType::StreamData, 53)
+    );
+    let event = serde_json::from_slice(&frame.body).unwrap();
+    watch_end(&mut watch, 53).await;
+    (event, redirect)
+}
+
+#[tokio::test]
+async fn anthropic_daemon_sign_in_persists_the_grant_and_serves_only_the_access_token() {
+    use crate::read_surface::{GetOutcome, GetParams};
+    use credentials_core::store::mint_handle;
+
+    for (paste, fallback_seconds) in [(false, 28_800), (true, i64::MAX)] {
+        let (rig, replay) = anthropic_rig(
+            paste,
+            vec![
+                anthropic_reply(oracle::anthropic_tokens(31_536_000)),
+                anthropic_reply(oracle::anthropic_profile()),
+                anthropic_reply(oracle::anthropic_tokens(fallback_seconds)),
+                anthropic_reply(oracle::anthropic_profile()),
+            ],
+        );
+        bind_desktop(&rig).await;
+        let clock_at_exchange = replay.clock.now_ms();
+        let (event, first_redirect) = anthropic_sign_in(&rig, paste, false).await;
+        assert_eq!(event["event"], "done");
+        assert_eq!(
+            event["identity"],
+            json!({"account_id": "fixture-account", "email": "fixture@example.test", "org_name": "Fixture Organization"})
+        );
+        assert_eq!(event["notes"], json!([]));
+        let deadline = clock_at_exchange + 31_536_000_000;
+        assert_eq!(replay.clock.now_ms(), clock_at_exchange + 60_000);
+
+        let record = rig.store.get(ANTHROPIC_ID).unwrap();
+        let oauth = record.oauth.as_ref().unwrap();
+        assert!(oauth.refresh_token.expose().is_empty());
+        assert_eq!(oauth.expires_at_ms, Some(deadline));
+        assert_eq!(record.expires_at_ms, Some(deadline));
+        assert_eq!(
+            record
+                .detected_plan
+                .as_ref()
+                .and_then(|plan| plan.tier.as_deref()),
+            Some("pro")
+        );
+        let (incarnation, version, _) = oracle::stored_envelope(&rig.db(), ANTHROPIC_ID);
+        assert_eq!(
+            oracle::end_row(&rig.db(), ANTHROPIC_ID),
+            Some((incarnation, version, deadline))
+        );
+
+        let handle = mint_handle().unwrap();
+        rig.store
+            .put_handle_hash(
+                &handle.hash,
+                ANTHROPIC_ID,
+                AuditCtx::route_admin(AuditOp::MintHandle, "fixture"),
+            )
+            .unwrap();
+        let GetOutcome::Ok(read) = rig
+            .surface
+            .get(
+                7,
+                &GetParams {
+                    handle: handle.raw,
+                    min_ttl_ms: None,
+                    force_refresh: false,
+                },
+            )
+            .await
+        else {
+            panic!("the deposited token must be readable");
+        };
+        assert!(read.payload == oracle::ANTHROPIC_ACCESS.as_bytes());
+
+        let fallback_clock = replay.clock.now_ms();
+        let (event, replacement_redirect) = anthropic_sign_in(&rig, paste, true).await;
+        assert_eq!(event["event"], "done");
+        assert_eq!(event["notes"], json!(["long_lived_not_granted"]));
+        let record = rig.store.get(ANTHROPIC_ID).unwrap();
+        let oauth = record.oauth.unwrap();
+        assert!(oauth.refresh_token.expose() == oracle::ANTHROPIC_REFRESH);
+        let expected = if fallback_seconds == i64::MAX {
+            i64::MAX
+        } else {
+            fallback_clock + 28_800_000
+        };
+        assert_eq!(oauth.expires_at_ms, Some(expected));
+        assert_eq!(oracle::end_row(&rig.db(), ANTHROPIC_ID), None);
+
+        let requests = replay.transport.requests();
+        assert_eq!(requests.len(), 4);
+        for (request, redirect) in [
+            (&requests[0], first_redirect),
+            (&requests[2], replacement_redirect),
+        ] {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.content_type, "application/json");
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["redirect_uri"], redirect);
+            assert_eq!(body["expires_in"], 31_536_000);
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_daemon_refuses_invalid_grants_without_creating_or_replacing() {
+    let invalid = oracle::invalid_anthropic_grants();
+    let replies = invalid
+        .iter()
+        .map(|(_, body)| anthropic_reply(body.clone()))
+        .chain([
+            anthropic_reply(oracle::anthropic_tokens(31_536_000)),
+            anthropic_reply(oracle::anthropic_profile()),
+        ])
+        .chain(
+            invalid
+                .iter()
+                .map(|(_, body)| anthropic_reply(body.clone())),
+        )
+        .collect();
+    let (rig, replay) = anthropic_rig(true, replies);
+    bind_desktop(&rig).await;
+    let audit_before = audit_count(&rig);
+    for (label, _) in &invalid {
+        assert_eq!(
+            anthropic_sign_in(&rig, true, false).await.0,
+            failure("provider_error"),
+            "{label}"
+        );
+        assert!(
+            matches!(rig.store.get(ANTHROPIC_ID), Err(StoreOpError::NotFound)),
+            "{label}"
+        );
+        assert_eq!(oracle::end_row(&rig.db(), ANTHROPIC_ID), None, "{label}");
+    }
+    assert_eq!(audit_count(&rig), audit_before);
+    assert_eq!(
+        anthropic_sign_in(&rig, true, false).await.0["event"],
+        "done"
+    );
+    let original = oracle::stored_envelope(&rig.db(), ANTHROPIC_ID);
+    let end = oracle::end_row(&rig.db(), ANTHROPIC_ID);
+    assert!(end.is_some());
+    let audit_before = audit_count(&rig);
+    for (label, _) in &invalid {
+        assert_eq!(
+            anthropic_sign_in(&rig, true, true).await.0,
+            failure("provider_error"),
+            "{label}"
+        );
+        assert!(
+            oracle::stored_envelope(&rig.db(), ANTHROPIC_ID) == original,
+            "{label} rewrote the sealed credential"
+        );
+        assert_eq!(oracle::end_row(&rig.db(), ANTHROPIC_ID), end, "{label}");
+    }
+    assert_eq!(replay.transport.requests().len(), invalid.len() * 2 + 2);
+    assert_eq!(audit_count(&rig), audit_before);
 }
 
 #[tokio::test]

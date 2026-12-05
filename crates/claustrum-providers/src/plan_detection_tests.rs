@@ -149,7 +149,7 @@ async fn anthropic_login_detects_profile_with_the_minted_bearer() {
     )
     .await
     .unwrap();
-    let mut record = record("anthropic", tokens.access_token);
+    let mut record = record("anthropic", tokens.tokens.access_token);
     detect_login_plan(&http, &mut record).await.unwrap();
     assert_eq!(
         record.detected_plan.unwrap().tier.as_deref(),

@@ -11,12 +11,72 @@ use serde_json::{json, Value};
 pub const INPUTS: &str = include_str!("../fixtures/login_oracle/inputs.json");
 pub const EXPECTED: &str = include_str!("../fixtures/login_oracle/expected.json");
 
+pub const ANTHROPIC_ACCESS: &str = "fixture-anthropic-access-sentinel";
+pub const ANTHROPIC_REFRESH: &str = "fixture-anthropic-refresh-sentinel";
+
+pub fn anthropic_tokens(expires_in: i64) -> Value {
+    json!({
+        "access_token": ANTHROPIC_ACCESS,
+        "refresh_token": ANTHROPIC_REFRESH,
+        "expires_in": expires_in,
+        "account": {"uuid": "fixture-account", "email_address": "fixture@example.test"},
+        "organization": {"name": "Fixture Organization"},
+    })
+}
+
+pub fn anthropic_profile() -> Value {
+    json!({"organization": {"organization_type": "claude_pro"}})
+}
+
+pub fn invalid_anthropic_grants() -> [(&'static str, Value); 4] {
+    let mut missing = anthropic_tokens(31_536_000);
+    missing.as_object_mut().unwrap().remove("expires_in");
+    let mut non_integer = anthropic_tokens(31_536_000);
+    non_integer["expires_in"] = json!(31_536_000.5);
+    let mut no_refresh = anthropic_tokens(28_800);
+    no_refresh["refresh_token"] = json!("");
+    let mut no_access = anthropic_tokens(31_536_000);
+    no_access["access_token"] = json!("");
+    [
+        ("missing-expiry", missing),
+        ("fractional-expiry", non_integer),
+        ("empty-refresh", no_refresh),
+        ("empty-access", no_access),
+    ]
+}
+
+pub fn stored_envelope(db: &rusqlite::Connection, id: &str) -> (String, i64, Vec<u8>) {
+    db.query_row(
+        "SELECT incarnation, record_version, envelope FROM credentials WHERE credential_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+pub fn end_row(db: &rusqlite::Connection, id: &str) -> Option<(String, i64, i64)> {
+    use rusqlite::OptionalExtension;
+    db.query_row(
+        "SELECT incarnation, record_version, ends_at_ms FROM credential_token_ends WHERE credential_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+    .unwrap()
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Inputs {
     pub wall_ms: i64,
     master_key_hex: String,
     audit_key_hex: String,
     pub cases: Vec<Case>,
+}
+
+impl Inputs {
+    pub fn master_key(&self) -> MasterKey {
+        MasterKey::from_bytes(decode_key(&self.master_key_hex))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -47,7 +107,7 @@ impl Vault {
     pub fn new(name: &str, inputs: &Inputs) -> Self {
         let vault = Self {
             root: TestTempDir::new(format!("login-oracle-{}-{name}", std::process::id())),
-            master_key: MasterKey::from_bytes(decode_key(&inputs.master_key_hex)),
+            master_key: inputs.master_key(),
         };
         std::fs::create_dir(vault.data_dir()).unwrap();
         write_master_key(&vault.root.join("master.key"), &inputs.master_key_hex);

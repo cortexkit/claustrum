@@ -18,7 +18,7 @@ mod fixture;
 use fixture::{snapshot, Browser, Case, Inputs, Vault, EXPECTED, INPUTS};
 
 impl Vault {
-    fn capture(self, case: &Case, wall_ms: i64) -> Value {
+    fn login_command(&self, case: &Case, wall_ms: i64) -> Command {
         let replies = self.root.join("replies.json");
         std::fs::write(&replies, serde_json::to_vec(&case.replies).unwrap()).unwrap();
 
@@ -30,10 +30,16 @@ impl Vault {
             .arg(self.data_dir())
             .arg("--key-path")
             .arg(self.root.join("master.key"))
-            .args(["login", "--provider", &case.provider, "--id", &case.id])
+            .args(["login", "--provider", &case.provider])
             .env("CK_AUTH_TEST_LOGIN_WALL_MS", wall_ms.to_string())
             .env("CK_AUTH_TEST_LOGIN_REPLIES", replies)
             .env_remove("CORTEXKIT_TEST_BYPASS_VALIDATION");
+        command
+    }
+
+    fn capture(self, case: &Case, wall_ms: i64) -> Value {
+        let mut command = self.login_command(case, wall_ms);
+        command.args(["--id", &case.id]);
         if case.device {
             command.arg("--device");
         }
@@ -76,7 +82,10 @@ fn run_browser(mut command: Command, browser: &Browser) -> std::process::Output 
     let (state_tx, state_rx) = mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         let mut state_tx = Some(state_tx);
+        let mut output = String::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            output.push_str(&line);
+            output.push('\n');
             let Some(query) = line.trim().strip_prefix(&heading) else {
                 continue;
             };
@@ -89,20 +98,25 @@ fn run_browser(mut command: Command, browser: &Browser) -> std::process::Output 
                 }
             }
         }
+        output.into_bytes()
     });
     let state = match state_rx.recv_timeout(Duration::from_secs(120)) {
         Ok(state) => state,
         Err(_) => {
             let _ = child.kill();
-            let _ = child.wait();
-            panic!("ck-auth did not present a browser authorization URL");
+            let output = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            panic!(
+                "ck-auth did not present a browser authorization URL: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     };
     // Login state uses the unescaped base64url alphabet. Keep the generated state so
     // the subprocess exercises the real callback check rather than a test bypass.
     writeln!(child.stdin.take().unwrap(), "{}#{state}", browser.code).unwrap();
-    let output = child.wait_with_output().unwrap();
-    reader.join().unwrap();
+    let mut output = child.wait_with_output().unwrap();
+    output.stdout = reader.join().unwrap();
     output
 }
 
@@ -142,5 +156,163 @@ fn cli_wall_clock_drives_relative_browser_and_device_expiry() {
         let expiry = json!(inputs.wall_ms + 17_000);
         assert_eq!(output["record"]["expires_at_ms"], expiry);
         assert_eq!(output["record"]["oauth"]["expires_at_ms"], expiry);
+    }
+}
+
+const ANTHROPIC_ID: &str = "oauth:anthropic";
+const FALLBACK_NOTE: &str =
+    "NOTE: Claude did not grant a 1-year token; storing a refreshing login.";
+
+fn anthropic_cli_login(
+    vault: &Vault,
+    wall_ms: i64,
+    body: Value,
+    valid: bool,
+    replace: bool,
+) -> String {
+    use credentials_core::{catalog::login_provider, plan_detection::PROFILE_URL};
+
+    let wire = login_provider("anthropic").unwrap();
+    let mut replies = vec![json!({"method":"POST","url":wire.token_url,"status":200,"body":body})];
+    if valid {
+        replies.push(json!({"method":"GET","url":PROFILE_URL,"status":200,"body":fixture::anthropic_profile()}));
+    }
+    let case = Case {
+        name: "anthropic".into(),
+        provider: "anthropic".into(),
+        id: ANTHROPIC_ID.into(),
+        device: false,
+        browser: None,
+        key: None,
+        account_id: None,
+        replies,
+    };
+    let mut cmd = vault.login_command(&case, wall_ms);
+    if replace {
+        cmd.args(["--id", ANTHROPIC_ID, "--replace"]);
+    }
+    let browser = Browser {
+        wire: serde_json::from_str::<Inputs>(INPUTS)
+            .unwrap()
+            .cases
+            .into_iter()
+            .find_map(|case| case.browser)
+            .unwrap()
+            .wire,
+        code: "fixture-code".into(),
+    };
+    let output = run_browser(cmd, &browser);
+    assert_eq!(
+        output.status.success(),
+        valid,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let authorize_url = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(browser.wire["authorize_url"].as_str().unwrap()))
+        .unwrap();
+    let url = reqwest::Url::parse(authorize_url).unwrap();
+    let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query["scope"], "user:profile user:inference");
+    assert_eq!(query["redirect_uri"], wire.code_redirect_uri.unwrap());
+    stdout
+}
+
+#[test]
+fn anthropic_cli_sign_in_and_replace_persist_long_lived_or_report_fallback() {
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("anthropic-grants", &inputs);
+    let db = rusqlite::Connection::open(vault.data_dir().join("store.db")).unwrap();
+    for (replace, exchange_ms, version) in [
+        (false, inputs.wall_ms, 1),
+        (true, inputs.wall_ms + 70_000, 2),
+    ] {
+        let output = anthropic_cli_login(
+            &vault,
+            exchange_ms,
+            fixture::anthropic_tokens(31_536_000),
+            true,
+            replace,
+        );
+        assert!(!output.contains(FALLBACK_NOTE));
+        let store = EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+        let record = store.get(ANTHROPIC_ID).unwrap();
+        assert!(record.payload.expose() == fixture::ANTHROPIC_ACCESS.as_bytes());
+        let oauth = record.oauth.unwrap();
+        assert!(oauth.refresh_token.expose().is_empty());
+        assert!(oauth.access_token.expose() == fixture::ANTHROPIC_ACCESS);
+        let deadline = exchange_ms + 31_536_000_000;
+        assert_eq!(record.expires_at_ms, Some(deadline));
+        assert_eq!(oauth.expires_at_ms, Some(deadline));
+        let (incarnation, stored_version, _) = fixture::stored_envelope(&db, ANTHROPIC_ID);
+        assert_eq!(stored_version, version);
+        assert_eq!(
+            fixture::end_row(&db, ANTHROPIC_ID),
+            Some((incarnation, version, deadline))
+        );
+        assert!(store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.op == "login" && entry.ts_ms != exchange_ms));
+    }
+
+    for (seconds, deadline) in [(28_800, inputs.wall_ms + 28_800_000), (i64::MAX, i64::MAX)] {
+        let output = anthropic_cli_login(
+            &vault,
+            inputs.wall_ms,
+            fixture::anthropic_tokens(seconds),
+            true,
+            true,
+        );
+        assert!(output.lines().any(|line| line == FALLBACK_NOTE));
+        let store = EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+        let oauth = store.get(ANTHROPIC_ID).unwrap().oauth.unwrap();
+        assert!(oauth.refresh_token.expose() == fixture::ANTHROPIC_REFRESH);
+        assert_eq!(oauth.expires_at_ms, Some(deadline));
+        assert_eq!(fixture::end_row(&db, ANTHROPIC_ID), None);
+    }
+}
+
+#[test]
+fn anthropic_cli_refuses_invalid_grants_without_creating_or_replacing() {
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("anthropic-refusals", &inputs);
+    let db = rusqlite::Connection::open(vault.data_dir().join("store.db")).unwrap();
+    let invalid = fixture::invalid_anthropic_grants();
+    for (label, body) in &invalid {
+        let output = anthropic_cli_login(&vault, inputs.wall_ms, body.clone(), false, false);
+        assert!(!output.contains(FALLBACK_NOTE), "{label}");
+        let store = EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+        assert!(
+            matches!(
+                store.get(ANTHROPIC_ID),
+                Err(credentials_core::store::StoreOpError::NotFound)
+            ),
+            "{label}"
+        );
+        assert_eq!(fixture::end_row(&db, ANTHROPIC_ID), None, "{label}");
+    }
+    anthropic_cli_login(
+        &vault,
+        inputs.wall_ms,
+        fixture::anthropic_tokens(31_536_000),
+        true,
+        false,
+    );
+    let original = fixture::stored_envelope(&db, ANTHROPIC_ID);
+    let end = fixture::end_row(&db, ANTHROPIC_ID);
+    assert!(end.is_some());
+    for (label, body) in invalid {
+        let output = anthropic_cli_login(&vault, inputs.wall_ms, body, false, true);
+        assert!(!output.contains(FALLBACK_NOTE), "{label}");
+        assert!(
+            fixture::stored_envelope(&db, ANTHROPIC_ID) == original,
+            "{label} rewrote the sealed credential"
+        );
+        assert_eq!(fixture::end_row(&db, ANTHROPIC_ID), end, "{label}");
     }
 }

@@ -81,15 +81,8 @@ pub const LOGIN_REDIRECT_URI: &str = "http://localhost:54545/callback";
 /// registration is known to be live rather than inferred.
 pub const LOGIN_CODE_REDIRECT_URI: &str = "https://platform.claude.com/oauth/code/callback";
 
-/// The OAuth scopes requested at login (the Claude Pro/Max + Claude Code scope set).
-pub const LOGIN_SCOPES: &[&str] = &[
-    "org:create_api_key",
-    "user:profile",
-    "user:inference",
-    "user:sessions:claude_code",
-    "user:mcp_servers",
-    "user:file_upload",
-];
+/// The OAuth scopes requested at login for profile reads and Claude inference.
+pub const LOGIN_SCOPES: &[&str] = &["user:profile", "user:inference"];
 
 /// The success response body shape of the refresh exchange. Anthropic returns the
 /// new access token and a relative `expires_in` (seconds). The rotated

@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::record::{CredentialKind, VaultRecord};
@@ -54,7 +54,7 @@ async fn expect_closed(receiver: &mut mpsc::Receiver<Frame>, event: &str) {
 
 struct Clock {
     origin: Instant,
-    wall_ms: i64,
+    wall_ms: AtomicI64,
     elapsed: watch::Sender<Duration>,
     delays: mpsc::UnboundedSender<Duration>,
 }
@@ -69,7 +69,7 @@ impl Clock {
         (
             Arc::new(Self {
                 origin: Instant::now(),
-                wall_ms,
+                wall_ms: AtomicI64::new(wall_ms),
                 elapsed: watch::channel(Duration::ZERO).0,
                 delays,
             }),
@@ -89,7 +89,7 @@ impl DeviceClock for Clock {
     }
 
     fn now_ms(&self) -> i64 {
-        self.wall_ms
+        self.wall_ms.load(Ordering::SeqCst)
     }
 
     async fn sleep(&self, duration: Duration) {

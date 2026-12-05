@@ -658,6 +658,42 @@ fn another_device_binds_nothing_and_bad_pastes_let_the_user_retry() {
 }
 
 #[test]
+fn anthropic_cli_requests_one_year_on_both_redirects() {
+    for location in ["this", "other"] {
+        let fixture = Fixture::new();
+        // A refused exchange lets the wire test stop before the profile lookup.
+        let server = fixture.exchange(false);
+        let mut login = Login::start(fixture.command(
+            "anthropic",
+            &["--approve-on", location, "--browser", "show"],
+        ));
+        let url = login.authorize_url();
+        let redirect = param(&url, "redirect_uri");
+        let state = param(&url, "state");
+        assert_eq!(param(&url, "scope"), "user:profile user:inference");
+        if location == "this" {
+            let mut socket = TcpStream::connect(callback_address(&url)).unwrap();
+            write!(
+                socket,
+                "GET /callback?code=fixture-code&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            )
+            .unwrap();
+            socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            let mut page = String::new();
+            socket.read_to_string(&mut page).unwrap();
+            assert!(page.contains("Callback received"));
+        } else {
+            assert_eq!(redirect, format!("{}/code", fixture.origin));
+            login.paste(&format!("fixture-code#{state}"));
+        }
+        login.finish(false);
+        let exchange = server.join().unwrap();
+        assert_eq!(exchange["redirect_uri"], redirect);
+        assert_eq!(exchange["expires_in"], 31_536_000);
+    }
+}
+
+#[test]
 fn non_tty_defaults_show_and_headless_defaults_to_another_device() {
     for headless in [false, true] {
         let fixture = Fixture::new();

@@ -2155,7 +2155,7 @@ fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
             Some(format!("bus_unreachable (hub: {})", reason.as_str()))
         }
         Some(HubHealthStatus::Unreachable(None)) => Some("bus_unreachable (hub)".to_string()),
-        Some(HubHealthStatus::NotSetUp) | None => None,
+        Some(HubHealthStatus::NotSetUp | HubHealthStatus::Moving) | None => None,
     };
     let mut report = health_report(&health, hub_detail.as_deref());
     if let ModuleControlResponse::HealthCheck {
@@ -2172,8 +2172,13 @@ fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
                 .expect("usage metrics object")
                 .clone(),
         );
-        if matches!(hub, Some(HubHealthStatus::NotSetUp)) {
-            metrics.insert("hub".to_string(), json!("not_set_up"));
+        let hub_metric = match hub {
+            Some(HubHealthStatus::NotSetUp) => Some("not_set_up"),
+            Some(HubHealthStatus::Moving) => Some("moving"),
+            _ => None,
+        };
+        if let Some(hub_metric) = hub_metric {
+            metrics.insert("hub".to_string(), json!(hub_metric));
         }
     }
     report

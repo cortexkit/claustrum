@@ -23,10 +23,12 @@ use crate::federation::hub::{
 };
 
 const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
+const MIN_HUB_MOVE_FOR_DEGRADED: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy)]
 pub enum HubHealthStatus {
     NotSetUp,
+    Moving,
     Unreachable(Option<HubUnavailableReason>),
 }
 
@@ -44,6 +46,9 @@ enum HubObservation {
     #[default]
     Clear,
     NotSetUp,
+    Moving {
+        since: Instant,
+    },
     Outage {
         since: Instant,
         reason: Option<HubUnavailableReason>,
@@ -61,6 +66,12 @@ impl HubHealthState {
                 // Both initial connects and established clients report the typed reason
                 // here. No configured hub means no outage, even after losing a connection.
                 self.observation = HubObservation::NotSetUp;
+                return;
+            }
+            Err(Error::HubUnavailable(HubUnavailableReason::Moving)) => {
+                if !matches!(self.observation, HubObservation::Moving { .. }) {
+                    self.observation = HubObservation::Moving { since: now };
+                }
                 return;
             }
             Err(Error::HubUnavailable(reason)) => Some(reason),
@@ -88,6 +99,15 @@ impl HubHealth {
         }
         match state.observation {
             HubObservation::NotSetUp => Some(HubHealthStatus::NotSetUp),
+            HubObservation::Moving { since } => {
+                if now.saturating_duration_since(since) >= MIN_HUB_MOVE_FOR_DEGRADED {
+                    Some(HubHealthStatus::Unreachable(Some(
+                        HubUnavailableReason::Moving,
+                    )))
+                } else {
+                    Some(HubHealthStatus::Moving)
+                }
+            }
             HubObservation::Outage { since, reason }
                 if now.saturating_duration_since(since) >= MIN_HUB_OUTAGE_FOR_DEGRADED =>
             {
@@ -473,18 +493,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn initial_hub_failures_report_the_typed_reason_but_missing_grant_does_not() {
+    async fn hub_move_is_ok_at_14m59s_degraded_at_15m_and_clears_on_missing_grant() {
         use crate::tests::federation_fixture_support::wait_for_signal;
         use tokio::sync::{mpsc, oneshot};
 
-        let (surface, _, _, _root) = crate::tests::tmp_surface_with_store(73);
-        let original = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        let (reauth_surface, _, _, _reauth_root) = crate::tests::tmp_surface_with_store(73);
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(79);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
         let hub = Arc::new(HubHealth::default());
+        let original = refresh_report(&reauth_surface, &hub);
+        let healthy = refresh_report(&surface, &hub);
         let (attempted, mut attempts) = mpsc::unbounded_channel();
         let (refuse_grant, grant_refusal) = oneshot::channel();
         let mut first = true;
         let mut grant_refusal = Some(grant_refusal);
-        let start = Instant::now();
         let retry = tokio::spawn(connect_with_retry(Arc::clone(&hub), move || {
             let wait_for_grant =
                 (!std::mem::take(&mut first)).then(|| grant_refusal.take().unwrap());
@@ -499,42 +523,97 @@ mod tests {
             }
         }));
         wait_for_signal(attempts.recv()).await.unwrap();
-        let before_limit = start + Duration::from_secs(59);
-        assert!(hub.sample(before_limit).is_none());
-        let at_limit = start + Duration::from_secs(60);
-        surface.refresh_health_with_hub(hub.sample(at_limit));
+        tokio::time::advance(Duration::from_secs(14 * 60 + 59)).await;
+        wait_for_signal(attempts.recv()).await.unwrap();
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::Moving)),
+        );
+        let moving = refresh_report(&surface, &hub);
+        let mut expected = healthy.clone();
+        expected["metrics"]["hub"] = serde_json::json!("moving");
+        assert_eq!(moving["status"], "ok");
+        assert_eq!(moving, expected);
 
-        let degraded = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let degraded = refresh_report(&surface, &hub);
         assert_eq!(degraded["status"], "degraded");
-        assert_eq!(degraded["metrics"], original["metrics"]);
+        assert_eq!(degraded["metrics"], healthy["metrics"]);
         assert_eq!(
             degraded["detail"].as_str().unwrap(),
             "bus_unreachable (hub: moving)"
         );
+        let with_reauth = refresh_report(&reauth_surface, &hub);
+        assert_eq!(with_reauth["detail"], degraded["detail"]);
         assert_eq!(
-            degraded["summary"].as_str().unwrap(),
+            with_reauth["summary"].as_str().unwrap(),
             "1 login needs signing in again: apikey:dead. \
              Signing in again usually fixes it: run \
              `ck auth login --provider <provider> --id <id> --replace`"
         );
 
-        surface.force_stale_refresher_for_test();
-        let failing = serde_json::to_value(health_report_with_usage(&surface)).unwrap();
+        reauth_surface.force_stale_refresher_for_test();
+        let failing = serde_json::to_value(health_report_with_usage(&reauth_surface)).unwrap();
         assert_eq!(failing["status"], "failing");
         assert!(failing["detail"]
             .as_str()
             .unwrap()
             .ends_with("; bus_unreachable (hub: moving)"));
 
-        tokio::time::advance(Duration::from_secs(60)).await;
-        wait_for_signal(attempts.recv()).await.unwrap();
         refuse_grant.send(()).unwrap();
         assert!(wait_for_signal(retry).await.unwrap().is_none());
-        surface.refresh_health_with_hub(hub.sample(at_limit + Duration::from_secs(60)));
-        assert_eq!(
-            serde_json::to_value(health_report_with_usage(&surface)).unwrap(),
-            original
+        assert_eq!(refresh_report(&reauth_surface, &hub), original);
+        assert_eq!(refresh_report(&surface, &hub), healthy);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_after_moving_requires_a_fresh_60_second_streak() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(77);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        let hub = HubHealth::default();
+        let healthy = refresh_report(&surface, &hub);
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::Moving)),
         );
+        tokio::time::advance(Duration::from_secs(15 * 60)).await;
+        assert_eq!(refresh_report(&surface, &hub)["status"], "degraded");
+
+        hub.lock().observe(
+            Instant::now(),
+            Err(Error::HubUnavailable(HubUnavailableReason::Unreachable)),
+        );
+        assert_eq!(refresh_report(&surface, &hub), healthy);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(refresh_report(&surface, &hub), healthy);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let degraded = refresh_report(&surface, &hub);
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["detail"], "bus_unreachable (hub: unreachable)");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connecting_during_a_move_clears_its_metric_and_timer() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(78);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        let hub = HubHealth::default();
+        let connected = refresh_report(&surface, &hub);
+        let moving = || Err(Error::HubUnavailable(HubUnavailableReason::Moving));
+        hub.lock().observe(Instant::now(), moving());
+        tokio::time::advance(Duration::from_secs(14 * 60 + 59)).await;
+        assert_eq!(refresh_report(&surface, &hub)["metrics"]["hub"], "moving");
+
+        hub.lock().observe(Instant::now(), Ok(State::Connected));
+        assert_eq!(refresh_report(&surface, &hub), connected);
+        hub.lock().observe(Instant::now(), moving());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let report = refresh_report(&surface, &hub);
+        assert_eq!(report["status"], "ok");
+        assert_eq!(report["metrics"]["hub"], "moving");
     }
 
     #[test]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0
+
+- `ListedCredential` gains `token_ends_at_ms: Option<i64>`: the end of a local
+  long-lived token (a 1-year Claude login), in Unix milliseconds. The vault sends it
+  only for rows the caller may read or list; refreshing logins, remote copies and
+  older vaults omit it. A new public field, so code that builds `ListedCredential`
+  with a struct literal needs `..Default::default()`.
+
 ## 0.19.0
 
 - Uses `subc-client-rs` 0.47 (at least 0.47.1) and `subc-transport` 0.19.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.0
+
+- `listScoped` rows carry optional `tokenEndsAtMs`: the end of a local long-lived
+  token (a 1-year Claude login), in Unix milliseconds. The vault sends it only for rows
+  the caller may read or list; refreshing logins, remote copies and older vaults omit
+  it. Dates outside JavaScript's safe integer range may be rounded.
+
 ## 0.24.0
 
 - Support `@cortexkit/subc-client` `>=0.26.11 <0.29.0`, so consumers can share one

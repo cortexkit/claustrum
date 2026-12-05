@@ -557,6 +557,18 @@ impl VaultRecord {
         self.kind == CredentialKind::Oauth && self.refresh_adapter.is_some() && self.oauth.is_some()
     }
 
+    /// An Anthropic OAuth token with a known end date and no refresh token.
+    /// These records still satisfy `is_refreshable` for federation eligibility.
+    pub fn is_long_lived(&self) -> bool {
+        self.kind == CredentialKind::Oauth
+            && self.refresh_adapter.as_deref() == Some("anthropic")
+            && self.expires_at_ms.is_some()
+            && self
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| oauth.refresh_token.expose().is_empty())
+    }
+
     /// Serialize the record body to the bytes that get encrypted. JSON is used for
     /// forward-compatible, self-describing field evolution under `schema_version`.
     pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
@@ -746,6 +758,42 @@ mod tests {
         let bytes = r.encode().unwrap();
         let back = VaultRecord::decode(&bytes).unwrap();
         assert_eq!(r, back);
+    }
+
+    #[test]
+    fn only_anthropic_oauth_with_empty_refresh_token_and_recorded_expiry_is_long_lived() {
+        let mut oauth = oauth_cred();
+        oauth.refresh_token = String::new().into();
+        let long_lived =
+            VaultRecord::new_oauth("opencode", "anthropic", oauth, b"payload".to_vec());
+        assert!(long_lived.is_long_lived());
+        assert!(long_lived.is_refreshable(), "still eligible for federation");
+
+        let other_records = [
+            VaultRecord {
+                kind: CredentialKind::ApiKey,
+                ..long_lived.clone()
+            },
+            VaultRecord {
+                refresh_adapter: Some("openai".into()),
+                ..long_lived.clone()
+            },
+            VaultRecord {
+                expires_at_ms: None,
+                ..long_lived.clone()
+            },
+            VaultRecord {
+                oauth: Some(oauth_cred()),
+                ..long_lived.clone()
+            },
+            VaultRecord {
+                oauth: None,
+                ..long_lived
+            },
+        ];
+        for record in other_records {
+            assert!(!record.is_long_lived(), "{record:?}");
+        }
     }
 
     #[test]

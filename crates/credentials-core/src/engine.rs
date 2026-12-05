@@ -629,7 +629,8 @@ impl RefreshEngine {
             });
         }
         let stale_pending = initial.mark.pending;
-        if stale_pending && !initial.record.is_refreshable() {
+        let can_refresh = initial.record.is_refreshable() && !initial.record.is_long_lived();
+        if stale_pending && !can_refresh {
             // A stale marker means a consumer already refused this exact token. A
             // non-refreshable record cannot replace it, so defer to the existing
             // version-fenced terminal transition rather than serving it again.
@@ -673,7 +674,7 @@ impl RefreshEngine {
         let refresh_requested_by_min_ttl = self.is_below_min_ttl(&served.record, min_ttl_ms);
         let wants_refresh =
             force_refresh || stale_pending || self.is_stale(&served.record, min_ttl_ms);
-        if !wants_refresh || !served.record.is_refreshable() {
+        if !wants_refresh || !can_refresh {
             return Ok(GetWithRefreshStatus {
                 incarnation,
                 record: served.record,
@@ -753,9 +754,9 @@ impl RefreshEngine {
         // Without this, a record with an empty access token AND no recorded expiry
         // falls through both checks below (is_access_expired treats no-expiry as
         // not-expired; the min_ttl branch needs Some(expires_at_ms)) and the empty
-        // token is served as-is. `get` still gates the actual refresh on
-        // `is_refreshable()`. The read surface quarantines a legacy non-refreshable
-        // empty record rather than returning a successful zero-byte credential.
+        // token is served as-is. `get` still checks whether this record can refresh.
+        // The read surface quarantines a non-refreshable empty record instead of
+        // returning a successful zero-byte credential.
         if oauth.access_token.expose().is_empty() {
             return true;
         }
@@ -1061,13 +1062,16 @@ impl RefreshEngine {
         }
 
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
-        // access only to the adapter's optional non-mutating check.
+        // access only to the adapter's optional non-mutating check. A long-lived
+        // record has no refresh grant to check, even if an old intent exists.
         let adapter = record
             .refresh_adapter
             .as_deref()
             .and_then(|n| self.adapters.get(n));
         let check = match (adapter, record.oauth.as_ref()) {
-            (Some(adapter), Some(oauth)) => adapter.non_mutating_check(oauth, &*self.http).await,
+            (Some(adapter), Some(oauth)) if !record.is_long_lived() => {
+                adapter.non_mutating_check(oauth, &*self.http).await
+            }
             _ => None,
         };
 

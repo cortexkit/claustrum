@@ -2146,6 +2146,155 @@ async fn cookie_record_is_never_selected_for_refresh() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+struct NoAnthropicRefresh;
+
+#[async_trait]
+impl RefreshAdapter for NoAnthropicRefresh {
+    fn name(&self) -> &str {
+        "anthropic"
+    }
+
+    async fn refresh(
+        &self,
+        _credential: &OAuthCredential,
+        _http: &dyn HttpTransport,
+    ) -> Result<RefreshedTokens, RefreshError> {
+        panic!("a long-lived record must not call the Anthropic refresh adapter");
+    }
+
+    async fn non_mutating_check(
+        &self,
+        _credential: &OAuthCredential,
+        _http: &dyn HttpTransport,
+    ) -> Option<Result<ValidityOutcome, RefreshError>> {
+        panic!("a long-lived record has no refresh grant to check");
+    }
+}
+
+fn long_lived_anthropic_record(expires_at_ms: i64) -> VaultRecord {
+    let mut record = stale_oauth_record();
+    record.refresh_adapter = Some("anthropic".into());
+    record.expires_at_ms = Some(expires_at_ms);
+    let oauth = record.oauth.as_mut().unwrap();
+    oauth.expires_at_ms = Some(expires_at_ms);
+    oauth.refresh_token = String::new().into();
+    record
+}
+
+#[tokio::test]
+async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 73);
+    let fresh = long_lived_anthropic_record(now_ms() + 3_600_000);
+    let expired = long_lived_anthropic_record(0);
+    store.create("fresh", &fresh).unwrap();
+    store.create("expired", &expired).unwrap();
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        vec![Arc::new(NoAnthropicRefresh)],
+        Arc::new(NoHttp),
+    );
+
+    for (id, min_ttl_ms, force_refresh, expected) in [
+        ("fresh", None, true, &fresh),
+        ("fresh", Some(7_200_000), false, &fresh),
+        ("expired", None, false, &expired),
+    ] {
+        let served = eng
+            .get_with_refresh_status(id, min_ttl_ms, force_refresh)
+            .await
+            .expect("serve the stored token without an exchange");
+        assert_eq!(&served.record, expected);
+        assert!(!served.refreshed_for_min_ttl);
+        assert!(served.refresh_deferred_until_ms.is_none());
+    }
+}
+
+#[tokio::test]
+async fn long_lived_anthropic_latches_needs_reauth_after_a_401_report() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 73);
+    let record = long_lived_anthropic_record(now_ms() + 3_600_000);
+    store.create("id", &record).unwrap();
+    report_stale(&store, "id", record.record_version);
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        vec![Arc::new(NoAnthropicRefresh)],
+        Arc::new(NoHttp),
+    )
+    .with_clock(clock_past_report_cooldown());
+
+    assert!(matches!(
+        eng.get("id", None, false).await,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(
+        eng.store().meta("id").unwrap().state,
+        crate::store::RecordState::NeedsReauth
+    );
+}
+
+#[tokio::test]
+async fn long_lived_anthropic_reconciles_old_intent_without_adapter_check() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 73);
+    let record = long_lived_anthropic_record(now_ms() + 3_600_000);
+    store.create("id", &record).unwrap();
+    let old_hash = crate::store::refresh_token_hash("");
+    store
+        .open_intent("id", record.record_version, &old_hash)
+        .unwrap();
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        vec![Arc::new(NoAnthropicRefresh)],
+        Arc::new(NoHttp),
+    );
+
+    let outcomes = eng.reconcile().await.unwrap();
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Reconciliation::NeedsReauth {
+            reason: ReauthReason::NoValidityCheck,
+            ..
+        }]
+    ));
+    assert!(eng.store().read_intent("id").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn long_lived_exclusion_does_not_change_other_oauth_refreshes() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 73);
+    let mut other_without_refresh_token = long_lived_anthropic_record(0);
+    other_without_refresh_token.refresh_adapter = Some("stub".into());
+    store.create("other", &other_without_refresh_token).unwrap();
+    let mut anthropic_with_refresh_token = stale_oauth_record();
+    anthropic_with_refresh_token.refresh_adapter = Some("anthropic".into());
+    store
+        .create("anthropic", &anthropic_with_refresh_token)
+        .unwrap();
+    let other_adapter = StubAdapter::new("stub");
+    let anthropic_adapter = StubAdapter::new("anthropic");
+    let other_calls = other_adapter.calls.clone();
+    let anthropic_calls = anthropic_adapter.calls.clone();
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        vec![Arc::new(other_adapter), Arc::new(anthropic_adapter)],
+        Arc::new(NoHttp),
+    );
+
+    for id in ["other", "anthropic"] {
+        let served = eng.get(id, None, false).await.unwrap();
+        assert_eq!(served.record_version, 2);
+        assert_eq!(
+            served.oauth.unwrap().access_token.expose(),
+            "refreshed-access"
+        );
+    }
+    assert_eq!(other_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(anthropic_calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn reconciliation_isolates_decrypt_and_decode_failures_and_continues() {
     let (_root, descriptor) = tmp_descriptor();

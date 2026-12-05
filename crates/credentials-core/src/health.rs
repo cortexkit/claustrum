@@ -32,7 +32,7 @@
 //!   alongside `handles` and `refresh_intent`), and if you are reading this detail on
 //!   a store that was just restored, the answer is the epoch rather than a rival.
 //! - `Degraded` — the store serves, but ≥1 credential needs operator action because
-//!   it is `needs_reauth`, `corrupt`, or has an overdue refresh intent.
+//!   it is `needs_reauth`, `corrupt`, has a token ending soon, or has an overdue refresh intent.
 //!   `retired` is intentionally excluded: it records
 //!   an operator decision, not an alarm. An expired token is a degraded DETAIL, never
 //!   `failing`: we must not let one credential needing re-auth trigger a daemon restart
@@ -64,6 +64,12 @@ pub(crate) const MAX_LISTED_ID_BYTES: usize = 1024;
 pub(crate) const MAX_REFRESH_INTENT_AGE_MS: i64 =
     2 * crate::http::REQUEST_TIMEOUT.as_millis() as i64;
 
+const MAX_TOKEN_END_NOTICE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+pub(crate) fn token_end_cutoff(now_ms: i64) -> i64 {
+    now_ms.saturating_add(MAX_TOKEN_END_NOTICE_MS)
+}
+
 /// The wire-agnostic domain health status. The module maps this onto the subc
 /// protocol `HealthStatus`; core never depends on the protocol crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +77,12 @@ pub enum VaultHealthStatus {
     Ok,
     Degraded,
     Failing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarliestTokenEnd {
+    pub ends_at_ms: i64,
+    pub ended: bool,
 }
 
 impl VaultHealthStatus {
@@ -112,6 +124,10 @@ pub struct VaultHealth {
     /// health lane is authenticated-clients-only, so listing them turns an alert
     /// into a one-read action.
     pub needs_reauth_ids: Vec<String>,
+    pub token_ends_soon: usize,
+    /// An ordered prefix of ending-soon ids (earliest deadline first, then id).
+    pub token_ends_soon_ids: Vec<String>,
+    pub earliest_token_end: Option<EarliestTokenEnd>,
     /// The ids of intentionally `retired` credentials, same cap and rationale. This
     /// keeps parked credentials visible without treating them as an alarm.
     pub retired_ids: Vec<String>,
@@ -147,6 +163,9 @@ impl VaultHealth {
             retired: 0,
             corrupt: 0,
             needs_reauth_ids: Vec::new(),
+            token_ends_soon: 0,
+            token_ends_soon_ids: Vec::new(),
+            earliest_token_end: None,
             retired_ids: Vec::new(),
             corrupt_ids: Vec::new(),
             open_intents: 0,
@@ -177,9 +196,30 @@ impl VaultHealth {
         open_intents: usize,
         fenced_out: bool,
     ) -> Self {
+        Self::summarize_at(metas, open_intents, fenced_out, crate::store::now_ms())
+    }
+
+    fn summarize_at(
+        metas: &[(String, RecordMeta)],
+        open_intents: usize,
+        fenced_out: bool,
+        now_ms: i64,
+    ) -> Self {
         let mut accumulator = HealthAccumulator::new();
+        let cutoff = token_end_cutoff(now_ms);
+        let mut ending_soon = Vec::new();
         for (id, meta) in metas {
             accumulator.add_record(Some(id), meta.state);
+            if let Some(end) = meta
+                .token_ends_at_ms
+                .filter(|&end| meta.state == RecordState::Active && end <= cutoff)
+            {
+                ending_soon.push((end, id));
+            }
+        }
+        ending_soon.sort_unstable();
+        for (end, id) in ending_soon {
+            accumulator.add_token_end(Some(id), end, now_ms);
         }
         accumulator.health.open_intents = open_intents;
         accumulator.finish(fenced_out)
@@ -232,6 +272,28 @@ impl HealthAccumulator {
         );
     }
 
+    /// Called in deadline order, after the existing id buckets have had their budget.
+    pub(crate) fn add_token_end(&mut self, id: Option<&str>, ends_at_ms: i64, now_ms: i64) {
+        self.health
+            .earliest_token_end
+            .get_or_insert(EarliestTokenEnd {
+                ends_at_ms,
+                ended: ends_at_ms < now_ms,
+            });
+        // Keep a prefix, so the first sampled id always owns the displayed date
+        // and remedy. If an id cannot fit, still count it and every later row.
+        if let Some(id) =
+            id.filter(|_| self.health.token_ends_soon_ids.len() == self.health.token_ends_soon)
+        {
+            Self::sample(
+                &mut self.remaining_id_bytes,
+                &mut self.health.token_ends_soon_ids,
+                id,
+            );
+        }
+        self.health.token_ends_soon += 1;
+    }
+
     pub(crate) fn wants_overdue_sample(&self) -> bool {
         self.remaining_id_bytes >= 3 && self.health.overdue_intent_ids.len() < MAX_LISTED_IDS
     }
@@ -256,7 +318,11 @@ impl HealthAccumulator {
         health.fenced_out = fenced_out;
         health.status = if fenced_out {
             VaultHealthStatus::Failing
-        } else if health.needs_reauth > 0 || health.corrupt > 0 || health.overdue_intents > 0 {
+        } else if health.needs_reauth > 0
+            || health.corrupt > 0
+            || health.overdue_intents > 0
+            || health.token_ends_soon > 0
+        {
             VaultHealthStatus::Degraded
         } else {
             VaultHealthStatus::Ok

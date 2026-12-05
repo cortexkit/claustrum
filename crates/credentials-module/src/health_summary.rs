@@ -1,0 +1,267 @@
+//! Operator advice for long-lived Claude tokens approaching their end date.
+
+use credentials_core::catalog::login_provider;
+use credentials_core::health::{token_end_date_utc, VaultHealth};
+use credentials_core::oauth_login::login_id_is_valid;
+use subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
+
+pub(crate) fn command_id(id: &str) -> Option<&str> {
+    // Operator-chosen ids must remain single, literal arguments when pasted into a shell.
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b))
+        .then_some(id)
+}
+
+pub(crate) fn summary_id(id: &str) -> String {
+    // An id cannot introduce a command span, JSON delimiter or line break.
+    id.replace(
+        |c: char| c.is_control() || matches!(c, '`' | '{' | '[' | '\u{2028}' | '\u{2029}'),
+        "�",
+    )
+}
+
+pub(crate) fn fits(summary: &str) -> bool {
+    summary.chars().count() <= HEALTH_SUMMARY_MAX_CHARS
+}
+
+/// Fit the token warning without shortening the existing operator advice.
+pub(crate) fn with_token_end(base: &str, health: &VaultHealth) -> Option<String> {
+    let end = health.earliest_token_end?;
+    let date = token_end_date_utc(end.ends_at_ms);
+    let when = if date.starts_with("after ") || date.starts_with("before ") {
+        date
+    } else {
+        format!("on {date}")
+    };
+    let count = health.token_ends_soon;
+    let sentence = match (count, end.ended) {
+        (1, false) => format!("1 Claude login's token ends {when}"),
+        (1, true) => format!("1 Claude login's token ended {when}"),
+        (_, false) => format!("{count} Claude logins' tokens end soon, first {when}"),
+        (_, true) => format!("{count} Claude logins' tokens end soon, first ended {when}"),
+    };
+    let ids = &health.token_ends_soon_ids;
+    // The supervisor relays only one command span, at the end. A login that
+    // already needs re-authentication gets that slot ahead of a token warning.
+    let reauth_has_priority = health.needs_reauth > 0;
+    let remedy = ids
+        .first()
+        .map(|id| token_end_remedy(id, end.ended, !reauth_has_priority));
+    for (shown, show_remedy) in [(ids.len(), true), (1, true), (1, false)] {
+        let mut warning = sentence.clone();
+        for (i, id) in ids.iter().take(shown).enumerate() {
+            warning.push_str(if i == 0 { ": " } else { ", " });
+            warning.push_str(&summary_id(id));
+        }
+        warning.push('.');
+        if let Some(remedy) = remedy.as_deref().filter(|_| show_remedy) {
+            warning.push(' ');
+            warning.push_str(remedy);
+        }
+        let summary = if reauth_has_priority {
+            let separator = if warning.ends_with('.') { " " } else { ". " };
+            format!("{warning}{separator}{base}")
+        } else if base.is_empty() {
+            warning
+        } else {
+            format!("{base} {warning}")
+        };
+        if fits(&summary) {
+            return Some(summary);
+        }
+    }
+    None
+}
+
+fn token_end_remedy(id: &str, ended: bool, trailing_span: bool) -> String {
+    let default_id = login_provider("anthropic")
+        .expect("Anthropic is a login provider")
+        .default_id;
+    let safe_id = command_id(id);
+    let command_arg = safe_id.unwrap_or("<id>");
+    if login_id_is_valid(default_id, id) {
+        let prompt = if ended {
+            "Sign in again"
+        } else {
+            "Sign in again before then"
+        };
+        let command = format!("ck auth login --provider anthropic --id {command_arg} --replace");
+        if trailing_span && safe_id.is_some() {
+            format!("{prompt}: run `{command}`")
+        } else {
+            format!("{prompt}: run {command}")
+        }
+    } else {
+        format!("Sign in to a new login with ck auth login --provider anthropic --id {default_id}:<label>, then remove the old one with ck auth remove --id {command_arg}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::health_report;
+    use credentials_core::health::{EarliestTokenEnd, VaultHealthStatus};
+    use serde_json::json;
+    use subc_protocol::session::{HealthStatus, ModuleControlResponse};
+
+    fn ending_health(ids: &[&str]) -> VaultHealth {
+        VaultHealth {
+            status: VaultHealthStatus::Degraded,
+            token_ends_soon: ids.len(),
+            token_ends_soon_ids: ids.iter().map(|id| (*id).into()).collect(),
+            earliest_token_end: Some(EarliestTokenEnd {
+                ends_at_ms: 1_924_992_000_000,
+                ended: false,
+            }),
+            ..VaultHealth::summarize(&[], 0, false)
+        }
+    }
+
+    fn assert_summary(health: &VaultHealth, expected: &str, span: Option<&str>) {
+        let ModuleControlResponse::HealthCheck { summary, .. } = health_report(health, None) else {
+            panic!("expected a health report");
+        };
+        let summary = summary.expect("expected operator advice");
+        assert!(fits(&summary));
+        assert!(!summary.contains(|c: char| c.is_control() || matches!(c, '{' | '[')));
+        assert_eq!(
+            summary.matches('`').count(),
+            if span.is_some() { 2 } else { 0 }
+        );
+        if let Some(command) = span {
+            assert!(summary.ends_with(&format!("`{command}`")));
+        }
+        assert_eq!(summary, expected);
+    }
+
+    #[test]
+    fn token_end_health_reports_utc_date_and_a_single_trailing_replace_command() {
+        let command = "ck auth login --provider anthropic --id oauth:anthropic:a --replace";
+        let mut health = ending_health(&["oauth:anthropic:a"]);
+        assert_summary(
+            &health,
+            &format!("1 Claude login's token ends on 2031-01-01: oauth:anthropic:a. Sign in again before then: run `{command}`"),
+            Some(command),
+        );
+        health.earliest_token_end.as_mut().unwrap().ended = true;
+        assert_summary(
+            &health,
+            &format!("1 Claude login's token ended on 2031-01-01: oauth:anthropic:a. Sign in again: run `{command}`"),
+            Some(command),
+        );
+        health.earliest_token_end = Some(EarliestTokenEnd {
+            ends_at_ms: i64::MAX,
+            ended: false,
+        });
+        assert_summary(
+            &health,
+            &format!("1 Claude login's token ends after 9999-12-31: oauth:anthropic:a. Sign in again before then: run `{command}`"),
+            Some(command),
+        );
+    }
+
+    #[test]
+    fn token_end_health_uses_a_labeled_create_then_remove_for_non_login_ids() {
+        for (old, shown, arg) in [("old", "old", "old"), ("`", "�", "<id>")] {
+            // The Anthropic default can already be occupied by a healthy login.
+            let mut health = ending_health(&[old]);
+            health.active = 2;
+            assert_summary(
+                &health,
+                &format!("1 Claude login's token ends on 2031-01-01: {shown}. Sign in to a new login with ck auth login --provider anthropic --id oauth:anthropic:<label>, then remove the old one with ck auth remove --id {arg}"),
+                None,
+            );
+        }
+        assert_summary(
+            &ending_health(&["oauth:anthropic:unsafe;id"]),
+            "1 Claude login's token ends on 2031-01-01: oauth:anthropic:unsafe;id. Sign in again before then: run ck auth login --provider anthropic --id <id> --replace",
+            None,
+        );
+    }
+
+    #[test]
+    fn token_end_health_compacts_ids_then_remedy_then_warning_before_existing_advice() {
+        let command = "ck auth login --provider anthropic --id oauth:anthropic:a --replace";
+        let mut health = ending_health(&["oauth:anthropic:a", "oauth:anthropic:b"]);
+        assert_summary(
+            &health,
+            &format!("2 Claude logins' tokens end soon, first on 2031-01-01: oauth:anthropic:a, oauth:anthropic:b. Sign in again before then: run `{command}`"),
+            Some(command),
+        );
+        health.token_ends_soon_ids[1] = "b".repeat(150);
+        assert_summary(
+            &health,
+            &format!("2 Claude logins' tokens end soon, first on 2031-01-01: oauth:anthropic:a. Sign in again before then: run `{command}`"),
+            Some(command),
+        );
+        let long = format!("oauth:anthropic:{}", "a".repeat(80));
+        assert_summary(
+            &ending_health(&[&long]),
+            &format!("1 Claude login's token ends on 2031-01-01: {long}."),
+            None,
+        );
+
+        let command = "ck auth login --provider exa --id apikey:exa --replace";
+        let reauth = format!("1 login needs signing in again: apikey:exa. Signing in again usually fixes it: run `{command}`");
+        let mut health = ending_health(&["oauth:anthropic"]);
+        health.needs_reauth = 1;
+        health.needs_reauth_ids = vec!["apikey:exa".into()];
+        assert_summary(
+            &health,
+            &format!("1 Claude login's token ends on 2031-01-01: oauth:anthropic. {reauth}"),
+            Some(command),
+        );
+        health.token_ends_soon_ids = vec![long];
+        assert_summary(&health, &reauth, Some(command));
+    }
+
+    #[test]
+    fn token_end_health_reports_metrics_even_when_fenced_or_stalled() {
+        let mut health = ending_health(&["oauth:anthropic:a", "oauth:anthropic:b"]);
+        for (fenced, stalled) in [(false, false), (true, false), (false, true)] {
+            health.fenced_out = fenced;
+            if fenced {
+                health.status = VaultHealthStatus::Failing;
+            }
+            if stalled {
+                health.mark_refresher_stalled();
+            }
+            let ModuleControlResponse::HealthCheck {
+                status, metrics, ..
+            } = health_report(&health, None)
+            else {
+                panic!("expected a health report");
+            };
+            assert_eq!(
+                status,
+                if fenced || stalled {
+                    HealthStatus::Failing
+                } else {
+                    HealthStatus::Degraded
+                }
+            );
+            let metrics = metrics.unwrap();
+            assert_eq!(metrics["tokenEndsSoon"], 2);
+            assert_eq!(
+                metrics["tokenEndsSoonIds"],
+                json!(["oauth:anthropic:a", "oauth:anthropic:b"])
+            );
+        }
+    }
+
+    #[test]
+    fn token_end_health_names_the_reason_when_no_summary_fits() {
+        let id = "a".repeat(HEALTH_SUMMARY_MAX_CHARS);
+        let ModuleControlResponse::HealthCheck {
+            detail, summary, ..
+        } = health_report(&ending_health(&[&id]), None)
+        else {
+            panic!("expected a health report");
+        };
+        assert!(summary.is_none());
+        assert_eq!(
+            detail.as_deref(),
+            Some("1 Claude login token(s) ending soon")
+        );
+    }
+}

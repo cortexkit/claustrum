@@ -14,20 +14,21 @@ impl EncryptedStore {
         };
         let cutoff = now.saturating_sub(MAX_REFRESH_INTENT_AGE_MS);
         let snapshot = self.store.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
             let mut summary = HealthAccumulator::new();
             // Intent diagnostics are optional. Keep state counts even if the intent
             // table cannot be read, as the credential table may still be serviceable.
-            if let Ok((open, overdue)) = conn.query_row(
+            if let Ok((open, overdue)) = tx.query_row(
                 "SELECT COUNT(*), COUNT(CASE WHEN started_at_ms < ?1 THEN 1 END) FROM refresh_intent",
                 [cutoff], |row| Ok((super::get_sql_uint(row, 0)?, super::get_sql_uint(row, 1)?)),
             ) {
                 summary.health.open_intents = open;
                 summary.health.overdue_intents = overdue;
                 if overdue > 0 {
-                    let _ = sample_overdue_intents(conn, cutoff, &mut summary);
+                    let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
                 }
             }
-            let mut stmt = conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT CASE WHEN state <> 'active' AND length(CAST(credential_id AS BLOB)) <= ?1 \
                   THEN credential_id END, state FROM credentials ORDER BY credential_id",
             )?;
@@ -36,6 +37,9 @@ impl EncryptedStore {
                 let id: Option<String> = row.get(0)?;
                 let state: String = row.get(1)?;
                 summary.add_record(id.as_deref(), RecordState::from_str(&state));
+            }
+            if read_schema_version(&tx)? >= TOKEN_END_SCHEMA_VERSION {
+                collect_ending_tokens(&tx, now, &mut summary)?;
             }
             Ok(summary.finish(self.is_fenced_out()))
         });
@@ -50,6 +54,30 @@ impl EncryptedStore {
         }
         health
     }
+}
+
+fn collect_ending_tokens(
+    conn: &rusqlite::Connection,
+    now_ms: i64,
+    summary: &mut crate::health::HealthAccumulator,
+) -> rusqlite::Result<()> {
+    use crate::health::{token_end_cutoff, MAX_LISTED_ID_BYTES};
+
+    let token_end = token_ends_at_column(TOKEN_END_SCHEMA_VERSION);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= ?2 THEN credential_id END, ends_at_ms \
+         FROM (SELECT credential_id, {token_end} AS ends_at_ms FROM credentials WHERE state = 'active') \
+         WHERE ends_at_ms <= ?1 ORDER BY ends_at_ms, credential_id"
+    ))?;
+    let mut rows = stmt.query(rusqlite::params![
+        token_end_cutoff(now_ms),
+        super::sql_i64(MAX_LISTED_ID_BYTES)?
+    ])?;
+    while let Some(row) = rows.next()? {
+        let id: Option<String> = row.get(0)?;
+        summary.add_token_end(id.as_deref(), row.get(1)?, now_ms);
+    }
+    Ok(())
 }
 
 fn sample_overdue_intents(

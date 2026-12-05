@@ -36,6 +36,7 @@ mod desktop_confirm;
 mod error_class;
 mod federation;
 mod fleet_ops;
+mod health_summary;
 #[path = "federation/hub_nats.rs"]
 mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
@@ -1900,13 +1901,7 @@ fn health_login_command(id: &str) -> Option<String> {
     use credentials_core::catalog::{api_key_provider, login_provider};
     use credentials_core::oauth_login::login_id_is_valid;
 
-    // Only interpolate ids that are single, literal arguments when copied into a shell.
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b))
-    {
-        return None;
-    }
+    health_summary::command_id(id)?;
     let (method, rest) = id.split_once(':')?;
     let provider = rest.split(':').next()?;
     // Health reads metadata without opening envelopes, so the catalog and id
@@ -1920,12 +1915,6 @@ fn health_login_command(id: &str) -> Option<String> {
         login_id_is_valid(login_provider(provider)?.default_id, id)
     };
     matches_login.then(|| format!("ck auth login --provider {provider} --id {id} --replace"))
-}
-
-fn health_detail_text(text: &str) -> String {
-    // Credential ids are operator-chosen. They must not introduce a doctor
-    // command span or put control characters in the summary.
-    text.replace(|c: char| c.is_control() || c == '`', "�")
 }
 
 fn append_health_ids(
@@ -1958,13 +1947,9 @@ fn health_action_count(n: usize, compact_counts: bool) -> String {
     }
 }
 
-fn health_summary_id(id: &str) -> String {
-    // Summaries cannot contain JSON delimiters or Unicode line separators,
-    // even when they came from an operator-chosen id.
-    health_detail_text(id).replace(['{', '[', '\u{2028}', '\u{2029}'], "�")
-}
-
 fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> String {
+    use health_summary::{fits, summary_id};
+
     let render = |login_ids, corrupt_ids, command, compact_counts| {
         let mut summary = String::new();
         if health.corrupt > 0 {
@@ -1982,7 +1967,7 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
                 &health.corrupt_ids,
                 corrupt_ids,
                 health.corrupt,
-                health_summary_id,
+                summary_id,
             );
             summary.push('.');
         }
@@ -2002,7 +1987,7 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
                 &health.needs_reauth_ids,
                 login_ids,
                 health.needs_reauth,
-                health_summary_id,
+                summary_id,
             );
             summary.push_str(&format!(
                 ". Signing in again usually fixes {scope}: run `{command}`"
@@ -2021,8 +2006,12 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
         None
     };
     let command = concrete.as_deref().unwrap_or(HEALTH_LOGIN_TEMPLATE);
-    let fits =
-        |summary: &str| summary.chars().count() <= subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
+    if health.token_ends_soon > 0 {
+        let full = render(login_ids, corrupt_ids, command, false);
+        if let Some(summary) = health_summary::with_token_end(&full, health) {
+            return summary;
+        }
+    }
     // Drop corrupt ids before login ids. Prefer the actual command to an id
     // list, but try the list again if a template is the only command that fits.
     let id_counts = (0..=corrupt_ids)
@@ -2083,9 +2072,18 @@ fn health_report(
         )
     } else if !health.store_readable {
         Some("store unreadable: cannot serve any credential (check disk / lease)".to_string())
-    } else if health.needs_reauth > 0 || health.corrupt > 0 {
-        summary = Some(needs_action_summary(health));
-        None
+    } else if health.needs_reauth > 0 || health.corrupt > 0 || health.token_ends_soon > 0 {
+        let advice = needs_action_summary(health);
+        if advice.is_empty() {
+            // An ending-soon id can be too long for even the shortest advice.
+            Some(format!(
+                "{} Claude login token(s) ending soon",
+                health.token_ends_soon
+            ))
+        } else {
+            summary = Some(advice);
+            None
+        }
     } else {
         None
     };
@@ -2125,6 +2123,8 @@ fn health_report(
             "retired": health.retired,
             "corrupt": health.corrupt,
             "needsReauthIds": health.needs_reauth_ids,
+            "tokenEndsSoon": health.token_ends_soon,
+            "tokenEndsSoonIds": health.token_ends_soon_ids,
             "retiredIds": health.retired_ids,
             "corruptIds": health.corrupt_ids,
             "openIntents": health.open_intents,
@@ -14283,6 +14283,8 @@ mod tests {
             "retiredIds",
             "refresherStalled",
             "storeReadable",
+            "tokenEndsSoon",
+            "tokenEndsSoonIds",
         ];
         expected.sort_unstable();
 
@@ -15174,13 +15176,15 @@ mod tests {
 
         // The counted fields. Each is a measurement OF THE STORE, so none of them has a
         // meaning when the store could not be read.
-        const COUNTED: [&str; 9] = [
+        const COUNTED: [&str; 11] = [
             "credentialsTotal",
             "active",
             "needsReauth",
             "retired",
             "corrupt",
             "needsReauthIds",
+            "tokenEndsSoon",
+            "tokenEndsSoonIds",
             "retiredIds",
             "corruptIds",
             "openIntents",

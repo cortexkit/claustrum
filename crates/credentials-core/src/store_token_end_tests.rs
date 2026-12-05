@@ -65,6 +65,86 @@ fn envelope_bytes(store: &EncryptedStore) -> Vec<u8> {
 }
 
 #[test]
+fn token_end_health_includes_the_30_day_boundary_and_not_one_ms_later() {
+    use crate::health::{EarliestTokenEnd, VaultHealthStatus};
+
+    let (_root, store) = tmp_store(59);
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let thirty_days_before_end = END - 2_592_000_000;
+    let before_window = store.health_snapshot_at(thirty_days_before_end - 1);
+    assert_eq!(before_window.status, VaultHealthStatus::Ok);
+    assert_eq!(before_window.token_ends_soon, 0);
+    assert!(before_window.token_ends_soon_ids.is_empty());
+
+    for now in [thirty_days_before_end, thirty_days_before_end + 1, END + 1] {
+        let health = store.health_snapshot_at(now);
+        assert_eq!(health.token_ends_soon, 1);
+        assert_eq!(health.status, VaultHealthStatus::Degraded);
+        assert_eq!(health.token_ends_soon_ids, [ID]);
+        assert_eq!(
+            health.earliest_token_end,
+            Some(EarliestTokenEnd {
+                ends_at_ms: END,
+                ended: now > END,
+            })
+        );
+    }
+}
+
+#[test]
+fn token_end_health_uses_only_current_active_rows_and_does_not_mask_fencing() {
+    use crate::health::VaultHealthStatus;
+
+    let (_root, store) = tmp_store(59);
+    for (id, end) in [
+        ("oauth:anthropic:a", END + 1),
+        ("oauth:anthropic:c", END),
+        ("oauth:anthropic:b", END),
+        ("oauth:anthropic:latched", END - 1),
+        ("oauth:anthropic:retired", END - 1),
+        ("oauth:anthropic:wrong_version", END - 1),
+        ("oauth:anthropic:wrong_incarnation", END - 1),
+    ] {
+        store.create(id, &long_lived_record(end)).unwrap();
+    }
+    store.invalidate("oauth:anthropic:latched").unwrap();
+    store
+        .retire_and_revoke_all_audited(
+            "oauth:anthropic:retired",
+            AuditCtx::admin(AuditOp::Invalidate),
+        )
+        .unwrap();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "UPDATE credential_token_ends SET record_version = 0
+                 WHERE credential_id = 'oauth:anthropic:wrong_version';
+                 UPDATE credential_token_ends SET incarnation = 'previous'
+                 WHERE credential_id = 'oauth:anthropic:wrong_incarnation';
+                 UPDATE cortexkit_fence SET epoch = 999 WHERE id = 0;",
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        store.create(ID, &long_lived_record(END)),
+        Err(StoreOpError::Fenced { .. })
+    ));
+
+    let health = store.health_snapshot_at(END);
+    assert_eq!(health.status, VaultHealthStatus::Failing);
+    assert_eq!(health.token_ends_soon, 3);
+    assert_eq!(
+        health.token_ends_soon_ids,
+        [
+            "oauth:anthropic:b",
+            "oauth:anthropic:c",
+            "oauth:anthropic:a"
+        ]
+    );
+    assert_eq!(health.needs_reauth_ids, ["oauth:anthropic:latched"]);
+}
+
+#[test]
 fn detected_plan_rewrites_one_version_and_preserves_tier_age_for_raw_only_changes() {
     let (_root, store) = tmp_store(59);
     let mut record = long_lived_record(END).with_identity(RecordIdentity {

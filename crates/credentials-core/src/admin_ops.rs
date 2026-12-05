@@ -3043,7 +3043,7 @@ pub fn status_result(
             })
         })
         .collect();
-    serde_json::json!({
+    let mut result = serde_json::json!({
         "status": health.status.as_str(),
         "credentials_total": health.credentials_total,
         "active": health.active,
@@ -3057,7 +3057,13 @@ pub fn status_result(
         "fenced_out": health.fenced_out,
         "credentials": credentials,
         "read_grants": read_grants,
-    })
+    });
+    // Keep reports without an ending token unchanged for existing callers.
+    if health.token_ends_soon > 0 {
+        result["token_ends_soon"] = serde_json::json!(health.token_ends_soon);
+        result["token_ends_soon_ids"] = serde_json::json!(health.token_ends_soon_ids);
+    }
+    result
 }
 
 /// Add each credential's detected plan to a status snapshot, but only when the plan was
@@ -3136,10 +3142,49 @@ mod tests {
     }
 
     #[test]
+    fn status_inventory_counts_token_ends_soon_in_deadline_order() {
+        use crate::record::RecordState;
+
+        let row = |id: &str, state, end| {
+            (
+                id.to_owned(),
+                RecordMeta {
+                    state,
+                    token_ends_at_ms: Some(end),
+                    ..inventory_meta()
+                },
+            )
+        };
+        let result = status_result(
+            &[
+                row("oauth:anthropic:a", RecordState::Active, 1),
+                row("oauth:anthropic:b", RecordState::Active, 0),
+                row("oauth:anthropic:c", RecordState::Active, i64::MAX),
+                row("oauth:anthropic:d", RecordState::NeedsReauth, 0),
+            ],
+            &[],
+            0,
+            false,
+        );
+        assert_eq!(result["status"], "degraded");
+        assert_eq!(result["token_ends_soon"], 2);
+        assert_eq!(
+            result["token_ends_soon_ids"],
+            serde_json::json!(["oauth:anthropic:b", "oauth:anthropic:a"])
+        );
+        assert_eq!(
+            result["needs_reauth_ids"],
+            serde_json::json!(["oauth:anthropic:d"])
+        );
+    }
+
+    #[test]
     fn status_inventory_non_gateway_row_keeps_its_exact_bytes() {
         // Category membership alone must not add gateway fields to an ordinary key.
         let mut result =
             status_result(&[("apikey:custom".into(), inventory_meta())], &[], 0, false);
+        assert!(result.get("token_ends_soon").is_none());
+        assert!(result.get("token_ends_soon_ids").is_none());
         attach_login_conditions(&mut result, &[], |_, _| Ok(None), |_, _| unreachable!()).unwrap();
         assert_eq!(
             serde_json::to_string(&result["credentials"][0]).unwrap(),

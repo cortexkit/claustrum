@@ -1420,7 +1420,7 @@ fn mint_hex_32_sqlite() -> rusqlite::Result<String> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

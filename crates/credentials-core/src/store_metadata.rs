@@ -831,7 +831,7 @@ impl EncryptedStore {
                             categories: split_categories(categories),
                             created_by: row.get(5)?,
                             provider_ids: Vec::new(),
-                             plan_tier: None,
+                            plan_tier: None,
                             token_ends_at_ms: row.get(9)?,
                             gateway: None,
                         })

@@ -135,6 +135,55 @@ pub(super) fn plan_tier_column(schema_version: u32) -> &'static str {
     }
 }
 
+/// Read the deadline and its credential in one snapshot. Neither an earlier
+/// lifetime of the id nor an earlier sealed version can describe this row.
+pub(super) fn token_ends_at_column(schema_version: u32) -> &'static str {
+    if schema_version >= TOKEN_END_SCHEMA_VERSION {
+        "(SELECT ends_at_ms FROM credential_token_ends AS token_end \
+          WHERE token_end.credential_id = credentials.credential_id \
+            AND token_end.incarnation = credentials.incarnation \
+            AND token_end.record_version = credentials.record_version)"
+    } else {
+        "NULL"
+    }
+}
+
+/// Synchronize the stored deadline after a successful versioned envelope write,
+/// using the incarnation and version of the row just written in this transaction.
+pub(super) fn write_token_end_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    sealed: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if let Some(ends_at_ms) = sealed.expires_at_ms.filter(|_| sealed.is_long_lived()) {
+        if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
+            tx.execute(
+                "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
+                 SELECT credential_id, incarnation, record_version, ?2 FROM credentials WHERE credential_id = ?1 \
+                 ON CONFLICT(credential_id) DO UPDATE SET incarnation = excluded.incarnation, \
+                    record_version = excluded.record_version, ends_at_ms = excluded.ends_at_ms",
+                rusqlite::params![id, ends_at_ms],
+            )?;
+        }
+    } else {
+        delete_token_end_tx(tx, id)?;
+    }
+    Ok(())
+}
+
+pub(super) fn delete_token_end_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
+        tx.execute(
+            "DELETE FROM credential_token_ends WHERE credential_id = ?1",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn plan_tier_observed_column(schema_version: u32) -> &'static str {
     if schema_version >= PLAN_TIER_OBSERVED_SCHEMA_VERSION {
         "(SELECT observed_at_ms FROM credential_plan_tiers WHERE credential_id = credentials.credential_id)"
@@ -543,7 +592,7 @@ pub(super) fn table_exists(conn: &rusqlite::Connection, name: &str) -> rusqlite:
     )
 }
 
-fn list_meta_from_conn(
+pub(super) fn list_meta_from_conn(
     conn: &rusqlite::Connection,
     schema_version: u32,
 ) -> rusqlite::Result<Vec<(String, RecordMeta)>> {
@@ -570,10 +619,11 @@ fn list_meta_from_conn(
     // The same holds one migration later for provider ids: below
     // PROVIDER_ID_SCHEMA_VERSION the table is absent and every credential has none.
     let providers = provider_ids_column(schema_version);
+    let token_end = token_ends_at_column(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -602,6 +652,7 @@ fn list_meta_from_conn(
                     incarnation: row.get(9)?,
                     plan_tier_observed_at_ms: row.get(10)?,
                     plan_tier_since_ms: row.get(11)?,
+                    token_ends_at_ms: row.get(12)?,
                     gateway: None,
                 },
             ))
@@ -755,15 +806,17 @@ impl EncryptedStore {
     pub fn meta(&self, credential_id: &str) -> Result<RecordMeta, StoreOpError> {
         self.store
             .with_read(|conn| {
+                let schema_version = read_schema_version(conn)?;
                 let meta = conn.query_row(
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                     )), ''), created_by, {}, {}, {} \
-                     FROM credentials WHERE credential_id = ?1",
-                     if read_schema_version(conn)? >= 33 { "incarnation" } else { "NULL" },
-                     plan_tier_observed_column(read_schema_version(conn)?),
-                     plan_tier_since_column(read_schema_version(conn)?)),
+                      )), ''), created_by, {}, {}, {}, {} \
+                      FROM credentials WHERE credential_id = ?1",
+                      if schema_version >= 33 { "incarnation" } else { "NULL" },
+                      plan_tier_observed_column(schema_version),
+                      plan_tier_since_column(schema_version),
+                      token_ends_at_column(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -778,7 +831,8 @@ impl EncryptedStore {
                             categories: split_categories(categories),
                             created_by: row.get(5)?,
                             provider_ids: Vec::new(),
-                            plan_tier: None,
+                             plan_tier: None,
+                            token_ends_at_ms: row.get(9)?,
                             gateway: None,
                         })
                     },
@@ -789,10 +843,10 @@ impl EncryptedStore {
                         meta.provider_ids = provider_ids_from_conn(
                             conn,
                             credential_id,
-                            read_schema_version(conn)?,
+                            schema_version,
                         )?;
-                        meta.plan_tier = plan_tier_from_conn(conn, credential_id, read_schema_version(conn)?)?;
-                        meta.gateway = gateway::from_conn(conn, credential_id, read_schema_version(conn)?)?;
+                        meta.plan_tier = plan_tier_from_conn(conn, credential_id, schema_version)?;
+                        meta.gateway = gateway::from_conn(conn, credential_id, schema_version)?;
                         Ok(Some(meta))
                     }
                     None => Ok(None),

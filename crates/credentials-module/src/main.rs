@@ -16425,6 +16425,7 @@ mod tests {
                     incarnation: None,
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
+                    token_ends_at_ms: None,
                     record_version: 1,
                     key_id_hex: "00".repeat(8),
                     state,

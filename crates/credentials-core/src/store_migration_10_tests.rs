@@ -708,7 +708,7 @@ fn live_conversion_credential_ids() -> BTreeSet<&'static str> {
 /// crate rather than to this schema: the version table it writes, and the fence
 /// table it creates lazily on the first fenced write, so its presence says which
 /// paths a store has exercised rather than which migrations it carries.
-fn vault_schema_objects(store: &SqliteStore) -> Vec<(String, String, String)> {
+pub(super) fn vault_schema_objects(store: &SqliteStore) -> Vec<(String, String, String)> {
     store
         .with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -1003,8 +1003,9 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 58);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 59);
     let mut after = every_table_row(&store.store);
+    assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     remove_access_request_additions(&mut after);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
@@ -1176,8 +1177,9 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 58);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 59);
         let mut after = every_table_row(&copy);
+        assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         remove_access_request_additions(&mut after);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
@@ -1348,6 +1350,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     remove_access_request_additions(&mut after);
     for table in [
         "agent_policies",
@@ -1401,7 +1404,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
 /// Used to show a DDL-only migration copied every row of every table unchanged. Sorted
 /// rather than in rowid order because a rebuilt table assigns fresh rowids, and the
 /// migration runner's own version table is left out because it is meant to change.
-fn every_table_row(store: &SqliteStore) -> TableRows {
+pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
     table_rows(store, |name| {
         !name.starts_with("sqlite_") && !name.starts_with("cortexkit")
     })
@@ -2333,6 +2336,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
     };
 
     for (table, expected) in [
+        (
+            "credential_token_ends",
+            vec![
+                column("credential_id", "TEXT", true, None, true),
+                column("incarnation", "TEXT", true, None, false),
+                column("record_version", "INTEGER", true, None, false),
+                column("ends_at_ms", "INTEGER", true, None, false),
+            ],
+        ),
         (
             "credential_conditions",
             vec![

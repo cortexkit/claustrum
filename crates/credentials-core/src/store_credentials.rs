@@ -198,6 +198,7 @@ impl EncryptedStore {
                 "UPDATE credentials SET record_version = ?2, envelope = ?3 WHERE credential_id = ?1",
                 rusqlite::params![id, version + 1, envelope],
             )?;
+            write_token_end_tx(tx, id, &record)?;
             Ok(())
         })
         .unwrap();
@@ -321,6 +322,7 @@ impl EncryptedStore {
                 clear_plan_on_account_change_tx(tx, &self.audit_key, credential_id, existing_record.as_ref().filter(|_| existing_identity.is_some()), &incoming, AuditCtx::route_admin(AuditOp::SetPlan, principal_str))?;
                 (DepositCookieOutcome::Replaced { record_version: next as u64 }, AuditOp::DepositCookieReplace)
             };
+            write_token_end_tx(tx, credential_id, &incoming)?;
             clear_intent_tx(tx, credential_id)?;
             delete_local_condition_tx(tx, credential_id)?;
             #[cfg(any(test, feature = "test-support"))]
@@ -640,6 +642,7 @@ impl EncryptedStore {
             // constrains a type no reachable writer goes through. Three visible copies
             // under three contracts beat one helper hiding which contract it is serving.
             if n > 0 {
+                write_token_end_tx(tx, credential_id, &record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -720,6 +723,7 @@ impl EncryptedStore {
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             clear_agent_ssh_state_tx(tx, id)?;
             tx.execute(
+                // This path accepts only signing keys, which have no token deadline.
                 "UPDATE credentials SET record_version=?2, envelope=?3, updated_at_ms=?4 WHERE credential_id=?1",
                 rusqlite::params![id, record.record_version as i64, blob, now_ms()],
             )?;
@@ -827,6 +831,7 @@ impl EncryptedStore {
                 ],
             )?;
             if n > 0 {
+                write_token_end_tx(tx, credential_id, &record)?;
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1000,6 +1005,7 @@ impl EncryptedStore {
                 ],
             )?;
             if n > 0 {
+                write_token_end_tx(tx, credential_id, &sealed)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
                     tx,
@@ -1041,8 +1047,9 @@ impl EncryptedStore {
         if let Some(companion) = companion {
             tx.execute(
                 "DELETE FROM credentials WHERE credential_id = ?1",
-                [companion],
+                [&companion],
             )?;
+            delete_token_end_tx(tx, &companion)?;
         }
         // Reconciliation must not use an intent left over from the previous tokens.
         clear_intent_tx(tx, credential_id)?;
@@ -1137,6 +1144,7 @@ impl EncryptedStore {
                 ],
             )?;
             if changed > 0 {
+                write_token_end_tx(tx, credential_id, &updated)?;
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1986,8 +1994,9 @@ impl EncryptedStore {
                 if let Some(companion) = companion {
                     tx.execute(
                         "DELETE FROM credentials WHERE credential_id = ?1",
-                        [companion],
+                        [&companion],
                     )?;
+                    delete_token_end_tx(tx, &companion)?;
                 }
                 clear_intent_tx(tx, credential_id)?;
                 // Handle rows are deleted outright (not just revoked): the credential
@@ -2027,6 +2036,7 @@ impl EncryptedStore {
                     )?;
                 }
                 // Explicit cleanup also covers connections with foreign keys disabled.
+                delete_token_end_tx(tx, credential_id)?;
                 if read_schema_version(tx)? >= GATEWAY_SETTINGS_SCHEMA_VERSION {
                     tx.execute(
                         "DELETE FROM credential_gateway_settings WHERE credential_id = ?1",

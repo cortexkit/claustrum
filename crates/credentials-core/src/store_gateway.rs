@@ -181,7 +181,8 @@ impl EncryptedStore {
 
         let incarnation = self.fenced_write(|tx| {
             let n = tx.execute(
-                "INSERT INTO credentials \
+                 // Gateways are API keys without a refresh adapter, so have no token deadline.
+                 "INSERT INTO credentials \
                  (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) \
                  VALUES (?1, 1, ?2, 'active', ?3, ?4, ?4, 'operator') \
                  ON CONFLICT(credential_id) DO NOTHING",

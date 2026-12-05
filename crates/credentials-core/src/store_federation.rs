@@ -2597,6 +2597,7 @@ impl EncryptedStore {
                     rusqlite::params![id, version as i64, key_id_hex, blob, now, version as i64 - 1],
                 )?;
             }
+            write_token_end_tx(tx, id, &record)?;
             clear_intent_tx(tx, id)?;
 
             // 2. The body's categories, replacing the catalog defaults.
@@ -2730,6 +2731,7 @@ impl EncryptedStore {
                   WHERE credential_id = ?1 AND record_version = ?6",
                 rusqlite::params![id, version as i64, key_id_hex, blob, now, current_version],
             )?;
+            write_token_end_tx(tx, id, &sealed)?;
             clear_intent_tx(tx, id)?;
             append_audit_tx(
                 tx,

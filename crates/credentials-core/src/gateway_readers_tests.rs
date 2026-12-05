@@ -171,6 +171,7 @@ fn gateway_readers_below_migration_keep_existing_output_and_never_change_schema(
             incarnation: Some(store.credential_incarnation(ID).unwrap()),
             plan_tier_observed_at_ms: None,
             plan_tier_since_ms: None,
+            token_ends_at_ms: None,
             record_version: 1,
             key_id_hex: store.key_id().to_hex(),
             state: RecordState::Active,

@@ -1094,6 +1094,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: ACCESS_REQUEST_SCHEMA_VERSION,
         statements: include_str!("access_requests.sql"),
     },
+    Migration {
+        version: TOKEN_END_SCHEMA_VERSION,
+        statements: "CREATE TABLE credential_token_ends (\
+            credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(credential_id) ON DELETE CASCADE, \
+            incarnation TEXT NOT NULL, \
+            record_version INTEGER NOT NULL, \
+            ends_at_ms INTEGER NOT NULL\
+        );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

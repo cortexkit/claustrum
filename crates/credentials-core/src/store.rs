@@ -129,10 +129,10 @@ pub use metadata::{
     restore_resurrection_read_only,
 };
 use metadata::{
-    detected_plans_from_conn, home_watch_candidates_from_conn, metadata_tables_for,
-    plan_tier_column, plan_tier_observed_column, plan_tier_since_column, provider_ids_column,
-    provider_ids_from_conn, split_categories, split_provider_ids, table_exists,
-    write_plan_tier_in_tx, write_plan_tier_tx, MetadataTables,
+    delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
+    metadata_tables_for, plan_tier_column, plan_tier_observed_column, plan_tier_since_column,
+    provider_ids_column, provider_ids_from_conn, split_categories, split_provider_ids,
+    table_exists, write_plan_tier_in_tx, write_plan_tier_tx, write_token_end_tx, MetadataTables,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use migrations::migrate_through_for_test;
@@ -234,6 +234,7 @@ const SETTINGS_REFS_SCHEMA_VERSION: u32 = 55;
 const REPEATED_AUTH_EVENTS_SCHEMA_VERSION: u32 = 56;
 const FLEET_SCOPE_SCHEMA_VERSION: u32 = 57;
 const ACCESS_REQUEST_SCHEMA_VERSION: u32 = 58;
+const TOKEN_END_SCHEMA_VERSION: u32 = 59;
 
 /// Operator defaults for API-key services absent from the fixed catalog.
 pub const REGISTERED_PROVIDERS_SCHEMA_VERSION: u32 = 37;
@@ -490,6 +491,8 @@ pub struct RecordMeta {
     pub provider_ids: Vec<String>,
     /// Operator-asserted subscription tier, unknown when absent.
     pub plan_tier: Option<String>,
+    /// End date of the current non-refreshing Anthropic OAuth token, if recorded.
+    pub token_ends_at_ms: Option<i64>,
     /// Fixed gateway settings, absent before [`GATEWAY_SETTINGS_SCHEMA_VERSION`]
     /// or on an ordinary credential, regardless of its categories.
     pub gateway: Option<StoredGatewaySettings>,

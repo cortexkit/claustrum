@@ -294,6 +294,7 @@ impl EncryptedStore {
             // or not at all — so the refresh's version bump is accounted for in the
             // chain (a vault-owned RefreshCommit).
             let recovered = if n > 0 {
+                write_token_end_tx(tx, credential_id, &new_record)?;
                 clear_intent_tx(tx, credential_id)?;
                 append_audit_tx(
                     tx,

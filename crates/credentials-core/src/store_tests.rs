@@ -633,6 +633,9 @@ use crate::key::MASTER_KEY_LEN;
 use crate::oauth::OAuthCredential;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 
+#[path = "store_token_end_tests.rs"]
+mod token_end_tests;
+
 fn tmp_store(seed: u8) -> (TestTempDir, EncryptedStore) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -5350,7 +5353,7 @@ fn exact_selectors_are_literal_not_like_patterns() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        58,
+        59,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

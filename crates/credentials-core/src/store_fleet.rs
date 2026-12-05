@@ -521,6 +521,7 @@ impl EncryptedStore {
                 let blob = self.seal_record(id, &record).map_err(|_| FleetError::StoreError)?;
                 tx.execute("INSERT INTO credentials (credential_id, record_version, key_id, envelope, state, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, ?3, 'active', ?4, ?4, 'vault')",
                     rusqlite::params![id, self.key_id.to_hex(), blob, now_ms])?;
+                write_token_end_tx(tx, id, &record)?;
                 append_audit_tx(tx, &self.audit_key, &AuditRecord { op: AuditOp::FleetKeyCreate,
                     credential_id: Some(id.into()), payload_hash: None, actor: "vault".into(), alarm: None })?;
             }

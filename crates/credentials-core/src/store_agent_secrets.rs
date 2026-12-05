@@ -54,6 +54,7 @@ impl EncryptedStore {
                 "INSERT INTO credentials (credential_id, record_version, key_id, envelope, state, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, ?3, 'active', ?4, ?4, 'vault')",
                 rusqlite::params![DEPOSIT_KEY_ID, self.key_id.to_hex(), blob, now_ms()],
             )?;
+            write_token_end_tx(tx, DEPOSIT_KEY_ID, &record)?;
             append_audit_tx(tx, &audit_key, &AuditRecord {
                 op: AuditOp::SecretDepositKeyCreate,
                 credential_id: Some(DEPOSIT_KEY_ID.to_owned()),

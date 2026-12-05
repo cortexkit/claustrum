@@ -3,7 +3,8 @@ use zeroize::Zeroizing;
 
 use super::store_agent_secrets::secret_home_role_conn;
 use super::{
-    append_audit_tx, hex32, now_ms, AuditOp, AuditRecord, EncryptedStore, StoreOpError, StoredRead,
+    append_audit_tx, hex32, now_ms, write_token_end_tx, AuditOp, AuditRecord, EncryptedStore,
+    StoreOpError, StoredRead,
 };
 use crate::agent_policy::{valid_app_slug, valid_github_app_agent};
 use crate::oauth::OAuthCredential;
@@ -428,6 +429,7 @@ impl EncryptedStore {
             if changed != 1 {
                 return Ok(Err(StoreOpError::CasMismatch));
             }
+            write_token_end_tx(tx, &relay.companion_id, &record)?;
             append_audit_tx(tx, &self.audit_key, &AuditRecord {
                 op: AuditOp::GitHubAppWebhookRotate,
                 credential_id: Some(relay.app.clone()),

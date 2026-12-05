@@ -1,0 +1,317 @@
+use super::super::migration_10_tests::{every_table_row, vault_schema_objects};
+use super::*;
+use crate::admin_ops::{apply, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1};
+
+const ID: &str = "oauth:anthropic:deadline";
+const END: i64 = 1_924_992_000_000;
+
+fn long_lived_record(ends_at_ms: i64) -> VaultRecord {
+    let mut record = oauth_record();
+    record.expires_at_ms = Some(ends_at_ms);
+    let oauth = record.oauth.as_mut().unwrap();
+    oauth.expires_at_ms = Some(ends_at_ms);
+    oauth.refresh_token = String::new().into();
+    record
+}
+
+fn stored_end(store: &EncryptedStore) -> Option<(String, u64, i64)> {
+    store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation, record_version, ends_at_ms FROM credential_token_ends WHERE credential_id = ?1",
+                [ID],
+                |row| Ok((row.get(0)?, get_sql_uint(row, 1)?, row.get(2)?)),
+            )
+            .optional()
+        })
+        .unwrap()
+}
+
+fn assert_current_end(store: &EncryptedStore, version: u64, ends_at_ms: i64) -> String {
+    let meta = store.meta(ID).unwrap();
+    let incarnation = meta.incarnation.unwrap();
+    assert_eq!(meta.record_version, version);
+    assert_eq!(
+        stored_end(store),
+        Some((incarnation.clone(), version, ends_at_ms))
+    );
+    assert_eq!(meta.token_ends_at_ms, Some(ends_at_ms));
+    incarnation
+}
+
+fn store_admin(
+    store: &EncryptedStore,
+    record: VaultRecord,
+    mode: StoreMode,
+    audit_op: AdminAuditOp,
+) {
+    apply(
+        store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: ID.into(),
+            record: Box::new(record),
+            mode,
+            audit_op,
+        },
+        "operator",
+    )
+    .unwrap();
+}
+
+#[test]
+fn put_and_import_project_only_the_current_long_lived_envelope() {
+    for creator in [AdminAuditOp::Put, AdminAuditOp::Import] {
+        let (_root, store) = tmp_store(59);
+        store_admin(&store, long_lived_record(END), StoreMode::Create, creator);
+        let incarnation = assert_current_end(&store, 1, END);
+        store_admin(
+            &store,
+            oauth_record(),
+            StoreMode::ReplaceCas {
+                expected_hash_hex: hex32(&payload_hash(store.get(ID).unwrap().payload.expose())),
+            },
+            AdminAuditOp::Put,
+        );
+        assert_eq!(stored_end(&store), None);
+
+        for record in [long_lived_record(END + 1), oauth_record()] {
+            apply(
+                &store,
+                AdminOpBody::StoreWithIdentityPolicy {
+                    v: ADMIN_OP_SCHEMA_V1,
+                    id: ID.into(),
+                    record: Box::new(record.clone()),
+                    audit_op: AdminAuditOp::Import,
+                    clear_identity: false,
+                },
+                "operator",
+            )
+            .unwrap();
+            if record.is_long_lived() {
+                assert_eq!(assert_current_end(&store, 3, END + 1), incarnation);
+            } else {
+                assert_eq!(stored_end(&store), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn refresh_commit_and_refreshing_resignin_delete_end_rows() {
+    let (_root, store) = tmp_store(59);
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let incarnation = assert_current_end(&store, 1, END);
+    assert!(matches!(
+        store.commit_refresh(ID, 2, &incarnation, &oauth_record(), None),
+        Err(StoreOpError::CasMismatch)
+    ));
+    assert_current_end(&store, 1, END);
+    assert_eq!(
+        store
+            .commit_refresh(ID, 1, &incarnation, &oauth_record(), None)
+            .unwrap(),
+        2
+    );
+    assert_eq!(stored_end(&store), None);
+
+    store
+        .overwrite_unconditional_audited(
+            ID,
+            &long_lived_record(END),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    assert_current_end(&store, 3, END);
+    store
+        .overwrite_unconditional_audited(ID, &oauth_record(), AuditCtx::admin(AuditOp::Login))
+        .unwrap();
+    assert_eq!(stored_end(&store), None);
+}
+
+#[test]
+fn removal_deletes_end_rows_even_without_foreign_keys() {
+    for foreign_keys in [true, false] {
+        let (_root, store) = tmp_store(59);
+        store.create(ID, &long_lived_record(END)).unwrap();
+        assert_current_end(&store, 1, END);
+        store
+            .with_raw_conn(|conn| {
+                conn.pragma_update(None, "foreign_keys", foreign_keys)?;
+                let enabled: bool =
+                    conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+                assert_eq!(enabled, foreign_keys);
+                Ok(())
+            })
+            .unwrap();
+        store
+            .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        assert_eq!(stored_end(&store), None, "foreign_keys={foreign_keys}");
+    }
+}
+
+#[test]
+fn end_row_survives_lifecycle_and_category_edits_and_tracks_new_identity_version() {
+    let (_root, store) = tmp_store(59);
+    let record = long_lived_record(END).with_identity(RecordIdentity {
+        account_id: Some("claude-account".to_owned()),
+        ..Default::default()
+    });
+    store.create(ID, &record).unwrap();
+    let incarnation = assert_current_end(&store, 1, END);
+
+    assert!(store
+        .invalidate_in_incarnation(
+            ID,
+            1,
+            &incarnation,
+            AuditCtx::vault(AuditOp::Invalidate),
+            None,
+        )
+        .unwrap());
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::NeedsReauth);
+    assert_eq!(assert_current_end(&store, 1, END), incarnation);
+
+    store
+        .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::Retired);
+    assert_eq!(assert_current_end(&store, 1, END), incarnation);
+    assert!(store
+        .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))
+        .unwrap());
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+    assert_eq!(assert_current_end(&store, 1, END), incarnation);
+
+    assert!(store
+        .set_categories_audited(
+            ID,
+            SetCategoryMode::Set,
+            &["test-category".to_owned()],
+            AuditCtx::admin(AuditOp::SetCategory),
+        )
+        .unwrap());
+    assert_eq!(assert_current_end(&store, 1, END), incarnation);
+
+    store
+        .set_identity_audited(
+            ID,
+            RecordIdentity {
+                org_name: Some("New organization label".to_owned()),
+                ..record.identity
+            },
+            AuditCtx::admin(AuditOp::SetIdentity),
+        )
+        .unwrap();
+    assert_eq!(assert_current_end(&store, 2, END), incarnation);
+}
+
+#[test]
+fn metadata_readers_hide_end_rows_with_either_binding_mismatch() {
+    let (root, store) = tmp_store(59);
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let incarnation = assert_current_end(&store, 1, END);
+    let path = root.join("store.db");
+    for (row_incarnation, row_version, expected) in [
+        (incarnation.as_str(), 2, None),
+        ("previous-incarnation", 1, None),
+        (incarnation.as_str(), 1, Some(END)),
+    ] {
+        store.with_raw_conn(|conn| conn.execute(
+            "UPDATE credential_token_ends SET incarnation = ?2, record_version = ?3 WHERE credential_id = ?1",
+            rusqlite::params![ID, row_incarnation, row_version],
+        )).unwrap();
+
+        assert_eq!(store.meta(ID).unwrap().token_ends_at_ms, expected);
+        let online = store.list_meta().unwrap();
+        let offline = list_meta_read_only(&path).unwrap();
+        for rows in [online, offline] {
+            let [(id, row)] = rows.as_slice() else {
+                panic!("expected one listed row");
+            };
+            assert_eq!(id, ID);
+            assert_eq!(row.record_version, 1);
+            assert_eq!(row.incarnation.as_deref(), Some(incarnation.as_str()));
+            assert_eq!(row.token_ends_at_ms, expected);
+        }
+    }
+}
+
+#[test]
+fn listing_keeps_version_and_end_together_across_a_replacement() {
+    let (root, store) = tmp_store(59);
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let path = root.join("store.db");
+    let mut conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let tx = conn.transaction().unwrap();
+    // Pin the reader snapshot before a writer commits a new version and deadline.
+    let schema = read_schema_version(&tx).unwrap();
+    store
+        .overwrite_unconditional_audited(
+            ID,
+            &long_lived_record(END + 1),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+
+    let before = super::super::metadata::list_meta_from_conn(&tx, schema).unwrap();
+    let after = list_meta_read_only(&path).unwrap();
+    assert_eq!(
+        (before[0].1.record_version, before[0].1.token_ends_at_ms),
+        (1, Some(END))
+    );
+    assert_eq!(
+        (after[0].1.record_version, after[0].1.token_ends_at_ms),
+        (2, Some(END + 1))
+    );
+}
+
+#[test]
+fn migration_59_creates_only_the_end_table_and_does_not_backfill() {
+    let (root, sqlite) = super::super::taxonomy_tests::sqlite("token-end-upgrade", 59);
+    migrate_through_for_test(&sqlite, 58).unwrap();
+    let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([59; MASTER_KEY_LEN])).unwrap();
+    store.create(ID, &long_lived_record(END)).unwrap();
+    let path = root.join("store.db");
+    let (before_listing, before_version) = list_meta_read_only_with_schema(&path).unwrap();
+    assert_eq!(before_version, 58);
+    assert_eq!(before_listing.len(), 1);
+    assert_eq!(before_listing[0].0, ID);
+    assert_eq!(before_listing[0].1.token_ends_at_ms, None);
+
+    let before_schema = vault_schema_objects(&store.store);
+    let before_rows = every_table_row(&store.store);
+    EncryptedStore::migrate(&store.store).unwrap();
+    let (after_listing, after_version) = list_meta_read_only_with_schema(&path).unwrap();
+    assert_eq!(after_version, 59);
+    assert_eq!(after_listing, before_listing);
+    assert!(matches!(
+        refuse_store_ahead_of_binary(after_version, 58),
+        Err(StoreError::Backend(_))
+    ));
+    assert!(store.get(ID).unwrap().is_long_lived());
+
+    let mut after_schema = vault_schema_objects(&store.store);
+    after_schema.retain(|(_, name, _)| {
+        name != "credential_token_ends" && name != "sqlite_autoindex_credential_token_ends_1"
+    });
+    assert_eq!(after_schema, before_schema);
+    let mut after_rows = every_table_row(&store.store);
+    assert_eq!(after_rows.remove("credential_token_ends"), Some(vec![]));
+    assert_eq!(after_rows, before_rows);
+
+    store
+        .set_identity_audited(
+            ID,
+            RecordIdentity {
+                account_id: Some("claude-account".to_owned()),
+                ..Default::default()
+            },
+            AuditCtx::admin(AuditOp::SetIdentity),
+        )
+        .unwrap();
+    assert_current_end(&store, 2, END);
+}

@@ -62,7 +62,10 @@ pub fn schema() -> serde_json::Value {
             "type": "boolean", "default": true,
             "title": "Share logins with paired computers",
             "description": "Turn off to stop sharing this computer's logins and remove the logins it received from your other computers.",
-            "x-ck-apply": "live", "x-ck-layers": ["user"]
+            "x-ck-apply": "live", "x-ck-layers": ["user"],
+            // An everyday on/off choice, so the Settings page shows it at its
+            // simplest level.
+            "x-ck-level": "simple"
         }}
     })
 }

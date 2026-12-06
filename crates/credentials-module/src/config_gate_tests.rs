@@ -323,7 +323,7 @@ async fn gate_declares_the_login_sharing_schema_before_get() {
             "\"Turn off to stop sharing this computer's logins and remove the logins it ",
             "received from your other computers.\",",
             r#""title":"Share logins with paired computers","#,
-            r#""type":"boolean","x-ck-apply":"live","x-ck-layers":["user"]}}}},"#,
+            r#""type":"boolean","x-ck-apply":"live","x-ck-layers":["user"],"x-ck-level":"simple"}}}},"#,
             r#""title":"Credential Vault","#,
             r#""type":"object","unevaluatedProperties":false}},"user_file":{},"project_dirs":[]}}"#,
         ),

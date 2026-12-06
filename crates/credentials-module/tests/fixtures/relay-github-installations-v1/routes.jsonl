@@ -1,0 +1,17 @@
+{"name":"installations","status":200,"body":"{\"installations\":[{\"installation_id\":73101,\"account_login\":\"fixture-org\",\"account_type\":\"Organization\",\"contents_read\":true}]}"}
+{"name":"repositories-page-one","status":200,"body":"{\"repositories\":[{\"full_name\":\"fixture-org/example\",\"private\":true,\"default_branch\":\"main\"}],\"cursor\":\"NzMxMDE6Mg.Ua7obNa80CNqGSh1FYr37b5OjqMWq2lHg1ao8JuSjRY\"}"}
+{"name":"repositories-page-two","status":200,"body":"{\"repositories\":[{\"full_name\":\"fixture-org/second\",\"private\":false,\"default_branch\":\"trunk\"}]}"}
+{"name":"mint","status":200,"body":"{\"token\":\"fake-github-repository-token\",\"expires_at_ms\":1917684000000,\"repositories\":[\"fixture-org/example\"],\"permissions\":{\"metadata\":\"read\",\"contents\":\"read\"}}","cache_control":"no-store"}
+{"name":"disabled","status":404,"body":"{\"error\":\"not_found\"}"}
+{"name":"wrong-method","status":405,"body":"{\"error\":\"method_not_allowed\"}"}
+{"name":"unauthorized","status":401,"body":"{\"error\":\"unauthorized\"}"}
+{"name":"invalid-request","status":400,"body":"{\"error\":\"invalid_request\"}"}
+{"name":"installation-not-bound","status":404,"body":"{\"error\":\"installation_not_bound\"}"}
+{"name":"account-inactive","status":403,"body":"{\"error\":\"account_inactive\"}"}
+{"name":"rate-limited","status":429,"body":"{\"error\":\"rate_limited\"}","retry_after":"60"}
+{"name":"account-status-unavailable","status":503,"body":"{\"error\":\"account_status_unavailable\"}"}
+{"name":"relay-internal","status":503,"body":"{\"error\":\"internal\"}"}
+{"name":"repository-not-in-installation","status":404,"body":"{\"error\":\"repository_not_in_installation\"}"}
+{"name":"permission-not-accepted","status":409,"body":"{\"error\":\"permission_not_accepted\"}"}
+{"name":"installation-suspended","status":409,"body":"{\"error\":\"installation_suspended\"}"}
+{"name":"github-unavailable","status":502,"body":"{\"error\":\"github_unavailable\"}"}

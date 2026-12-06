@@ -8,6 +8,151 @@ const CHANNEL: u16 = 3;
 const EPOCH: u32 = 1;
 const REPOSITORY: &str = "Owner/Repo";
 const CLONE_TOKEN_MARKER: &str = "fixture-github-clone-token-redaction-canary";
+const CLOUD_RELAY_ROUTES: &[u8] =
+    include_bytes!("../tests/fixtures/relay-github-installations-v1/routes.jsonl");
+
+#[test]
+fn cloud_recorded_relay_bytes_match_the_upstream_digest() {
+    use sha2::{Digest, Sha256};
+
+    assert_eq!(
+        format!("{:x}", Sha256::digest(CLOUD_RELAY_ROUTES)),
+        "06a1f60eebdcbf40a7819679c1927bed9924d0125f4d30f4ff97ae4dac66c7b2",
+        "relay capture differs from the upstream bytes pinned in SOURCE",
+    );
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedRelayCase {
+    name: String,
+    status: u16,
+    body: String,
+    retry_after: Option<String>,
+    cache_control: Option<String>,
+}
+
+impl RecordedRelayCase {
+    fn response(&self) -> (Step, Option<tokio::task::JoinHandle<()>>) {
+        let body = self.body.as_bytes().to_vec();
+        let mut headers = String::new();
+        if let Some(value) = &self.retry_after {
+            headers.push_str(&format!("Retry-After: {value}\r\n"));
+        }
+        if let Some(value) = &self.cache_control {
+            headers.push_str(&format!("Cache-Control: {value}\r\n"));
+        }
+        if headers.is_empty() {
+            return (
+                Step::Response(HttpResponse {
+                    status: self.status,
+                    body,
+                }),
+                None,
+            );
+        }
+        // Replay the captured headers through the real HTTP parser, not a
+        // precomputed retry delay supplied by the mock.
+        let (url, server) = loopback_bytes_reply(self.status, &headers, body);
+        (Step::LoopbackPost(url), Some(server))
+    }
+}
+
+fn recorded_refusal(name: &str) -> Value {
+    let (code, class) = match name {
+        "disabled" | "account-status-unavailable" | "relay-internal" | "github-unavailable" => {
+            ("github_unavailable", "transient")
+        }
+        "wrong-method" | "invalid-request" => ("invalid_request", "permanent"),
+        "unauthorized" => ("account_sign_in_required", "auth_required"),
+        "installation-not-bound" => ("installation_not_bound", "permanent"),
+        "account-inactive" => ("account_inactive", "permanent"),
+        "rate-limited" => ("rate_limited", "transient"),
+        "repository-not-in-installation" => ("repository_not_in_installation", "permanent"),
+        "permission-not-accepted" => ("permission_not_accepted", "permanent"),
+        "installation-suspended" => ("installation_suspended", "permanent"),
+        _ => panic!("no expected vault reply for CLOUD case {name}"),
+    };
+    let mut refusal = json!({"error":{"code":code,"class":class}});
+    match name {
+        "disabled" => {
+            refusal["error"]["message"] = json!("GitHub repository access isn't turned on yet");
+        }
+        "rate-limited" => refusal["error"]["retry_after_ms"] = json!(60_000),
+        _ => {}
+    }
+    refusal
+}
+
+#[tokio::test]
+async fn every_cloud_recorded_relay_case_replays_through_the_vault() {
+    let (rig, _) = token_rig(vec![]);
+    let mut cursor = None;
+    for line in CLOUD_RELAY_ROUTES
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let case: RecordedRelayCase = serde_json::from_slice(line).unwrap();
+        let name = case.name.as_str();
+        let (method, params) = match name {
+            "installations" => (INSTALLATIONS, json!({})),
+            "repositories-page-one" => (REPOSITORIES, json!({"installation_id":73101})),
+            "repositories-page-two" => (
+                REPOSITORIES,
+                json!({"installation_id":73101,"cursor":cursor.take().expect("first page's cursor")}),
+            ),
+            _ => (
+                TOKEN,
+                json!({"installation_id":73101,"repository":"fixture-org/example"}),
+            ),
+        };
+        let expected: Value = match name {
+            "installations" | "repositories-page-one" | "repositories-page-two" | "mint" => {
+                serde_json::from_str(&case.body).unwrap()
+            }
+            _ => recorded_refusal(name),
+        };
+        if name == "mint" {
+            assert!(
+                expected["expires_at_ms"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis(),
+                "the recorded relay mint sample has expired; record fresh samples from CLOUD",
+            );
+        }
+
+        let (step, server) = case.response();
+        rig.http.steps.lock().unwrap().extend(script([step]));
+        let routes = if method == TOKEN {
+            bind(&rig, reserve("entorhinal"), false)
+        } else {
+            bind(&rig, Principal::Direct, true)
+        };
+        let (ty, actual) = request(&rig, &routes, method, params).await;
+        if let Some(server) = server {
+            server.await.unwrap();
+        }
+        assert_eq!(ty, FrameType::Response, "CLOUD case {name}");
+        assert!(
+            actual == json!({"result": expected}),
+            "unexpected vault reply for CLOUD case {name}"
+        );
+        assert!(
+            rig.http.steps.lock().unwrap().is_empty(),
+            "CLOUD case {name} did not reach the relay"
+        );
+        match name {
+            "repositories-page-one" => {
+                cursor = Some(actual["result"]["cursor"].as_str().unwrap().to_owned())
+            }
+            "repositories-page-two" => assert!(actual["result"].get("cursor").is_none()),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        issue_count(&rig),
+        1,
+        "only the recorded mint may issue a bearer"
+    );
+}
 
 fn script(steps: impl IntoIterator<Item = Step>) -> Vec<Step> {
     steps

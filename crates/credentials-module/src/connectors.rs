@@ -174,6 +174,7 @@ fn category(groups: &[String], catalog: Option<&str>) -> Option<String> {
         ),
         (&["web-search"][..], "search"),
         (&["cloud-infrastructure"][..], "infrastructure"),
+        (&["connector"][..], "connector"),
     ] {
         if groups.iter().any(|group| names.contains(&group.as_str())) {
             return Some(category.to_owned());

@@ -15897,8 +15897,8 @@ mod tests {
         );
     }
 
-    /// Every adapter the daemon registers has an explicit `auth_method` here: eight map
-    /// to a value and four to none. The registered list is the daemon's own, so an
+    /// Every adapter the daemon registers has an explicit `auth_method` decision. The
+    /// registered list is the daemon's own, so an
     /// adapter added there without an entry here fails, naming it. `list_auth_method`
     /// answers "none" for any adapter name it does not know, so a new adapter would
     /// otherwise pass silently with no auth method; only this map records a decision.
@@ -15915,6 +15915,7 @@ mod tests {
             ("meta", Some("oauth")),
             ("cursor", Some("oauth")),
             ("github-copilot", Some("oauth")),
+            ("hosted-mcp", Some("oauth")),
             ("antigravity", Some("antigravity")),
             ("github_app", None),
             ("devin", None),
@@ -15947,7 +15948,7 @@ mod tests {
                 "`{name}` is in the expected map but not registered"
             );
         }
-        assert_eq!(registered.len(), 14);
+        assert_eq!(registered.len(), expected.len());
     }
 
     /// `list` authorizes list_scoped and nothing else. Every scoped surface that can

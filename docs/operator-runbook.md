@@ -757,6 +757,12 @@ after sign-in, independent of how often they refresh. The vault discovers this a
 does not repair a revoked token. Long-lived Claude logins do not refresh: follow the
 [end date in the inventory](#claude-sign-in-again-before-the-token-ends) instead.
 
+**Notion and Linear MCP.** Run `ck auth login --provider notion` or
+`ck auth login --provider linear` and approve in the browser, or select the same
+provider in the desktop sign-in picker. No OAuth app setup or client secret is
+needed. Use `--id oauth:notion:work` (or `oauth:linear:work`) for an additional
+account. If the provider revokes the refresh token, sign in again with `--replace`.
+
 ---
 
 ## 4. Categories and routing metadata
@@ -767,9 +773,10 @@ A category is a bare name matching `^[a-z][a-z0-9-]{1,31}$`. Grants can select o
 category, so a category assignment changes what a grant reaches; assigning one requires the
 master key.
 
-The catalog seeds five categories: `llm-provider`, `data-warehouse`, `cloud-infrastructure`,
-`web-search` and `browser-session`. The set is not closed: an operator can assign any valid
-name. The seeds are what a new credential is stamped with at creation:
+The catalog seeds purpose categories such as `llm-provider`, `data-warehouse`,
+`cloud-infrastructure`, `web-search`, `browser-session` and `connector`. The set is
+not closed: an operator can assign any valid name. The seeds are what a new
+credential is stamped with at creation:
 
 - Search-only API-key entries are Tavily, Kagi, Exa, Parallel, Brave, Firecrawl, Jina, TinyFish
   and SearXNG; they are `web-search` and never `llm-provider`. Many SearXNG instances need no key;
@@ -780,11 +787,12 @@ name. The seeds are what a new credential is stamped with at creation:
   Kimi for Coding (`apikey:kimi-for-coding`) is a separately managed live credential with no
   catalog row; its categories must be assigned explicitly rather than inferred from the catalog.
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
-  (`cloud-infrastructure`), Devin (uncategorized) and Gmail (`gmail-native` only).
+  (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
+  Notion and Linear (`connector`).
 - A credential that speaks a provider's OAuth protocol is also stamped `<adapter>-native`.
 - Every new `cookie:` record is stamped only `browser-session`.
 
-The assignments are literal per-entry catalog fields in `crates/claustrum-providers/src/catalog/rows.rs`;
+The assignments are per-entry fields in `crates/claustrum-providers/src/catalog`;
 no fallback derives them from the id. `ModelVendor` (`serves`) is a separate, advisory
 vocabulary that never authorizes.
 

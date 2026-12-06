@@ -1976,6 +1976,8 @@ fn login_other_picker_lists_every_existing_row_before_other() {
         "Devin",
         "Snowflake Cortex",
         "DigitalOcean GenAI",
+        "Notion",
+        "Linear",
     ]
     .into_iter()
     .chain(

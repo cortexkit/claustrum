@@ -10,7 +10,8 @@ use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
     api_key_provider, api_key_provider_for_credential, login_provider, AccountIdFormat,
-    ApiKeyProvider, DeviceKind, KeyValidation, LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS,
+    ApiKeyProvider, DeviceKind, ExchangeWire, KeyValidation, LoginProvider, API_KEY_PROVIDERS,
+    LOGIN_PROVIDERS,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -1198,9 +1199,38 @@ async fn start(
             Ok(json!({"session": key.id, "mode": "key"}))
         }
         Selection::Browser(wire) => {
-            let (reply, deadline, path) = bind
-                .while_live(&routes.0, || start_browser(sessions, key, target, wire))
-                .ok_or(Refusal::Retired)??;
+            let (reply, deadline, path) = if let ExchangeWire::HostedMcp(profile) = wire.exchange {
+                let listener = bind
+                    .while_live(&routes.0, || sessions.bind(wire.redirect_uri))
+                    .ok_or(Refusal::Retired)?
+                    .ok_or(Refusal::PortBusy)?;
+                let addr = listener.local_addr().map_err(|_| Refusal::StartFailed)?;
+                let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
+                let verifier = pkce.verifier.into();
+                let state = generate_state().map_err(|_| Refusal::StartFailed)?;
+                let clock = sessions.clock();
+                let http = sessions.transport()?;
+                let plan = tokio::select! {
+                    biased;
+                    _ = abort.changed() => return Err(Refusal::Retired),
+                    _ = clock.sleep_until(clock.now() + LOGIN_START_LIMIT) => return Err(Refusal::StartFailed),
+                    result = login_shared::plan_mcp_login_wire(wire, profile, Some(addr), &pkce.challenge, &state, http.as_ref()) => result.map_err(|_| Refusal::StartFailed)?,
+                };
+                let browser = Browser {
+                    wire: *wire,
+                    plan,
+                    state,
+                    verifier,
+                    challenge: pkce.challenge,
+                };
+                bind.while_live(&routes.0, || {
+                    publish_browser(sessions, key, target, browser, Some(listener))
+                })
+                .ok_or(Refusal::Retired)??
+            } else {
+                bind.while_live(&routes.0, || start_browser(sessions, key, target, wire))
+                    .ok_or(Refusal::Retired)??
+            };
             if let Some(path) = path {
                 tokio::spawn(listen(
                     Arc::clone(routes),
@@ -1265,7 +1295,7 @@ fn start_browser(
     key: &SessionKey,
     target: Target,
     wire: &'static LoginProvider,
-) -> Result<(Value, Instant, Option<&'static str>), Refusal> {
+) -> Result<(Value, Instant, Option<String>), Refusal> {
     #[cfg(all(debug_assertions, feature = "test-support"))]
     let wire = sessions.hooks.browser_wire.as_ref().unwrap_or(wire);
     let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
@@ -1288,12 +1318,6 @@ fn start_browser(
     let plan =
         login_shared::plan_login_wire(wire, listener.is_some(), &pkce.challenge, &state, &extra)
             .map_err(|_| Refusal::StartFailed)?;
-    let path = listener
-        .as_ref()
-        .map(|_| login_shared::redirect_path(plan.redirect_uri));
-    let mode = if path.is_some() { "loopback" } else { "paste" };
-    let reply = json!({"session": key.id, "mode": mode, "url": plan.authorize_url});
-    let deadline = sessions.clock().now() + SESSION_LIFETIME;
     let browser = Browser {
         wire: *wire,
         plan,
@@ -1301,6 +1325,22 @@ fn start_browser(
         verifier,
         challenge: pkce.challenge,
     };
+    publish_browser(sessions, key, target, browser, listener)
+}
+
+fn publish_browser(
+    sessions: &LoginSessions,
+    key: &SessionKey,
+    target: Target,
+    browser: Browser,
+    listener: Option<TcpListener>,
+) -> Result<(Value, Instant, Option<String>), Refusal> {
+    let path = listener
+        .as_ref()
+        .map(|_| login_shared::redirect_path(&browser.plan.redirect_uri).to_owned());
+    let mode = if path.is_some() { "loopback" } else { "paste" };
+    let reply = json!({"session": key.id, "mode": mode, "url": browser.plan.authorize_url});
+    let deadline = sessions.clock().now() + SESSION_LIFETIME;
     sessions
         .registry()
         .publish(
@@ -1380,7 +1420,7 @@ async fn listen(
     admin: Arc<AdminSurface>,
     key: SessionKey,
     mut abort: AbortRx,
-    path: &'static str,
+    path: String,
 ) {
     let sessions = &routes.3;
     loop {
@@ -1564,7 +1604,7 @@ async fn prepare_record(
                 mut record,
                 long_lived_not_granted,
                 ..
-            } = login_shared::browser_record(&browser.wire, tokens);
+            } = login_shared::browser_record(&browser.wire, &browser.plan, tokens);
             if login_shared::browser_plan_unavailable(http.as_ref(), &browser.wire, &mut record)
                 .await
             {

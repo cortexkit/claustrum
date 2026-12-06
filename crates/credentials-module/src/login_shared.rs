@@ -1,6 +1,6 @@
 //! Provider exchanges and deposit sequencing shared by the daemon and the CLI.
 
-use std::path::Path;
+use std::{borrow::Cow, net::SocketAddr, path::Path};
 
 use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
@@ -22,7 +22,7 @@ use credentials_core::oauth_login::{
 };
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::refresh_adapters::{
-    github_copilot, kimi, meta, openai, HttpTransport, RefreshAdapter, RefreshError,
+    github_copilot, kimi, mcp, meta, openai, HttpTransport, RefreshAdapter, RefreshError,
 };
 use credentials_core::secret::SecretBytes;
 use credentials_core::store::{
@@ -393,8 +393,9 @@ fn matches_denial(url: &reqwest::Url, expected_state: &str) -> bool {
 /// Keep the redirect sent in the authorize URL and replayed at exchange together.
 pub(crate) struct LoginWirePlan {
     pub(crate) authorize_url: String,
-    pub(crate) redirect_uri: &'static str,
+    pub(crate) redirect_uri: Cow<'static, str>,
     pub(crate) paste_prompt: &'static str,
+    registration: Option<mcp::Registration>,
 }
 
 pub(crate) fn plan_login_wire(
@@ -417,8 +418,42 @@ pub(crate) fn plan_login_wire(
     .map_err(|e| e.to_string())?;
     Ok(LoginWirePlan {
         authorize_url,
-        redirect_uri,
+        redirect_uri: redirect_uri.into(),
         paste_prompt,
+        registration: None,
+    })
+}
+
+pub(crate) async fn plan_mcp_login_wire(
+    wire: &LoginProvider,
+    profile: mcp::Profile,
+    listener_addr: Option<SocketAddr>,
+    challenge: &str,
+    state: &str,
+    http: &dyn HttpTransport,
+) -> Result<LoginWirePlan, LoginError> {
+    // Paste-only approval still needs a registered URI, but does not bind a socket.
+    let port = listener_addr.map_or(54545, |addr| addr.port());
+    let redirect = format!(
+        "http://127.0.0.1:{port}{}",
+        redirect_path(wire.redirect_uri)
+    );
+    let registration = mcp::register(profile, redirect, http).await?;
+    let authorize_url = build_authorize_url(
+        &registration.authorize_url,
+        &registration.client_id,
+        &registration.redirect_uri,
+        wire.scopes,
+        challenge,
+        state,
+        &[("resource", profile.resource)],
+    )
+    .map_err(|_| LoginError::Decode("invalid MCP authorization endpoint".into()))?;
+    Ok(LoginWirePlan {
+        authorize_url,
+        redirect_uri: registration.redirect_uri.clone().into(),
+        paste_prompt: wire.paste_prompt,
+        registration: Some(registration),
     })
 }
 
@@ -533,7 +568,7 @@ pub(crate) async fn exchange_code_with_pkce(
             http,
             wire.token_url,
             wire.client_id,
-            plan.redirect_uri,
+            &plan.redirect_uri,
             callback,
             state,
             verifier,
@@ -541,28 +576,50 @@ pub(crate) async fn exchange_code_with_pkce(
         )
         .await
         .map(|exchange| exchange.tokens),
-        ExchangeWire::RfcForm => {
+        ExchangeWire::RfcForm | ExchangeWire::HostedMcp(_) => {
             // xAI echoes the PKCE challenge alongside the verifier; OpenAI does not.
-            let extra_body: &[(&str, &str)] = if wire.exchange_echoes_challenge {
-                &[
-                    ("code_challenge", challenge),
-                    ("code_challenge_method", "S256"),
-                ]
-            } else {
-                &[]
-            };
-            exchange_authorization_code_form(
+            let resource;
+            let extra_body: &[(&str, &str)] =
+                if let ExchangeWire::HostedMcp(profile) = wire.exchange {
+                    resource = [("resource", profile.resource)];
+                    &resource
+                } else if wire.exchange_echoes_challenge {
+                    &[
+                        ("code_challenge", challenge),
+                        ("code_challenge_method", "S256"),
+                    ]
+                } else {
+                    &[]
+                };
+            let (token_url, client_id) = plan.registration.as_ref().map_or(
+                (wire.token_url, wire.client_id),
+                |registration| {
+                    (
+                        registration.token_url.as_str(),
+                        registration.client_id.as_str(),
+                    )
+                },
+            );
+            let tokens = exchange_authorization_code_form(
                 http,
-                wire.token_url,
-                wire.client_id,
-                plan.redirect_uri,
+                token_url,
+                client_id,
+                &plan.redirect_uri,
                 callback,
                 state,
                 verifier,
                 extra_body,
                 now_ms,
             )
-            .await
+            .await?;
+            if matches!(wire.exchange, ExchangeWire::HostedMcp(_))
+                && (tokens.access_token.is_empty() || tokens.refresh_token.is_empty())
+            {
+                return Err(LoginError::Decode(
+                    "MCP sign-in did not return usable tokens".into(),
+                ));
+            }
+            Ok(tokens)
         }
     }
 }
@@ -742,7 +799,7 @@ fn device_oauth_record_with_identity(
     };
     let expires_at_ms = tokens.expires_at_ms;
     Ok((
-        wire_oauth_record(wire, tokens, expires_at_ms, identity.clone()),
+        wire_oauth_record(wire, None, tokens, expires_at_ms, identity.clone()),
         identity,
     ))
 }
@@ -754,21 +811,35 @@ pub(crate) struct BrowserRecord {
     pub(crate) long_lived_not_granted: bool,
 }
 
-pub(crate) fn browser_record(wire: &LoginProvider, tokens: LoginTokens) -> BrowserRecord {
+pub(crate) fn browser_record(
+    wire: &LoginProvider,
+    plan: &LoginWirePlan,
+    tokens: LoginTokens,
+) -> BrowserRecord {
     let anthropic = matches!(wire.exchange, ExchangeWire::AnthropicJson);
     // The Anthropic exchange only keeps a refresh token on the fallback path.
     let long_lived_not_granted = anthropic && !tokens.refresh_token.is_empty();
     // OpenAI's browser exchange can omit expires_in; its JWT holds the absolute expiry.
-    let expires_at_ms = if anthropic {
+    let expires_at_ms = if anthropic || plan.registration.is_some() {
         tokens.expires_at_ms
     } else {
         tokens
             .expires_at_ms
             .or_else(|| access_token_expiry_ms(&tokens.access_token))
     };
-    let identity = login_identity(wire.key, &tokens);
+    let identity = if plan.registration.is_some() {
+        RecordIdentity::default()
+    } else {
+        login_identity(wire.key, &tokens)
+    };
     BrowserRecord {
-        record: wire_oauth_record(wire, tokens, expires_at_ms, identity.clone()),
+        record: wire_oauth_record(
+            wire,
+            plan.registration.as_ref(),
+            tokens,
+            expires_at_ms,
+            identity.clone(),
+        ),
         identity,
         long_lived_not_granted,
     }
@@ -787,6 +858,7 @@ pub(crate) async fn browser_plan_unavailable(
 
 fn wire_oauth_record(
     wire: &LoginProvider,
+    registration: Option<&mcp::Registration>,
     tokens: LoginTokens,
     expires_at_ms: Option<i64>,
     identity: RecordIdentity,
@@ -795,8 +867,11 @@ fn wire_oauth_record(
         access_token: tokens.access_token.into(),
         refresh_token: tokens.refresh_token.into(),
         expires_at_ms,
-        token_url: wire.token_url.to_string(),
-        client_id: Some(wire.client_id.to_string()),
+        token_url: registration
+            .map_or_else(|| wire.token_url.to_owned(), |reg| reg.token_url.clone()),
+        client_id: Some(
+            registration.map_or_else(|| wire.client_id.to_owned(), |reg| reg.client_id.clone()),
+        ),
         client_secret: None,
         scopes: wire.scopes.iter().map(|scope| scope.to_string()).collect(),
     };

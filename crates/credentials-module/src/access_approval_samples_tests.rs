@@ -1683,8 +1683,14 @@ async fn login_cases(s: &mut Samples) -> Value {
         Expect::Ok,
     )
     .await;
+    let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
+    // Both published catalog samples predate these profiles. Live login tests
+    // separately pin their complete rows.
+    historical["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| !matches!(row["id"].as_str(), Some("oauth:notion" | "oauth:linear")));
     let catalog_with_gateway = s.cases.last().unwrap().clone();
-    // Keep the historical catalog case byte-identical while pinning the new reply separately.
     s.cases.last_mut().unwrap()["body"]["result"]
         .as_object_mut()
         .unwrap()

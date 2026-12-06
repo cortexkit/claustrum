@@ -68,10 +68,22 @@ impl Vault {
 }
 
 fn run_browser(mut command: Command, browser: &Browser) -> std::process::Output {
-    let heading = format!("{}?", browser.wire["authorize_url"].as_str().unwrap());
+    command.env("CK_AUTH_TEST_LOGIN_WIRE", browser.wire.to_string());
+    run_pasted_browser(
+        command,
+        browser.wire["authorize_url"].as_str().unwrap(),
+        &browser.code,
+    )
+}
+
+fn run_pasted_browser(
+    mut command: Command,
+    authorize_url: &str,
+    code: &str,
+) -> std::process::Output {
+    let heading = format!("{authorize_url}?");
     let mut child = command
         .args(["--approve-on", "other", "--browser", "show"])
-        .env("CK_AUTH_TEST_LOGIN_WIRE", browser.wire.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -114,10 +126,70 @@ fn run_browser(mut command: Command, browser: &Browser) -> std::process::Output 
     };
     // Login state uses the unescaped base64url alphabet. Keep the generated state so
     // the subprocess exercises the real callback check rather than a test bypass.
-    writeln!(child.stdin.take().unwrap(), "{}#{state}", browser.code).unwrap();
+    writeln!(child.stdin.take().unwrap(), "{code}#{state}").unwrap();
     let mut output = child.wait_with_output().unwrap();
     output.stdout = reader.join().unwrap();
     output
+}
+
+#[test]
+fn cli_hosted_mcp_sign_in_saves_both_profiles_without_printing_tokens() {
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    for (provider, id, issuer) in [
+        ("notion", "oauth:notion", "https://mcp.notion.com"),
+        ("linear", "oauth:linear", "https://mcp.linear.app"),
+    ] {
+        let authorize_url = format!("{issuer}/authorize");
+        let registration_url = format!("{issuer}/register");
+        let token_url = format!("{issuer}/token");
+        let case = Case {
+            name: format!("hosted-mcp-{provider}"),
+            provider: provider.into(),
+            id: id.into(),
+            device: false,
+            browser: None,
+            key: None,
+            account_id: None,
+            replies: vec![
+                json!({"method":"GET", "url":format!("{issuer}/.well-known/oauth-authorization-server"), "status":200, "body":{
+                    "issuer":issuer, "authorization_endpoint":authorize_url, "token_endpoint":token_url,
+                    "registration_endpoint":registration_url, "code_challenge_methods_supported":["S256"],
+                }}),
+                json!({"method":"POST", "url":registration_url, "status":201, "body":{"client_id":"oracle-public-client"}}),
+                json!({"method":"POST", "url":token_url, "status":200, "body":{
+                    "access_token":"cli-inert-mcp-access-marker", "refresh_token":"cli-inert-mcp-refresh-marker", "expires_in":3600,
+                }}),
+            ],
+        };
+        let vault = Vault::new(&case.name, &inputs);
+        let output = run_pasted_browser(
+            vault.login_command(&case, inputs.wall_ms),
+            &authorize_url,
+            "cli-inert-mcp-code-marker",
+        );
+        assert!(output.status.success(), "{provider}: ck-auth login failed");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(&format!("logged in and stored {id}")));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for marker in [
+            "cli-inert-mcp-access-marker",
+            "cli-inert-mcp-refresh-marker",
+            "cli-inert-mcp-code-marker",
+        ] {
+            assert!(
+                !stdout.contains(marker) && !stderr.contains(marker),
+                "CLI emitted private OAuth material"
+            );
+        }
+        let store = EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap();
+        let record = store.get(id).unwrap();
+        assert_eq!(record.refresh_adapter.as_deref(), Some("hosted-mcp"));
+        let oauth = record.oauth.unwrap();
+        assert_eq!(oauth.client_id.as_deref(), Some("oracle-public-client"));
+        assert_eq!(oauth.expires_at_ms, Some(inputs.wall_ms + 3_600_000));
+        assert!(oauth.client_secret.is_none());
+        assert_eq!(store.provider_ids(id).unwrap(), [provider]);
+    }
 }
 
 #[test]

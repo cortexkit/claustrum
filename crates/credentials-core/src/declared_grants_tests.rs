@@ -255,7 +255,7 @@ fn declared_grants_vectors() -> serde_json::Value {
         .iter()
         .map(|(category, plain_name)| json!({"category":category,"plain_name":plain_name}))
         .collect();
-    json!({"version":2,"templates":templates,"category_names":category_names,"cases":cases})
+    json!({"version":3,"templates":templates,"category_names":category_names,"cases":cases})
 }
 
 #[test]
@@ -270,15 +270,27 @@ fn declared_grants_v1_vectors_still_render_from_live_parser_and_wording() {
 }
 
 #[test]
-fn declared_grants_v2_vectors_are_emitted_by_parser_and_wording_code_and_pinned() {
+fn declared_grants_v2_vectors_keep_the_published_checksum() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = include_bytes!("../tests/vectors/declared-grants-v2.json");
+    let sums = include_str!("../tests/vectors/declared-grants-v2.SHA256SUMS");
+    assert_eq!(
+        sums,
+        format!("{:x}  declared-grants-v2.json\n", Sha256::digest(bytes))
+    );
+}
+
+#[test]
+fn declared_grants_v3_vectors_are_emitted_by_parser_and_wording_code_and_pinned() {
     use sha2::{Digest, Sha256};
 
     let emitted = declared_grants_vectors();
     let bytes = serde_json::to_vec_pretty(&emitted).unwrap();
     let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/declared-grants-v2.json");
-    let sums_path = pinned.with_file_name("declared-grants-v2.SHA256SUMS");
-    let sums = format!("{:x}  declared-grants-v2.json\n", Sha256::digest(&bytes));
+        .join("tests/vectors/declared-grants-v3.json");
+    let sums_path = pinned.with_file_name("declared-grants-v3.SHA256SUMS");
+    let sums = format!("{:x}  declared-grants-v3.json\n", Sha256::digest(&bytes));
     if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
         std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
         std::fs::write(&pinned, bytes).unwrap();

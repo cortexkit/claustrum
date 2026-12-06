@@ -37,6 +37,7 @@ pub mod github_app;
 pub mod github_copilot;
 pub mod google;
 pub mod kimi;
+pub mod mcp;
 pub mod meta;
 pub mod openai;
 pub mod snowflake;
@@ -61,6 +62,7 @@ pub fn registered_refresh_adapters(
         Arc::new(xai::XaiAdapter::new()),
         Arc::new(github_copilot::GithubCopilotAdapter::new()),
         Arc::new(github_app::GithubAppAdapter::new()),
+        Arc::new(mcp::HostedMcpAdapter),
         Arc::new(meta::MetaAdapter),
         Arc::new(kimi::KimiAdapter::from_device_id_file(kimi_device_id_file)),
         // Antigravity uses a different Google OAuth client from gemini-cli.

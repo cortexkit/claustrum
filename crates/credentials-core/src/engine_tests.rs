@@ -1127,6 +1127,119 @@ enum RefreshLogs {
     Capture(Arc<Mutex<Vec<BTreeMap<String, String>>>>),
 }
 
+fn hosted_mcp_engine(store: EncryptedStore, http: Arc<dyn HttpTransport>) -> RefreshEngine {
+    let mut record = stale_oauth_record();
+    record.refresh_adapter = Some("hosted-mcp".into());
+    let oauth = record.oauth.as_mut().unwrap();
+    oauth.token_url = "https://mcp.notion.com/token".into();
+    oauth.client_id = Some("test-public-client".into());
+    oauth.refresh_token = "mcp-test-refresh-initial".to_owned().into();
+    store.create("oauth:notion:work", &record).unwrap();
+    RefreshEngine::new(
+        Arc::new(store),
+        crate::refresh_adapters::registered_refresh_adapters(Default::default()),
+        http,
+    )
+}
+
+#[tokio::test]
+async fn hosted_mcp_refresh_never_reuses_a_rotated_token() {
+    use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
+
+    let (_root, descriptor) = tmp_descriptor();
+    let http = Arc::new(FixtureTransport::new(
+        ["first", "second"].map(|generation| Ok(HttpResponse {
+            status: 200,
+            body: serde_json::json!({"access_token":format!("mcp-access-{generation}"), "refresh_token":format!("mcp-refresh-{generation}"), "expires_in":3600}).to_string().into_bytes(),
+        })).into(),
+    ));
+    let engine = hosted_mcp_engine(open_store(&descriptor, 19), http.clone());
+    let id = "oauth:notion:work";
+    let first = engine
+        .get_with_refresh_status(id, None, true)
+        .await
+        .unwrap();
+    let second = engine
+        .get_with_refresh_status(id, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.record.record_version, second.record.record_version),
+        (2, 3)
+    );
+    let requests = http.requests();
+    assert_eq!(requests.len(), 2);
+    let refresh_token = |request: &crate::refresh_adapters::fixture::RecordedRequest| {
+        url::form_urlencoded::parse(&request.body)
+            .find(|(key, _)| key == "refresh_token")
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    assert_eq!(refresh_token(&requests[0]), "mcp-test-refresh-initial");
+    assert!(
+        refresh_token(&requests[1]) == "mcp-refresh-first",
+        "the second exchange did not use the committed rotation"
+    );
+    let stored = engine.store().get(id).unwrap().oauth.unwrap();
+    assert_eq!(stored.refresh_token.expose(), "mcp-refresh-second");
+    assert!(engine.store().read_intent(id).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hosted_mcp_invalid_grant_latches_and_does_not_log_provider_token_text() {
+    use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
+    use crate::store::RecordState;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let http = Arc::new(FixtureTransport::new(vec![
+        Err(RefreshError::Transport("mcp-test-transport-echo".into())),
+        Ok(HttpResponse { status: 400, body: br#"{"error":"invalid_grant","error_description":"mcp-test-refresh-initial mcp-test-access-echo"}"#.to_vec() }),
+    ]));
+    let engine = hosted_mcp_engine(open_store(&descriptor, 19), http.clone());
+    let _disabled = tracing::Dispatch::new(RefreshLogs::Disabled);
+    let logs = Arc::default();
+    let _capture = tracing::subscriber::set_default(RefreshLogs::Capture(Arc::clone(&logs)));
+    let id = "oauth:notion:work";
+    let transient = engine.get(id, None, false).await.unwrap_err();
+    assert!(matches!(
+        transient,
+        EngineError::RefreshFailed(RefreshError::Transport(_))
+    ));
+    assert_eq!(engine.store().meta(id).unwrap().state, RecordState::Active);
+    let rejected = engine.get(id, None, false).await.unwrap_err();
+    assert!(matches!(
+        rejected,
+        EngineError::RefreshFailed(RefreshError::InvalidGrant(_))
+    ));
+    assert_eq!(
+        engine.store().meta(id).unwrap().state,
+        RecordState::NeedsReauth
+    );
+    assert!(matches!(
+        engine.get(id, None, false).await,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "latched reauth must not retry the token"
+    );
+    let logs = logs.lock().unwrap();
+    assert!(!logs.is_empty(), "the test must capture a refresh event");
+    let rendered = format!("{logs:?} {transient:?} {rejected:?}");
+    for sentinel in [
+        "mcp-test-transport-echo",
+        "mcp-test-refresh-initial",
+        "mcp-test-access-echo",
+    ] {
+        assert!(
+            !rendered.contains(sentinel),
+            "refresh diagnostics included a provider echo"
+        );
+    }
+}
+
 impl tracing::Subscriber for RefreshLogs {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         matches!(self, Self::Capture(_)) && metadata.target() == "claustrum.refresh"

@@ -49,6 +49,7 @@ pub const DECLARED_GRANT_CATEGORY_NAMES: &[(&str, &str)] = &[
     ("web-search", "web search"),
     ("media-provider", "speech and media"),
     ("embedding-provider", "embedding models"),
+    ("connector", "connector"),
     ("browser-session", "browser sign-in"),
     ("antigravity-native", "Antigravity"),
     ("anthropic-native", "Anthropic"),

@@ -1233,7 +1233,7 @@ fn help_verb(verb: &str) -> String {
              Enter a provider name or provider:label; existing ids ask Replace it?\n\
              with default No before provider settings or the hidden key prompt.\n\
              Unknown providers reuse the groups and routing ids chosen on first use.\n\
-              Catalog API-key and subscription logins store their table's routing\n\
+               Catalog API-key and OAuth logins store their table's routing\n\
               provider ids when no --provider-id is given. An explicit\n\
              --provider-id replaces the default; --replace keeps an existing\n\
              set and only fills a credential that holds none.\n\
@@ -1242,7 +1242,7 @@ fn help_verb(verb: &str) -> String {
              the default with ck auth provider set --service <service>.\n\
              \n\
              Providers: anthropic, openai, xai, google, gmail, antigravity, github-copilot,\n\
-             kimi, cursor, devin, snowflake, digitalocean, plus api-key providers\n\
+              kimi, cursor, devin, snowflake, digitalocean, notion, linear, plus API keys\n\
              (zai, openrouter, deepseek, groq, cloudflare-workers-ai, ...) and web-search\n\
              keys (tavily, kagi, exa, parallel, brave, firecrawl, jina, tinyfish, searxng).\n\
              SearXNG keys are optional: store one only if your instance requires an API key.\n\

@@ -25,6 +25,9 @@ mod desktop_samples;
 #[path = "desktop_key_samples.rs"]
 mod key_samples;
 
+#[path = "login_daemon_mcp.rs"]
+mod mcp_tests;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -1427,6 +1430,8 @@ async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
         ("apikey:openai", "openai", "key"),
         ("apikey:google", "google", "key"),
         ("copilot:github", "github-copilot", "device"),
+        ("oauth:notion", "notion", "browser"),
+        ("oauth:linear", "linear", "browser"),
     ] {
         assert_eq!(
             (row(id)["provider"].clone(), row(id)["mode"].clone()),
@@ -1444,6 +1449,11 @@ async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
     );
     assert_eq!(row("oauth:xai")["device_option"], true);
     assert_eq!(row("copilot:github")["device_option"], false);
+    for (id, name) in [("oauth:notion", "Notion"), ("oauth:linear", "Linear")] {
+        assert_eq!(row(id)["display_name"], name);
+        assert_eq!(row(id)["device_option"], false);
+        assert_eq!(row(id)["account_id"], "none");
+    }
     for id in [
         "oauth:google",
         "antigravity:google",

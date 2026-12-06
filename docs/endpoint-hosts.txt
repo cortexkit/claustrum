@@ -691,6 +691,12 @@ crates/claustrum-providers/src/refresh_adapters/google.rs TOKEN_URL oauth2.googl
 crates/claustrum-providers/src/refresh_adapters/kimi.rs DEVICE_AUTH_URL auth.kimi.com
 crates/claustrum-providers/src/refresh_adapters/kimi.rs HOST auth.kimi.com
 crates/claustrum-providers/src/refresh_adapters/kimi.rs TOKEN_URL auth.kimi.com
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_001 mcp.notion.com
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_002 mcp.notion.com
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_003 mcp.notion.com
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_004 mcp.linear.app
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_005 mcp.linear.app
+crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_006 mcp.linear.app
 crates/claustrum-providers/src/refresh_adapters/meta.rs DEVICE_CODE_URL auth.meta.com
 crates/claustrum-providers/src/refresh_adapters/meta.rs DEVICE_TOKEN_URL auth.meta.com
 crates/claustrum-providers/src/refresh_adapters/meta.rs KEY_URL api.meta.ai

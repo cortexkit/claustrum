@@ -733,7 +733,7 @@ not consulted when authorizing a read.
 
 #### Approval wording
 
-The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v2.json` and its companion `declared-grants-v2.SHA256SUMS`. The published `declared-grants-v1.json` remains byte-identical; its parser cases and approval wording are still checked against live code, but its category table is a historical snapshot. Regenerate v2 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v2_vectors_are_emitted_by_parser_and_wording_code_and_pinned`.
+The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.json` and its companion `declared-grants-v3.SHA256SUMS`. The published v1 and v2 samples remain byte-identical. V1's parser cases and approval wording are still checked against live code; v2 is checked against its published checksum. Regenerate v3 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_vectors_are_emitted_by_parser_and_wording_code_and_pinned`.
 
 The following is **the vault's approval text** for desktop daemon-approval screens.
 Substitute the category's plain name from the table below and the literal audience;
@@ -761,6 +761,7 @@ For a category not in the table, show the raw category name unchanged.
 | `web-search` | web search |
 | `media-provider` | speech and media |
 | `embedding-provider` | embedding models |
+| `connector` | connector |
 | `browser-session` | browser sign-in |
 | `antigravity-native` | Antigravity |
 | `anthropic-native` | Anthropic |
@@ -1061,6 +1062,7 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | `meta` | `oauth` |
 | `Oauth` | `cursor` | `oauth` |
 | `Oauth` | `github-copilot` | `oauth` |
+| `Oauth` | `hosted-mcp` (Notion and Linear) | `oauth` |
 | `Oauth` | `antigravity` | `antigravity` |
 | `Oauth` | `github_app` | omitted |
 | `Oauth` | `devin` | omitted |
@@ -3169,6 +3171,7 @@ uses the credential id, and an audience selector uses
 | `web-search` | Web search keys |
 | `media-provider` | Speech and media keys |
 | `embedding-provider` | Embedding model keys |
+| `connector` | Connector sign-ins |
 | `browser-session` | Browser sign-ins |
 | `github-app-native` | GitHub App keys |
 | `anthropic-native` | Claude logins |
@@ -4742,7 +4745,7 @@ and the vault's health counts.
 | `kind` | `account` or `api_key`. |
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`. Otherwise the optional login catalog category (Gmail: `communication`, model logins: `ai_models`). Unknown is absent. |
+| `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
@@ -4862,6 +4865,14 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 
+| Provider | Default id | Display name | Mode | Device option | Account id |
+|---|---|---|---|---|---|
+| `notion` | `oauth:notion` | Notion | `browser` | `false` | `none` |
+| `linear` | `oauth:linear` | Linear | `browser` | `false` | `none` |
+
+Both store `oauth` credentials with category `connector`. The default routing
+provider ids are `notion` and `linear` respectively, including for labeled ids.
+
 `gateway`, when present, supplies the desktop's company AI gateway form choices:
 
 - `kinds`: `{name, auth_header, auth_scheme}` entries for LiteLLM, Portkey, and
@@ -4870,7 +4881,7 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
   names, Anthropic first and then ascending by id. Send `id` as `gateway.create`
   `vendor`, not the display name.
 
-Samples of both, recorded from the handlers, are in
+Historical samples of both reply shapes, recorded from the handlers, are in
 `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`
 (§ 20a). `login-providers.gateway.json` records the reply with the optional member.
 
@@ -7625,6 +7636,13 @@ not serve device login is also invalid. Google OAuth and proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
 Google OAuth and is refused, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+Notion and Linear use hosted MCP OAuth (loopback only on desktop). A start,
+including a replacement, discovers pinned authorization-server metadata and
+registers a public client for the exact loopback redirect. The registration
+and discovery use the existing five-minute start limit and `login_start_failed`
+refusal. The vault stores the public client id for later refreshes; neither the
+registration nor the token exchange uses a client secret.
 
 There are at most four starting, live or committing sessions per vault. A
 refused start leaves no session or held slot. A device start waits for the

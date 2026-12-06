@@ -14,6 +14,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
+use credentials_core::catalog::ExchangeWire;
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
 use credentials_core::refresh_adapters::HttpTransport;
 use std::time::Duration;
@@ -204,6 +205,8 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("devin", "Devin"),
     ("snowflake", "Snowflake Cortex"),
     ("digitalocean", "DigitalOcean GenAI"),
+    ("notion", "Notion"),
+    ("linear", "Linear"),
 ];
 
 /// What the interactive flow decided beyond the provider: an id override (labeled
@@ -1212,19 +1215,41 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // the browser, which is the most expensive place to fail. So the authorize URL
     // and both exchange arms below read this plan, and nothing past here works out a
     // redirect of its own.
-    let plan = login_shared::plan_login_wire(
-        wire,
-        listener.is_some(),
-        &pkce.challenge,
-        &state,
-        &authorize_params,
-    )
-    .map_err(|e| CliError::Io(format!("building authorize url: {e}")))?;
+    let mcp_http = if matches!(wire.exchange, ExchangeWire::HostedMcp(_)) {
+        Some(login_transport()?)
+    } else {
+        None
+    };
+    let plan = if let (ExchangeWire::HostedMcp(profile), Some(http)) = (wire.exchange, &mcp_http) {
+        let addr = listener
+            .as_ref()
+            .map(|listener| listener.local_addr())
+            .transpose()
+            .map_err(|e| CliError::Io(format!("reading callback listener address: {e}")))?;
+        tokio_block_on(login_shared::plan_mcp_login_wire(
+            wire,
+            profile,
+            addr,
+            &pkce.challenge,
+            &state,
+            http.as_ref(),
+        ))
+        .map_err(|e| CliError::Io(e.to_string()))?
+    } else {
+        login_shared::plan_login_wire(
+            wire,
+            listener.is_some(),
+            &pkce.challenge,
+            &state,
+            &authorize_params,
+        )
+        .map_err(|e| CliError::Io(format!("building authorize url: {e}")))?
+    };
 
     browser_login::choose_and_present(args, approve_on, &plan.authorize_url, None)?;
     let callback = tokio_block_on(browser_login::read_callback(
         listener,
-        plan.redirect_uri,
+        &plan.redirect_uri,
         plan.paste_prompt,
         &state,
     ))?;
@@ -1232,7 +1257,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // Exchange the code for tokens over the provider's wire. State is validated
     // inside (before any network call), so a forged/stale callback is refused up
     // front.
-    let http = login_transport()?;
+    let http = mcp_http.map_or_else(login_transport, Ok)?;
     let http = http.as_ref();
     let now_ms = LoginClock::new()?.wall_ms_or(|| chrono::Utc::now().timestamp_millis());
     let tokens = tokio_block_on(login_shared::exchange_code(
@@ -1244,7 +1269,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         mut record,
         identity,
         long_lived_not_granted,
-    } = login_shared::browser_record(wire, tokens);
+    } = login_shared::browser_record(wire, &plan, tokens);
     print_login_identity(&provider, &identity);
     if long_lived_not_granted {
         println!("NOTE: Claude did not grant a 1-year token; storing a refreshing login.");
@@ -1576,6 +1601,18 @@ mod login_regressions {
     }
 
     #[test]
+    fn the_login_picker_offers_notion_and_linear() {
+        let rows = login_picker_rows();
+        for (key, name, id) in [
+            ("notion", "Notion", "oauth:notion"),
+            ("linear", "Linear", "oauth:linear"),
+        ] {
+            assert!(rows.contains(&(key.into(), name.into(), id.into())));
+            assert_eq!(default_login_id(key), id);
+        }
+    }
+
+    #[test]
     fn the_login_picker_keeps_all_rows_and_appends_other_api_key_provider() {
         let rows = login_picker_rows();
         let expected: Vec<_> = LOGIN_PICKER_ROWS
@@ -1831,14 +1868,16 @@ mod tests {
         assert_eq!(default_login_id("meta"), "oauth:meta");
     }
 
-    /// A login row with no authorize URL can only log in by device code, so it must
-    /// reach the device flow without `--device`. Meta shipped routed to the browser
-    /// flow, and `ck auth login` died building an authorize URL from "".
+    /// A login row without a static or discoverable authorize URL must reach the
+    /// device flow without `--device`, rather than try to build a URL from "".
     #[test]
     fn every_device_only_login_row_routes_to_the_device_flow() {
         let mut device_only = Vec::new();
         for row in credentials_core::catalog::LOGIN_PROVIDERS {
-            if row.authorize_url.is_empty() {
+            if matches!(row.exchange, ExchangeWire::HostedMcp(_)) {
+                assert!(row.device.is_none(), "{}", row.key);
+                assert!(!uses_device_login(row, false), "{}", row.key);
+            } else if row.authorize_url.is_empty() {
                 assert!(
                     row.device.is_some(),
                     "{}: no authorize URL and no device login, so it cannot log in",

@@ -324,6 +324,7 @@ fn credential_subject_label(selector_kind: &str, selector: &str) -> String {
             "web-search" => "Web search keys".into(),
             "media-provider" => "Speech and media keys".into(),
             "embedding-provider" => "Embedding model keys".into(),
+            "connector" => "Connector sign-ins".into(),
             "browser-session" => "Browser sign-ins".into(),
             "github-app-native" => "GitHub App keys".into(),
             "anthropic-native" => "Claude logins".into(),
@@ -530,6 +531,7 @@ mod tests {
             ("web-search", "Web search keys"),
             ("media-provider", "Speech and media keys"),
             ("embedding-provider", "Embedding model keys"),
+            ("connector", "Connector sign-ins"),
         ];
         assert_eq!(labels.len(), crate::catalog::CredentialCategory::ALL.len());
         for category in crate::catalog::CredentialCategory::ALL {
@@ -552,6 +554,7 @@ mod tests {
             ("web-search", "Web search keys"),
             ("media-provider", "Speech and media keys"),
             ("embedding-provider", "Embedding model keys"),
+            ("connector", "Connector sign-ins"),
             ("browser-session", "Browser sign-ins"),
             ("github-app-native", "GitHub App keys"),
             ("anthropic-native", "Claude logins"),

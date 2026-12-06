@@ -21,6 +21,7 @@ pub enum CredentialCategory {
     WebSearch,
     MediaProvider,
     EmbeddingProvider,
+    Connector,
 }
 
 impl CredentialCategory {
@@ -32,6 +33,7 @@ impl CredentialCategory {
         Self::WebSearch,
         Self::MediaProvider,
         Self::EmbeddingProvider,
+        Self::Connector,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -43,6 +45,7 @@ impl CredentialCategory {
             Self::WebSearch => "web-search",
             Self::MediaProvider => "media-provider",
             Self::EmbeddingProvider => "embedding-provider",
+            Self::Connector => "connector",
         }
     }
 }
@@ -494,6 +497,7 @@ pub enum DeviceKind {
 pub enum ExchangeWire {
     AnthropicJson,
     RfcForm,
+    HostedMcp(refresh_adapters::mcp::Profile),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -533,11 +537,44 @@ pub struct LoginProvider {
     /// Sorted and unique; consumers must not interpret the order as a preference.
     pub hosts: &'static [&'static str],
     /// The catalog provider ids a fresh login stores when the operator passes no
-    /// `--provider-id`. Only subscription logins whose routing id is settled name one;
-    /// every other row is empty, and such a login stores no provider id unless the
-    /// operator gives one. Kept on the row (rather than matched on the credential id)
-    /// so the mapping lives in one place next to the ids it derives from.
+    /// `--provider-id`. Profiles name defaults recognized by their consumers.
+    /// Entries without a default store no provider id unless the operator gives one.
     pub default_provider_ids: &'static [&'static str],
+}
+
+const fn mcp_login(
+    key: &'static str,
+    display: &'static str,
+    profile: refresh_adapters::mcp::Profile,
+    hosts: &'static [&'static str],
+    provider_ids: &'static [&'static str],
+) -> LoginProvider {
+    LoginProvider {
+        key,
+        connector_display_name: Some(display),
+        connector_category: Some("connector"),
+        fusiform_provider_id: None,
+        authorize_url: "",
+        token_url: "",
+        client_id: "",
+        redirect_uri: refresh_adapters::mcp::LOOPBACK_REDIRECT,
+        scopes: profile.scopes,
+        extra_authorize_params: &[],
+        adapter_name: refresh_adapters::mcp::ADAPTER_NAME,
+        default_id: profile.default_id,
+        exchange: ExchangeWire::HostedMcp(profile),
+        needs_oidc_nonce: false,
+        exchange_echoes_challenge: false,
+        paste_prompt:
+            "After approving, paste the full callback URL from the browser's address bar:",
+        code_redirect_uri: None,
+        code_paste_prompt: None,
+        device: None,
+        categories: &[CredentialCategory::Connector],
+        serves: &[],
+        hosts,
+        default_provider_ids: provider_ids,
+    }
 }
 
 pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
@@ -872,6 +909,8 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         hosts: &[],
         default_provider_ids: &[],
     },
+    mcp_login("notion", "Notion", refresh_adapters::mcp::NOTION, &[refresh_adapters::mcp::NOTION.host], &["notion"]),
+    mcp_login("linear", "Linear", refresh_adapters::mcp::LINEAR, &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
 ];
 
 pub fn api_key_provider(key: &str) -> Option<&'static ApiKeyProvider> {
@@ -883,11 +922,27 @@ pub fn login_provider(key: &str) -> Option<&'static LoginProvider> {
 }
 
 /// A login without a catalogued receiving host has no host fact to serve.
-pub fn login_hosts(adapter: &str) -> Option<&'static [&'static str]> {
+pub fn login_hosts(id: &str, adapter: &str) -> Option<&'static [&'static str]> {
     LOGIN_PROVIDERS
         .iter()
-        .find(|entry| entry.adapter_name == adapter && !entry.hosts.is_empty())
-        .map(|entry| entry.hosts)
+        .find_map(|entry| receiving_login_hosts(entry, id, adapter))
+}
+
+fn receiving_login_hosts(
+    entry: &LoginProvider,
+    id: &str,
+    adapter: &str,
+) -> Option<&'static [&'static str]> {
+    if entry.adapter_name != adapter || entry.hosts.is_empty() {
+        return None;
+    }
+    // The shared MCP adapter does not identify a receiving host without the record id.
+    if matches!(entry.exchange, ExchangeWire::HostedMcp(profile)
+        if !crate::oauth_login::login_id_is_valid(profile.default_id, id))
+    {
+        return None;
+    }
+    Some(entry.hosts)
 }
 
 const LOGIN_CONDITIONS: &[(&str, &str, &[&str])] = &[
@@ -1024,11 +1079,9 @@ fn catalog_lookup(
         if entry.is_none() && matches(login.default_id) {
             entry = Some(CatalogEntry::Login(login));
         }
-        if login_hosts.is_none()
-            && login_adapter == Some(login.adapter_name)
-            && !login.hosts.is_empty()
-        {
-            login_hosts = Some(login.hosts);
+        if login_hosts.is_none() {
+            login_hosts =
+                login_adapter.and_then(|adapter| receiving_login_hosts(login, id, adapter));
         }
     }
     (entry, login_hosts)
@@ -1224,17 +1277,100 @@ pub fn valid_category_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn antigravity_login_hosts_include_production_fallback_in_sorted_order() {
+    fn hosted_mcp_catalog_pins_both_profiles_and_keeps_receiving_hosts_separate() {
+        for (key, name, id, issuer, host, scopes) in [
+            (
+                "notion",
+                "Notion",
+                "oauth:notion",
+                "https://mcp.notion.com",
+                "mcp.notion.com",
+                &["default"][..],
+            ),
+            (
+                "linear",
+                "Linear",
+                "oauth:linear",
+                "https://mcp.linear.app",
+                "mcp.linear.app",
+                &["read", "write"][..],
+            ),
+        ] {
+            let wire = login_provider(key).unwrap();
+            let ExchangeWire::HostedMcp(profile) = wire.exchange else {
+                panic!("expected hosted MCP")
+            };
+            let labeled = format!("{id}:work");
+            assert_eq!(wire.default_id, id);
+            assert_eq!(wire.adapter_name, "hosted-mcp");
+            assert_eq!(wire.connector_display_name, Some(name));
+            assert_eq!(wire.connector_category, Some("connector"));
+            assert_eq!(wire.categories, [CredentialCategory::Connector]);
+            assert!(category_defaults(&labeled)
+                .iter()
+                .any(|value| value == "connector"));
+            assert_eq!(default_provider_ids(&labeled), [key]);
+            assert_eq!(profile.issuer, issuer);
+            assert_eq!(profile.host, host);
+            assert_eq!(
+                profile.metadata_url,
+                format!("{issuer}/.well-known/oauth-authorization-server")
+            );
+            assert_eq!(profile.resource, format!("{issuer}/mcp"));
+            assert_eq!(wire.scopes, scopes);
+            assert_eq!(wire.hosts, [host]);
+            for record_id in [id, &labeled] {
+                assert_eq!(
+                    login_hosts(record_id, "hosted-mcp"),
+                    Some([host].as_slice())
+                );
+            }
+            assert_eq!(
+                inventory_provider(&labeled, Some("hosted-mcp")).login_hosts,
+                Some([host].as_slice())
+            );
+        }
         assert_eq!(
-            super::login_hosts("antigravity"),
-            Some(
-                [
+            inventory_provider("oauth:xai", Some("hosted-mcp")).login_hosts,
+            None
+        );
+        assert_eq!(login_hosts("oauth:xai", "hosted-mcp"), None);
+    }
+
+    #[test]
+    fn existing_login_adapter_hosts_do_not_depend_on_the_record_id() {
+        for (adapter, hosts) in [
+            ("anthropic", &["api.anthropic.com"][..]),
+            ("openai", &["chatgpt.com"]),
+            ("xai", &["api.x.ai"]),
+            ("meta", &["api.meta.ai"]),
+            (
+                "antigravity",
+                &[
                     "cloudcode-pa.googleapis.com",
                     "daily-cloudcode-pa.googleapis.com",
-                ]
-                .as_slice()
-            )
-        );
+                ],
+            ),
+            ("github-copilot", &[]),
+            ("kimi", &[]),
+            ("google", &[]),
+            ("gmail", &[]),
+            ("cursor", &[]),
+            ("github_app", &[]),
+            ("devin", &[]),
+            ("snowflake", &[]),
+            ("digitalocean", &[]),
+        ] {
+            let hosts = (!hosts.is_empty()).then_some(hosts);
+            for id in ["oauth:notion", "oauth:linear:work"] {
+                assert_eq!(login_hosts(id, adapter), hosts, "{adapter}");
+                assert_eq!(
+                    inventory_provider(id, Some(adapter)).login_hosts,
+                    hosts,
+                    "{adapter}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1878,6 +2014,8 @@ mod tests {
             .chain(
                 login_rows
                     .iter()
+                    // Connector ids route to hosted services, not to Fusiform models.
+                    .filter(|row| !matches!(row.exchange, ExchangeWire::HostedMcp(_)))
                     .map(|row| (row.default_provider_ids, row.serves)),
             )
         {
@@ -2744,7 +2882,7 @@ mod tests {
         // 9 search APIs, ElevenLabs for media, and 150 rows proposed from Fusiform's
         // provider list.
         assert_eq!(API_KEY_PROVIDERS.len(), 217);
-        assert_eq!(LOGIN_PROVIDERS.len(), 13);
+        assert_eq!(LOGIN_PROVIDERS.len(), 15);
         // The category tests below pin the model, search and media rows and require
         // every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
@@ -2776,6 +2914,8 @@ mod tests {
                 ("oauth:devin", vec![]),
                 ("oauth:snowflake", vec!["data-warehouse"]),
                 ("oauth:digitalocean", vec!["cloud-infrastructure"]),
+                ("oauth:notion", vec!["connector"]),
+                ("oauth:linear", vec!["connector"]),
             ]
         );
         assert_eq!(
@@ -2790,7 +2930,8 @@ mod tests {
                 "cloud-infrastructure",
                 "web-search",
                 "media-provider",
-                "embedding-provider"
+                "embedding-provider",
+                "connector",
             ]
         );
         assert_eq!(
@@ -3354,7 +3495,8 @@ mod tests {
                 "cloud-infrastructure",
                 "web-search",
                 "media-provider",
-                "embedding-provider"
+                "embedding-provider",
+                "connector",
             ]
         );
         assert_eq!(
@@ -4005,6 +4147,8 @@ mod source_ownership_tests {
                 ("oauth:devin", vec![]),
                 ("oauth:snowflake", vec![]),
                 ("oauth:digitalocean", vec![]),
+                ("oauth:notion", vec![]),
+                ("oauth:linear", vec![]),
             ]
         );
     }

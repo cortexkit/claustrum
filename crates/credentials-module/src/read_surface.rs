@@ -746,7 +746,9 @@ impl ScopedDescriptor {
         if let Some(gateway) = gateway {
             return Some(Self::Key(ScopedKeyDescriptor::for_gateway(gateway)));
         }
-        if let Some(hosts) = login_adapter.and_then(credentials_core::catalog::login_hosts) {
+        if let Some(hosts) = login_adapter
+            .and_then(|adapter| credentials_core::catalog::login_hosts(credential_id, adapter))
+        {
             return Some(Self::Login { hosts });
         }
         ScopedKeyDescriptor::for_id(credential_id, providers).map(Self::Key)

@@ -17,6 +17,9 @@ use tokio::sync::{Barrier, Notify};
 use super::*;
 use crate::{admin_surface::AdminSurface, read_surface::ReadSurface, OP_ADMIN_OP};
 
+#[path = "github_installations_tests.rs"]
+mod installation_tests;
+
 const SEED: u8 = 196;
 const ACCOUNT: &str = "01K00000000000000000000080";
 const KEY: &str = "01MCC5RM006NDK01XD1WTB7Z1P";
@@ -78,6 +81,7 @@ enum Step {
     Pending,
     LoopbackPost(String),
     LoopbackPut(String),
+    RelayReply(BoundedHttpResponse),
 }
 
 #[derive(Default)]
@@ -135,13 +139,56 @@ impl RecordedHttp {
                 self.pending.notify_one();
                 std::future::pending().await
             }
-            Step::LoopbackPost(_) | Step::LoopbackPut(_) => panic!("expected bounded request"),
+            Step::LoopbackPost(_) | Step::LoopbackPut(_) | Step::RelayReply(_) => {
+                panic!("expected bounded request")
+            }
         }
+    }
+
+    async fn installation_reply(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push(format!("{method} {url}"));
+        assert!(
+            headers
+                == [(
+                    "Authorization",
+                    format!("Bearer {}", token_fixture()).as_str()
+                )]
+        );
+        {
+            let mut steps = self.steps.lock().unwrap();
+            if matches!(steps.front(), Some(Step::RelayReply(_))) {
+                let Some(Step::RelayReply(reply)) = steps.pop_front() else {
+                    unreachable!()
+                };
+                return Ok(reply);
+            }
+        }
+        self.next()
+            .await
+            .map(|response| BoundedHttpResponse::from_response(response, max))
     }
 }
 
 #[async_trait::async_trait]
 impl HttpTransport for RecordedHttp {
+    async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.installation_reply("GET", url, headers, max).await
+    }
+
     async fn post_bounded(
         &self,
         url: &str,
@@ -150,6 +197,11 @@ impl HttpTransport for RecordedHttp {
         body: Vec<u8>,
         max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
+        if url.ends_with("/installations/42/token") {
+            assert_eq!(content_type, "application/json");
+            assert_eq!(body, br#"{"repository":"Owner/Repo"}"#);
+            return self.installation_reply("POST", url, headers, max).await;
+        }
         if let Some(loopback) = self.take_loopback(true) {
             self.requests.lock().unwrap().push(url.to_owned());
             return ReqwestTransport::new()?

@@ -1767,6 +1767,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "error_class.rs",
         "github_app_admin.rs",
         "github_app_admin_tests.rs",
+        "github_installations.rs",
+        "github_installations_tests.rs",
         "incarnation_tests.rs",
         "list_scoped_vectors_tests.rs",
         "secret_phone.rs",

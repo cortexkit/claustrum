@@ -37,9 +37,9 @@
 //!   revoke-handle --handle <ckh_...> | --hash <hex>
 //!   revoke-all-handles --id <id>
 //!   grant --principal <id> --selector-kind <exact|category|audience> --selector <value>
-//!       --operation <read|sign|open|list|deposit|account_token|seal|policy_token>
+//!       --operation <operation>
 //!   revoke-grant --principal <id> --selector-kind <exact|category|audience> --selector <value>
-//!       --operation <read|sign|open|list|deposit|account_token|seal|policy_token>
+//!       --operation <operation>
 //!   grants
 //!   audit [--limit N] | verify-audit
 //! ```
@@ -1755,7 +1755,7 @@ fn help_verb(verb: &str) -> String {
         "grant" => {
             "ck auth grant --principal <id|reserved:id|enrolled:name>\n\
              \x20             --selector-kind <exact|category|audience> --selector <value>\n\
-             \x20   --operation <read|sign|open|list|deposit|account_token|seal|policy_token>\n\
+             \x20             --operation <operation>\n\
              \n\
              \x20 --principal <principal>       reserved module or enrolled consumer name\n\
              \x20 --selector-kind <kind>        required: exact, category or audience\n\
@@ -1785,6 +1785,8 @@ fn help_verb(verb: &str) -> String {
              open, sign or list access, and no other grant implies it.\n\
              policy_token: get a GitHub token limited by the signed policy for one\n\
              GitHub App credential. Exact selector only; it grants no read access.\n\
+             installation_token: get a read-only token to clone one GitHub repository.\n\
+             Only reserved:entorhinal can use it, with exact opaque:cortexkit-github.\n\
              On success a second line says how many credentials the grant reaches\n\
              now (`reaches N credentials`), counted as `ck auth grants` counts it. A\n\
              grant that reaches nothing still succeeds, with a warning on stderr\n\
@@ -1799,7 +1801,7 @@ fn help_verb(verb: &str) -> String {
         "revoke-grant" => {
             "ck auth revoke-grant --principal <id|reserved:id|enrolled:name>\n\
              \x20             --selector-kind <exact|category|audience> --selector <value>\n\
-             \x20   --operation <read|sign|open|list|deposit|account_token|seal|policy_token>\n\
+             \x20                    --operation <operation>\n\
              \n\
              \x20 --principal <id|reserved:id|enrolled:name>\n\
              \x20                               module or enrolled consumer principal\n\
@@ -1810,7 +1812,8 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Revocation is exact over principal, selector kind, selector, and operation.\n\
              Revoking list leaves any read grant on the same selector in place.\n\
-             seal and policy_token grants require --selector-kind exact."
+             Operations: read, sign, open, list, deposit, account_token, seal,\n\
+             policy_token, installation_token. The last three require exact selectors."
         }
         "reactivate" => {
             "ck auth reactivate --id <id>\n\
@@ -4198,8 +4201,21 @@ mod deposit_cli_tests {
             assert_eq!(String::from_utf8(output.stderr).unwrap(), "error: deposit requires a reserved principal and category browser-session selector\n");
         }
         for verb in ["grant", "revoke-grant"] {
-            assert!(help_verb(verb)
-                .contains("<read|sign|open|list|deposit|account_token|seal|policy_token>"));
+            let help = help_verb(verb);
+            assert!(help.contains("--operation <operation>"));
+            for operation in [
+                "read",
+                "sign",
+                "open",
+                "list",
+                "deposit",
+                "account_token",
+                "seal",
+                "policy_token",
+                "installation_token",
+            ] {
+                assert!(help.contains(operation), "{verb} omits {operation}");
+            }
         }
         assert!(help_verb("grant")
             .contains("cerebellum-style module write access for cookie: records only"));

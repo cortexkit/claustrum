@@ -544,12 +544,15 @@ impl HomeWatchCandidate {
 /// will attribute to that key, and a category grant would extend that to every key
 /// later put in the category without anyone choosing it.
 ///
-/// `PolicyToken` is declared last for the same ordering reason. It permits only
+/// `PolicyToken` is appended for the same ordering reason. It permits only
 /// `credential.policy_token`: a GitHub App installation token limited to the
 /// repositories and permissions that the active signed agent policy (see
 /// `crate::agent_policy`) allows for the request kind the caller names. It never
 /// implies `Read`, which would return the App's broad installation token, and it takes
 /// an exact selector only, so it names one App.
+///
+/// `InstallationToken` permits only `credential.installation_token`, on the fixed
+/// CortexKit App credential. It does not grant ordinary credential reads.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -563,6 +566,7 @@ pub enum GrantOperation {
     AccountToken,
     Seal,
     PolicyToken,
+    InstallationToken,
 }
 
 impl GrantOperation {
@@ -576,6 +580,7 @@ impl GrantOperation {
             Self::AccountToken => "account_token",
             Self::Seal => "seal",
             Self::PolicyToken => "policy_token",
+            Self::InstallationToken => "installation_token",
         }
     }
 }
@@ -593,8 +598,9 @@ impl std::str::FromStr for GrantOperation {
             "account_token" => Ok(Self::AccountToken),
             "seal" => Ok(Self::Seal),
             "policy_token" => Ok(Self::PolicyToken),
+            "installation_token" => Ok(Self::InstallationToken),
             _ => Err(format!(
-                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, or policy_token)"
+                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
             )),
         }
     }
@@ -628,6 +634,9 @@ impl SelectorKind {
             return Err(
                 "policy_token requires selector-kind exact: it names one credential".into(),
             );
+        }
+        if operation == GrantOperation::InstallationToken && self != Self::Exact {
+            return Err("installation_token requires selector-kind exact: it names the CortexKit App credential".into());
         }
         Ok(())
     }
@@ -1846,8 +1855,14 @@ pub use github_app_store::{
     GitHubAppCreation, GitHubAppRelay, GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
 };
 
+#[path = "store_installation_token.rs"]
+mod installation_token;
 #[path = "store_policy_token.rs"]
 mod policy_token;
+pub use installation_token::{
+    InstallationTokenRecord, InstallationTokenRelease, CORTEXKIT_GITHUB_RECORD_ID,
+    CORTEXKIT_GITHUB_RELAY_ORIGIN,
+};
 
 #[path = "store_broker_action.rs"]
 mod broker_action;

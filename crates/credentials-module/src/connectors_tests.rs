@@ -1253,6 +1253,9 @@ mod connectors_contract {
                 "credential.policy_token" | "policy.request_action" => {
                     Some((GrantOperation::PolicyToken, "exact identity (not handle)", false))
                 }
+                "credential.installation_token" => {
+                    Some((GrantOperation::InstallationToken, "exact opaque:cortexkit-github", false))
+                }
                 // An approval is authorized by the approving device's registered key on its
                 // route, not by any grant, so it has no grant selector.
                 "policy.approve_action" | "access.approve" => None,
@@ -1296,6 +1299,8 @@ mod connectors_contract {
                 // Read on the same routes as `connectors.list`: names and states only, no grant.
                 | "enrollment.list"
                 | "login.providers"
+                | "github.installations"
+                | "github.installation_repositories"
                 | OP_ENROLL_PROPOSE
                 | OP_ENROLL_POLL
                 | OP_ENROLL_ROTATE
@@ -1321,7 +1326,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 16);
+        assert_eq!(scoped.len(), 17);
     }
 
     #[tokio::test(flavor = "current_thread")]

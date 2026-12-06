@@ -1087,7 +1087,8 @@ Limits to know:
 - **Only `read` and `list` grants**, with an `exact` or `category` selector, can be
   requested from the desktop, and an enrollment can carry at most the four grants
   the plugin proposed. Every other operation (`sign`, `open`, `deposit`,
-  `account_token`, `seal`, `policy_token`) and `--keep-grants` stay at the terminal:
+  `account_token`, `seal`, `policy_token`, `installation_token`) and `--keep-grants`
+  stay at the terminal:
   `ck auth grant` and `ck auth enroll approve`.
 - **Only enrolled names.** The desktop grants access to `enrolled:<name>` only when a
   live plugin has that name; otherwise it is refused `principal_not_enrolled`. A
@@ -1389,6 +1390,7 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |
 | `refresh_commit` | Commit new tokens from a vault-owned refresh. |
+| `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |
 | `github_app.create_complete` | Record a committed GitHub App creation, including its attestation and any webhook companion; the payload holds a keyed digest. The initial relay PUT adds no row. |
 | `github_app.relay_retry` | Record a confirmed retry of the existing relay slot; the payload holds a keyed digest. |
@@ -2031,6 +2033,10 @@ reproducible by re-running `release-build.sh` at its rev. A bin directory full o
 similarly-named binaries is where somebody eventually runs the wrong one. Delete on sight any
 copy named for an event rather than a rev. `release-build.sh` prunes staged trees itself,
 keeping the three newest and, whatever its age, the stage matching the deployed binary.
+
+Schema step 60 rebuilds `read_grants` to add the exact-only `installation_token`
+operation without changing existing grants. Snapshot the store before restarting on
+each computer; a step-59 binary cannot open a step-60 store.
 
 **A daemon rollback copy stops being a rollback target at the next migration.** Rolling the
 daemon back is safe only while the target's migration chain is at least as new as the store's.

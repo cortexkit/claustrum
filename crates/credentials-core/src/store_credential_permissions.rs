@@ -373,6 +373,7 @@ fn credential_scope_label(
         "open" => "can decrypt messages with this credential",
         "seal" => "can encrypt messages with this credential",
         "policy_token" => "can get GitHub tokens limited by the signed policy for this credential",
+        "installation_token" => "can get a read-only token to clone one GitHub repository",
         _ => "can get account tokens with this credential",
     }
     .into()

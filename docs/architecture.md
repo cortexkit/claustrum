@@ -102,8 +102,9 @@ A consumer authorizes in one of three ways, described in full in
 
 Principals reach credentials through grants. A grant names a principal, a selector
 (`exact` id, `category`, or `audience`), and one operation: `read`, `sign`, `open`,
-`list`, `deposit`, `account_token` or `seal`. No operation implies another. `seal`
-takes an exact selector only.
+`list`, `deposit`, `account_token`, `seal`, `policy_token`, or `installation_token`.
+No operation implies another. `seal`, `policy_token`, and `installation_token`
+take exact selectors only.
 
 ### Refreshing a credential
 

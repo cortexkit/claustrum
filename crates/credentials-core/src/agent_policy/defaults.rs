@@ -22,7 +22,8 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // contents, so the rule grants contents: read as well as pull_requests: read.
 // Release 2026.12.4 adds the last reads that required a broad token and makes
 // issue comment paging optional because `gh --paginate` omits `page` on the first request.
-// Release 2026.12.5 adds a single-commit read and a workflow-file read under .github/workflows, the last bot reads that still needed a broad token.
+// Release 2026.12.5 adds a single-commit read and a workflow-file read under
+// .github/workflows, the last bot reads that still needed a broad token.
 const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.5";
 const GITHUB_DEFAULT_SHA256: &str =
     "19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803";

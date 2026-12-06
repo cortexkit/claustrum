@@ -95,9 +95,62 @@ fn signer_accepts_the_named_release_unchanged() {
     assert_eq!((revision_six.revision, revision_six.kinds.len()), (6, 52));
     assert_eq!(validate_policy_with_rules(revision_six), Ok(()));
 
+    let revision_seven = github_rule_set_for_release(
+        "cortexkit-defaults-2026.12.4",
+        "c991bf642ae9751ccbfef499d6d4fee7fc9931cb28565308d5228b2151f22c21",
+    )
+    .unwrap();
+    assert_eq!(
+        (revision_seven.revision, revision_seven.kinds.len()),
+        (7, 56)
+    );
+    assert_eq!(validate_policy_with_rules(revision_seven), Ok(()));
+
     let current = github_default_rule_set().unwrap();
-    assert_eq!((current.revision, current.kinds.len()), (7, 56));
+    assert_eq!((current.revision, current.kinds.len()), (8, 58));
     assert_eq!(validate_policy_with_rules(current), Ok(()));
+}
+
+#[test]
+fn signer_narrows_the_new_bot_reads_to_contents_read_only() {
+    for kind in ["github.commit.get", "github.workflow_file.get"] {
+        // Tightening the approval on a new read is a narrowing.
+        assert_eq!(
+            with_shipped_default(|rules| {
+                kind_mut(rules, kind).approval = Approval::Once;
+            }),
+            Ok(()),
+            "{kind}"
+        );
+        // Raising its level, or adding another entry, is not.
+        assert_eq!(
+            with_shipped_default(|rules| {
+                for level in kind_mut(rules, kind)
+                    .credential
+                    .as_mut()
+                    .unwrap()
+                    .github_permissions
+                    .values_mut()
+                {
+                    *level = "write".into();
+                }
+            }),
+            Err(PolicyError::RuleSetNotNarrowed),
+            "{kind}"
+        );
+        assert_eq!(
+            with_shipped_default(|rules| {
+                kind_mut(rules, kind)
+                    .credential
+                    .as_mut()
+                    .unwrap()
+                    .github_permissions
+                    .insert("pull_requests".into(), "read".into());
+            }),
+            Err(PolicyError::RuleSetNotNarrowed),
+            "{kind}"
+        );
+    }
 }
 
 #[test]

@@ -3,8 +3,8 @@ use super::{
     GITHUB_DEFAULT_RELEASE, GITHUB_DEFAULT_SHA256, GITHUB_RELEASES,
 };
 use crate::agent_policy::{
-    canonical_bytes, policy_sha256, Approval, Class, Constraints, Identity, PolicyError, Request,
-    RuleSet,
+    canonical_bytes, policy_sha256, Approval, Class, Constraints, Credential, Identity, Kind,
+    PolicyError, Request, RestRequest, RuleSet,
 };
 
 const GITHUB_DEFAULT_BYTES: &[u8] = include_bytes!("../../../policy-defaults/github.json");
@@ -43,7 +43,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.4");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.5");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -51,11 +51,11 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 7);
+    assert_eq!(rules.revision, 8);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
-    assert_eq!(rules.kinds.len(), 56);
+    assert_eq!(rules.kinds.len(), 58);
     for kind in &rules.kinds {
         assert!(
             matches!(kind.class, Class::Read | Class::Speech),
@@ -440,6 +440,189 @@ fn github_revision_seven_rejects_a_template_overlapping_actions_cache_usage() {
     assert_eq!(
         RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),
         Err(PolicyError::RequestOverlap)
+    );
+}
+
+#[test]
+fn github_revision_eight_only_adds_two_broad_token_reads() {
+    let revision_seven = github_rule_set_for_named_release("cortexkit-defaults-2026.12.4").unwrap();
+    let mut revision_eight =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.5").unwrap();
+    assert_eq!(revision_eight.revision, 8);
+    let appended = revision_eight.kinds.split_off(revision_seven.kinds.len());
+    revision_eight.revision = revision_seven.revision;
+    revision_eight.source = revision_seven.source.clone();
+    assert_eq!(revision_eight, revision_seven);
+
+    let expected: [(&str, &str); 2] = [
+        ("github.commit.get", "commits/{name}"),
+        (
+            "github.workflow_file.get",
+            "contents/.github/workflows/{name}",
+        ),
+    ];
+    let permissions = [("contents".to_owned(), "read".to_owned())].into();
+    assert_eq!(appended.len(), expected.len());
+    for (kind, (name, suffix)) in appended.iter().zip(expected) {
+        assert_eq!(kind.kind, name);
+        assert_eq!(kind.class, Class::Read, "{name}");
+        assert_eq!(kind.approval, Approval::None, "{name}");
+        assert_eq!(kind.identity, Identity::Agent, "{name}");
+        assert!(kind.ownership.is_none() && kind.consent.is_none(), "{name}");
+        assert_eq!(
+            kind.credential.as_ref().unwrap().github_permissions,
+            permissions,
+            "{name} permissions"
+        );
+        let [Request::Rest(rest)] = kind.requests.as_slice() else {
+            panic!("expected one REST request for {name}");
+        };
+        assert_eq!(rest.host, "api.github.com", "{name}");
+        assert_eq!(rest.method, "GET", "{name}");
+        assert_eq!(
+            rest.path,
+            format!("/repos/{{owner}}/{{repo}}/{suffix}"),
+            "{name}"
+        );
+        assert!(rest.body.is_none(), "{name}");
+        assert!(rest.query.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn github_revision_eight_rejects_a_template_overlapping_commit_get() {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.5").unwrap();
+    let mut overlapping = rules
+        .kinds
+        .iter()
+        .find(|kind| kind.kind == "github.commit.get")
+        .unwrap()
+        .clone();
+    overlapping.kind = "github.commit.subresource".into();
+    let [Request::Rest(rest)] = overlapping.requests.as_mut_slice() else {
+        panic!("expected one REST request for github.commit.get");
+    };
+    rest.path = "/repos/{owner}/{repo}/commits/{sha}".into();
+    rules.kinds.push(overlapping);
+    assert_eq!(
+        RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),
+        Err(PolicyError::RequestOverlap)
+    );
+}
+
+/// A probe kind holding one literal REST request, shaped like a single concrete
+/// outgoing call. Adding it to the default rules fails with `RequestOverlap`
+/// exactly when the call matches an existing kind's template.
+fn probe_concrete_request(path: &str, query: Option<Constraints>) -> Kind {
+    Kind {
+        kind: "probe_concrete_request".into(),
+        class: Class::Read,
+        approval: Approval::None,
+        identity: Identity::Agent,
+        credential: Some(Credential {
+            github_permissions: [("contents".to_owned(), "read".to_owned())].into(),
+        }),
+        ownership: None,
+        requests: vec![Request::Rest(Box::new(RestRequest {
+            method: "GET".into(),
+            host: "api.github.com".into(),
+            path: path.into(),
+            body: None,
+            query,
+        }))],
+        consent: None,
+    }
+}
+
+/// The concrete call matches `kind`'s template and no other kind's: the probe
+/// overlaps the full default rules, and parses cleanly once `kind` is removed.
+fn concrete_request_matches_only(path: &str, query: Option<Constraints>, kind: &str) {
+    let rules = github_default_rule_set().unwrap();
+    let mut routed = rules.clone();
+    routed
+        .kinds
+        .push(probe_concrete_request(path, query.clone()));
+    assert_eq!(
+        RuleSet::parse_canonical(&canonical_bytes(&routed).unwrap()),
+        Err(PolicyError::RequestOverlap),
+        "{path}"
+    );
+    let mut unrouted = rules.clone();
+    unrouted.kinds.retain(|candidate| candidate.kind != kind);
+    unrouted.kinds.push(probe_concrete_request(path, query));
+    RuleSet::parse_canonical(&canonical_bytes(&unrouted).unwrap())
+        .expect("probe should match only the removed kind");
+}
+
+/// The concrete call matches no kind's template: the probe parses cleanly
+/// against the full default rules.
+fn concrete_request_matches_nothing(path: &str) {
+    let mut rules = github_default_rule_set().unwrap();
+    rules.kinds.push(probe_concrete_request(path, None));
+    RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap())
+        .expect("probe should match no kind");
+}
+
+#[test]
+fn github_default_commit_read_routes_branches_and_shas_to_commit_get() {
+    concrete_request_matches_only("/repos/o/r/commits/main", None, "github.commit.get");
+    concrete_request_matches_only(
+        &format!(
+            "/repos/o/r/commits/{}",
+            "0123456789abcdef0123456789abcdef01234567"
+        ),
+        None,
+        "github.commit.get",
+    );
+    // Sibling commit templates keep their own reads.
+    concrete_request_matches_only(
+        &format!(
+            "/repos/o/r/commits/{}/check-runs",
+            "0123456789abcdef0123456789abcdef01234567"
+        ),
+        None,
+        "github.commit.check_runs",
+    );
+    concrete_request_matches_only(
+        &format!(
+            "/repos/o/r/commits/{}/status",
+            "0123456789abcdef0123456789abcdef01234567"
+        ),
+        None,
+        "github.commit.status",
+    );
+}
+
+#[test]
+fn github_default_workflow_file_read_routes_top_level_files_only() {
+    concrete_request_matches_only(
+        "/repos/o/r/contents/.github/workflows/ci.yml",
+        None,
+        "github.workflow_file.get",
+    );
+    let pinned_ref = Constraints {
+        fixed: Some(std::collections::BTreeMap::from([(
+            "ref".to_owned(),
+            serde_json::json!("main"),
+        )])),
+        ..Constraints::default()
+    };
+    concrete_request_matches_only(
+        "/repos/o/r/contents/.github/workflows/ci.yml",
+        Some(pinned_ref),
+        "github.workflow_file.get",
+    );
+    // Other repository files, nested workflow paths, and the directory itself
+    // match nothing.
+    concrete_request_matches_nothing("/repos/o/r/contents/README.md");
+    concrete_request_matches_nothing("/repos/o/r/contents/.github/CODEOWNERS");
+    concrete_request_matches_nothing("/repos/o/r/contents/.github/workflows/nested/ci.yml");
+    concrete_request_matches_nothing("/repos/o/r/contents/.github/workflows");
+    // The Actions workflow read keeps its own path.
+    concrete_request_matches_only(
+        "/repos/o/r/actions/workflows/ci.yml",
+        None,
+        "github.actions.workflow.get",
     );
 }
 

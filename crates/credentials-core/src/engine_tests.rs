@@ -1143,6 +1143,74 @@ fn hosted_mcp_engine(store: EncryptedStore, http: Arc<dyn HttpTransport>) -> Ref
 }
 
 #[tokio::test]
+async fn hosted_mcp_refresh_without_rotation_keeps_the_stored_grant_active() {
+    use crate::refresh_adapters::fixture::FixtureTransport;
+    use crate::refresh_adapters::HttpResponse;
+    use crate::store::RecordState;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let http = Arc::new(FixtureTransport::new(vec![
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"access_token":"mcp-access-omitted","expires_in":3600}"#.to_vec(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"access_token":"mcp-access-repeated","refresh_token":"mcp-test-refresh-initial","expires_in":3600}"#.to_vec(),
+        }),
+    ]));
+    let engine = hosted_mcp_engine(open_store(&descriptor, 19), http.clone());
+    let id = "oauth:notion:work";
+    for (version, access) in [
+        (2, b"mcp-access-omitted".as_slice()),
+        (3, b"mcp-access-repeated"),
+    ] {
+        let served = engine
+            .get_with_refresh_status(id, None, true)
+            .await
+            .unwrap();
+        assert_eq!(served.record.record_version, version);
+        assert_eq!(served.record.payload.expose(), access);
+        assert_eq!(engine.store().meta(id).unwrap().state, RecordState::Active);
+        let stored = engine.store().get(id).unwrap().oauth.unwrap();
+        assert_eq!(stored.refresh_token.expose(), "mcp-test-refresh-initial");
+    }
+    let requests = http.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(url::form_urlencoded::parse(&request.body)
+            .any(|(key, value)| { key == "refresh_token" && value == "mcp-test-refresh-initial" }));
+    }
+}
+
+#[tokio::test]
+async fn hosted_mcp_refresh_with_an_empty_refresh_token_latches_needs_reauth() {
+    use crate::refresh_adapters::fixture::FixtureTransport;
+    use crate::store::RecordState;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let http = Arc::new(FixtureTransport::ok(
+        200,
+        br#"{"access_token":"mcp-access-unused","refresh_token":"","expires_in":3600}"#.to_vec(),
+    ));
+    let engine = hosted_mcp_engine(open_store(&descriptor, 19), http.clone());
+    let id = "oauth:notion:work";
+    assert!(matches!(
+        engine.get(id, None, false).await,
+        Err(EngineError::RefreshFailed(RefreshError::InvalidGrant(_)))
+    ));
+    assert_eq!(
+        engine.store().meta(id).unwrap().state,
+        RecordState::NeedsReauth
+    );
+    assert!(matches!(
+        engine.get(id, None, false).await,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(http.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn hosted_mcp_refresh_never_reuses_a_rotated_token() {
     use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
 

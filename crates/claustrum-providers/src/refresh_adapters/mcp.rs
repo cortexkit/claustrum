@@ -1,7 +1,7 @@
 //! OAuth for hosted MCP servers with authorization-server metadata and public clients.
 
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
@@ -167,8 +167,16 @@ pub async fn register(
 #[derive(Deserialize)]
 struct TokenReply {
     access_token: SecretString,
-    refresh_token: SecretString,
+    #[serde(default, deserialize_with = "deserialize_present_refresh_token")]
+    refresh_token: Option<SecretString>,
     expires_in: Option<i64>,
+}
+
+// Only an omitted field means no replacement. A supplied value must be a string.
+fn deserialize_present_refresh_token<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SecretString>, D::Error> {
+    SecretString::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -224,21 +232,20 @@ impl HostedMcpAdapter {
             ));
         }
 
-        // A successful HTTP exchange may already have consumed the old token.
-        // Without a usable replacement, require sign-in instead of retrying it.
-        let unusable_rotation = || {
-            RefreshError::InvalidGrant("MCP refresh did not return usable rotated tokens".into())
-        };
+        // A malformed success may already have consumed the old token.
+        // Require sign-in rather than retrying an ambiguous exchange.
+        let unusable_reply =
+            || RefreshError::InvalidGrant("MCP refresh did not return usable tokens".into());
         let TokenReply {
             access_token,
             refresh_token,
             expires_in,
-        } = serde_json::from_slice(&response.body).map_err(|_| unusable_rotation())?;
-        if access_token.expose().is_empty()
-            || refresh_token.expose().is_empty()
-            || refresh_token == cred.refresh_token
-        {
-            return Err(unusable_rotation());
+        } = serde_json::from_slice(&response.body).map_err(|_| unusable_reply())?;
+        // RFC 6749 permits a successful refresh without a new refresh token.
+        // The engine commits this field as returned, so carry the current token forward.
+        let refresh_token = refresh_token.unwrap_or_else(|| cred.refresh_token.clone());
+        if access_token.expose().is_empty() || refresh_token.expose().is_empty() {
+            return Err(unusable_reply());
         }
         Ok(RefreshedTokens {
             access_token,
@@ -286,6 +293,30 @@ mod tests {
     use super::*;
     use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn hosted_mcp_refresh_rejects_missing_or_empty_access_and_non_string_refresh() {
+        let cred = OAuthCredential {
+            access_token: "inert-access".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://mcp.notion.com/token".into(),
+            client_id: Some("public-test-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        };
+        for reply in [
+            json!({"refresh_token": "replacement"}),
+            json!({"access_token": "", "refresh_token": "replacement"}),
+            json!({"access_token": "inert-new-access", "refresh_token": null}),
+        ] {
+            let http = FixtureTransport::ok(200, reply.to_string());
+            assert!(matches!(
+                HostedMcpAdapter.refresh(&cred, &http).await,
+                Err(RefreshError::InvalidGrant(_))
+            ));
+        }
+    }
 
     fn metadata() -> Value {
         json!({

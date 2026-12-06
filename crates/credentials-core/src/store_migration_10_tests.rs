@@ -4,6 +4,7 @@
 use super::*;
 use crate::store::taxonomy_tests::{api_record, rig, sqlite};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use rusqlite::params;
 
 /// Exact selectors are byte equality, so adding another id with the same leading
 /// bytes cannot widen an existing grant.
@@ -980,6 +981,114 @@ fn migration_44_preserves_every_step_43_row_and_leaves_plan_starts_unknown() {
 }
 
 #[test]
+fn migration_60_preserves_existing_grants_and_admits_only_exact_installation_grants() {
+    let (_root, store) = sqlite("installation-token-grants-upgrade", 60);
+    migrate_through_for_test(&store, 59).unwrap();
+    let insert = "INSERT INTO read_grants (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms)
+                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    store
+        .with_conn(|conn| {
+            for principal in ["reserved", "enrolled"] {
+                for operation in [
+                    "read",
+                    "sign",
+                    "open",
+                    "list",
+                    "deposit",
+                    "seal",
+                    "policy_token",
+                    "account_token",
+                ] {
+                    let selectors: &[(&str, &str)] = match operation {
+                        "account_token" => &[("audience", "worker-audience")],
+                        "policy_token" | "seal" => &[("exact", "opaque:fixture")],
+                        _ => &[
+                            ("exact", "opaque:fixture"),
+                            ("category", "fixture-category"),
+                        ],
+                    };
+                    for (kind, selector) in selectors {
+                        conn.execute(
+                            insert,
+                            params![principal, "fixture", kind, selector, operation, 1_234],
+                        )?;
+                    }
+                }
+            }
+            assert!(conn
+                .execute(
+                    insert,
+                    params![
+                        "reserved",
+                        "entorhinal",
+                        "exact",
+                        CORTEXKIT_GITHUB_RECORD_ID,
+                        "installation_token",
+                        1_235
+                    ]
+                )
+                .is_err());
+            Ok(())
+        })
+        .unwrap();
+    let before = every_table_row(&store);
+    assert_eq!(before["read_grants"].len(), 26);
+    let other_schema = |store| {
+        vault_schema_objects(store)
+            .into_iter()
+            .filter(|(_, name, _)| name != "read_grants")
+            .collect::<Vec<_>>()
+    };
+    let before_schema = other_schema(&store);
+    let before_columns = columns_of(&store, "read_grants");
+
+    EncryptedStore::migrate(&store).unwrap();
+    let schema = store.with_conn(read_schema_version).unwrap();
+    assert_eq!(schema, 60);
+    assert!(matches!(
+        refuse_store_ahead_of_binary(schema, 59),
+        Err(StoreError::Backend(_))
+    ));
+    assert_eq!(every_table_row(&store), before);
+    assert_eq!(other_schema(&store), before_schema);
+    assert_eq!(columns_of(&store, "read_grants"), before_columns);
+    store
+        .with_conn(|conn| {
+            for kind in ["category", "audience"] {
+                assert!(conn
+                    .execute(
+                        insert,
+                        params![
+                            "reserved",
+                            "entorhinal",
+                            kind,
+                            CORTEXKIT_GITHUB_RECORD_ID,
+                            "installation_token",
+                            1_235
+                        ]
+                    )
+                    .is_err());
+            }
+            assert_eq!(
+                conn.execute(
+                    insert,
+                    params![
+                        "reserved",
+                        "entorhinal",
+                        "exact",
+                        CORTEXKIT_GITHUB_RECORD_ID,
+                        "installation_token",
+                        1_235
+                    ]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row() {
     let (_root, sqlite) = sqlite("declarations-upgrade", 227);
     migrate_through_for_test(&sqlite, 44).unwrap();
@@ -1003,7 +1112,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 59);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 60);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     remove_access_request_additions(&mut after);
@@ -1177,7 +1286,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 59);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 60);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         remove_access_request_additions(&mut after);
@@ -2161,6 +2270,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         ("sign", GrantOperation::Sign),
         ("open", GrantOperation::Open),
         ("list", GrantOperation::List),
+        ("installation_token", GrantOperation::InstallationToken),
     ] {
         assert_eq!(text.parse::<GrantOperation>(), Ok(operation));
         assert_eq!(operation.as_str(), text);
@@ -2168,7 +2278,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
     assert_eq!(
             "other".parse::<GrantOperation>(),
             Err(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, or policy_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
                     .to_string()
             )
         );
@@ -2205,7 +2315,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         .to_string();
     assert!(
             error.contains(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, or policy_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
             ),
             "{error}"
         );

@@ -300,6 +300,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `list` | the row in `list_scoped` WITH its identity (`account_id`, `email`, `org_name`) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
 | `policy_token` | `credential.policy_token` and `policy.request_action` for one GitHub App credential, limited by the signed policy and subject to each method's partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
+| `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
 
 An operator can add or revoke `policy_token` with `ck auth grant` or
 `ck auth revoke-grant`, using `--selector-kind exact --selector <credential-id>` and
@@ -589,7 +590,7 @@ get no declared grants. `origin` is recorded but does not gate admission.
 
 The operation string is checked against this closed set before other entry validation.
 Other strings are skipped with reason `operation`, even when they are valid hand-grant
-operations: `sign`, `open`, `seal` and `policy_token` are not declarable, and
+operations: `sign`, `open`, `seal`, `policy_token` and `installation_token` are not declarable, and
 `account_token` is declarable only with an audience selector.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
 for the reserved module, selector kind, selector and operation. Category names must satisfy
@@ -721,7 +722,8 @@ Each listed id supplements hand and declaration grants with exact `read` while i
 record is an API key (`apikey`, including gateways). Use is pinned to the checked
 incarnation and version. Other kinds answer the same `not_found` as an uncovered id.
 No other grant operation is implied, including `list`, `sign`, `open`, `seal`,
-`deposit`, `account_token` and `policy_token`. A settings grant adds no category grant.
+`deposit`, `account_token`, `policy_token` and `installation_token`. A settings grant
+adds no category grant.
 The daemon closes the module's routes when the approved references change, and a
 new bind replaces the earlier route's captured authority.
 
@@ -3158,7 +3160,8 @@ the label may come from a fixed table of CortexKit plugin names. Module holders
 never receive a vault label: apps get module names from the module's catalog entry.
 Neither holder includes its principal prefix. Other principal kinds are not listed.
 The `scope` is the stored operation: `read`, `list`, `sign`, `open`, `seal`,
-`deposit`, `account_token`, or `policy_token`. The timestamp is the grant's creation time.
+`deposit`, `account_token`, `policy_token`, or `installation_token`. The timestamp is
+the grant's creation time.
 
 The `subject_label` describes the selector without a reach count. An exact selector
 uses the credential id, and an audience selector uses
@@ -4884,6 +4887,71 @@ provider ids are `notion` and `linear` respectively, including for labeled ids.
 Historical samples of both reply shapes, recorded from the handlers, are in
 `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`
 (§ 20a). `login-providers.gateway.json` records the reply with the optional member.
+
+## 16b. Browse and clone from the CortexKit GitHub App
+
+These are Query operations. The vault uses this computer's account machine key to
+obtain a worker token for `cortexkit-webhook-relay`. It sends that token only to the
+CortexKit webhook relay. The GitHub App's private key stays at the relay.
+
+| Operation | Exact params | Success under `result` |
+|---|---|---|
+| `github.installations` | `{}` | `{installations:[{installation_id, account_login, account_type, contents_read}]}` |
+| `github.installation_repositories` | `{installation_id, cursor?}` | `{repositories:[{full_name, private, default_branch}], cursor?}` |
+| `credential.installation_token` | `{installation_id, repository}` | `{token, expires_at_ms, repositories, permissions}` |
+
+Installation IDs are positive integers. Account types are `User` and `Organization`;
+`contents_read` and `private` are booleans. The other row fields are strings. The
+repository picker returns at most 100 rows per page. Give the next call the opaque
+`cursor` string exactly as returned; when the cursor is absent there are no more pages.
+The picker reads neither mint nor return GitHub installation tokens. Both require the
+daemon's live trusted-desktop stamp; unstamped requests, including from phone carriers
+and Cingulate, receive transport `operator_carrier_required` before any lookup.
+
+Only `reserved:entorhinal` can mint. It needs a persisted exact `installation_token`
+grant on `opaque:cortexkit-github`. Neither a `read` grant, a category or audience
+selector, nor an enrollment token substitutes. Migration 60 adds the exact-only
+operation to the existing grants table. At startup the daemon creates the fixed opaque
+record if missing; its payload is the relay origin, not credential material. Grant it with:
+
+```sh
+ck auth grant --principal reserved:entorhinal --selector-kind exact \
+  --selector opaque:cortexkit-github --operation installation_token
+```
+
+Pass the repository's `owner/name` string as shown by the picker, with a maximum of
+140 ASCII bytes. The vault forwards exactly `{"repository":"owner/name"}` to the relay's
+token endpoint, with the installation ID in the path. On success `repositories` is
+exactly `[repository]`, `permissions` is `{"contents":"read"}` with optional
+`"metadata":"read"`, and `expires_at_ms` is a future Unix timestamp in milliseconds.
+The vault mints on every call, never caches a token and never falls back to a broader
+one. It rechecks the grant and the fixed row before release and commits one
+`credential.installation_token` audit row with target
+`opaque:cortexkit-github|<installation_id>:<repository>` and actor `reserved:entorhinal`.
+The audit row and logs never include the token or its hash.
+
+Malformed params receive transport `invalid_params`. The following application
+refusals appear under `result.error`. No refusal includes a token or a relay error body.
+
+| Class | Code | Meaning |
+|---|---|---|
+| `permanent` | `not_found` | The token caller, exact grant or fixed record is missing or not eligible. |
+| `permanent` | `installation_not_bound` | The account does not have this installation. |
+| `permanent` | `repository_not_in_installation` | The installation does not cover this repository. |
+| `permanent` | `permission_not_accepted` | The installation has not accepted contents read. |
+| `permanent` | `installation_suspended` | The installation is suspended. |
+| `permanent` | `account_inactive` | The account is inactive. |
+| `permanent` | `scope_mismatch` | The mint reply did not confirm the requested scope or a usable, unexpired token. |
+| `permanent` | `invalid_request` | The relay refused the vault's request. |
+| `auth_required` | `account_sign_in_required` | Sign in again on this computer so it can authenticate to the relay. |
+| `auth_required` | `step_up_required` | The relay requires a stronger account sign-in. |
+| `transient` | `rate_limited` | The relay's per-account limit was reached; follow `retry_after_ms` when present. |
+| `transient` | `github_unavailable` | The relay or GitHub is unavailable, the relay reply cannot be used, or these routes are not enabled yet. Follow `retry_after_ms` when present. |
+| `transient` | `store_error` | The vault could not check the grant or commit the audit row. |
+
+When the relay's routes are off, `github_unavailable` also carries the message
+`GitHub repository access isn't turned on yet`. These operations use stand-in relay
+responses in tests; the relay's recorded samples are not yet published.
 
 ## 17. GitHub manifest bindings and activation
 
@@ -7202,7 +7270,7 @@ calls `access.approve`. The vault verifies the envelope and applies the stored
 change in one transaction. `operator.request_status` reads the outcome.
 
 Every other grant operation (`sign`, `open`, `deposit`, `account_token`, `seal`,
-`policy_token`), and any selector other than `exact` or `category`, stays
+`policy_token`, `installation_token`), and any selector other than `exact` or `category`, stays
 terminal-only (`ck auth grant`). `ck auth enroll approve` and `admin.op` are
 unchanged by this section.
 

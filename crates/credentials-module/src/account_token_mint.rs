@@ -404,10 +404,11 @@ pub(crate) async fn observe_refusal(
 pub(crate) enum RelayTokenError {
     NoMachineKey,
     MintFailed,
+    Exchange(#[allow(dead_code)] AccountTokenError), // The daemon's picker and clone routes inspect the refusal.
 }
 
-/// The caller must already have passed admin admission. This exchange is not
-/// detached or cached: the admin operation's deadline can cancel its HTTP work.
+/// The caller must already have passed route admission. This exchange is not
+/// detached or cached: the caller's deadline can cancel its HTTP work.
 pub(crate) async fn mint_relay_token(
     engine: &Arc<RefreshEngine>,
     http: &dyn HttpTransport,
@@ -436,7 +437,7 @@ pub(crate) async fn mint_relay_token(
         clock,
     )
     .await
-    .map_err(|_| RelayTokenError::MintFailed)
+    .map_err(RelayTokenError::Exchange)
 }
 
 fn wall_now_ms() -> i64 {

@@ -27,7 +27,9 @@ use serde_json::{json, Value};
 use tokio::time::{timeout_at, Instant};
 
 use super::{store_err, AdminOutcome, ROUTE_ADMIN_ACTOR};
-use crate::account_token_mint::{canonical_id, mint_relay_token, RelayTokenError};
+use crate::account_token_mint::{
+    canonical_id, mint_relay_token, AccountTokenResult, RelayTokenError,
+};
 
 const RELAY_OPEN_URL: &str = "https://hooks.cortexkit.io/v1/relay/github-apps/slots";
 const RELAY_WEBHOOK_BASE: &str = "https://hooks.cortexkit.io/v1/github/apps";
@@ -39,8 +41,8 @@ const MAX_CONVERSION_REPLY_BYTES: usize = 64 * 1024;
 const GITHUB_HOOK_URL: &str = "https://api.github.com/app/hook/config";
 const MAX_HOOK_REPLY_BYTES: usize = 8 * 1024;
 
-pub(super) struct GitHubAppAdmin {
-    budget: Duration,
+pub(crate) struct GitHubAppAdmin {
+    pub(crate) budget: Duration,
     transport: Option<Arc<dyn HttpTransport>>,
     live_http: OnceLock<Result<Arc<dyn HttpTransport>, RelayFailure>>,
     machine_path: Option<PathBuf>,
@@ -60,7 +62,7 @@ impl Default for GitHubAppAdmin {
 }
 
 impl GitHubAppAdmin {
-    fn http(&self) -> Result<Arc<dyn HttpTransport>, RelayFailure> {
+    pub(crate) fn http(&self) -> Result<Arc<dyn HttpTransport>, RelayFailure> {
         match &self.transport {
             Some(transport) => Ok(Arc::clone(transport)),
             // The shared transport does not follow redirects or forward the code,
@@ -74,6 +76,14 @@ impl GitHubAppAdmin {
                 })
                 .clone(),
         }
+    }
+
+    pub(crate) async fn relay_worker_token(
+        &self,
+        engine: &Arc<RefreshEngine>,
+        http: &dyn HttpTransport,
+    ) -> Result<AccountTokenResult, RelayTokenError> {
+        mint_relay_token(engine, http, self.machine_path.clone(), self.clock).await
     }
 
     /// Check serving admission within the same deadline as the operation's
@@ -163,11 +173,14 @@ impl GitHubAppAdmin {
         if Instant::now() >= deadline {
             return Err(RelayFailure::Unavailable);
         }
-        let token = mint_relay_token(engine, http, self.machine_path.clone(), self.clock)
+        let token = self
+            .relay_worker_token(engine, http)
             .await
             .map_err(|error| match error {
                 RelayTokenError::NoMachineKey => RelayFailure::UnavailableForAccount,
-                RelayTokenError::MintFailed => RelayFailure::Unavailable,
+                RelayTokenError::MintFailed | RelayTokenError::Exchange(_) => {
+                    RelayFailure::Unavailable
+                }
             })?;
         if Instant::now() >= deadline {
             return Err(RelayFailure::Unavailable);
@@ -741,7 +754,7 @@ fn confirmed_put(response: BoundedHttpResponse) -> Result<(), RelayFailure> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RelayFailure {
+pub(crate) enum RelayFailure {
     UnavailableForAccount,
     SlotLimit,
     Unavailable,

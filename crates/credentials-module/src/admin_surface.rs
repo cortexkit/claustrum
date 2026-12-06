@@ -403,6 +403,11 @@ impl AdminSurface {
         self.desktop_confirmation.get().map(Arc::as_ref)
     }
 
+    #[allow(dead_code)] // The daemon binary owns the GitHub picker and clone routes.
+    pub(crate) fn github_relay(&self) -> (&Arc<RefreshEngine>, &github_app_admin::GitHubAppAdmin) {
+        (&self.engine, &self.github_apps)
+    }
+
     /// Replace a channel's principal, harness and nonce on rebind. The wire epoch lets an
     /// in-flight request prove it still belongs to this binding before claiming a nonce.
     #[allow(dead_code)] // The test-only library's route harness binds without peer metadata.

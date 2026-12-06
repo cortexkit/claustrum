@@ -14,7 +14,7 @@ use crate::refresh_adapters::{
 // Token/profile replies are small JSON objects; GitHub installation discovery is
 // the larger, list-shaped reply. One MiB leaves headroom for token strings and
 // installation metadata, not downloads, and also bounds error and chunked bodies.
-const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
 
 /// The total timeout for a single provider HTTP request.
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -183,6 +183,15 @@ impl HttpTransport for ReqwestTransport {
         read_response(self.send_get(url, headers).await?).await
     }
 
+    async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        read_bounded_response(self.send_get(url, headers).await?, max).await
+    }
+
     async fn probe_get(
         &self,
         url: &str,
@@ -239,10 +248,16 @@ async fn read_bounded_response(
                 .headers()
                 .get("x-ratelimit-remaining")
                 .is_some_and(|value| value == "0"));
+    let retry_after_ms = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| retry_after_ms(value, chrono::Utc::now()));
     let reply = |body| BoundedHttpResponse {
         status,
         body,
         forbidden_rate_limited,
+        retry_after_ms,
     };
     let max = max.min(MAX_RESPONSE_BODY_BYTES);
     let mut body = Vec::new();
@@ -259,9 +274,36 @@ async fn read_bounded_response(
     Ok(reply(Some(body)))
 }
 
+fn retry_after_ms(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse::<u64>().ok()?.checked_mul(1000);
+    }
+    let deadline = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    u64::try_from((deadline.to_utc() - now).num_milliseconds().max(0)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_preserves_seconds_and_http_dates() {
+        let now = chrono::DateTime::parse_from_rfc3339("2015-10-21T07:27:58Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(retry_after_ms("37", now), Some(37_000));
+        assert_eq!(
+            retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT", now),
+            Some(2000)
+        );
+        assert_eq!(
+            retry_after_ms("Wed, 21 Oct 2015 07:27:00 GMT", now),
+            Some(0)
+        );
+        assert_eq!(retry_after_ms("-1", now), None);
+        assert_eq!(retry_after_ms("18446744073709551615", now), None);
+    }
 
     #[test]
     fn public_check_prefers_hybrid_tls_with_x25519_fallback() {

@@ -39,6 +39,7 @@ mod desktop_confirm;
 mod error_class;
 mod federation;
 mod fleet_ops;
+mod github_installations;
 mod health_summary;
 #[path = "federation/hub_nats.rs"]
 mod hub_nats;
@@ -194,6 +195,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("policy.active", "Show bot GitHub permissions"),
     ("policy.watch", "Watch bot GitHub permissions"),
     ("credential.policy_token", "Create a GitHub access token"),
+    (github_installations::TOKEN, "Create a GitHub clone token"),
     ("policy.request_action", "Request approval for a bot action"),
     ("policy.approve_action", "Approve a bot action"),
     (
@@ -214,6 +216,14 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ),
     ("permissions.list", "List who can use sign-ins and keys"),
     ("connectors.list", "Show sign-ins and keys"),
+    (
+        github_installations::INSTALLATIONS,
+        "List GitHub installations",
+    ),
+    (
+        github_installations::REPOSITORIES,
+        "List GitHub repositories",
+    ),
     ("enrollment.list", "List plugins"),
     ("login.providers", "Show sign-in providers"),
     ("gateway.create", "Add a company AI gateway key"),
@@ -1274,6 +1284,9 @@ async fn build_surface(
         .ensure_secret_deposit_key()
         .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
     store
+        .ensure_cortexkit_github_record()
+        .map_err(|e| ModuleError::Message(format!("bootstrap CortexKit GitHub credential: {e}")))?;
+    store
         .ensure_fleet_keys(federation::transfer::wall_now_ms())
         .map_err(|e| ModuleError::Message(format!("bootstrap fleet keys: {e}")))?;
     let store = Arc::new(store);
@@ -1656,7 +1669,7 @@ async fn handle_frame(
                 matches!(
                     r.method.as_str(),
                     OP_OPERATOR_OP | access_request::OP_REQUEST | access_request::OP_STATUS
-                )
+                ) || github_installations::is_picker_op(&r.method)
             }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
@@ -2243,6 +2256,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
                 | policy_token::OP_POLICY_TOKEN
+                | github_installations::TOKEN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2660,9 +2674,9 @@ async fn send_route_result(
     send(writer, route_result_frame(header, body)?).await
 }
 
-fn route_result_frame(
+fn route_result_frame<T: serde::Serialize>(
     header: subc_protocol::EnvelopeHeader,
-    body: serde_json::Value,
+    body: T,
 ) -> Result<Frame, ModuleError> {
     let body = serde_json::to_vec(&body).map_err(ModuleError::Json)?;
     Frame::build_with_version(
@@ -2687,6 +2701,12 @@ async fn serve_operator(
 ) -> Result<(), ModuleError> {
     let header = request.header;
     let ReadRequest { method, params } = request.body.map_err(ModuleError::Json)?;
+    if github_installations::is_picker_op(&method) {
+        return github_installations::serve_picker(
+            header, writer, admin, &method, params, bind, routes,
+        )
+        .await;
+    }
     if bind.is_none() {
         return send_live_operator_carrier_required(writer, header, routes).await;
     }
@@ -2826,6 +2846,19 @@ async fn serve_read_request(
 
     let last_use = plugin_reads::LastUse::capture(&request.method, &request.params);
     let result = match request.method.as_str() {
+        github_installations::TOKEN => {
+            return github_installations::serve_token(
+                header,
+                writer,
+                admin,
+                principal.as_ref(),
+                request.params,
+            )
+            .await;
+        }
+        method if github_installations::is_picker_op(method) => {
+            return send_operator_carrier_required(writer, header).await;
+        }
         method if module_secret::is_op(method) => {
             let route = federation::RouteCaller::Principal(caller.clone());
             match module_secret::admit(&route, &request.params) {
@@ -3940,6 +3973,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "federation.manifest_latest".into(), description: Some("Show the newest bot command list a paired computer has.".into()), kind: ManagementOperationKind::Query },
@@ -3948,6 +3982,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "permissions.list".into(), description: Some("List which modules and plugins may use each sign-in, key or secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "github.installations".into(), description: Some("List the GitHub App installations connected to this account.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "github.installation_repositories".into(), description: Some("List repositories available from a connected GitHub App installation.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "enrollment.list".into(), description: Some("List the plugins connected to this vault and when each last used it.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "login.providers".into(), description: Some("Show the providers available for signing in.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "gateway.create".into(), description: Some("Save a key for a company AI gateway on this device.".into()), kind: ManagementOperationKind::Mutate },
@@ -4625,6 +4661,10 @@ mod tests {
             ("policy.active", "Show bot GitHub permissions"),
             ("policy.watch", "Watch bot GitHub permissions"),
             ("credential.policy_token", "Create a GitHub access token"),
+            (
+                "credential.installation_token",
+                "Create a GitHub clone token",
+            ),
             ("policy.request_action", "Request approval for a bot action"),
             ("policy.approve_action", "Approve a bot action"),
             (
@@ -4645,6 +4685,11 @@ mod tests {
             ),
             ("permissions.list", "List who can use sign-ins and keys"),
             ("connectors.list", "Show sign-ins and keys"),
+            ("github.installations", "List GitHub installations"),
+            (
+                "github.installation_repositories",
+                "List GitHub repositories",
+            ),
             ("enrollment.list", "List plugins"),
             ("login.providers", "Show sign-in providers"),
             ("gateway.create", "Add a company AI gateway key"),
@@ -22495,6 +22540,9 @@ mod tests {
     /// `policy.request_action` and `credential.policy_token` have no log sites. Phone
     /// approvals have no operation-specific logs; `policy.approve_action` uses the
     /// same fixed admission message as other approvals on the development desktop.
+    /// GitHub repository access warns on a malformed outbound request (code and
+    /// status only) or a rejected clone token (code, installation id, validated
+    /// repository name only). Neither site includes the relay body or token.
     ///
     /// The count makes a new site impossible to add without editing this test, which puts
     /// the question in front of whoever does it. The count alone cannot see what an
@@ -22515,6 +22563,7 @@ mod tests {
         let login_daemon = include_str!("login_daemon.rs");
         let login_shared = include_str!("login_shared.rs");
         let operator_admission = include_str!("operator_admission.rs");
+        let github_installations = include_str!("github_installations.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -22577,6 +22626,7 @@ mod tests {
             login_shared,
             operator_admission,
             include_str!("plugin_reads.rs"),
+            github_installations,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -22594,7 +22644,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 42, 0),
+            (3, 3, 1, 44, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22629,6 +22679,10 @@ mod tests {
             assert!(!output_site_arguments(&planted, &shapes).is_empty());
         }
         let account_sites = output_site_arguments(sources[5], &shapes);
+        assert_eq!(output_site_arguments(github_installations, &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
+            ("warn".into(), "code = \"invalid_request\", status, \"GitHub relay refused the vault's request\"".into()),
+            ("warn".into(), "code = \"scope_mismatch\", installation_id = params.installation_id.get(), repository = %params.repository, \"GitHub relay returned an unusable clone token\",".into()),
+        ]);
         assert_eq!(
             output_site_arguments(hub_tasks, &shapes),
             vec![(

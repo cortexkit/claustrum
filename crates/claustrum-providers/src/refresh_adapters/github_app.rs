@@ -269,6 +269,21 @@ fn canonical_permissions(value: Option<&serde_json::Value>) -> Option<BTreeMap<S
         .collect()
 }
 
+/// A narrowed token may add GitHub's implicit metadata read, but nothing else.
+pub fn narrowed_installation_permissions_match(
+    observed: &BTreeMap<String, String>,
+    expected: &BTreeMap<String, String>,
+) -> bool {
+    let implicit_metadata = !expected.contains_key("metadata")
+        && observed
+            .get("metadata")
+            .is_some_and(|level| level == "read");
+    observed.len() == expected.len() + usize::from(implicit_metadata)
+        && expected
+            .iter()
+            .all(|(name, level)| observed.get(name) == Some(level))
+}
+
 /// Mints GitHub App installation tokens from vaulted PKCS#8 RSA private keys.
 ///
 /// Discover installations on every refresh so account ambiguity cannot be hidden
@@ -688,18 +703,8 @@ pub async fn mint_narrowed_installation_token(
     if !narrowed_repositories_match(reply.get("repositories"), &repositories) {
         return Err(Error::ScopeMismatch);
     }
-    let mut observed =
-        canonical_permissions(reply.get("permissions")).ok_or(Error::ScopeMismatch)?;
-    // GitHub grants metadata read even when it was not requested. If it was requested,
-    // it must match exactly, just like every other permission.
-    if !permissions.contains_key("metadata")
-        && observed
-            .get("metadata")
-            .is_some_and(|level| level == "read")
-    {
-        observed.remove("metadata");
-    }
-    if &observed != permissions {
+    let observed = canonical_permissions(reply.get("permissions")).ok_or(Error::ScopeMismatch)?;
+    if !narrowed_installation_permissions_match(&observed, permissions) {
         return Err(Error::ScopeMismatch);
     }
     Ok(GithubNarrowedInstallationToken {

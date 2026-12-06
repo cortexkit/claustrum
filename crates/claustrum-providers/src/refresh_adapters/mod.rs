@@ -263,6 +263,18 @@ pub trait HttpTransport: Send + Sync {
         ))
     }
 
+    /// GET once, preserving the status even if the response body is too large.
+    async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.get(url, headers)
+            .await
+            .map(|response| BoundedHttpResponse::from_response(response, max))
+    }
+
     /// GET for a status check, with optional capture of one named response header.
     async fn probe_get(
         &self,
@@ -294,6 +306,8 @@ pub struct BoundedHttpResponse {
     pub body: Option<Vec<u8>>,
     /// A forbidden response carried a positive rate-limit signal.
     pub forbidden_rate_limited: bool,
+    /// Delay advertised by HTTP Retry-After, in milliseconds.
+    pub retry_after_ms: Option<u64>,
 }
 
 impl BoundedHttpResponse {
@@ -302,6 +316,7 @@ impl BoundedHttpResponse {
             status: response.status,
             body: (response.body.len() <= max).then_some(response.body),
             forbidden_rate_limited: false,
+            retry_after_ms: None,
         }
     }
 }

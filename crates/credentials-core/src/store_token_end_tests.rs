@@ -523,7 +523,7 @@ fn migration_59_creates_only_the_end_table_and_does_not_backfill() {
 
     let before_schema = vault_schema_objects(&store.store);
     let before_rows = every_table_row(&store.store);
-    EncryptedStore::migrate(&store.store).unwrap();
+    migrate_through_for_test(&store.store, 59).unwrap();
     let (after_listing, after_version) = list_meta_read_only_with_schema(&path).unwrap();
     assert_eq!(after_version, 59);
     assert_eq!(after_listing, before_listing);

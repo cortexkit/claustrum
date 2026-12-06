@@ -1101,7 +1101,25 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             incarnation TEXT NOT NULL, \
             record_version INTEGER NOT NULL, \
             ends_at_ms INTEGER NOT NULL\
-        );",
+         );",
+    },
+    Migration {
+        version: 60,
+        statements: "CREATE TABLE read_grants_v60 (\
+            principal_kind TEXT NOT NULL CHECK (principal_kind IN ('reserved','enrolled')), \
+            principal_id TEXT NOT NULL, \
+            selector_kind TEXT NOT NULL CHECK (selector_kind IN ('exact','category','audience')), \
+            selector TEXT NOT NULL, \
+            operation TEXT NOT NULL CHECK (operation IN ('read','sign','open','list','deposit','account_token','seal','policy_token','installation_token')), \
+            created_at_ms INTEGER NOT NULL, \
+            CHECK ((operation = 'account_token') = (selector_kind = 'audience')), \
+            CHECK (operation NOT IN ('seal','policy_token','installation_token') OR selector_kind = 'exact'), \
+            PRIMARY KEY (principal_kind, principal_id, selector_kind, selector, operation)\
+         ); \
+         INSERT INTO read_grants_v60 (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms) \
+             SELECT principal_kind, principal_id, selector_kind, selector, operation, created_at_ms FROM read_grants; \
+         DROP TABLE read_grants; \
+         ALTER TABLE read_grants_v60 RENAME TO read_grants;",
     },
 ];
 

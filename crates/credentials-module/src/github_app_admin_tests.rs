@@ -163,6 +163,13 @@ impl RecordedHttp {
                     format!("Bearer {}", token_fixture()).as_str()
                 )]
         );
+        if method == "POST" {
+            if let Some(loopback) = self.take_loopback(true) {
+                return ReqwestTransport::new()?
+                    .post_bounded(&loopback, &[], "application/json", Vec::new(), max)
+                    .await;
+            }
+        }
         {
             let mut steps = self.steps.lock().unwrap();
             if matches!(steps.front(), Some(Step::RelayReply(_))) {
@@ -197,9 +204,14 @@ impl HttpTransport for RecordedHttp {
         body: Vec<u8>,
         max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
-        if url.ends_with("/installations/42/token") {
+        let expected_installation_body = match url.rsplit_once("/installations/") {
+            Some((_, "42/token")) => Some(br#"{"repository":"Owner/Repo"}"#.as_slice()),
+            Some((_, "73101/token")) => Some(br#"{"repository":"fixture-org/example"}"#.as_slice()),
+            _ => None,
+        };
+        if let Some(expected) = expected_installation_body {
             assert_eq!(content_type, "application/json");
-            assert_eq!(body, br#"{"repository":"Owner/Repo"}"#);
+            assert_eq!(body, expected);
             return self.installation_reply("POST", url, headers, max).await;
         }
         if let Some(loopback) = self.take_loopback(true) {
@@ -1074,6 +1086,14 @@ fn loopback_reply(
     headers: &'static str,
     len: usize,
 ) -> (String, tokio::task::JoinHandle<()>) {
+    loopback_bytes_reply(status, headers, vec![b' '; len])
+}
+
+fn loopback_bytes_reply(
+    status: u16,
+    headers: &str,
+    body: Vec<u8>,
+) -> (String, tokio::task::JoinHandle<()>) {
     use std::io::ErrorKind;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1081,6 +1101,10 @@ fn loopback_reply(
     listener.set_nonblocking(true).unwrap();
     let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let url = format!("http://{}/reply", listener.local_addr().unwrap());
+    let len = body.len();
+    let head = format!(
+        "HTTP/1.1 {status} Fixture\r\n{headers}Content-Length: {len}\r\nConnection: close\r\n\r\n"
+    );
     // The client can stop reading at the body cap. Waiting for the fixture must
     // let Tokio keep polling the HTTP connection so that the client can close it.
     let server = tokio::spawn(async move {
@@ -1089,17 +1113,27 @@ fn loopback_reply(
             let mut reader = BufReader::new(&mut stream);
             loop {
                 let mut line = String::new();
-                let read = reader.read_line(&mut line).await.expect("read loopback request");
+                let read = reader
+                    .read_line(&mut line)
+                    .await
+                    .expect("read loopback request");
                 assert_ne!(read, 0, "loopback request ended before its headers");
                 if line == "\r\n" {
                     break;
                 }
             }
-            let head = format!("HTTP/1.1 {status} Fixture\r\n{headers}Content-Length: {len}\r\nConnection: close\r\n\r\n");
-            stream.write_all(head.as_bytes()).await.expect("write loopback response headers");
-            if let Err(error) = stream.write_all(&vec![b' '; len]).await {
-                assert!(matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset),
-                    "write loopback response body: {error}");
+            stream
+                .write_all(head.as_bytes())
+                .await
+                .expect("write loopback response headers");
+            if let Err(error) = stream.write_all(&body).await {
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+                    ),
+                    "write loopback response body: {error}"
+                );
             }
         })
         .await

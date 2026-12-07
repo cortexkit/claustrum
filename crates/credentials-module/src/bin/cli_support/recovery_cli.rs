@@ -5,8 +5,8 @@ use super::{
     MasterKeyError, ParsedOptions, ResolverConfig, StoreError,
 };
 use cortexkit_store::{acquire_store_lease, open_sqlite};
-use credentials_core::{recovery, usable::open_store_read_only};
-use recovery::{RecoveryChange, RecoveryChangeActor};
+use credentials_core::{recovery, secret::Secret, usable::open_store_read_only};
+use recovery::{ExportFile, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError};
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -85,22 +85,37 @@ impl From<RecoveryRefusal> for CliError {
 pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
     match subcommand {
         "create" => (&[], &["--replace", "--discard-pending"]),
+        "import" => (&["--expect-id", "--recovery-file"], &["--replace"]),
         _ => (&[], &[]),
     }
 }
 
-pub(super) fn guard_create_args(args: &[String], options: &ParsedOptions) -> Result<(), CliError> {
-    if args.first().is_none_or(|word| word != "create") {
-        return Err(CliError::Usage(
+pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(), CliError> {
+    match args.first().map(String::as_str) {
+        Some("create")
+            if options.has_flag("--discard-pending") && !options.has_flag("--replace") =>
+        {
+            Err(CliError::Usage(
+                "--discard-pending requires --replace".into(),
+            ))
+        }
+        Some("create" | "import") => Ok(()),
+        _ => Err(CliError::Usage(
             "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
-        ));
+        )),
     }
-    if options.has_flag("--discard-pending") && !options.has_flag("--replace") {
-        return Err(CliError::Usage(
-            "--discard-pending requires --replace".into(),
-        ));
+}
+
+pub(super) fn cmd_recovery_key(
+    args: &[String],
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    match args.first().map(String::as_str) {
+        Some("create") => cmd_create(globals, options),
+        Some("import") => cmd_import(globals, options),
+        _ => unreachable!("recovery-key arguments were validated by the parser"),
     }
-    Ok(())
 }
 
 pub(super) fn help_text(verb: &str) -> &'static str {
@@ -114,10 +129,21 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             on stdout are required. The terminal shows the 24 words once.\n\
             Previous words still open vault backups taken before replacement."
         }
+        "recovery-key import" => {
+            "ck auth recovery-key import --expect-id <32 hex> [flags]\n\n\
+            \x20 --expect-id <32 hex>   key id from ck auth status on the first vault\n\
+            \x20 --recovery-file <file> use a password-protected file instead of words\n\
+            \x20 --replace              allow replacing the kept recovery key\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. A vault and a terminal\n\
+            on stdin are required. Words or the file password are entered without echo.\n\n\
+            On Windows, keep stderr on the console if you redirect stdout."
+        }
         _ => {
             "ck auth recovery-key <subcommand>\n\n\
-            NOTES\n\
-            Use `ck auth recovery-key create --help` to create or replace a key."
+            SUBCOMMANDS\n\
+            \x20 create   create or replace a recovery key\n\
+            \x20 import   use the recovery key from another vault"
         }
     }
 }
@@ -205,7 +231,7 @@ pub(super) fn heal(data_dir: &Path, store: &EncryptedStore) {
     }
 }
 
-pub(super) fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+fn open_change_store(globals: &ParsedOptions) -> Result<(PathBuf, EncryptedStore), CliError> {
     let (data_dir, _) = resolve_data_dir(globals);
     let key_path = globals.optional("--key-path").map(PathBuf::from);
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
@@ -213,8 +239,13 @@ pub(super) fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Re
         check_key_path(&data_dir, path)?;
     }
     let store = open_offline(&data_dir, key_path.as_deref())?;
+    Ok((data_dir, store))
+}
+
+fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    let (data_dir, store) = open_change_store(globals)?;
     let replace = options.has_flag("--replace");
-    let change = preflight_create(&data_dir, replace, options.has_flag("--discard-pending"))?;
+    let change = preflight_change(&data_dir, replace, options.has_flag("--discard-pending"))?;
 
     let stdout = io::stdout();
     if !stdout.is_terminal() {
@@ -230,16 +261,118 @@ pub(super) fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Re
     )
 }
 
-struct CreateChange {
-    audit_op: RecoveryChange,
+fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    let expected_id = options.required("--expect-id")?;
+    if expected_id.len() != 32 || !expected_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CliError::Usage(
+            "--expect-id must be 32 hex characters".into(),
+        ));
+    }
+
+    let (data_dir, store) = open_change_store(globals)?;
+    let replace = options.has_flag("--replace");
+    let change = preflight_change(&data_dir, replace, false)?;
+    let file = options
+        .optional("--recovery-file")
+        .map(|path| recovery::read_export_file(Path::new(&path)))
+        .transpose()
+        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
+
+    let key = prompt_recovery_input(file)?;
+    let id = recovery::recovery_key_id(&key);
+    if !id.eq_ignore_ascii_case(&expected_id) {
+        return Err(RecoveryRefusal::RecoveryKeyMismatch.into());
+    }
+
+    if change.confirmed {
+        match store.confirmed_recovery_key_matches(&key) {
+            Ok(true) => return write_import_receipt("unchanged", &id),
+            Ok(false) | Err(RecoveryRowError::Unreadable) => (),
+            Err(_) => return Err(RecoveryRefusal::RecoveryStoreUnreadable.into()),
+        }
+    }
+
+    stage_change(&store, RecoveryChange::Imported, &key)?;
+    publish_change(&data_dir, &store, &key)?;
+    if replace {
+        finish_replacement(&data_dir, &store, &mut io::stderr().lock())?;
+    }
+    write_import_receipt("imported", &id)
+}
+
+fn write_import_receipt(outcome: &str, id: &str) -> Result<(), CliError> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{outcome} {id}")
+        .and_then(|()| stdout.flush())
+        .map_err(output_failed)
+}
+
+fn prompt_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        return Err(RecoveryRefusal::NeedsTerminal.into());
+    }
+    let invalid = |_| RecoveryRefusal::RecoveryInputInvalid;
+    #[cfg(unix)]
+    let _hidden = super::browser_login::HiddenPaste::begin().map_err(invalid)?;
+    #[cfg(not(unix))]
+    let term = {
+        let err = console::Term::stderr();
+        let out = console::Term::stdout();
+        if err.is_term() {
+            err
+        } else if out.is_term() {
+            out
+        } else {
+            return Err(RecoveryRefusal::NeedsTerminal.into());
+        }
+    };
+
+    let read_line = |prompt: &str, line: &mut String| -> io::Result<usize> {
+        let mut stderr = io::stderr().lock();
+        write!(stderr, "{prompt}: ")?;
+        stderr.flush()?;
+        #[cfg(unix)]
+        let bytes = io::BufRead::read_line(&mut stdin.lock(), line)?;
+        #[cfg(not(unix))]
+        let bytes = {
+            *line = term.read_secure_line()?;
+            // The console reader strips the line ending; an empty line is not EOF.
+            line.len() + 1
+        };
+        writeln!(stderr)?;
+        Ok(bytes)
+    };
+
+    let input = match file {
+        Some(file) => {
+            let mut password = Secret::new(String::new()).into_inner();
+            if read_line("Recovery file password (hidden)", &mut password).map_err(invalid)? == 0 {
+                return Err(RecoveryRefusal::RecoveryInputInvalid.into());
+            }
+            if password.ends_with('\n') {
+                password.pop();
+                if password.ends_with('\r') {
+                    password.pop();
+                }
+            }
+            file.open(&Secret::new(std::mem::take(&mut *password)))
+        }
+        None => recovery::read_words(|line| read_line("Recovery words (hidden)", line)),
+    };
+    input.map_err(|_| RecoveryRefusal::RecoveryInputInvalid.into())
+}
+
+struct ChangePreflight {
+    confirmed: bool,
     repair_pending: bool,
 }
 
-fn preflight_create(
+fn preflight_change(
     data_dir: &Path,
     replace: bool,
     discard: bool,
-) -> Result<CreateChange, CliError> {
+) -> Result<ChangePreflight, CliError> {
     let conn = open_store_read_only(&store_path_in(data_dir))
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let pending = recovery::has_pending_recovery_key(&conn)
@@ -247,19 +380,14 @@ fn preflight_create(
     if pending && !discard {
         return Err(RecoveryRefusal::RecoveryChangeUnfinished.into());
     }
-    // Existence suffices for create and replace. A damaged confirmed row can
-    // still be replaced and is only opened by explicit repair (or by open-time heal).
+    // Existence suffices to refuse a change without --replace, even for a damaged row.
     let confirmed =
         recovery::has_recovery_key(&conn).map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     if confirmed && !replace {
         return Err(RecoveryRefusal::RecoveryKeyExists.into());
     }
-    Ok(CreateChange {
-        audit_op: if confirmed {
-            RecoveryChange::Replaced
-        } else {
-            RecoveryChange::Created
-        },
+    Ok(ChangePreflight {
+        confirmed,
         repair_pending: pending,
     })
 }
@@ -267,7 +395,7 @@ fn preflight_create(
 fn complete_create(
     data_dir: &Path,
     store: &EncryptedStore,
-    change: CreateChange,
+    change: ChangePreflight,
     replace: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
@@ -282,12 +410,14 @@ fn complete_create(
     let key = recovery::generate_recovery_key()
         .map_err(|_| CliError::Io("could not generate a recovery key".into()))?;
     let id = recovery::recovery_key_id(&key);
-    store
-        .stage_recovery_key(change.audit_op, &key)
-        .map_err(|_| CliError::Io("could not stage the recovery key change".into()))?;
+    let op = if change.confirmed {
+        RecoveryChange::Replaced
+    } else {
+        RecoveryChange::Created
+    };
+    stage_change(store, op, &key)?;
 
     // Flush the only copy of the words shown to the operator before publishing the wrap.
-    let output_failed = |_| CliError::Io("could not write recovery key output".into());
     writeln!(
         stderr,
         "If done does not appear, keep these words only if ck auth status shows\n\
@@ -301,32 +431,61 @@ fn complete_create(
     writeln!(stdout, "recovery key id {id}").map_err(output_failed)?;
     stdout.flush().map_err(output_failed)?;
 
-    store
-        .publish_recovery_wrap(data_dir, &key)
-        .map_err(|_| CliError::Io("could not publish the master key wrap".into()))?;
-    store
-        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
-        .map_err(|_| CliError::Io("could not confirm the recovery key change".into()))?;
-
+    publish_change(data_dir, store, &key)?;
     if replace {
-        if recovery::prune_other_wraps(data_dir, store.key_id()).is_err() {
-            writeln!(
-                stderr,
-                "warning: could not remove all obsolete wraps from recovery/"
-            )
-            .map_err(output_failed)?;
-        }
-        writeln!(
-            stderr,
-            "Previous words and exported files still open backups taken before\n\
-                           replacement. A restore using those older wraps can bring them back.\n\
-                           An older Engram copy still uses the previous key until resealed."
-        )
-        .map_err(output_failed)?;
+        finish_replacement(data_dir, store, stderr)?;
     }
     writeln!(stdout, "done {id}")
         .and_then(|()| stdout.flush())
         .map_err(output_failed)
+}
+
+fn stage_change(
+    store: &EncryptedStore,
+    op: RecoveryChange,
+    key: &RecoveryKey,
+) -> Result<(), CliError> {
+    store
+        .stage_recovery_key(op, key)
+        .map_err(|_| CliError::Io("could not stage the recovery key change".into()))
+}
+
+fn publish_change(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    key: &RecoveryKey,
+) -> Result<(), CliError> {
+    store
+        .publish_recovery_wrap(data_dir, key)
+        .map_err(|_| CliError::Io("could not publish the master key wrap".into()))?;
+    store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .map_err(|_| CliError::Io("could not confirm the recovery key change".into()))
+}
+
+fn finish_replacement(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    if recovery::prune_other_wraps(data_dir, store.key_id()).is_err() {
+        writeln!(
+            stderr,
+            "warning: could not remove all obsolete wraps from recovery/"
+        )
+        .map_err(output_failed)?;
+    }
+    writeln!(
+        stderr,
+        "Previous words and exported files still open backups taken before\n\
+                       replacement. A restore using those older wraps can bring them back.\n\
+                       An older Engram copy still uses the previous key until resealed."
+    )
+    .map_err(output_failed)
+}
+
+fn output_failed(_: io::Error) -> CliError {
+    CliError::Io("could not write recovery key output".into())
 }
 
 #[cfg(test)]

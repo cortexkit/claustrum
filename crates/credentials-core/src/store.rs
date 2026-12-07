@@ -2033,6 +2033,21 @@ impl EncryptedStore {
         recovery::heal_recovery(data_dir, self, &self.key, actor)
     }
 
+    /// Compare all bytes of the confirmed recovery key without exposing it or the master key.
+    /// An absent row returns false; a row that cannot be opened returns an error.
+    pub fn confirmed_recovery_key_matches(
+        &self,
+        key: &recovery::RecoveryKey,
+    ) -> Result<bool, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| {
+                Ok(recovery::confirmed_recovery_key_matches(
+                    conn, &self.key, key,
+                ))
+            })
+            .map_err(StoreOpError::from)?
+    }
+
     /// Durably publish this store's master-key wrap for a staged recovery change.
     pub fn publish_recovery_wrap(
         &self,

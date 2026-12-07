@@ -50,6 +50,17 @@ const SEALED_BYTES: usize = ENTROPY_BYTES + 16;
 /// The 256 bits of entropy represented by the recovery words, not a BIP39 seed.
 pub type RecoveryKey = Secret<[u8; ENTROPY_BYTES]>;
 
+pub(crate) fn confirmed_recovery_key_matches(
+    conn: &rusqlite::Connection,
+    master_key: &MasterKey,
+    key: &RecoveryKey,
+) -> Result<bool, RecoveryRowError> {
+    use subtle::ConstantTimeEq;
+
+    Ok(read_recovery_key(conn, master_key)?
+        .is_some_and(|kept| bool::from(kept.expose().ct_eq(key.expose()))))
+}
+
 /// Generate a fresh recovery key using the OS random source.
 pub fn generate_recovery_key() -> Result<RecoveryKey, getrandom::Error> {
     let mut bytes = Zeroizing::new([0; ENTROPY_BYTES]);

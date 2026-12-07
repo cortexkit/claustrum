@@ -495,7 +495,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     }
 
     if command == "recovery-key" {
-        return recovery_cli::cmd_create(&globals, &options);
+        return recovery_cli::cmd_recovery_key(&args, &globals, &options);
     }
     let global = resolve_globals(&globals)?;
 
@@ -976,7 +976,7 @@ fn scan_verb_args(
             "policy" => cli_support::policy_cli::guard_args(&args)?,
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "secret" => cli_support::secret_cli::guard_args(&args)?,
-            "recovery-key" => recovery_cli::guard_create_args(&args, &options)?,
+            "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             _ => (),
         }
     }
@@ -1059,7 +1059,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
        rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-       recovery-key        create or replace a recovery key (offline)\n\
+       recovery-key        create, replace or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
      GLOBAL FLAGS\n\
@@ -1091,7 +1091,10 @@ fn help_verb(verb: &str) -> String {
     if let Some(page) = help_pages::subcommand_help(verb) {
         return page;
     }
-    if matches!(verb, "recovery-key" | "recovery-key create") {
+    if matches!(
+        verb,
+        "recovery-key" | "recovery-key create" | "recovery-key import"
+    ) {
         return recovery_cli::help_text(verb).into();
     }
     if verb == "github" {

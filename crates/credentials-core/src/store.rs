@@ -74,7 +74,7 @@ mod grants;
 mod credentials;
 #[path = "store_token_keys.rs"]
 mod token_keys;
-pub use token_keys::refuse_token_key_deposit;
+pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
 #[path = "store_token_serving.rs"]
 mod token_serving;
 pub use token_serving::{TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply};

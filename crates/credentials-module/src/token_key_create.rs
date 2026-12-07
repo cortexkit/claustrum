@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use credentials_core::{
     catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
-    store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError},
+    store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError, TokenKeyWriteMode},
     validate_token_key_fields, TokenKeyError,
 };
 use serde::{Deserialize, Deserializer};
@@ -95,14 +95,17 @@ impl<'a> Create<'a> {
         })
     }
 
-    fn write(self, store: &EncryptedStore, actor: &str) -> Result<Value, StoreOpError> {
-        // The reference reaches the write handoff, but until binding is supported
-        // the transaction writes only the credential and its audit row.
+    fn write(
+        self,
+        store: &EncryptedStore,
+        catalog: ProviderCatalog<'_>,
+        actor: &str,
+    ) -> Result<Value, StoreOpError> {
         let Self {
             id,
             provider,
             field_set,
-            connect_ref: _connect_ref,
+            connect_ref,
             replace,
         } = self;
         let providers = provider
@@ -115,14 +118,13 @@ impl<'a> Create<'a> {
             .iter()
             .map(|category| category.as_str().to_owned())
             .collect::<Vec<_>>();
-        let incarnation = store.store_token_key_audited(
-            &id,
-            field_set,
-            &providers,
-            &categories,
-            replace,
-            actor,
-        )?;
+        let mode = match (replace, connect_ref.as_deref()) {
+            (true, _) => TokenKeyWriteMode::Replace,
+            (false, Some(reference)) => TokenKeyWriteMode::Connect { catalog, reference },
+            (false, None) => TokenKeyWriteMode::Create,
+        };
+        let incarnation =
+            store.store_token_key_audited(&id, field_set, &providers, &categories, mode, actor)?;
         Ok(json!({"id": id, "incarnation": incarnation}))
     }
 }
@@ -216,7 +218,7 @@ pub(crate) async fn create(
     let Some(worker) = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            request.write(&store, &format!("conn-{channel}"))
+            request.write(&store, PROVIDER_CATALOG, &format!("conn-{channel}"))
         })
     }) else {
         return uniform_not_found();

@@ -1,6 +1,9 @@
 use super::*;
 use crate::agent_secret::{ApprovalItem, SecretPut, USE_ENVELOPE_TAG};
-use crate::store::{taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp};
+use crate::store::{
+    taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp,
+    TokenKeyWriteMode,
+};
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
 const NOW: i64 = 1_700_000_000_000;
@@ -362,6 +365,190 @@ fn seed_binding(store: &EncryptedStore, provider: &str, reference: &str, id: &st
     }).unwrap();
 }
 
+fn binding(store: &EncryptedStore, key: &str, reference: &str) -> Option<EntryPin> {
+    store
+        .store
+        .with_conn(|conn| connect_binding(conn, key, reference))
+        .unwrap()
+}
+
+fn bind_audits(store: &EncryptedStore) -> Vec<audit::AuditEntry> {
+    store
+        .read_audit(None)
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.op == AuditOp::FlowGrantBind.as_str())
+        .collect()
+}
+
+fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
+    store
+        .create_login_key_with_connect_ref(
+            PROVIDER_CATALOG,
+            id,
+            &record(CredentialKind::ApiKey, b"fixture"),
+            reference,
+            "conn-7",
+        )
+        .unwrap();
+}
+
+#[test]
+fn flow_entry_binding_first_matching_creation_pins_every_approved_grant() {
+    let (_root, store) = setup("flow-entry-first-bind");
+    let key = "openai";
+    let reference = "card";
+    let selector = provider(key, Some(reference));
+    let mut call = call(key, "/apps");
+    approve(&store, &request(&store, &call, &selector));
+    call.flow.install_id = "install-two".into();
+    approve(&store, &request(&store, &call, &selector));
+
+    store
+        .create(
+            row(key).default_id,
+            &record(CredentialKind::ApiKey, b"plain fixture"),
+        )
+        .unwrap();
+    connect_api_key(&store, row("anthropic").default_id, reference);
+    assert!(binding(&store, key, reference).is_none());
+    assert!(bind_audits(&store).is_empty());
+
+    let id = "apikey:openai:first";
+    connect_api_key(&store, id, reference);
+    let pin = binding(&store, key, reference).unwrap();
+    assert_eq!(pin.id, id);
+    assert_eq!(pin.incarnation, store.credential_incarnation(id).unwrap());
+    assert_eq!(
+        pin.fingerprint,
+        audit::payload_fingerprint(&store.audit_key, b"fixture")
+    );
+    let grants = store
+        .store
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT credential_id, incarnation, fingerprint, replaced FROM flow_entry_grants",
+            )?;
+            let grants = stmt
+                .query_map([], |row| EntryPin::read_optional(row, 0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(grants)
+        })
+        .unwrap();
+    assert_eq!(grants, vec![Some(pin.clone()), Some(pin.clone())]);
+
+    let rows = bind_audits(&store);
+    assert_eq!(rows.len(), 2);
+    let mut hashes = Vec::new();
+    for row in &rows {
+        assert_eq!(row.actor, "conn-7");
+        assert_eq!(row.credential_id.as_deref(), Some(id));
+        hashes.push(row.payload_hash.clone().unwrap());
+    }
+    hashes.sort_unstable();
+    let mut expected = ["install-one", "install-two"].map(|install| {
+        let fields = format!(
+            "openai\ncard\nrelease watcher\n3\n{}\n{install}\nreview-key",
+            "0a".repeat(32)
+        );
+        hex32(&audit::payload_fingerprint(
+            &store.audit_key,
+            fields.as_bytes(),
+        ))
+    });
+    expected.sort_unstable();
+    assert_eq!(hashes, expected);
+
+    connect_api_key(&store, "apikey:openai:second", reference);
+    assert_eq!(binding(&store, key, reference), Some(pin));
+    assert_eq!(bind_audits(&store), rows);
+}
+
+#[test]
+fn flow_entry_binding_ignores_removed_grants_and_unapproved_requests() {
+    let (_root, store) = setup("flow-entry-non-grants");
+    let key = "openai";
+    let call = call(key, "/apps");
+    let removed = request(&store, &call, &provider(key, Some("removed")));
+    approve(&store, &removed);
+    assert_eq!(
+        store
+            .fenced_write(|tx| tx.execute("DELETE FROM flow_entry_grants", []))
+            .unwrap(),
+        1
+    );
+    let pending = request(&store, &call, &provider(key, Some("pending")));
+    connect_api_key(&store, "apikey:openai:removed", "removed");
+    connect_api_key(&store, "apikey:openai:pending", "pending");
+
+    let counts = store.store.with_conn(|conn| conn.query_row(
+        "SELECT (SELECT count(*) FROM flow_entry_grants), consumed FROM flow_entry_requests WHERE request_id=?1",
+        [pending["request_id"].as_str().unwrap()],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+    )).unwrap();
+    assert_eq!(counts, (0, false));
+    assert!(bind_audits(&store).is_empty());
+}
+
+fn reject_bind_audits(store: &EncryptedStore) {
+    store
+        .fenced_write(|tx| {
+            tx.execute_batch(
+        "CREATE TRIGGER reject_bind BEFORE INSERT ON audit_log WHEN NEW.op='flow_grant_bind' \
+         BEGIN SELECT RAISE(FAIL,'injected binding audit failure'); END;"
+    )
+        })
+        .unwrap();
+}
+
+#[test]
+fn flow_entry_binding_failure_rolls_back_the_token_key_creation_and_grant() {
+    let (_root, store) = setup("flow-entry-bind-rollback");
+    let key = "appstoreconnect";
+    let id = row(key).default_id;
+    let call = call(key, "/apps");
+    let selector = provider(key, Some("card"));
+    approve(&store, &request(&store, &call, &selector));
+    let audit_before = store.read_audit(None).unwrap();
+    reject_bind_audits(&store);
+
+    let create = || {
+        store.store_token_key_audited(
+            id,
+            b"fixture-fields".to_vec(),
+            &["fixture-provider".into()],
+            &["connector".into()],
+            TokenKeyWriteMode::Connect {
+                catalog: PROVIDER_CATALOG,
+                reference: "card",
+            },
+            "conn-7",
+        )
+    };
+    assert!(create().is_err());
+    assert!(matches!(store.meta(id), Err(StoreOpError::NotFound)));
+    assert!(binding(&store, key, "card").is_none());
+    assert!(store
+        .store
+        .with_conn(|conn| conn.query_row(
+            "SELECT credential_id IS NULL FROM flow_entry_grants",
+            [],
+            |r| r.get::<_, bool>(0)
+        ))
+        .unwrap());
+    assert_eq!(store.read_audit(None).unwrap(), audit_before);
+
+    store
+        .fenced_write(|tx| tx.execute_batch("DROP TRIGGER reject_bind"))
+        .unwrap();
+    let incarnation = create().unwrap();
+    assert_eq!(
+        binding(&store, key, "card").unwrap().incarnation,
+        incarnation
+    );
+    assert_eq!(bind_audits(&store).len(), 1);
+}
+
 #[test]
 fn flow_entry_approval_source_conflicts_and_explicit_credential_overrides_unbound_connect() {
     let (_root, store) = setup("flow-entry-conflict");
@@ -449,12 +636,11 @@ fn flow_entry_approval_bound_pair_keeps_its_source_during_reapproval() {
     let mut call = call(key, "/apps");
     let selector = provider(key, Some("card"));
     let before_connect = request(&store, &call, &selector);
-    store
-        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
-        .unwrap();
-    seed_binding(&store, key, "card", id);
+    connect_api_key(&store, id, "card");
     store.mark_needs_reauth_retaining_intent(id).unwrap();
+    assert!(bind_audits(&store).is_empty());
     approve(&store, &before_connect);
+    assert_eq!(bind_audits(&store).len(), 1);
     if let UseTarget::ApiKey { path, .. } = &mut call.target {
         *path = "/new".into();
     }
@@ -480,6 +666,27 @@ fn flow_entry_approval_bound_pair_keeps_its_source_during_reapproval() {
             .unwrap(),
         ("card".into(), id.into())
     );
+}
+
+#[test]
+fn flow_entry_binding_keeps_the_first_pin_even_after_removal() {
+    let (_root, store) = setup("flow-entry-bind-deleted");
+    let key = "openai";
+    let id = row(key).default_id;
+    let pending = request(&store, &call(key, "/apps"), &provider(key, Some("card")));
+    connect_api_key(&store, id, "card");
+    let first = binding(&store, key, "card").unwrap();
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    connect_api_key(&store, id, "card");
+    assert_ne!(store.credential_incarnation(id).unwrap(), first.incarnation);
+    assert_eq!(binding(&store, key, "card"), Some(first));
+    assert_eq!(
+        refusal(&store, &pending),
+        EntryFlowError::CredentialReplaced.body()
+    );
+    assert!(bind_audits(&store).is_empty());
 }
 
 #[test]
@@ -555,7 +762,14 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
     let mut call = call(key, "/apps");
     let selector = EntryApprovalSelector::Credential(id.into());
     let original = store
-        .store_token_key_audited(id, b"fixture-fields".to_vec(), &[], &[], false, "operator")
+        .store_token_key_audited(
+            id,
+            b"fixture-fields".to_vec(),
+            &[],
+            &[],
+            TokenKeyWriteMode::Create,
+            "operator",
+        )
         .unwrap();
     let first = request(&store, &call, &selector);
     let statement: Value = serde_json::from_slice(
@@ -576,7 +790,14 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
     }
     let old = request(&store, &call, &selector);
     let next = store
-        .store_token_key_audited(id, b"fixture-fields".to_vec(), &[], &[], true, "operator")
+        .store_token_key_audited(
+            id,
+            b"fixture-fields".to_vec(),
+            &[],
+            &[],
+            TokenKeyWriteMode::Replace,
+            "operator",
+        )
         .unwrap();
     assert_ne!(original, next);
     assert_eq!(

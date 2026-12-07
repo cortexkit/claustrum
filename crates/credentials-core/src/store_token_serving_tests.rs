@@ -1,6 +1,6 @@
 use super::*;
-use crate::catalog::PROVIDER_CATALOG;
 use crate::test_support::TestTempDir;
+use crate::{catalog::PROVIDER_CATALOG, store::TokenKeyWriteMode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use p256::{
@@ -41,7 +41,11 @@ fn insert(store: &EncryptedStore, id: &str, replace: bool) -> String {
             serde_json::to_vec(&fields).unwrap(),
             &[],
             &[],
-            replace,
+            if replace {
+                TokenKeyWriteMode::Replace
+            } else {
+                TokenKeyWriteMode::Create
+            },
             "fixture",
         )
         .unwrap()

@@ -541,6 +541,34 @@ impl EncryptedStore {
             .map(|result| result.map(|_| ()))
     }
 
+    /// Create a static key for a daemon login session, binding in the same write.
+    /// This create-only path is not available through an admin operation.
+    pub fn create_login_key_with_connect_ref(
+        &self,
+        catalog: crate::catalog::ProviderCatalog<'_>,
+        id: &str,
+        record: &VaultRecord,
+        reference: &str,
+        actor: &str,
+    ) -> Result<RecordIdentity, StoreOpError> {
+        check_github_app_companion_id(id)?;
+        self.fenced_write_or_refuse(|tx| {
+            let identity = match self.create_with_category_selection_in_tx(
+                tx,
+                id,
+                record,
+                AuditCtx::route_admin(AuditOp::Put, actor),
+                now_ms(),
+                None,
+            )? {
+                Ok(identity) => identity,
+                Err(error) => return Ok(Err(error)),
+            };
+            self.bind_created_flow_entry_in_tx(tx, catalog, id, reference, actor)?;
+            Ok(Ok(identity))
+        })
+    }
+
     fn create_with_category_selection_in_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,

@@ -1,4 +1,5 @@
 use super::*;
+use credentials_core::store::TokenKeyWriteMode;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
@@ -33,7 +34,7 @@ fn put(store: &EncryptedStore, replace: bool) -> String {
             field_set(),
             &[],
             &["connector".into()],
-            replace,
+            if replace { TokenKeyWriteMode::Replace } else { TokenKeyWriteMode::Create },
             "fixture",
         )
         .unwrap()

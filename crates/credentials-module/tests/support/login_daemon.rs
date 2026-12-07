@@ -418,6 +418,112 @@ fn assert_no_session(rig: &Rig) {
     assert!(registry.entries.is_empty());
 }
 
+fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{
+        ApprovalEnvelope, ApprovalItem, FlowIdentity, SecretFlowApproval, UseTarget,
+        USE_ENVELOPE_TAG,
+    };
+    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp, EntryApprovalSelector};
+    use sha2::{Digest, Sha256};
+
+    let fingerprint = "00000000000000000000000000000011";
+    let now = 1_700_000_000_000;
+    let hosts = match PROVIDER_CATALOG.token_key_provider(provider) {
+        Some(row) => row.hosts,
+        None => PROVIDER_CATALOG.api_key_provider(provider).unwrap().hosts,
+    };
+    let store = &rig.store;
+    store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{fingerprint}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let requested = store
+        .request_entry_flow_approval(
+            &SecretFlowApproval {
+                name: "review-key".into(),
+                flow: FlowIdentity {
+                    flow_id: "release watcher".into(),
+                    version: 3,
+                    code_hash: "0a".repeat(32),
+                    install_id: "install-one".into(),
+                },
+                target: UseTarget::ApiKey {
+                    scheme: "https".into(),
+                    port: 443,
+                    host: hosts[0].into(),
+                    path: "/apps".into(),
+                },
+                methods: Some(vec!["GET".into()]),
+            },
+            &EntryApprovalSelector::Provider {
+                provider: provider.into(),
+                connect_ref: Some(reference.into()),
+            },
+            PROVIDER_CATALOG,
+            || now,
+        )
+        .unwrap();
+    let statement = URL_SAFE_NO_PAD
+        .decode(requested["statement_b64url"].as_str().unwrap())
+        .unwrap();
+    let envelope = ApprovalEnvelope {
+        v: std::str::from_utf8(USE_ENVELOPE_TAG).unwrap().into(),
+        items: vec![ApprovalItem {
+            request_id: requested["request_id"].as_str().unwrap().into(),
+            statement_sha256: format!("{:x}", Sha256::digest(statement)),
+        }],
+        decision: "allow".into(),
+        duration: "version".into(),
+        grant_expires_at_ms: 0,
+        device_fingerprint: fingerprint.into(),
+        issued_at_ms: now as u64,
+    };
+    let DesktopApprovalCheck::Confirm(plan) = store
+        .check_desktop_approval(
+            DesktopApprovalOp::Secret,
+            envelope.canonical_bytes().unwrap(),
+            None,
+            now,
+        )
+        .unwrap()
+    else {
+        panic!("the connect approval should be confirmable")
+    };
+    let approved = store.commit_desktop_approval(plan, || now).unwrap();
+    assert_eq!(approved["results"][0]["outcome"], "granted");
+}
+
+#[tokio::test]
+async fn login_start_rejects_connect_ref_outside_create_only_key_sessions() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let audit = rig.store.audit_tip().unwrap();
+    for params in [
+        json!({"provider":"openai", "replace":false, "connect_ref":"card"}),
+        json!({"provider":"xai", "device":true, "replace":false, "connect_ref":"card"}),
+        json!({"provider":"cline-pass", "replace":true, "connect_ref":"card"}),
+        json!({"provider":"cline-pass", "replace":false, "connect_ref":"bad ref"}),
+        json!({"provider":"cline-pass", "replace":false, "connect_ref":null}),
+    ] {
+        error(
+            &call(&rig, "login.start", params).await,
+            "invalid_params",
+            "permanent",
+        );
+        assert_no_session(&rig);
+    }
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+}
+
 #[tokio::test]
 async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
     let rig = rig(TestHooks {
@@ -1390,6 +1496,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             provider: Some(provider.into()),
             id: Some(id.into()),
             replace: Some(false),
+            connect_ref: None,
             device: None,
             account_id,
         }

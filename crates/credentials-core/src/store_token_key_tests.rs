@@ -21,7 +21,11 @@ fn write(store: &EncryptedStore, replace: bool) -> Result<String, StoreOpError> 
         fields.to_vec(),
         &[provider.into()],
         &[category.into()],
-        replace,
+        if replace {
+            TokenKeyWriteMode::Replace
+        } else {
+            TokenKeyWriteMode::Create
+        },
         "conn-7",
     )
 }

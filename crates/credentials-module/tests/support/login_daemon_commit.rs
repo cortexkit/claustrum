@@ -605,6 +605,108 @@ async fn provider_ids_failure_is_a_note_not_a_second_deposit() {
 }
 
 #[tokio::test]
+async fn login_key_session_binds_before_the_provider_ids_write() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(FixtureTransport::new(vec![Ok(HttpResponse {
+            status: 200,
+            body: b"{}".to_vec(),
+        })]))),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    approve_connect(&rig, "openai", "card");
+    rig.db()
+        .execute_batch(
+            "CREATE TRIGGER refuse_provider_id BEFORE INSERT ON credential_provider_ids \
+         BEGIN SELECT RAISE(FAIL, 'injected provider id failure'); END;",
+        )
+        .unwrap();
+    let credential_id = "apikey:openai";
+    let started = call(
+        &rig,
+        "login.start",
+        json!({
+            "provider":"openai", "id":credential_id, "replace":false, "connect_ref":"card"
+        }),
+    )
+    .await;
+    let mut watch = watch_waiting(&rig, id(&started), 45).await;
+    assert_eq!(complete_key(&rig, &started).await, json!({}));
+    watch_event(
+        &mut watch,
+        45,
+        json!({
+            "event":"done", "id": credential_id, "identity":{}, "notes":["provider_ids_failed"]
+        }),
+    )
+    .await;
+    watch_end(&mut watch, 45).await;
+
+    let pin = rig
+        .db()
+        .query_row(
+            "SELECT credential_id, incarnation FROM flow_entry_grants",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        pin,
+        (
+            credential_id.into(),
+            rig.store.credential_incarnation(credential_id).unwrap()
+        )
+    );
+    let rows = rig.store.read_audit(None).unwrap();
+    let created = &rows[rows.len() - 2..];
+    assert_eq!(created[0].op, "put");
+    assert_eq!(created[1].op, "flow_grant_bind");
+    for row in created {
+        assert_eq!(row.actor, "operator_app:alfonso-desktop");
+        assert_eq!(row.credential_id.as_deref(), Some(credential_id));
+    }
+}
+
+#[tokio::test]
+async fn login_key_session_accepts_connect_ref_without_auth_but_does_not_bind() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let started = call(
+        &rig,
+        "login.start",
+        json!({
+            "provider":"kagi", "replace":false, "connect_ref":"card"
+        }),
+    )
+    .await;
+    let mut watch = watch_waiting(&rig, id(&started), 45).await;
+    assert_eq!(complete_key(&rig, &started).await, json!({}));
+    watch_event(
+        &mut watch,
+        45,
+        json!({
+            "event":"done", "id":"apikey:kagi", "identity":{}, "notes":["key_unvalidated"]
+        }),
+    )
+    .await;
+    watch_end(&mut watch, 45).await;
+    assert!(rig.store.meta("apikey:kagi").is_ok());
+    assert_eq!(
+        rig.db()
+            .query_row("SELECT count(*) FROM flow_connect_bindings", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let rows = rig.store.read_audit(None).unwrap();
+    assert_eq!(rows.last().unwrap().op, "put");
+    assert!(rows.iter().all(|row| row.op != "flow_grant_bind"));
+}
+
+#[tokio::test]
 async fn failing_post_deposit_metadata_read_keeps_the_receipt() {
     let mut rig = rig(TestHooks::default());
     let before = audit_count(&rig);

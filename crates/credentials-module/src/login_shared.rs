@@ -992,6 +992,15 @@ pub(crate) fn commit_deposit<E>(
     mut apply: impl FnMut(AdminOpBody) -> Result<serde_json::Value, E>,
 ) -> Result<serde_json::Value, DepositError<E>> {
     let result = apply(op).map_err(DepositError::Store)?;
+    set_deposit_providers(id, ids, apply)?;
+    Ok(result)
+}
+
+pub(crate) fn set_deposit_providers<E>(
+    id: &str,
+    ids: &[String],
+    mut apply: impl FnMut(AdminOpBody) -> Result<serde_json::Value, E>,
+) -> Result<(), DepositError<E>> {
     if !ids.is_empty() {
         apply(AdminOpBody::SetProviders {
             v: ADMIN_OP_SCHEMA_V2,
@@ -1001,7 +1010,7 @@ pub(crate) fn commit_deposit<E>(
         })
         .map_err(DepositError::SetProviders)?;
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]

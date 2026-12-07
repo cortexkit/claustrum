@@ -7797,7 +7797,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, device?, account_id?}`. `provider` and `id`
+Params: `{provider?, id?, replace, device?, account_id?, connect_ref?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -7840,6 +7840,17 @@ not serve device login is also invalid. Google OAuth and proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
 Google OAuth and is refused, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+`connect_ref` is a string of 1–128 bytes from `A-Za-z0-9._:-`. A malformed
+reference (including `null`), a reference on a browser or device session, or a
+reference with `replace: true` gives the permanent result refusal `invalid_params`.
+When a key session completes, the first new flow-usable key created with that
+`(provider, connect_ref)` pins the pair and binds any approved grants for it in
+the credential's transaction, before the provider-id write. Each newly bound
+grant adds one `FlowGrantBind` audit row with the login actor. A later key with
+the same pair cannot change the pin, even if the first entry has been removed.
+A key without a flow-usable catalog auth descriptor can be created with a
+reference but writes no binding. Without a reference there is no binding.
 
 The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
 desktop). A start, including a replacement, discovers pinned authorization-server
@@ -8064,9 +8075,8 @@ Like `apikey.create`, this mutation requires a local route with the daemon's
 `operator_app` stamp (§ 20). Send the closed object
 `{provider, label?, fields, connect_ref?, replace?}`. The label is 1–64
 bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
-`A-Za-z0-9._:-`. In this release `connect_ref` is validated but does not bind
-any grants. It cannot be combined with `replace: true`; optional members
-cannot be `null`.
+`A-Za-z0-9._:-`. It cannot be combined with `replace: true`; optional
+members cannot be `null`.
 
 `fields` contains exactly the names advertised by `login.providers`. For App
 Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10
@@ -8080,8 +8090,13 @@ with `:<label>` appended if present and saves the field set, provider ids,
 and categories in one transaction. With `replace: true` the transaction
 requires an existing token key, assigns a new incarnation, and drops its kept
 tokens. The operation audits `Put` on create and `Overwrite` on replace, with
-`conn-<channel>` as actor. It does not mint a token or write a `TokenKeyMint`
-audit row.
+`conn-<channel>` as actor. The first flow-usable entry created with a given
+`(provider, connect_ref)` pins that pair and binds any approved grants for it
+in the same transaction. Each newly bound grant adds one `FlowGrantBind` row
+with the same actor. A later creation with the same pair does not change the
+pin, even if the first entry has been removed. Creation without a reference
+and replacement do not bind. The operation does not mint a token or write a
+`TokenKeyMint` audit row.
 
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|

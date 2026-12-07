@@ -1,6 +1,16 @@
 //! Dedicated writes for records whose payload is used to mint a provider token.
 
 use super::*;
+use crate::catalog::ProviderCatalog;
+
+pub enum TokenKeyWriteMode<'a> {
+    Create,
+    Connect {
+        catalog: ProviderCatalog<'a>,
+        reference: &'a str,
+    },
+    Replace,
+}
 
 /// Generic admin and federation deposits may not write token-key records or ids.
 pub fn refuse_token_key_deposit(
@@ -30,7 +40,7 @@ impl EncryptedStore {
         field_set: Vec<u8>,
         provider_ids: &[String],
         categories: &[String],
-        replace: bool,
+        mode: TokenKeyWriteMode<'_>,
         actor: &str,
     ) -> Result<String, StoreOpError> {
         if !id.starts_with("tokenkey:") {
@@ -57,6 +67,7 @@ impl EncryptedStore {
         categories.dedup();
         let mut record =
             VaultRecord::new_static(CredentialKind::TokenKey, "token_key", field_set, None);
+        let replace = matches!(mode, TokenKeyWriteMode::Replace);
         let op = if replace {
             AuditOp::Overwrite
         } else {
@@ -89,6 +100,9 @@ impl EncryptedStore {
                 actor: actor.to_owned(),
                 alarm: None,
             })?;
+            if let TokenKeyWriteMode::Connect { catalog, reference } = mode {
+                self.bind_created_flow_entry_in_tx(tx, catalog, id, reference, actor)?;
+            }
             let incarnation = tx.query_row(
                 "SELECT incarnation FROM credentials WHERE credential_id = ?1",
                 [id],

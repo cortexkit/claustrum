@@ -11,7 +11,7 @@ use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
     api_key_provider, api_key_provider_for_credential, login_provider, AccountIdFormat,
     ApiKeyProvider, DeviceKind, ExchangeWire, KeyValidation, LoginProvider, API_KEY_PROVIDERS,
-    LOGIN_PROVIDERS,
+    LOGIN_PROVIDERS, PROVIDER_CATALOG,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -28,7 +28,7 @@ use credentials_core::oauth_login::{
 use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::HttpTransport;
 use credentials_core::secret::SecretString;
-use credentials_core::store::{EncryptedStore, StoreOpError};
+use credentials_core::store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -194,6 +194,8 @@ struct StartParams {
     id: Option<String>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     replace: Option<bool>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    connect_ref: Option<String>,
     device: Option<bool>,
     account_id: Option<String>,
 }
@@ -240,6 +242,7 @@ struct ApiKeyCreateParams {
 struct Target {
     id: String,
     replace: bool,
+    connect_ref: Option<String>,
     actor: &'static str,
 }
 
@@ -281,6 +284,9 @@ impl StartParams {
             }
             Selection::Key(row, self.account_id)
         } else {
+            if self.connect_ref.is_some() {
+                return Err(Refusal::InvalidParams);
+            }
             let default = default.ok_or(Refusal::ProviderUnknown)?;
             if !login_id_is_valid(default, &id) || self.account_id.is_some() {
                 return Err(Refusal::InvalidParams);
@@ -301,6 +307,7 @@ impl StartParams {
             Target {
                 id,
                 replace: self.replace.ok_or(Refusal::InvalidParams)?,
+                connect_ref: self.connect_ref,
                 actor,
             },
             selection,
@@ -1099,6 +1106,7 @@ pub(crate) fn providers() -> Value {
             provider: Some(provider.to_owned()),
             id: Some(id.to_owned()),
             replace: Some(false),
+            connect_ref: None,
             device: None,
             account_id,
         }
@@ -1166,7 +1174,12 @@ async fn start(
     if token_key_create::uses_key_create(params.provider.as_deref(), params.id.as_deref()) {
         return Err(Refusal::UseKeyCreate);
     }
-    if params.replace.is_none() {
+    if params.replace.is_none()
+        || params
+            .connect_ref
+            .as_deref()
+            .is_some_and(|reference| params.replace == Some(true) || !valid_connect_ref(reference))
+    {
         return Err(Refusal::InvalidParams);
     }
     let by_id = params.provider.is_none();
@@ -1724,7 +1737,12 @@ fn commit_locked(
     prepared: PreparedRecord,
     #[cfg(all(debug_assertions, feature = "test-support"))] deposited: Option<&DepositHook>,
 ) -> Value {
-    let Target { id, replace, actor } = target;
+    let Target {
+        id,
+        replace,
+        connect_ref,
+        actor,
+    } = target;
     let PreparedRecord {
         record,
         key,
@@ -1752,19 +1770,30 @@ fn commit_locked(
     } else {
         StoreMode::Create
     };
-    let op = login_shared::store_op(&id, record, audit, mode);
     let mut identity = None;
-    match login_shared::commit_deposit(op, &id, &ids, |op| {
-        let (result, sealed_identity) = apply_unlocked_with_deposit_identity(store, op, actor)?;
-        if sealed_identity.is_some() {
-            identity = sealed_identity;
+    let result = (|| {
+        identity = if let Some(reference) = connect_ref.as_deref() {
+            let sealed_identity = store
+                .create_login_key_with_connect_ref(PROVIDER_CATALOG, &id, &record, reference, actor)
+                .map_err(|error| DepositError::Store(AdminApplyError::Store(error)))?;
+            Some(sealed_identity)
+        } else {
+            let op = login_shared::store_op(&id, record, audit, mode);
+            apply_unlocked_with_deposit_identity(store, op, actor)
+                .map_err(DepositError::Store)?
+                .1
+        };
+        if identity.is_some() {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             if let Some(deposited) = deposited {
                 deposited(store);
             }
         }
-        Ok(result)
-    }) {
+        login_shared::set_deposit_providers(&id, &ids, |op| {
+            apply_unlocked_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+        })
+    })();
+    match result {
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
         }

@@ -83,6 +83,51 @@ fn connector(list: &Value) -> &Value {
         .unwrap()
 }
 
+#[tokio::test]
+async fn desktop_token_key_create_binds_only_the_first_matching_pair() {
+    let rig = desktop().await;
+    approve_connect(&rig, PROVIDER, "card");
+    let mut plain = create_params();
+    plain["label"] = json!("plain");
+    created(&rig, plain, "tokenkey:appstoreconnect:plain").await;
+    let db = rig.db();
+    let binding_count = || {
+        db.query_row("SELECT count(*) FROM flow_connect_bindings", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(binding_count(), 0);
+
+    let mut connect = create_params();
+    connect["connect_ref"] = json!("card");
+    let (incarnation, _) = created(&rig, connect.clone(), ID).await;
+    connect["label"] = json!("second");
+    created(&rig, connect, "tokenkey:appstoreconnect:second").await;
+    assert_eq!(binding_count(), 1);
+    assert_eq!(db.query_row(
+        "SELECT credential_id, incarnation FROM flow_connect_bindings WHERE provider=?1 AND connect_ref='card'",
+        [PROVIDER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    ).unwrap(), (ID.into(), incarnation.clone()));
+    assert_eq!(
+        db.query_row(
+            "SELECT credential_id, incarnation FROM flow_entry_grants",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        )
+        .unwrap(),
+        (ID.into(), incarnation)
+    );
+    let rows = rig.store.read_audit(None).unwrap();
+    let bound = rows
+        .iter()
+        .filter(|row| row.op == "flow_grant_bind")
+        .collect::<Vec<_>>();
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].actor, format!("conn-{CHANNEL}"));
+    assert_eq!(bound[0].credential_id.as_deref(), Some(ID));
+}
+
 async fn mint(rig: &Rig, incarnation: &str) -> u64 {
     rig.store
         .read_token_key(

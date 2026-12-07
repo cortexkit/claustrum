@@ -231,6 +231,79 @@ impl EncryptedStore {
                 != Some(pin))
     }
 
+    /// Call after inserting a new credential, before committing that transaction.
+    /// The phone's key deposit calls this in the transaction that creates the key
+    /// and records that the deposit id has been used. Replacements and writes
+    /// without a reference never call it.
+    pub(super) fn bind_created_flow_entry_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        catalog: ProviderCatalog<'_>,
+        id: &str,
+        reference: &str,
+        actor: &str,
+    ) -> rusqlite::Result<()> {
+        let Some((pin, kind)) = self.local_flow_entry(tx, id, true)? else {
+            return Ok(());
+        };
+        let Some(provider) = FlowProvider::for_entry(catalog, id, kind)
+            .filter(|provider| provider.location().is_some())
+        else {
+            return Ok(());
+        };
+        let inserted = tx.execute(
+            "INSERT INTO flow_connect_bindings (provider, connect_ref, credential_id, incarnation, fingerprint) \
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(provider, connect_ref) DO NOTHING",
+            params![provider.key, reference, pin.id, pin.incarnation, pin.fingerprint],
+        )?;
+        if inserted == 0 {
+            return Ok(());
+        }
+
+        let mut stmt = tx.prepare(
+            "UPDATE flow_entry_grants SET credential_id=?3, incarnation=?4, fingerprint=?5 \
+             WHERE provider=?1 AND connect_ref=?2 AND credential_id IS NULL \
+             RETURNING flow_id, flow_version, flow_code_hash, flow_install_id, name",
+        )?;
+        let grants = stmt
+            .query_map(
+                params![
+                    provider.key,
+                    reference,
+                    pin.id,
+                    pin.incarnation,
+                    pin.fingerprint
+                ],
+                |row| {
+                    Ok((
+                        FlowIdentity {
+                            flow_id: row.get(0)?,
+                            version: get_sql_uint(row, 1)?,
+                            code_hash: row.get(2)?,
+                            install_id: row.get(3)?,
+                        },
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (flow, name) in grants {
+            audit_flow_binding(
+                tx,
+                &self.audit_key,
+                &pin,
+                FlowBindingSubject {
+                    provider: provider.key,
+                    reference,
+                    flow: &flow,
+                    name: &name,
+                },
+                actor,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(in crate::store) fn check_entry_grant_conflict(
         &self,
         conn: &Connection,

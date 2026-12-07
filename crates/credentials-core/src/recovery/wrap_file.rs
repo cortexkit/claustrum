@@ -84,6 +84,8 @@ pub struct WrapFile {
 /// Read only `recovery/master-key.<key_id>.wrapped`. An I/O error is inconclusive,
 /// not evidence that the wrap is absent or invalid.
 pub fn read_wrap_file(data_dir: &Path, key_id: KeyId) -> io::Result<WrapRead> {
+    #[cfg(feature = "test-support")]
+    faults::check(data_dir, WrapFileFault::Read)?;
     let path = data_dir.join(DIRECTORY).join(file_name(key_id));
     let file = (|| {
         if !path.symlink_metadata()?.is_file() {
@@ -181,8 +183,67 @@ pub fn write_wrap_file(
         data_dir,
         master_key.key_id(),
         &bytes,
-        cortexkit_lease::durable_replace,
+        |temporary, destination| {
+            cortexkit_lease::durable_replace(temporary, destination)?;
+            #[cfg(feature = "test-support")]
+            faults::check(data_dir, WrapFileFault::ParentSyncAfterRename)?;
+            Ok(())
+        },
     )
+}
+
+#[cfg(feature = "test-support")]
+pub use faults::{inject_wrap_file_fault, WrapFileFault, WrapFileFaultGuard};
+
+#[cfg(feature = "test-support")]
+mod faults {
+    use std::{
+        collections::HashSet,
+        io,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+
+    #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+    pub enum WrapFileFault {
+        Read,
+        /// Simulate an error syncing the parent directory after the replacement is visible.
+        ParentSyncAfterRename,
+    }
+
+    type Faults = HashSet<(PathBuf, WrapFileFault)>;
+    static ACTIVE: LazyLock<Mutex<Faults>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+    #[must_use = "dropping the guard removes the fault"]
+    pub struct WrapFileFaultGuard((PathBuf, WrapFileFault));
+
+    impl Drop for WrapFileFaultGuard {
+        fn drop(&mut self) {
+            ACTIVE.lock().unwrap().remove(&self.0);
+        }
+    }
+
+    /// Inject an I/O failure for calls with the same data-directory path until the guard drops.
+    pub fn inject_wrap_file_fault(data_dir: &Path, fault: WrapFileFault) -> WrapFileFaultGuard {
+        let entry = (data_dir.to_path_buf(), fault);
+        let inserted = ACTIVE.lock().unwrap().insert(entry.clone());
+        assert!(inserted, "fault is already active for this data directory");
+        WrapFileFaultGuard(entry)
+    }
+
+    pub(super) fn check(data_dir: &Path, fault: WrapFileFault) -> io::Result<()> {
+        if ACTIVE
+            .lock()
+            .unwrap()
+            .contains(&(data_dir.to_path_buf(), fault))
+        {
+            return Err(io::Error::other(match fault {
+                WrapFileFault::Read => "injected recovery wrap read error",
+                WrapFileFault::ParentSyncAfterRename => "injected parent sync error after rename",
+            }));
+        }
+        Ok(())
+    }
 }
 
 fn publish_wrap(

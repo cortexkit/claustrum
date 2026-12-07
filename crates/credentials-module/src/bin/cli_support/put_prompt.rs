@@ -198,7 +198,12 @@ pub(super) fn payload(is_cookie: bool) -> Result<Vec<u8>, CliError> {
 }
 
 /// Resolve an unknown API-key service before reading any secret bytes.
-pub(super) fn provider(global: &GlobalArgs, id: &str, replacing: bool) -> Result<bool, CliError> {
+pub(super) fn provider(
+    global: &GlobalArgs,
+    id: &str,
+    replacing: bool,
+    has_explicit_categories: bool,
+) -> Result<bool, CliError> {
     use credentials_core::store::{
         api_key_service, check_replacement_kind_read_only, registered_providers_read_only,
         RegisteredProvider, StoreOpError,
@@ -218,7 +223,7 @@ pub(super) fn provider(global: &GlobalArgs, id: &str, replacing: bool) -> Result
     if RegisteredProvider::for_id(&registered, id).is_some() {
         return Ok(true);
     }
-    if !is_terminal() {
+    if has_explicit_categories || !is_terminal() {
         eprintln!("Unknown provider {service}; use ck auth provider set --service {service} to choose defaults for future keys.");
         return Ok(true);
     }

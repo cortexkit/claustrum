@@ -113,6 +113,7 @@ getrandom = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
+hkdf = "0.12"
 sha1 = "0.10.6"
 subtle = { workspace = true }
 p256 = { workspace = true }

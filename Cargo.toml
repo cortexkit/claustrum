@@ -105,6 +105,7 @@ url = "2"
 # future high-volume reuse of this primitive could approach). CSPRNG for keys and
 # nonces; zeroize scrubs the master key material.
 chacha20poly1305 = "0.10"
+argon2 = "0.5"
 getrandom = "0.2"
 zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 sha2 = "0.10"

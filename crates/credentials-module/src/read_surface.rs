@@ -5529,9 +5529,9 @@ mod error_class_tests {
         // its full refusal set), but only as a transport Error. A row presenting it as
         // an in-result code with a class would tell consumers to branch on it there.
         // The exceptions are the module-secret table and the desktop sections
-        // (`operator.op` and `login.*`): those operations really do answer
-        // invalid_params in the result (contract section 1a names them), and their
-        // tables are pinned against the live code by their own sample tests.
+        // (`operator.op`, `login.*` and desktop key creation): those operations really
+        // do answer invalid_params in the result, and their tables are pinned against
+        // the live code by their own sample tests.
         let section = |start: &str| {
             doc.split(start)
                 .nth(1)
@@ -5542,6 +5542,7 @@ mod error_class_tests {
             section("### Module-secret refusals"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
+            section("## 22. Desktop key creation"),
         ];
         for row in doc
             .lines()

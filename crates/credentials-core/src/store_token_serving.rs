@@ -1,6 +1,8 @@
 //! Provider-token serving, separate from credential refresh and record versions.
 
 use super::*;
+use super::{flow_entries::EntryFlowError, flow_entry_release::EntryRelease};
+use crate::agent_secret::{SecretError, SecretSender};
 use crate::catalog::{CatalogKeyKind, ProviderCatalog};
 use claustrum_providers::token_key::{self, MintedToken};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -111,13 +113,34 @@ enum Latch {
     MintCommitted,
 }
 
-type MintOutcome = Result<Token, TokenKeyReadError>;
+#[derive(Clone)]
+enum PublishedMint {
+    Complete(Result<Token, TokenKeyReadError>),
+    Retry,
+}
+
+enum TokenServeError {
+    Token(TokenKeyReadError),
+    Entry(EntryFlowError),
+}
+
+impl From<TokenKeyReadError> for TokenServeError {
+    fn from(error: TokenKeyReadError) -> Self {
+        Self::Token(error)
+    }
+}
+
+impl From<StoreOpError> for TokenServeError {
+    fn from(error: StoreOpError) -> Self {
+        Self::Token(error.into())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct TokenRuntime {
     // Front is least recently used. The caps make a linear lookup bounded.
     narrowed: VecDeque<(Key, Token)>,
-    flights: HashMap<Key, watch::Receiver<Option<MintOutcome>>>,
+    flights: HashMap<Key, watch::Receiver<Option<PublishedMint>>>,
     rate: HashMap<String, Vec<i64>>,
     latches: HashMap<String, (String, Latch)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -298,96 +321,181 @@ impl EncryptedStore {
         read: TokenKeyReadRequest<'_>,
         clock: impl Fn() -> i64,
     ) -> Result<Option<TokenKeyReply>, TokenKeyReadError> {
+        self.read_token_key_inner(catalog, read, None, &clock)
+            .await
+            .map_err(|error| match error {
+                TokenServeError::Token(error) => error,
+                TokenServeError::Entry(_) => TokenKeyReadError::Failed,
+            })
+    }
+
+    pub(super) async fn read_flow_token(
+        &self,
+        catalog: ProviderCatalog<'_>,
+        release: &EntryRelease<'_>,
+        scope: &[String],
+        clock: &impl Fn() -> i64,
+    ) -> Result<TokenKeyReply, EntryFlowError> {
+        let read = TokenKeyReadRequest {
+            id: &release.pin.id,
+            incarnation: &release.pin.incarnation,
+            scope: Some(scope),
+            min_ttl_ms: None,
+            force_refresh: false,
+            settings_only: false,
+            actor: SecretSender::Basal.actor(),
+        };
+        self.read_token_key_inner(catalog, read, Some(release), clock)
+            .await
+            .map_err(|error| match error {
+                TokenServeError::Entry(error) => error,
+                TokenServeError::Token(TokenKeyReadError::NotFound) => {
+                    EntryFlowError::CredentialReplaced
+                }
+                TokenServeError::Token(
+                    TokenKeyReadError::NeedsReauth | TokenKeyReadError::Corrupt,
+                ) => EntryFlowError::CredentialUnavailable,
+                TokenServeError::Token(TokenKeyReadError::RateLimited) => {
+                    EntryFlowError::RateLimited
+                }
+                TokenServeError::Token(_) => SecretError::StoreError.into(),
+            })?
+            .ok_or(EntryFlowError::CredentialReplaced)
+    }
+
+    async fn read_token_key_inner(
+        &self,
+        catalog: ProviderCatalog<'_>,
+        read: TokenKeyReadRequest<'_>,
+        release: Option<&EntryRelease<'_>>,
+        clock: &impl Fn() -> i64,
+    ) -> Result<Option<TokenKeyReply>, TokenServeError> {
         let Some(record) = self.token_key_record(read.id, read.incarnation)? else {
             return Ok(None);
         };
         if read.settings_only {
-            return Err(TokenKeyReadError::NotFound);
+            return Err(TokenKeyReadError::NotFound.into());
         }
         let provider = catalog
             .inventory_provider(read.id, None, CatalogKeyKind::TokenKey)
             .token_key
             .ok_or(TokenKeyReadError::NotFound)?;
         let key = Key::new(&read);
-        let decision = {
-            let mut runtime = self.token_runtime();
-            active(self.token_state(read.id, read.incarnation)?.0)?;
-            if read
-                .min_ttl_ms
-                .is_some_and(|min| min > TOKEN_MAX_MIN_TTL_MS)
-            {
-                return Err(TokenKeyReadError::TtlUnsatisfiable);
-            }
-            let now = clock();
-            if let Some(flight) = runtime.flights.get(&key) {
-                Decision::Follow(flight.clone())
-            } else {
-                let hit = if read.force_refresh {
-                    None
-                } else if key.scope.is_some() {
-                    runtime.lookup(&key, now, read.min_ttl_ms)
-                } else {
-                    self.read_stored_token(read.id, read.incarnation)?
-                        .filter(|token| token.reusable(now, read.min_ttl_ms))
-                };
-                if let Some(token) = hit {
-                    Decision::Hit(token)
-                } else {
-                    if !runtime.can_mint(read.id, now) {
-                        return Err(TokenKeyReadError::RateLimited);
-                    }
-                    let (publish, wait) = watch::channel(None);
-                    runtime.flights.insert(key.clone(), wait);
-                    Decision::Mint { publish, now }
-                }
-            }
-        };
-
-        let token = match decision {
-            Decision::Hit(token) => token,
-            Decision::Follow(mut flight) => flight
-                .wait_for(Option::is_some)
-                .await
-                .map_err(|_| TokenKeyReadError::Failed)?
-                .as_ref()
-                .ok_or(TokenKeyReadError::Failed)?
-                .clone()?,
-            Decision::Mint { publish, now } => {
-                // Signing is outside the runtime lock: another scope may sign, and
-                // a 401 is ordered against the commit, not against the start of signing.
-                let minted = mint_token(provider, &record, now, read.scope);
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    let hook = self.token_runtime().before_commit.take();
-                    if let Some(hook) = hook {
-                        hook();
-                    }
-                }
+        let (token, committed_version) = loop {
+            let decision = {
                 let mut runtime = self.token_runtime();
-                let outcome = minted.and_then(|minted| self.commit_token_key_mint(&read, minted));
-                if let Ok(token) = &outcome {
-                    runtime
-                        .rate
-                        .entry(read.id.to_owned())
-                        .or_default()
-                        .push(clock());
-                    if let Some((incarnation, latch)) = runtime.latches.get_mut(read.id) {
-                        if incarnation == read.incarnation {
-                            *latch = Latch::MintCommitted;
+                active(self.token_state(read.id, read.incarnation)?.0)?;
+                if read
+                    .min_ttl_ms
+                    .is_some_and(|min| min > TOKEN_MAX_MIN_TTL_MS)
+                {
+                    return Err(TokenKeyReadError::TtlUnsatisfiable.into());
+                }
+                let now = clock();
+                if let Some(flight) = runtime.flights.get(&key) {
+                    Decision::Follow(flight.clone())
+                } else {
+                    let hit = if read.force_refresh {
+                        None
+                    } else if key.scope.is_some() {
+                        runtime.lookup(&key, now, read.min_ttl_ms)
+                    } else {
+                        self.read_stored_token(read.id, read.incarnation)?
+                            .filter(|token| token.reusable(now, read.min_ttl_ms))
+                    };
+                    if let Some(token) = hit {
+                        Decision::Hit(token)
+                    } else {
+                        if !runtime.can_mint(read.id, now) {
+                            return Err(TokenKeyReadError::RateLimited.into());
+                        }
+                        let (publish, wait) = watch::channel(None);
+                        runtime.flights.insert(key.clone(), wait);
+                        Decision::Mint { publish, now }
+                    }
+                }
+            };
+
+            match decision {
+                Decision::Hit(token) => break (token, None),
+                Decision::Follow(mut flight) => match flight
+                    .wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| TokenKeyReadError::Failed)?
+                    .as_ref()
+                    .ok_or(TokenKeyReadError::Failed)?
+                    .clone()
+                {
+                    PublishedMint::Complete(result) => break (result?, None),
+                    PublishedMint::Retry => continue,
+                },
+                Decision::Mint { publish, now } => {
+                    // Signing is outside the runtime lock: another scope may sign, and
+                    // a 401 is ordered against the commit, not against the start of signing.
+                    let minted = mint_token(provider, &record, now, read.scope);
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        let hook = self.token_runtime().before_commit.take();
+                        if let Some(hook) = hook {
+                            hook();
                         }
                     }
-                    if key.scope.is_some() {
-                        runtime.keep(key.clone(), token.clone());
+                    let mut runtime = self.token_runtime();
+                    let outcome = minted.map_err(TokenServeError::from).and_then(|minted| {
+                        self.commit_token_key_mint(&read, minted, release, clock())
+                    });
+                    if let Ok((token, _)) = &outcome {
+                        runtime
+                            .rate
+                            .entry(read.id.to_owned())
+                            .or_default()
+                            .push(clock());
+                        if let Some((incarnation, latch)) = runtime.latches.get_mut(read.id) {
+                            if incarnation == read.incarnation {
+                                *latch = Latch::MintCommitted;
+                            }
+                        }
+                        if key.scope.is_some() {
+                            runtime.keep(key.clone(), token.clone());
+                        }
                     }
+                    let shared = match &outcome {
+                        Ok((token, _)) => PublishedMint::Complete(Ok(token.clone())),
+                        Err(TokenServeError::Token(error)) => PublishedMint::Complete(Err(*error)),
+                        // A flow's approval may have been revoked during signing. Other
+                        // callers must use their own authorization instead of inheriting it.
+                        Err(TokenServeError::Entry(_)) => PublishedMint::Retry,
+                    };
+                    publish.send_replace(Some(shared));
+                    runtime.flights.remove(&key);
+                    let (token, version) = outcome?;
+                    break (token, release.map(|_| version));
                 }
-                publish.send_replace(Some(outcome.clone()));
-                runtime.flights.remove(&key);
-                outcome?
             }
         };
 
-        let (state, record_version) = self.token_state(read.id, read.incarnation)?;
-        active(state)?;
+        let record_version = match (release, committed_version) {
+            (_, Some(version)) => version,
+            (Some(release), None) => self
+                .fenced_write(|tx| {
+                    let (state, version) = match token_row_state(tx, read.id, read.incarnation)? {
+                        Ok(row) => row,
+                        Err(error) => return Ok(Err(TokenServeError::from(error))),
+                    };
+                    if let Err(error) = active(state) {
+                        return Ok(Err(TokenServeError::from(error)));
+                    }
+                    release
+                        .recheck_and_commit(tx, self, clock())
+                        .map(|result| result.map(|()| version).map_err(TokenServeError::Entry))
+                })
+                .map_err(StoreOpError::from)??,
+            (None, None) => {
+                let (state, version) = self.token_state(read.id, read.incarnation)?;
+                active(state)?;
+                version
+            }
+        };
         Ok(Some(TokenKeyReply {
             token: (*token.jwt).clone(),
             expires_at_ms: token.expires_at_ms,
@@ -399,7 +507,9 @@ impl EncryptedStore {
         &self,
         read: &TokenKeyReadRequest<'_>,
         minted: MintedToken,
-    ) -> MintOutcome {
+        release: Option<&EntryRelease<'_>>,
+        now: i64,
+    ) -> Result<(Token, u64), TokenServeError> {
         let jwt = Zeroizing::new(minted.jwt.into_bytes());
         let expires_at_ms = minted.expires_at_ms;
         let sealed = if read.scope.is_none() {
@@ -433,13 +543,18 @@ impl EncryptedStore {
         }
         let claims = Zeroizing::new(minted.claims_json);
         let payload_hash = hex32(&audit::payload_fingerprint(&self.audit_key, &claims));
-        self.fenced_write_or_refuse(|tx| {
-            let state = match token_row_state(tx, read.id, read.incarnation)? {
-                Ok((state, _)) => state,
-                Err(error) => return Ok(Err(error)),
+        let version = self.fenced_write(|tx| {
+            let (state, version) = match token_row_state(tx, read.id, read.incarnation)? {
+                Ok(row) => row,
+                Err(error) => return Ok(Err(TokenServeError::from(error))),
             };
             if let Err(error) = active(state) {
-                return Ok(Err(error));
+                return Ok(Err(TokenServeError::from(error)));
+            }
+            if let Some(release) = release {
+                if let Err(error) = release.recheck_and_commit(tx, self, now)? {
+                    return Ok(Err(TokenServeError::Entry(error)));
+                }
             }
             if let Some(sealed) = sealed {
                 tx.execute(
@@ -456,12 +571,15 @@ impl EncryptedStore {
                 actor: read.actor.to_owned(),
                 alarm: None,
             })?;
-            Ok(Ok(()))
-        })?;
-        Ok(Token {
-            jwt: Arc::new(jwt),
-            expires_at_ms,
-        })
+            Ok(Ok(version))
+        }).map_err(StoreOpError::from)??;
+        Ok((
+            Token {
+                jwt: Arc::new(jwt),
+                expires_at_ms,
+            },
+            version,
+        ))
     }
 
     /// Return whether the token-key report path handled this credential.
@@ -530,9 +648,9 @@ impl EncryptedStore {
 
 enum Decision {
     Hit(Token),
-    Follow(watch::Receiver<Option<MintOutcome>>),
+    Follow(watch::Receiver<Option<PublishedMint>>),
     Mint {
-        publish: watch::Sender<Option<MintOutcome>>,
+        publish: watch::Sender<Option<PublishedMint>>,
         now: i64,
     },
 }

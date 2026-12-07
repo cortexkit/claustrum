@@ -354,6 +354,72 @@ async fn flow_entry_approval_checks_admission_and_grammar_before_resolving_a_pro
     assert_eq!(one_summary(&stand), "Allow the automation daily-fetch to use the App Store Connect key connected on this card.");
 }
 
+#[tokio::test]
+async fn flow_entry_release_provider_and_v1_grants_coexist_on_the_wire() {
+    use crate::secret_use::{serve_flow_approval, UseAnswer};
+    use credentials_core::catalog::PROVIDER_CATALOG;
+    use credentials_core::record::{CredentialKind, VaultRecord};
+    use subc_protocol::Principal;
+
+    const BASAL: u16 = 214;
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_reserved_route(&rig.surface, &rig.admin, &rig.routes, BASAL, 1, "basal", "").await;
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    rig.store.create(row.default_id, &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"provider-fixture".to_vec(), None)).unwrap();
+    seed_api(&rig, "key", 1);
+    let basal = Principal::Reserved { module_id: "basal".into() };
+    let legacy = secret_golden("request_flow_approval.request.api_key");
+    let mut entry = legacy.clone();
+    entry["provider"] = json!(row.key);
+    entry["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    for request in [&legacy, &entry] {
+        let UseAnswer::Reply(asked) = serve_flow_approval(&rig.store, Some(&basal), request, || NOW) else { panic!("expected a flow request") };
+        let statement = sc_unb64(asked["statement_b64url"].as_str().unwrap());
+        let item = json!({"request_id":asked["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+        let approved = route(&rig, "secret.approve", use_params(&[item], COMPUTER_FP, NOW, "version")).await;
+        assert_eq!(result(&approved)["results"][0]["outcome"], "granted");
+    }
+
+    let mut named = secret_golden("use.request.flow.api_key");
+    let plain = rig.route(BASAL, "secret.use", named.clone()).await;
+    assert_eq!(plain.header.ty, FrameType::Response);
+    assert_eq!(result(&plain)["key_b64url"], sc_b64(b"fixture"));
+    let mut provider = named.clone();
+    provider.as_object_mut().unwrap().remove("name");
+    provider["provider"] = json!(row.key);
+    provider["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps/1"});
+    let released = rig.route(BASAL, "secret.use", provider.clone()).await;
+    assert_eq!(result(&released), json!({"status":"released","kind":"agent_api_key","key_b64url":sc_b64(b"provider-fixture"),"location":"authorization_bearer"}));
+    named["target"]["query"] = json!("");
+    assert_eq!(rig.route(BASAL, "secret.use", named.clone()).await.body, plain.body);
+    named["target"]["query"] = json!("opaque=%2F");
+    assert_eq!(rig.route(BASAL, "secret.use", named).await.body, plain.body);
+
+    for (field, value) in [("name", Some(json!("key"))), ("provider", None)] {
+        let mut bad = provider.clone();
+        if let Some(value) = value { bad[field] = value; } else { bad.as_object_mut().unwrap().remove(field); }
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(result(&frame), json!({"error":{"code":"invalid_request","class":"permanent"}}));
+    }
+    for query in [Value::Null, json!("#fragment"), json!("has space"), json!("é")] {
+        let mut bad = provider.clone();
+        bad["target"]["query"] = query;
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], "invalid_params");
+    }
+    for (field, value) in [("connect_ref", Some(json!("card"))), ("method", None),
+        ("target", Some(json!({"origin":format!("https://{}", row.hosts[0])}))),
+        ("target", Some(json!({"origin":format!("https://{}", row.hosts[0]),"query":""})))] {
+        let mut bad = provider.clone();
+        if let Some(value) = value { bad[field] = value; } else { bad.as_object_mut().unwrap().remove(field); }
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], "invalid_params");
+    }
+}
+
 fn sample(name: &str, method: &str, params: Value, frame: &Frame, summary: Option<&str>) {
     let mut value = case(name, method, &frame.body);
     value["request"]["params"] = params;

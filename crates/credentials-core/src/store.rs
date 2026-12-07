@@ -78,6 +78,9 @@ pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
 #[path = "store_token_serving.rs"]
 mod token_serving;
 pub use token_serving::{TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply};
+#[path = "store_flow_entry_release.rs"]
+mod flow_entry_release;
+pub use flow_entry_release::EntryFlowUse;
 
 #[cfg(test)]
 #[path = "store_condition_tests.rs"]

@@ -6,7 +6,7 @@ pub(super) mod desktop;
 pub use desktop::{DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp};
 
 #[path = "store_secret_phone.rs"]
-mod phone;
+pub(super) mod phone;
 pub(super) use phone::{local_programs_enabled, mapping_gates_from_conn};
 pub use phone::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,

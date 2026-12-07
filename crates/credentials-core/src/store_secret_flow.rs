@@ -342,6 +342,24 @@ impl EncryptedStore {
         )
     }
 
+    /// Delete only this vault's entry grants before forwarding the agent-secret revoke.
+    pub fn revoke_local_entry_flow_grants(
+        &self,
+        install_id: &str,
+        version: Option<u64>,
+    ) -> Result<usize, SecretError> {
+        validate_revoke_flow(install_id, version)?;
+        self.fenced_write(|tx| {
+            super::super::flow_entry_release::revoke_entry_flow(
+                tx,
+                &self.audit_key,
+                install_id,
+                version.map(super::sql_i64).transpose()?,
+            )
+        })
+        .map_err(|_| SecretError::StoreError)
+    }
+
     fn revoke_flow_grants_inner(
         &self,
         install_id: &str,
@@ -349,12 +367,7 @@ impl EncryptedStore {
         asking_member: &str,
         pairing_id: Option<&str>,
     ) -> Result<usize, SecretError> {
-        if !(1..=256).contains(&install_id.len())
-            || !install_id.bytes().all(|b| (0x20..=0x7e).contains(&b))
-            || version.is_some_and(|v| v == 0 || v > agent_secret::MAX_SECRET_JSON_INTEGER)
-        {
-            return Err(SecretError::InvalidParams);
-        }
+        validate_revoke_flow(install_id, version)?;
         self.fenced_write(|tx| {
             if let Some(pairing_id) = pairing_id {
                 if !super::member_grant_is_live(tx, asking_member, pairing_id)? {
@@ -370,11 +383,26 @@ impl EncryptedStore {
                     &[id.as_bytes(), incarnation.as_bytes(), flow_id.as_bytes(), flow_version.to_string().as_bytes()])?;
             }
             tx.execute("DELETE FROM secret_pending_requests WHERE consumed=0 AND flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3", rusqlite::params![install_id, version_sql, asking_member])?;
+            let count = grants.len() + if asking_member == LOCAL_ASKING_MEMBER {
+                super::super::flow_entry_release::revoke_entry_flow(tx, &self.audit_key, install_id, version_sql)?
+            } else {
+                0
+            };
             phone::audit(tx, &self.audit_key, AuditOp::SecretGrantRevoke, Some(format!("secret-flow|{install_id}")), SecretSender::Basal.actor(),
-                &[install_id.as_bytes(), version.map(|v| v.to_string()).unwrap_or_default().as_bytes(), grants.len().to_string().as_bytes()])?;
-            Ok(Ok(grants.len()))
+                &[install_id.as_bytes(), version.map(|v| v.to_string()).unwrap_or_default().as_bytes(), count.to_string().as_bytes()])?;
+            Ok(Ok(count))
         }).map_err(|_| SecretError::StoreError)?
     }
+}
+
+fn validate_revoke_flow(install_id: &str, version: Option<u64>) -> Result<(), SecretError> {
+    if !(1..=256).contains(&install_id.len())
+        || !install_id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        || version.is_some_and(|v| v == 0 || v > agent_secret::MAX_SECRET_JSON_INTEGER)
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(())
 }
 
 fn flow_pending(

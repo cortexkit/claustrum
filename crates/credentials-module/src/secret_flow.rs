@@ -2,8 +2,9 @@
 use super::*;
 use credentials_core::agent_secret;
 use credentials_core::catalog::PROVIDER_CATALOG;
+use credentials_core::secret::SecretString;
 use credentials_core::store::{
-    flow_entries::EntryFlowError, EntryApprovalSelector, SecretUseOutcome,
+    flow_entries::EntryFlowError, EntryApprovalSelector, EntryFlowUse, SecretUseOutcome,
 };
 use serde_json::json;
 
@@ -29,10 +30,37 @@ fn present_selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UseParams {
-    name: String,
+    #[serde(default, deserialize_with = "present_selector")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "present_selector")]
+    provider: Option<String>,
     stamp: Value,
-    target: Target,
+    target: ReleaseTarget,
     method: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReleaseTarget {
+    Http(ReleaseHttpTarget),
+    Login(LoginTarget),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseHttpTarget {
+    scheme: String,
+    host: String,
+    #[serde(default = "default_port")]
+    port: u16,
+    path: String,
+    #[serde(default, deserialize_with = "present_selector")]
+    query: Option<String>,
+}
+
+enum FlowUse {
+    Named(SecretFlowUse),
+    Entry(EntryFlowUse),
 }
 
 #[derive(Deserialize)]
@@ -198,9 +226,15 @@ pub(crate) fn is_local_entry_call(call: &crate::federation::remote_read::SecretC
         SecretCall::Use {
             sender: SecretSender::Basal,
             call,
-        } => call.get("provider").is_some(),
+        } => call.get("provider").is_some() || call.get("name").is_none(),
         _ => false,
     }
+}
+
+fn valid_query(query: &str) -> bool {
+    query
+        .bytes()
+        .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'#')
 }
 
 /// A name grant does not match the query, so the receiving vault need not understand it.
@@ -211,13 +245,7 @@ pub(crate) fn strip_forwarded_name_query(params: &Value) -> Result<Option<Value>
     let Some(query) = params.get("target").and_then(|target| target.get("query")) else {
         return Ok(None);
     };
-    if params["target"].get("path").is_none()
-        || !query.as_str().is_some_and(|query| {
-            query
-                .bytes()
-                .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'#')
-        })
-    {
+    if params["target"].get("path").is_none() || !query.as_str().is_some_and(valid_query) {
         return Err(());
     }
     let mut params = params.clone();
@@ -234,7 +262,17 @@ pub(super) fn serve_use(
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
     match parse_use(store, params) {
-        Ok(call) => outcome(store, store.secret_flow_use(&call, clock)),
+        Ok(FlowUse::Named(call)) => outcome(store, store.secret_flow_use(&call, clock)),
+        Ok(FlowUse::Entry(call)) => {
+            // The local secret dispatcher is already on a blocking worker for vault I/O.
+            // A token read may wait for a mint already started by another caller.
+            let result = tokio::runtime::Handle::current().block_on(store.use_flow_entry(
+                &call,
+                PROVIDER_CATALOG,
+                clock,
+            ));
+            UseAnswer::Reply(result.unwrap_or_else(EntryFlowError::body))
+        }
         Err(answer) => answer,
     }
 }
@@ -249,22 +287,50 @@ pub(super) fn serve_use_forwarded<E>(
     clock: impl Fn() -> i64,
 ) -> ForwardedUseAnswer<E> {
     match parse_use(store, params) {
-        Ok(call) => forwarded_answer(store.secret_flow_use_sealed(&call, request, seal, clock)),
+        Ok(FlowUse::Named(call)) => {
+            forwarded_answer(store.secret_flow_use_sealed(&call, request, seal, clock))
+        }
+        Ok(FlowUse::Entry(_)) => {
+            store.record_secret_use_refusal(SecretSender::Basal, None, "not_found");
+            ForwardedUseAnswer::Reply(SecretError::NotFound.body())
+        }
         Err(answer) => answer.into(),
     }
 }
 
-fn parse_use(store: &EncryptedStore, params: &Value) -> Result<SecretFlowUse, UseAnswer> {
+fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswer> {
+    if params.is_object() && params.get("name").is_some() == params.get("provider").is_some() {
+        store.record_secret_use_refusal(SecretSender::Basal, None, "invalid_request");
+        return Err(UseAnswer::Reply(EntryFlowError::InvalidRequest.body()));
+    }
     let parsed: UseParams = match serde_json::from_value(params.clone()) {
         Ok(p) => p,
         Err(_) => return Err(invalid(store, ValidationError::InvalidParams)),
     };
-    let target = match parsed.target.into_use_target() {
-        Ok(target) => target,
-        Err(error) => return Err(invalid(store, error)),
+    let (target, query) = match parsed.target {
+        ReleaseTarget::Http(t) => (
+            UseTarget::ApiKey {
+                scheme: t.scheme,
+                host: t.host,
+                port: t.port,
+                path: t.path,
+            },
+            t.query.map(SecretString::new),
+        ),
+        ReleaseTarget::Login(t) => (UseTarget::SiteLogin { origin: t.origin }, None),
     };
     let validation = (|| {
-        validate_name(&parsed.name)?;
+        if let Some(name) = &parsed.name {
+            validate_name(name)?;
+        }
+        if query
+            .as_ref()
+            .is_some_and(|query| !valid_query(query.expose()))
+            || (parsed.provider.is_some()
+                && (!matches!(target, UseTarget::ApiKey { .. }) || parsed.method.is_none()))
+        {
+            return Err(ValidationError::InvalidParams);
+        }
         target.validate()?;
         if matches!(target, UseTarget::SiteLogin { .. }) && params.get("method").is_some() {
             return Err(ValidationError::InvalidParams);
@@ -306,17 +372,42 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<SecretFlowUse, Us
         store.record_secret_use_refusal(SecretSender::Basal, None, "flow_identity");
         return Err(UseAnswer::Reply(SecretError::NotFound.body()));
     };
-    Ok(SecretFlowUse {
-        name: parsed.name,
-        flow: FlowIdentity {
-            flow_id,
-            version,
-            code_hash,
-            install_id,
-        },
-        target,
-        method: parsed.method,
-    })
+    let flow = FlowIdentity {
+        flow_id,
+        version,
+        code_hash,
+        install_id,
+    };
+    if let Some(name) = parsed.name {
+        return Ok(FlowUse::Named(SecretFlowUse {
+            name,
+            flow,
+            target,
+            method: parsed.method,
+        }));
+    }
+    match (parsed.provider, target, parsed.method) {
+        (
+            Some(provider),
+            UseTarget::ApiKey {
+                scheme,
+                host,
+                port,
+                path,
+            },
+            Some(method),
+        ) => Ok(FlowUse::Entry(EntryFlowUse {
+            provider,
+            flow,
+            scheme,
+            host,
+            port,
+            path,
+            query,
+            method,
+        })),
+        _ => Err(invalid(store, ValidationError::InvalidParams)),
+    }
 }
 
 pub fn serve_revoke(
@@ -333,6 +424,16 @@ pub fn serve_revoke(
         }
         Err(answer) => answer,
     }
+}
+
+pub(crate) fn revoke_only_local_entries(
+    store: &EncryptedStore,
+    params: &Value,
+) -> Result<usize, UseAnswer> {
+    let parsed = parse_revoke(store, params)?;
+    store
+        .revoke_local_entry_flow_grants(&parsed.flow_install_id, parsed.flow_version)
+        .map_err(|error| UseAnswer::Reply(error.body()))
 }
 
 /// `secret.revoke_flow_grants` forwarded by `asking_member`, a paired computer whose

@@ -14,7 +14,7 @@ use subc_protocol::{
 
 #[path = "secret_flow.rs"]
 mod flow;
-pub(crate) use flow::{is_local_entry_call, strip_forwarded_name_query};
+pub(crate) use flow::{is_local_entry_call, revoke_only_local_entries, strip_forwarded_name_query};
 pub use flow::{
     serve_approval as serve_flow_approval,
     serve_approval_forwarded as serve_flow_approval_forwarded,
@@ -34,6 +34,22 @@ enum ParsedUse {
 
 fn is_target_only(params: &Value) -> bool {
     params.get("name").is_none() && params.get("target").is_some()
+}
+
+fn is_flow_addressed(params: &Value) -> bool {
+    params.get("provider").is_some()
+        || params
+            .pointer("/stamp/attributes")
+            .is_some_and(|attributes| {
+                [
+                    "flow_id",
+                    "flow_version",
+                    "flow_code_hash",
+                    "flow_install_id",
+                ]
+                .iter()
+                .all(|key| attributes.get(*key).is_some())
+            })
 }
 
 /// The closed `secret.use` key set. There is deliberately no caller-supplied agent name:
@@ -437,7 +453,9 @@ pub fn serve(
     params: &Value,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
-    if (is_local_use(params) || is_target_only(params)) && !aft(principal) {
+    let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
+        && is_flow_addressed(params);
+    if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {
         return UseAnswer::Reply(SecretError::NotFound.body());
     }
     let sender = match principal {
@@ -487,8 +505,7 @@ pub fn sender_call<'a>(
     let Some(Principal::Reserved { module_id }) = principal else {
         return None;
     };
-    // Basal's provider selector names a grant even though it has no `name` member.
-    let provider_flow = module_id == "basal" && params.get("provider").is_some();
+    let provider_flow = module_id == "basal" && is_flow_addressed(params);
     if method == "secret.use"
         && (is_local_use(params) || (is_target_only(params) && !provider_flow))
         && module_id != "aft"
@@ -630,7 +647,10 @@ pub fn serve_forwarded<E>(
     seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
     clock: impl Fn() -> i64,
 ) -> ForwardedUseAnswer<E> {
-    if is_target_only(call) && sender != SecretSender::Aft {
+    if is_target_only(call)
+        && sender != SecretSender::Aft
+        && !(sender == SecretSender::Basal && is_flow_addressed(call))
+    {
         return ForwardedUseAnswer::Reply(SecretError::NotFound.body());
     }
     if is_local_use(call) {

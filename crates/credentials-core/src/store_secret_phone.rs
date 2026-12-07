@@ -729,7 +729,7 @@ pub(super) fn columns(
     }
 }
 
-pub(super) fn audit(
+pub(in crate::store) fn audit(
     tx: &rusqlite::Transaction<'_>,
     key: &[u8; 32],
     op: AuditOp,

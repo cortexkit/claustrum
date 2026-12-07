@@ -34,6 +34,10 @@ pub enum EntryFlowError {
     EntryChoiceRequired(Vec<EntryChoice>),
     GrantConflict,
     CredentialReplaced,
+    InvalidRequest,
+    CredentialUnavailable,
+    ScopeInvalid,
+    RateLimited,
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -55,6 +59,20 @@ impl From<ValidationError> for EntryFlowError {
 }
 
 impl EntryFlowError {
+    pub(super) fn release_refusal_detail(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::NeedsConnect(_) => "needs_connect",
+            Self::CredentialReplaced => "credential_replaced",
+            Self::CredentialUnavailable => "credential_unavailable",
+            Self::ProviderNotFlowUsable => "provider_not_flow_usable",
+            Self::ScopeInvalid => "scope_invalid",
+            Self::RateLimited => "rate_limited",
+            Self::Secret(SecretError::NotFound) => "not_found",
+            _ => "store_error",
+        }
+    }
+
     pub fn body(self) -> Value {
         let code = match self {
             Self::Secret(error) => return error.body(),
@@ -70,6 +88,11 @@ impl EntryFlowError {
             }
             Self::GrantConflict => "grant_conflict",
             Self::CredentialReplaced => "credential_replaced",
+            Self::InvalidRequest => "invalid_request",
+            Self::ScopeInvalid => "scope_invalid",
+            Self::CredentialUnavailable | Self::RateLimited => {
+                return json!({"error":{"code":self.release_refusal_detail(),"class":"transient"}});
+            }
         };
         json!({"error":{"code":code,"class":"permanent"}})
     }
@@ -184,16 +207,27 @@ impl EncryptedStore {
         id: &str,
         active_only: bool,
     ) -> rusqlite::Result<Option<(EntryPin, CredentialKind)>> {
-        let row: Option<(String, i64, Vec<u8>)> = conn
+        Ok(self
+            .local_flow_entry_record(conn, id, active_only)?
+            .map(|(pin, record, _)| (pin, record.kind)))
+    }
+
+    pub(super) fn local_flow_entry_record(
+        &self,
+        conn: &Connection,
+        id: &str,
+        active_only: bool,
+    ) -> rusqlite::Result<Option<(EntryPin, VaultRecord, String)>> {
+        let row: Option<(String, i64, Vec<u8>, String)> = conn
             .query_row(
-                "SELECT incarnation, record_version, envelope FROM credentials \
+                "SELECT incarnation, record_version, envelope, state FROM credentials \
                  WHERE credential_id=?1 AND (NOT ?2 OR state='active') \
                  AND NOT EXISTS(SELECT 1 FROM credential_gateway_settings WHERE credential_id=?1)",
                 params![id, active_only],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((incarnation, record_version, blob)) = row else {
+        let Some((incarnation, record_version, blob, state)) = row else {
             return Ok(None);
         };
         let binding = RecordBinding {
@@ -214,7 +248,8 @@ impl EncryptedStore {
                     .to_vec(),
                 replaced: false,
             },
-            record.kind,
+            record,
+            state,
         )))
     }
 

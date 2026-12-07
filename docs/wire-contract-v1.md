@@ -3972,8 +3972,10 @@ replace or conflict with one another.
 
 #### `secret.use` from a flow run
 
-Basal's `secret.use` has the key set `{name, stamp, target, method?}`: no `coverage` (an
-explicit `coverage` is `invalid_params`), and `method` only with an API-shaped `target`. The
+Basal's `secret.use` accepts either `{name, stamp, target, method?}` for an agent secret or
+`{provider, stamp, target, method}` for a credential entry. Both or neither selector is a
+permanent `invalid_request` result. An explicit `coverage`, or `connect_ref` on a provider
+call, is `invalid_params`. A method belongs only to an API-shaped target. The
 stamp is the flow-run `ScopeStamp` relayed exactly as subc delivered it, and the four
 `flow_*` attributes are read from `stamp.attributes`; they are never taken from the vault's
 own route binding. A request whose stamp carries no `flow_id`, or whose four attributes are
@@ -3998,6 +4000,28 @@ call, and so is every refusal: `not_found` covers an unknown secret, a wrong kin
 a wrong target and an undeclared method alike. A flow run never creates a pending request
 and never gets `approval_required`; only `secret.request_flow_approval` does.
 
+The provider form runs on the calling vault, regardless of its secret home. A forwarded
+provider call is `not_found`. The local vault selects the entry grant by provider and all
+four stamped flow attributes, never by an agent-secret name. It requires the signed host,
+HTTPS on port 443, one of the signed methods, and a path equal to the signed prefix or
+starting with that prefix followed by `/`. Prefix `/` matches every valid path. A missing
+grant or target mismatch is `not_found`. If the provider is no longer listed, no longer
+allows the signed host, or no longer maps its auth descriptor to the signed `location`, the
+result is `provider_not_flow_usable`. An unbound grant is `needs_connect`; a replaced entry
+is `credential_replaced` (all permanent). An unreplaced but inactive entry is
+`credential_unavailable` (transient).
+
+A `secret.use` HTTP target may carry a raw `query`, without the leading `?`. Only ASCII
+bytes `0x21`–`0x7e` except `#` are allowed. The empty string is distinct from absence; `null`,
+other bytes, or a query on a site-login target produce a transport `invalid_params` error.
+The query is never matched, stored or logged. A name call ignores it, and removes it when
+forwarded. A token-key release always narrows the token to one scope entry, `METHOD path`
+without a query or `METHOD path?query` when present (including a trailing `?` for the empty
+string). Over 512 bytes is `scope_invalid` (permanent); the mint limit is `rate_limited`
+(transient). The normal `agent_api_key` release carries the bare key or JWT in `key_b64url`,
+with `location` determined by the approved provider descriptor. Each successful release
+updates last use, and the first one audits `SecretFirstRelease` under the entry id.
+
 **Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,
 `target`, and for flow calls `flow_identity` (the stamp is not a complete flow identity),
@@ -4008,9 +4032,15 @@ exists but does not declare this method).
 
 Request `{flow_install_id, flow_version?}`: the install to clear, and optionally one
 version of it. Reply `{status: "revoked", grants}`, where `grants` is the number of grants
-removed and may be 0; the call is idempotent. In one transaction it deletes the matching
-flow grants and the matching unconsumed flow approval requests, so a request signed within
-its 24-hour pending lifetime cannot recreate a grant that was just revoked.
+removed and may be 0; the call is idempotent. On a vault that serves its own secrets, one
+transaction deletes the matching agent-secret and entry grants and their pending requests,
+so a request signed within its pending lifetime cannot recreate a revoked grant.
+
+When the secret home is another member, the local vault commits removal of its entry grants
+and requests first, then forwards the agent-secret revocation. A successful reply sums the
+local and home grant counts. If forwarding fails, the reply is the forwarded refusal and the
+local deletion stays committed. A retry counts only grants it actually removes. A forwarded
+revocation never removes entry grants or requests on the home.
 
 <!-- golden:revoke_flow_grants.request -->
 ```json

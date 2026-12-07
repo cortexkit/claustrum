@@ -2761,10 +2761,9 @@ fn route_connection_id(channel: u16, epoch: u32) -> u64 {
 }
 
 /// Serve one sender secret call (`secret.use`, `secret.ssh_sign`, `secret.request_flow_approval`,
-/// `secret.revoke_flow_grants`). An admitted call on a vault whose secret home is
-/// another member is forwarded there and nothing is looked up locally; on a vault that
-/// serves its own secrets, and for a caller who is not admitted, the local serve
-/// functions enforce sender admission and parse locally.
+/// `secret.revoke_flow_grants`). Entry approvals and releases run on this vault.
+/// When the secret home is another member, the agent-secret calls go there, and a
+/// flow revocation also clears local entry approvals and grants.
 async fn serve_secret_call(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,

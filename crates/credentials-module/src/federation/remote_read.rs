@@ -1939,7 +1939,36 @@ impl RemoteReader {
                 json!({ "error": refusal.body() }),
             ))
         };
-        match self.store.secret_home_role() {
+        let role = self.store.secret_home_role();
+        let local_revoked = match (&role, &call) {
+            (
+                SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. },
+                SecretCall::RevokeFlowGrants(params),
+            ) => {
+                let store = Arc::clone(&self.store);
+                let params = (*params).clone();
+                match tokio::task::spawn_blocking(move || {
+                    crate::secret_use::revoke_only_local_entries(&store, &params)
+                })
+                .await
+                {
+                    Ok(Ok(count)) => count as u64,
+                    Ok(Err(crate::secret_use::UseAnswer::InvalidParams)) => {
+                        return SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
+                    }
+                    Ok(Err(crate::secret_use::UseAnswer::Reply(reply))) => {
+                        return SecretRoute::Answer(SecretForwardAnswer::Reply(reply))
+                    }
+                    Err(_) => {
+                        return SecretRoute::Answer(SecretForwardAnswer::Reply(
+                            SecretError::StoreError.body(),
+                        ))
+                    }
+                }
+            }
+            _ => 0,
+        };
+        match role {
             SecretHomeRole::Single | SecretHomeRole::Home { .. } => SecretRoute::Local,
             SecretHomeRole::Remote { home_member } => {
                 let (sender, params, ssh) = match &call {
@@ -1959,7 +1988,18 @@ impl RemoteReader {
                         }
                     });
                 }
-                SecretRoute::Answer(self.forward_secret_call(&home_member, call).await)
+                let mut answer = self.forward_secret_call(&home_member, call).await;
+                if local_revoked != 0 {
+                    if let SecretForwardAnswer::Reply(reply) = &mut answer {
+                        if let Some(home_revoked) = reply.get("grants").and_then(Value::as_u64) {
+                            *reply = match home_revoked.checked_add(local_revoked) {
+                                Some(total) => json!({"status":"revoked","grants":total}),
+                                None => SecretError::StoreError.body(),
+                            };
+                        }
+                    }
+                }
+                SecretRoute::Answer(answer)
             }
             SecretHomeRole::RemoteSetupIncomplete { self_member } => refused(
                 RemoteRefusal::new("remote_setup_incomplete", "permanent").remedy(self_member),

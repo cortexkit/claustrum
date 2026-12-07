@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent_secret::{ApprovalItem, SecretPut, USE_ENVELOPE_TAG};
+use crate::secret::SecretString;
 use crate::store::{
     taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp,
     TokenKeyWriteMode,
@@ -148,6 +149,367 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
             "operator",
         )
         .unwrap();
+}
+
+fn release_call(approval: &SecretFlowApproval, key: &str, path: &str) -> EntryFlowUse {
+    EntryFlowUse {
+        provider: key.into(),
+        flow: approval.flow.clone(),
+        scheme: "https".into(),
+        host: row(key).hosts[0].into(),
+        port: 443,
+        path: path.into(),
+        query: None,
+        method: "GET".into(),
+    }
+}
+
+fn release_audit(store: &EncryptedStore, op: AuditOp) -> Vec<audit::AuditEntry> {
+    store
+        .read_audit(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.op == op.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn flow_entry_release_static_binding_checks_target_and_pin_and_records_use() {
+    let (_root, store) = setup("flow-entry-static-release");
+    let key = "openai";
+    let id = row(key).default_id;
+    let approval = call(key, "/apps");
+    let mut use_call = release_call(&approval, key, "/apps2");
+    approve(
+        &store,
+        &request(&store, &approval, &provider(key, Some("card"))),
+    );
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(SecretError::NotFound.into())
+    );
+    use_call.path = "/apps".into();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::NeedsConnect(None))
+    );
+    let permissions = || store.secret_permissions_list(None, NOW).unwrap();
+    assert_eq!(
+        permissions()["grants"][0]["subject_label"],
+        "OpenAI (API Key) key connected on this card"
+    );
+
+    connect_api_key(&store, id, "card");
+    store.mark_needs_reauth_retaining_intent(id).unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::CredentialUnavailable)
+    );
+    store
+        .overwrite_unconditional_audited(
+            id,
+            &record(CredentialKind::ApiKey, b"fixture"),
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+
+    let mut providers = PROVIDER_CATALOG.api_keys.to_vec();
+    providers
+        .iter_mut()
+        .find(|row| row.key == key)
+        .unwrap()
+        .auth = Some(AuthDescriptor {
+        header: "x-api-key",
+        scheme: AuthScheme::Raw,
+    });
+    let drifted = ProviderCatalog {
+        api_keys: &providers,
+        ..PROVIDER_CATALOG
+    };
+    assert_eq!(
+        store.use_flow_entry(&use_call, drifted, || NOW).await,
+        Err(EntryFlowError::ProviderNotFlowUsable)
+    );
+
+    let expected = json!({"status":"released","kind":"agent_api_key","key_b64url":"Zml4dHVyZQ","location":"authorization_bearer"});
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 1)
+            .await
+            .unwrap(),
+        expected
+    );
+    use_call.path = "/apps/1".into();
+    use_call.query = Some(SecretString::new("ignored=%31".into()));
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 2)
+            .await
+            .unwrap(),
+        expected
+    );
+    let list = permissions();
+    let grant = &list["grants"][0];
+    assert_eq!(grant["subject_label"], format!("OpenAI (API Key) key {id}"));
+    assert_eq!(
+        grant["holder"],
+        json!({"kind":"flow", "flow_id":"release watcher", "flow_version":3,"flow_install_id":"install-one"})
+    );
+    assert_eq!(grant["methods"], json!(["GET"]));
+    assert_eq!(grant["last_use_ms"], NOW + 2);
+    assert_eq!(
+        store.secret_permissions_list(Some("agent"), NOW).unwrap(),
+        json!({"grants":[]})
+    );
+    let first = release_audit(&store, AuditOp::SecretFirstRelease);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].credential_id.as_deref(), Some(id));
+    assert_eq!(first[0].actor, "reserved:basal");
+    assert!(release_audit(&store, AuditOp::TokenKeyMint).is_empty());
+
+    store
+        .overwrite_unconditional_audited(
+            id,
+            &record(CredentialKind::ApiKey, b"different"),
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+    let refusal_count = store.store.with_conn(|conn| conn.query_row(
+        "SELECT COUNT(*) FROM auth_events WHERE credential_id=?1 AND kind='secret_use_refusal' AND detail='credential_replaced'", [id], |r| r.get::<_,i64>(0),
+    )).unwrap();
+    assert_eq!(refusal_count, 1);
+    let grant_id = grant["id"].as_str().unwrap();
+    assert_eq!(
+        store
+            .secret_permissions_revoke(grant_id, "fixture", NOW)
+            .unwrap(),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(SecretError::NotFound.into())
+    );
+}
+
+fn create_release_token_key(store: &EncryptedStore) -> (p256::ecdsa::SigningKey, String) {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let key = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
+    let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let fields = serde_json::to_vec(&json!({
+        "issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":"FIXTURE001", "private_key":pem.as_str(),
+    })).unwrap();
+    let incarnation = store
+        .store_token_key_audited(
+            row("appstoreconnect").default_id,
+            fields,
+            &[],
+            &[],
+            TokenKeyWriteMode::Create,
+            "fixture",
+        )
+        .unwrap();
+    (key, incarnation)
+}
+
+fn assert_scoped_release(reply: Value, signing: &p256::ecdsa::SigningKey, scope: &str) {
+    use p256::ecdsa::{signature::Verifier as _, Signature};
+    let jwt = URL_SAFE_NO_PAD
+        .decode(reply["key_b64url"].as_str().unwrap())
+        .unwrap();
+    let jwt = std::str::from_utf8(&jwt).unwrap();
+    let (signed, sig) = jwt.rsplit_once('.').unwrap();
+    let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(sig).unwrap()).unwrap();
+    signing
+        .verifying_key()
+        .verify(signed.as_bytes(), &sig)
+        .unwrap();
+    let (header, claims) = signed.split_once('.').unwrap();
+    let decode = |segment| -> Value {
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).unwrap()).unwrap()
+    };
+    assert_eq!(
+        decode(header),
+        json!({"alg":"ES256","kid":"FIXTURE001","typ":"JWT"})
+    );
+    assert_eq!(
+        decode(claims),
+        json!({"iss":"00000000-0000-0000-0000-000000000001","aud":"appstoreconnect-v1",
+        "iat":1700000000,"exp":1700001140,"scope":[scope]})
+    );
+    assert_eq!(
+        reply,
+        json!({"status":"released","kind":"agent_api_key","key_b64url":URL_SAFE_NO_PAD.encode(jwt),"location":"authorization_bearer"})
+    );
+}
+
+#[tokio::test]
+async fn flow_entry_release_token_scope_is_byte_exact_and_kept_tokens_still_record_release() {
+    let (_root, store) = setup("flow-entry-token-release");
+    let key = "appstoreconnect";
+    let id = row(key).default_id;
+    let (signing, incarnation) = create_release_token_key(&store);
+    let approval = call(key, "/apps");
+    approve(&store, &request(&store, &approval, &provider(key, None)));
+    let mut use_call = release_call(&approval, key, "/apps/18");
+
+    let warm = store
+        .read_token_key(
+            PROVIDER_CATALOG,
+            TokenKeyReadRequest {
+                id,
+                incarnation: &incarnation,
+                scope: Some(&["GET /apps/18".into()]),
+                min_ttl_ms: None,
+                force_refresh: false,
+                settings_only: false,
+                actor: "fixture",
+            },
+            || NOW,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = store
+        .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 1)
+        .await
+        .unwrap();
+    assert_eq!(reply["key_b64url"], URL_SAFE_NO_PAD.encode(&*warm.token));
+    assert_scoped_release(reply, &signing, "GET /apps/18");
+    assert_eq!(release_audit(&store, AuditOp::TokenKeyMint).len(), 1);
+    assert_eq!(release_audit(&store, AuditOp::SecretFirstRelease).len(), 1);
+
+    let checks = [
+        ("", "GET /apps/18?"),
+        (
+            "opaque=%2f+%2F&x=?raw",
+            "GET /apps/18?opaque=%2f+%2F&x=?raw",
+        ),
+    ];
+    for (query, expected) in checks {
+        use_call.query = Some(SecretString::new(query.into()));
+        let reply = store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 2)
+            .await
+            .unwrap();
+        assert_scoped_release(reply, &signing, expected);
+    }
+    let query = "q".repeat(512 - "GET /apps/18?".len());
+    use_call.query = Some(SecretString::new(query.clone()));
+    let reply = store
+        .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 3)
+        .await
+        .unwrap();
+    assert_scoped_release(reply, &signing, &format!("GET /apps/18?{query}"));
+
+    use_call.query = Some(SecretString::new(format!("{query}q")));
+    let before = store.read_audit(None).unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 4)
+            .await,
+        Err(EntryFlowError::ScopeInvalid)
+    );
+    assert_eq!(store.read_audit(None).unwrap(), before);
+    for (method, port, path) in [
+        ("HEAD", 443, "/apps/18"),
+        ("POST", 443, "/apps/18"),
+        ("GET", 8443, "/apps/18"),
+        ("GET", 443, "/apps2"),
+    ] {
+        use_call.method = method.into();
+        use_call.port = port;
+        use_call.path = path.into();
+        assert_eq!(
+            store
+                .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 4)
+                .await,
+            Err(SecretError::NotFound.into())
+        );
+    }
+    let last_use = store.secret_permissions_list(None, NOW).unwrap();
+    assert_eq!(last_use["grants"][0]["last_use_ms"], NOW + 3);
+    let mints = release_audit(&store, AuditOp::TokenKeyMint);
+    assert_eq!(mints.len(), 4);
+    for row in &mints {
+        assert_eq!(
+            row.credential_id.as_deref(),
+            Some("tokenkey:appstoreconnect|scope:[\"GET /apps/18\"]")
+        );
+    }
+    assert_eq!(
+        mints
+            .iter()
+            .filter(|row| row.actor == "reserved:basal")
+            .count(),
+        3
+    );
+    let first = release_audit(&store, AuditOp::SecretFirstRelease);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].credential_id.as_deref(), Some(id));
+}
+
+#[tokio::test]
+async fn flow_entry_release_first_use_and_token_mint_roll_back_together() {
+    let (_root, store) = setup("flow-entry-release-atomic");
+    let key = "appstoreconnect";
+    create_release_token_key(&store);
+    let approval = call(key, "/");
+    approve(&store, &request(&store, &approval, &provider(key, None)));
+    let use_call = release_call(&approval, key, "/outside-prefix");
+    store
+        .store
+        .with_conn(|conn| {
+            conn.execute_batch(
+        "CREATE TRIGGER reject_test_mint BEFORE INSERT ON audit_log WHEN NEW.op='token_key_mint' \
+         BEGIN SELECT RAISE(ABORT,'fixture mint audit failure'); END;",
+    )
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(SecretError::StoreError.into())
+    );
+    assert!(release_audit(&store, AuditOp::SecretFirstRelease).is_empty());
+    let state = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT first_released,last_use_ms FROM flow_entry_grants",
+                [],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(state, (false, None));
+    store
+        .store
+        .with_conn(|conn| conn.execute_batch("DROP TRIGGER reject_test_mint"))
+        .unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 1)
+            .await
+            .unwrap()["status"],
+        "released"
+    );
+    assert_eq!(release_audit(&store, AuditOp::SecretFirstRelease).len(), 1);
+    assert_eq!(release_audit(&store, AuditOp::TokenKeyMint).len(), 1);
 }
 
 #[test]

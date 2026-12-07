@@ -961,6 +961,7 @@ async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_witho
     let mut provider_use = use_params.clone();
     provider_use.as_object_mut().unwrap().remove("name");
     provider_use["provider"] = json!(row.key);
+    provider_use["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps/1"});
     let call = sender_call("secret.use", Some(&basal), &provider_use).unwrap();
     assert!(matches!(
         rig.reader.route_secret_call(call).await,
@@ -975,14 +976,64 @@ async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_witho
         )
         .await;
     rig.grant(&asked, "version");
+    rig.a
+        .store
+        .store_token_key_audited(
+            row.default_id,
+            b"fixture entry".to_vec(),
+            &[],
+            &[],
+            credentials_core::store::TokenKeyWriteMode::Create,
+            "fixture",
+        )
+        .unwrap();
     let UseAnswer::Reply(local) = serve_flow_approval(&rig.a.store, Some(&basal), &params, || {
         rig.vaults.a.clock.wall_ms()
     }) else {
-        panic!("expected a local connect statement on the home");
+        panic!("expected a local credential statement on the home");
     };
+    assert_eq!(statement(&local)["credential"]["id"], row.default_id);
     rig.grant(&local, "version");
     let named = rig.use_on_b("basal", &use_params).await;
     assert_eq!(named["status"], "released");
+    assert_eq!(named["key_b64url"], b64url(API_KEY));
+
+    // Rebind a legitimately authenticated federation call to the provider form.
+    // A normal member never forwards it, even when its own vault is remote-role.
+    let forwarded = rig
+        .vaults
+        .callosum
+        .ledger()
+        .into_iter()
+        .rev()
+        .find_map(|item| match item {
+            Ledger::Request { method, params, .. } if method == OP_SECRET_USE => Some(params),
+            _ => None,
+        })
+        .unwrap();
+    let mut aad: Value = serde_json::from_str(forwarded["aad"].as_str().unwrap()).unwrap();
+    aad.as_object_mut().unwrap().remove("secret_name");
+    aad["call_sha256"] = json!(secret_call_sha256("basal", &provider_use).unwrap());
+    let forwarded = json!({"aad":aad.to_string(), "sender":"basal", "call":provider_use});
+    let HomeAnswer::Reply(refused) = rig
+        .home
+        .serve(&rig.requester(), OP_SECRET_USE, &forwarded)
+        .await
+    else {
+        panic!("a forwarded provider call must be a result refusal");
+    };
+    assert_eq!(
+        refused,
+        credentials_core::agent_secret::SecretError::NotFound.body()
+    );
+    assert!(rig
+        .a
+        .store
+        .read_audit(None)
+        .unwrap()
+        .iter()
+        .all(|row| row.op != "token_key_mint"));
+
     use_params["target"]["query"] = json!("opaque=value%20here");
     assert_eq!(rig.use_on_b("basal", &use_params).await, named);
     use_params["target"]["query"] = json!("#fragment");
@@ -991,6 +1042,165 @@ async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_witho
         rig.reader.route_secret_call(call).await,
         SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
     ));
+}
+
+#[tokio::test]
+async fn flow_entry_release_remote_revoke_commits_locally_before_forward_and_retries_only_the_home()
+{
+    use claustrum_module_probe::secret_use::{serve_flow_approval, UseAnswer};
+    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rig = Rig::new("flow-entry-remote-revoke").await;
+    let basal = Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    let legacy = golden("request_flow_approval.request.api_key");
+    let asked = rig
+        .on_b("basal", "secret.request_flow_approval", &legacy)
+        .await;
+    rig.grant(&asked, "version");
+    let row = credentials_core::catalog::PROVIDER_CATALOG
+        .api_key_provider("openai")
+        .unwrap();
+    let mut selector = legacy.clone();
+    selector["provider"] = json!(row.key);
+    selector["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    let local = &rig._b.store;
+    let now = rig.vaults.b.clock.wall_ms();
+    local
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    local
+        .create(
+            row.default_id,
+            &VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "fixture",
+                b"local fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    rig.a
+        .store
+        .create(
+            row.default_id,
+            &VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "fixture",
+                b"home fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let UseAnswer::Reply(home_entry) =
+        serve_flow_approval(&rig.a.store, Some(&basal), &selector, || {
+            rig.vaults.a.clock.wall_ms()
+        })
+    else {
+        panic!("expected home entry request")
+    };
+    rig.grant(&home_entry, "version");
+    let fp = rig.requester();
+    let fp = fp.strip_prefix("fed-computer:").unwrap();
+    let plan = |params: &Value| {
+        let UseAnswer::Reply(asked) = serve_flow_approval(local, Some(&basal), params, || now)
+        else {
+            panic!("expected local entry request")
+        };
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(asked["statement_b64url"].as_str().unwrap())
+            .unwrap();
+        let envelope = json!({"v":"ck-secret-use-envelope/v1","items":[{"request_id":asked["request_id"],"statement_sha256":sha256_hex(&bytes)}],
+            "decision":"allow","duration":"version","grant_expires_at_ms":0,"device_fingerprint":fp,"issued_at_ms":now});
+        let DesktopApprovalCheck::Confirm(plan) = local
+            .check_desktop_approval(
+                DesktopApprovalOp::Secret,
+                serde_json::to_vec(&envelope).unwrap(),
+                None,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected local entry confirmation")
+        };
+        plan
+    };
+    assert_eq!(
+        local
+            .commit_desktop_approval(plan(&selector), || now)
+            .unwrap()["results"][0]["outcome"],
+        "granted"
+    );
+    selector["target"]["path"] = json!("/other");
+    let UseAnswer::Reply(pending) = serve_flow_approval(local, Some(&basal), &selector, || now)
+    else {
+        panic!("expected pending local request")
+    };
+
+    let offline = Arc::new(AtomicBool::new(true));
+    let handler = Arc::clone(&offline);
+    let home = Arc::downgrade(&rig.home);
+    let member = rig.requester();
+    rig.vaults.callosum.answer(
+        TARGET_MODULE,
+        OP_SECRET_REVOKE_FLOW_GRANTS,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let offline = handler.load(Ordering::SeqCst);
+            let home = home.clone();
+            let member = member.clone();
+            Box::pin(async move {
+                if offline {
+                    return Reply::RouteRefusal("unknown_method".into());
+                }
+                match home
+                    .upgrade()
+                    .unwrap()
+                    .serve(&member, OP_SECRET_REVOKE_FLOW_GRANTS, &params)
+                    .await
+                {
+                    HomeAnswer::Reply(reply) => Reply::Ok(reply),
+                    HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
+                }
+            })
+        }))),
+    );
+
+    let revoke = json!({"flow_install_id":legacy["flow"]["install_id"],"flow_version":legacy["flow"]["version"]});
+    let reply = rig
+        .on_b("basal", "secret.revoke_flow_grants", &revoke)
+        .await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"home_unavailable","class":"transient"}})
+    );
+    assert_eq!(
+        local.secret_permissions_list(None, now).unwrap(),
+        json!({"grants":[]})
+    );
+    let UseAnswer::Reply(reasked) = serve_flow_approval(local, Some(&basal), &selector, || now)
+    else {
+        panic!("expected new local request")
+    };
+    assert_ne!(reasked["request_id"], pending["request_id"]);
+    offline.store(false, Ordering::SeqCst);
+    assert_eq!(
+        rig.on_b("basal", "secret.revoke_flow_grants", &revoke)
+            .await,
+        json!({"status":"revoked","grants":1})
+    );
+    assert_eq!(
+        rig.on_b("basal", "secret.revoke_flow_grants", &revoke)
+            .await,
+        json!({"status":"revoked","grants":0})
+    );
+    let retained = rig.a.store.secret_permissions_list(None, now).unwrap();
+    assert_eq!(retained["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        retained["grants"][0]["subject_label"],
+        format!("{} key {}", row.display_name, row.default_id)
+    );
 }
 
 /// The same flow for Cerebellum's site login releases the username, the password and

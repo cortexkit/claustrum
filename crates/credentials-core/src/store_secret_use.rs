@@ -520,11 +520,21 @@ impl EncryptedStore {
         detail: &'static str,
     ) {
         let subject = name.map_or_else(|| "secret-use|unaddressed".to_owned(), secret_subject);
+        self.record_use_refusal_for_subject(sender, Some(&subject), detail);
+    }
+
+    pub(in crate::store) fn record_use_refusal_for_subject(
+        &self,
+        sender: SecretSender,
+        subject: Option<&str>,
+        detail: &'static str,
+    ) {
+        let subject = subject.unwrap_or("secret-use|unaddressed");
         let _ = self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             append_secret_auth_event_tx(
                 &tx,
-                &subject,
+                subject,
                 &AuthObservation {
                     kind: AuthEventKind::SecretUseRefusal.as_str(),
                     provider_status: None,

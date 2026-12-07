@@ -127,6 +127,7 @@ impl EncryptedStore {
                 let mut credential_rows = credential_permissions::permission_rows(conn)?;
                 credential_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
                 grants.extend(credential_rows);
+                grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
             }
             grants.extend(local_permission_rows(conn, agent_id, now)?);
             Ok(json!({"grants":grants}))
@@ -1074,6 +1075,9 @@ pub(super) fn revoke(
             )
             .optional()?;
         let Some((name, incarnation, flow_id, flow_version)) = flow else {
+            if super::super::flow_entry_release::revoke_entry_grant(tx, key, id, actor)? {
+                return Ok(json!({"outcome":"revoked"}));
+            }
             return credential_permissions::revoke(tx, key, id, actor);
         };
         let flow_version = flow_version.to_string();

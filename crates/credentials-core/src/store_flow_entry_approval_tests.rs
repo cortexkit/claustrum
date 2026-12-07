@@ -859,7 +859,7 @@ fn flow_entry_approval_reuses_identity_and_refuses_catalog_drift_until_requested
     call.methods.as_mut().unwrap().reverse();
     assert_eq!(prior, request(&store, &call, &provider(key, None)));
 
-    let mut modified = PROVIDER_CATALOG.api_key_provider(key).unwrap().clone();
+    let mut modified = *PROVIDER_CATALOG.api_key_provider(key).unwrap();
     modified.auth = Some(AuthDescriptor {
         header: "x-api-key",
         scheme: AuthScheme::Raw,

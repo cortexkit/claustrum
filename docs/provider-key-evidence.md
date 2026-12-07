@@ -17,15 +17,21 @@ are unchanged.
 | --- | --- | --- | --- | --- | --- |
 | 302ai | https://api.302.ai/v1/models | 2026-11-11 | 401 | - | - |
 | abacus | https://routellm.abacus.ai/v1/chat/completions | 2026-11-11 | 403 | GenericPermissionDeniedError | /errorType |
+| abliteratedllm | https://api.abliteratedllm.dev/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | abliteration | https://api.abliteration.ai/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | above | https://api.above.dev/v1/chat/completions | 2026-11-11 | 401 | - | - |
+| adaption | https://api.prod.adaptionlabs.ai/api/v1/models | 2026-12-07 | 403 | - | - |
+| adzuki | https://adzukiai.com/v1/models | 2026-12-07 | 401 | - | - |
 | agnes | https://apihub.agnes-ai.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | ai-router | https://api.ai-router.dev/models | 2026-11-11 | 401 | INVALID_API_KEY | /code |
 | ai21 | https://api.ai21.com/studio/v1/library/files | 2026-11-11 | 401 | - | - |
 | aiand | https://api.aiand.com/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
+| aigrow | https://aigrow.gg/v1/models | 2026-12-07 | 401 | - | - |
 | aihubmix | https://aihubmix.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | aimlapi | https://api.aimlapi.com/v2/billing | 2026-11-11 | 401 | UnauthorizedException | /error/name |
 | ainetcafe | https://microquickjs.com/v1/models | 2026-11-11 | 401 | - | - |
+| aipg | https://api.aipowergrid.io/v1/chat/completions | 2026-12-07 | 401 | - | - |
+| aistupidlevel | https://aistupidlevel.info/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | aixy | https://api.aixy-gateway.com/v1/models | 2026-11-11 | 401 | invalid_gateway_api_key | /error/code |
 | aki-io | https://aki.io/openai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | alibaba | https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
@@ -36,23 +42,33 @@ are unchanged.
 | alibaba-token-plan-cn | https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models | 2026-11-11 | 401 | InvalidApiKey | /code |
 | ambient | https://api.ambient.xyz/v1/assistants | 2026-11-11 | 401 | authentication_error | /error/type |
 | amd | https://developer.amd.com.cn/radeon/api/v1/models | 2026-11-11 | 401 | - | - |
+| anonrouter | https://control.anonrouter.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/type |
 | anthropic | https://api.anthropic.com/v1/models | 2026-11-10 | 401 | authentication_error | /error/type |
 | anyapi | https://api.anyapi.ai/v1/models | 2026-11-11 | 401 | 401 | /error/code |
+| apiko | https://api.apiko.app/v1/models | 2026-12-07 | 401 | - | - |
 | arcee | https://api.arcee.ai/api/v1/models | 2026-11-11 | 401 | - | - |
+| augure | https://api.augureai.ca/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | auriko | https://api.auriko.ai/v1/me | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| autarcho | https://api.autarcho.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | baseten | https://inference.baseten.co/v1/models | 2026-11-10 | 401 | - | - |
 | bee | https://api.bee.heossi.com/bee/chat/completions | 2026-11-11 | 401 | unauthorized | /error |
 | berget | https://api.berget.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | blueclaw | https://openai.blueclaw.network/v1/models | 2026-11-11 | 401 | - | - |
 | bothub | https://openai.bothub.chat/v1/models | 2026-11-11 | 401 | UNAUTHORIZED | /error/code |
 | boundless | https://api.inference.boundless.network/v1/credits | 2026-11-11 | 401 | authentication_error | /error/type |
+| bumo | https://router.bumo.ai/v1/chat/completions | 2026-12-07 | 401 | - | - |
 | byteplus | https://ark.ap-southeast.bytepluses.com/api/v3/chat/completions | 2026-11-14 | 401 | AuthenticationError | /error/code |
 | charm-hyper | https://hyper.charm.land/v1/credits | 2026-11-10 | 401 | authentication_error | /error/type |
+| cheapaimodel | https://api.cheapaimodel.ai/v1/models | 2026-12-07 | 401 | - | - |
+| cheapest-token | https://api.cheapest-token.com/v1/models | 2026-12-07 | 401 | token_not_found_in_db | /error/type |
 | chutes | https://api.chutes.ai/users/me | 2026-11-11 | 401 | - | - |
 | claudinio | https://api.claudin.io/v1/models | 2026-11-11 | 401 | token_not_found_in_db | /error/type |
+| cloudcode | https://api.cloudcode.one/v1/models | 2026-12-07 | 401 | token_not_found_in_db | /error/type |
 | cloudferro-sherlock | https://api-sherlock.cloudferro.com/openai/v1/models | 2026-11-11 | 403 | - | - |
 | cloudflare-workers-ai | https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000000/ai/models/search?per_page=1 | 2026-11-10 | 400 | - | - |
 | cohere | https://api.cohere.com/v1/models | 2026-11-11 | 401 | - | - |
+| concentrate | https://api.concentrate.ai/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| confidential-ai | https://api.confidential.ai/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | coralbricks | https://inference.coralbricks.ai/v1/quota | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | cortecs | https://api.cortecs.ai/v1/chat/completions | 2026-11-11 | 401 | auth_error | /error/type |
 | crossmodel | https://api.crossmodel.ai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
@@ -62,49 +78,77 @@ are unchanged.
 | deepseek | https://api.deepseek.com/chat/completions | 2026-11-10 | 401 | invalid_request_error | /error/code |
 | digitalocean | https://inference.do-ai.run/v1/models | 2026-11-11 | 401 | Unauthorized | /id |
 | dinference | https://api.dinference.com/v1/models | 2026-11-11 | 401 | token_not_found_in_db | /error/type |
+| dothoosh | https://gateway.dothoosh.com/v1/models | 2026-12-07 | 401 | api_key_malformed | /error/code |
+| doubleword | https://api.doubleword.ai/v1/models?include=pricing | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | edenai | https://api.edenai.run/v3/chat/completions | 2026-11-11 | 401 | - | - |
 | elevenlabs | https://api.elevenlabs.io/v1/user | 2026-11-11 | 401 | unauthorized | /detail/code |
 | empiriolabs | https://api.empiriolabs.ai/v1/account/usage?limit=1 | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | engy | https://api.engy.ai/v1/chat/completions | 2026-11-11 | 401 | authentication_error | /error/type |
+| entrim | https://api.entrim.ai/v1/models | 2026-12-07 | 401 | - | - |
 | evroc | https://models.think.evroc.com/v1/models | 2026-11-11 | 401 | authentication_error | /error/type |
+| ezkielyna | https://api.ezkielyna.store/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | fastrouter | https://api.fastrouter.ai/api/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| fiftyx | https://api.ai.50x.energy/v1/models | 2026-12-07 | 401 | - | - |
 | firecrawl | https://api.firecrawl.dev/v2/team/credit-usage | 2026-11-10 | 401 | - | - |
 | fireworks-ai | https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3Dtrue&pageSize=1 | 2026-11-10 | 401 | UNAUTHORIZED | /error/code |
+| fortytwo | https://api.fortytwo.network/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | freemodel | https://api.freemodel.dev/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | friendli | https://api.friendli.ai/serverless/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | frogbot | https://app.frogbot.ai/api/v1/models | 2026-11-11 | 401 | Unauthorized | /error |
+| gisoo | https://gisoo.pro/api/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | google | https://generativelanguage.googleapis.com/v1beta/models | 2026-11-10 | 400 | API_KEY_INVALID | /error/details/0/reason |
+| graphn | https://model.graphn.ai/v1/models | 2026-12-07 | 401 | - | - |
 | greenpt | https://api.greenpt.ai/v1/models | 2026-11-11 | 401 | - | - |
 | helicone | https://ai-gateway.helicone.ai/chat/completions | 2026-11-11 | 401 | - | - |
 | hopper | https://api.withhopper.com/v1/balance | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | hpc-ai | https://api.hpc-ai.com/inference/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| huawei-maas | https://api.modelarts-maas.com/openai/v1/chat/completions | 2026-12-07 | 401 | ModelArts.81003 | /error/code |
+| hubris | https://api.hubris.pro/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | huggingface | https://huggingface.co/api/whoami-v2 | 2026-11-10 | 401 | - | - |
 | impossibl | https://api.impossibl.com/v1/requests?limit=1 | 2026-11-11 | 401 | authentication_error | /error/type |
 | inception | https://api.inceptionlabs.ai/v1/chat/completions | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | inceptron | https://api.inceptron.io/v1/chat/completions | 2026-11-11 | 401 | unauthorized | /error/code |
 | inco | https://api.inco.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | infer | https://infer.flow7.org/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| inferall | https://api.inferall.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | inference | https://api.inference.net/v1/chat/completions | 2026-11-11 | 401 | InvalidApiKey | /error/type |
+| inference-coop | https://gateway.inference.coop/v1/chat/completions | 2026-12-07 | 401 | token_not_found_in_db | /error/type |
+| inferenceapis | https://api.inferenceapis.com/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| infersia | https://api.infersia.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | infomaniak | https://api.infomaniak.com/1/ai | 2026-11-11 | 401 | not_authorized | /error/code |
 | io-net | https://api.intelligence.io.solutions/api/v1/chat/completions | 2026-11-11 | 401 | - | - |
+| isoquant | https://api.isoquant.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | iteracompute | https://api.iteracompute.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | jalapeno | https://api.jalapeno-cloud.ai/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | jiekou | https://api.jiekou.ai/openai/v1/chat/completions | 2026-11-11 | 401 | FAILED_TO_AUTH | /reason |
+| joingonka | https://gate.joingonka.ai/v1/chat/completions | 2026-12-07 | 401 | - | - |
+| jzstoken | https://jzstoken.com/api/v1/models | 2026-12-07 | 401 | - | - |
+| keln | https://api.keln.ai/v1/chat/completions | 2026-12-07 | 401 | - | - |
 | kenari | https://kenari.id/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | kilo | https://ai-gateway.kilo.ai/api/v1/chat/completions | 2026-11-11 | 401 | INVALID_TOKEN | /error/code |
 | kimi-code-plan-cn | https://api.kimi.com/coding/v1/models | 2026-11-11 | 401 | invalid_authentication_error | /error/type |
 | kiro | https://q.us-east-1.amazonaws.com/ListAvailableModels?origin=AI_EDITOR | 2026-11-10 | 403 | - | - |
+| kitani | https://api.kitani.ai/v1/chat/completions | 2026-12-07 | 401 | authentication_error | /error/code |
+| klavo | https://api.klavo.ru/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| klingai | https://api-singapore.klingai.com/tasks?task_ids=999999999999999999 | 2026-12-07 | 401 | - | - |
 | klokintegration | https://ai.klok.ipaas.se/proxy/kloker-key/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| korouter | https://korouter.ai/v1/models | 2026-12-07 | 401 | INVALID_API_KEY | /error/code |
 | kosmik | https://api.koscompute.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| kunavo | https://api.kunavo.com/v1/models | 2026-12-07 | 401 | authentication_error | /error/code |
 | liquid | https://router.inference.ai.exchange/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| lithosai | https://api.lithosai.cloud/v1/models | 2026-12-07 | 401 | - | - |
 | llmgateway | https://api.llmgateway.io/v1/key | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | llmgateway-providers | https://api.llmgateway.io/v1/key | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | llmtr | https://llmtr.com/v1/chat/completions | 2026-11-11 | 401 | auth_error | /error/type |
+| logits | https://api.logits.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | longcat | https://api.longcat.chat/openai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | lowrouter | https://api.lowrouter.ai/v1/chat/completions | 2026-11-11 | 401 | api_key_not_registered | /error/code |
 | lucidquery | https://api.lucidquery.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| lyceum | https://api.lyceum.technology/openai/v1/models | 2026-12-07 | 401 | - | - |
+| mallard | https://api.mallardai.co.uk/v1/chat/completions | 2026-12-07 | 401 | - | - |
 | meganova | https://api.meganova.ai/v1/chat/completions | 2026-11-11 | 401 | token_not_found | /error/type |
 | melious | https://api.melious.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| meragpt | https://meragpt.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | merge-gateway | https://api-gateway.merge.dev/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/type |
 | meta | https://api.meta.ai/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | minimax | https://api.minimax.io/v1/models | 2026-11-11 | 401 | authorized_error | /error/type |
@@ -116,6 +160,7 @@ are unchanged.
 | moark | https://api.moark.com/v1/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
 | model-oracle-ai | https://api.modeloracle.com/api/v1/chat/completions | 2026-11-11 | 401 | Unauthorized | /error/type |
 | modular | https://api.modular.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
+| moneo | https://api.moneo.one/v1/models | 2026-12-07 | 401 | invalid_api_key | /error |
 | moonshot | https://api.moonshot.ai/v1/chat/completions | 2026-11-10 | 401 | invalid_authentication_error | /error/type |
 | moonshotai-cn | https://api.moonshot.cn/v1/models | 2026-11-11 | 401 | invalid_authentication_error | /error/type |
 | morph | https://api.morphllm.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
@@ -125,71 +170,117 @@ are unchanged.
 | nearai | https://cloud-api.near.ai/v1/attestation/report | 2026-11-11 | 401 | invalid_api_key | /error/type |
 | nebius | https://api.tokenfactory.nebius.com/v1/models | 2026-11-11 | 401 | - | - |
 | neuralwatt | https://api.neuralwatt.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| nodecode | https://api.nodecode.ai/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| nokeep | https://nokeep.ai/v1/chat/completions | 2026-12-07 | 401 | invalid_key | /error/code |
+| obscurify | https://obscurify.ai/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | ofox | https://api.ofox.ai/v1/user/balance | 2026-11-11 | 401 | unauthorized | /error |
 | openai | https://api.openai.com/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | openrouter | https://openrouter.ai/api/v1/auth/key | 2026-11-10 | 401 | - | - |
 | opper | https://api.opper.ai/v3/compat/models | 2026-11-11 | 401 | - | - |
 | orcarouter | https://api.orcarouter.ai/v1/models | 2026-11-11 | 401 | orcarouter_api_error | /error/type |
+| outerlabs | https://api.outerlabs.ai/v1/models | 2026-12-07 | 401 | - | - |
 | ovhcloud | https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions | 2026-11-11 | 403 | - | - |
+| paraloncloud | https://paraloncloud.com/v1/models | 2026-12-07 | 401 | - | - |
 | pareto | https://api.paretoinference.com/v1/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
 | pendra | https://api.pendra.ai/api/v1/models | 2026-11-11 | 401 | - | - |
 | perplexity | https://api.perplexity.ai/chat/completions | 2026-11-10 | 401 | invalid_api_key | /error/type |
 | perplexity-agent | https://api.perplexity.ai/orchestrator/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/type |
+| phala | https://inference.phala.com/v1/chat/completions | 2026-12-07 | 401 | - | - |
+| phase | https://router.phase.xyz/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | pioneer | https://api.fastino.ai/v1/model-status/fastino/gliner2.5-multi-v1 | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | poe | https://api.poe.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| powerspring | https://api.powerspring.eu/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| primalabs | https://api.primalabs.ai/v1/models | 2026-12-07 | 401 | - | - |
 | prime | https://api.pinference.ai/api/v1/models | 2026-11-11 | 401 | - | - |
 | privatemode-ai | https://proxyless-api.privatemode.ai/v1/chat/completions | 2026-11-11 | 401 | - | - |
+| proxystacks | https://proxystacks.com/v1/models | 2026-12-07 | 401 | - | - |
 | qiniu-ai | https://api.qnaigc.com/v1/chat/completions | 2026-11-11 | 401 | auth_api_key_missing | /error/code |
 | qwen-portal | https://portal.qwen.ai/v1/chat/completions | 2026-11-10 | 401 | invalid_api_key | /error/code |
+| rayline | https://api.rayline.ai/v1/messages | 2026-12-07 | 401 | - | - |
 | reflection | https://api.reflection.ai/openai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | requesty | https://router.requesty.ai/v1/models | 2026-11-11 | 403 | - | - |
+| ruapi | https://www.ruapi.ai/v1/models | 2026-12-07 | 401 | - | - |
+| runcrate | https://api.runcrate.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | runinfra | https://api.runinfra.ai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| sagg | https://api.privatedeskai.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | salad-cloud | https://ai.salad.cloud/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | sambanova | https://api.sambanova.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| sandbase | https://api.sandbase.ai/v1/models | 2026-12-07 | 401 | - | - |
 | sarvam | https://api.sarvam.ai/v1/chat/completions | 2026-11-11 | 403 | invalid_api_key_error | /error/code |
+| sensenova | https://token.sensenova.cn/v1/models | 2026-11-11 | 401 | - | - |
 | siliconflow | https://api.siliconflow.com/v1/models | 2026-11-10 | 401 | - | - |
 | siliconflow-cn | https://api.siliconflow.cn/v1/models | 2026-11-10 | 401 | - | - |
 | singularityapi-dev | https://api.singularityapi.dev/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | singularityapi-tech | https://api.singularityapi.tech/v1/models | 2026-11-10 | 401 | 401 | /error/code |
+| sokkan | https://router.sokkan.ch/v1/chat/completions | 2026-12-07 | 401 | - | - |
+| sparrowcodes | https://api.sparrowcodes.com/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/type |
 | standardcompute | https://api.stdcmpt.com/v1/models | 2026-11-11 | 401 | invalid_request_error | /error/type |
+| steadyrouter | https://api.steadyrouter.com/v1/models | 2026-12-07 | 401 | - | - |
 | stepfun | https://api.stepfun.ai/v1/chat/completions | 2026-11-10 | 401 | invalid_api_key | /error/type |
 | stepfun-ai-step-plan | https://api.stepfun.ai/step_plan/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/type |
 | stepfun-cn | https://api.stepfun.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/type |
 | stepfun-step-plan | https://api.stepfun.com/step_plan/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/type |
+| stepping-stone | https://llm.stoney-cloud.com/v1/models | 2026-12-07 | 401 | - | - |
 | subconscious | https://api.subconscious.dev/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | submodel | https://maas.clawplay.world/v1/chat/completions | 2026-11-11 | 401 | new_api_error | /error/type |
+| superbot-gg | https://api.superbot.gg/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| synthorai | https://synthorai.io/v1/models | 2026-12-07 | 401 | - | - |
+| teamorouter | https://api.teamorouter.com/v1/models | 2026-12-07 | 401 | invalid_bearer_token | /error/type |
 | tempr | https://api.temprhq.io/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | tensorx | https://api.tensorx.ai/v1/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
 | the-grid-ai | https://api.thegrid.ai/v1/diagnostics | 2026-11-11 | 401 | invalid_api_key | /errors/code |
+| therouter | https://api.therouter.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | thinkingmachines | https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api/v1/messages | 2026-11-11 | 401 | - | - |
 | tinfoil | https://inference.tinfoil.sh/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| toapis | https://toapis.com/v1/models | 2026-12-07 | 401 | - | - |
 | tokengo | https://api.thorbase.com/v1/chat/completions | 2026-11-11 | 401 | llmapi_error | /error/type |
+| tokenify | https://api.tokenify.dev/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| tokenlab | https://api.tokenlab.sh/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/type |
+| tokenwatt | https://api.tokenwatt.io/v1/chat/completions | 2026-12-07 | 401 | - | - |
 | trustedrouter | https://api.trustedrouter.com/v1/key | 2026-11-11 | 401 | invalid_api_key | /error/type |
+| trustedtokens | https://api.trustedtokens.eu/v1/models | 2026-12-07 | 401 | - | - |
 | umans | https://api.code.umans.ai/v1/messages | 2026-11-10 | 401 | authentication_error | /error/type |
+| uncensuredai | https://uncensuredai.com/v1/models | 2026-12-07 | 401 | access_denied | /error/code |
 | unorouter | https://api.unorouter.com/api/usage/token/ | 2026-11-11 | 401 | - | - |
+| unrestricted | https://api.unrestricted.sh/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
+| uplinkswitch | https://api.uplinkswitch.com/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | upstage | https://api.upstage.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| vancine | https://vancine.com/v1/models | 2026-11-11 | 401 | vancine_error | /error/type |
 | venice | https://api.venice.ai/api/v1/chat/completions | 2026-11-10 | 401 | - | - |
+| verda | https://inference.verda.com/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | vivgrid | https://api.vivgrid.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | volcengine | https://ark.cn-beijing.volces.com/api/v3/chat/completions | 2026-11-11 | 401 | AuthenticationError | /error/code |
-| sensenova | https://token.sensenova.cn/v1/models | 2026-11-11 | 401 | - | - |
-| vancine | https://vancine.com/v1/models | 2026-11-11 | 401 | vancine_error | /error/type |
+| voyage | https://api.voyageai.com/v1/embeddings | 2026-12-07 | 401 | Provided API key is invalid. | /detail |
 | vultr | https://api.vultrinference.com/v1/chat/completions | 2026-11-11 | 401 | auth_error | /error/type |
 | wafer-serverless | https://pass.wafer.ai/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | wallaby | https://api.wallabytoken.com/v1/models | 2026-11-11 | 401 | authentication_error | /error/type |
 | wally | https://inference.runanywhere.ai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | wandb | https://api.inference.wandb.ai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
+| watt | https://api.watt-cloud.com/v1/chat/completions | 2026-12-07 | 401 | - | - |
 | xai | https://api.x.ai/v1/models | 2026-11-10 | 400 | invalid-argument | /code |
 | xiaomi | https://api.xiaomimimo.com/v1/models | 2026-11-11 | 401 | 401 | /error/code |
 | xiaomi-token-plan-ams | https://token-plan-ams.xiaomimimo.com/v1/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | xiaomi-token-plan-cn | https://token-plan-cn.xiaomimimo.com/v1/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | xiaomi-token-plan-sgp | https://token-plan-sgp.xiaomimimo.com/v1/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | xpersona | https://www.xpersona.co/v1/usage | 2026-11-11 | 401 | unauthorized | /error/code |
+| xxapi | https://xxapi.ai/v1/models | 2026-12-07 | 401 | - | - |
 | zai | https://api.z.ai/api/coding/paas/v4/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | zai-api | https://api.z.ai/api/paas/v4/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
 | zeldoc | https://api.zeldoc.ai/v1/models | 2026-11-11 | 401 | 401 | /error/code |
 | zenifra | https://ai.zenifra.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | zhipu-coding-plan | https://open.bigmodel.cn/api/coding/paas/v4/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | zhipuai | https://open.bigmodel.cn/api/paas/v4/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
+
+## Voyage AI key check
+
+On 2026-12-07, `GET /v1/models` returned HTTP 404. With a deliberately bogus
+bearer key, `POST /v1/embeddings` with `{"input":[]}` returned HTTP 400 before
+checking the key. Sending `{"input":["x"],"model":"ckcred-no-such-model"}`
+instead returned HTTP 401 with `{"detail":"Provided API key is invalid."}`.
+The unknown model cannot generate a billable embedding. Only the exact recorded
+401 response rejects the key; a model error or any other result leaves it unverified.
+The [embeddings API reference](https://docs.voyageai.com/reference/embeddings-api)
+documents the host and bearer header.
 
 ## ElevenLabs key check
 
@@ -1341,6 +1432,25 @@ model, one user message (`Hi`) and `max_tokens: 1`. It returned HTTP 401 with
 and the message "The API key format is incorrect." The catalog therefore uses that
 chat as a real key check and records the authentication refusal in the table above.
 
+## December Fusiform refresh
+
+On 2026-12-07 a network-enabled Linux build server probed the reviewed keys with
+deliberately bogus values and redirects disabled. Where an authenticated model list
+was unavailable, chat checks used one `hi` message with `max_tokens: 1`. HTTP status
+strings, empty codes, and generic error types are not recorded as provider codes.
+The following rows keep their documented hosts and auth but store keys unchecked:
+
+- `cheapllm`: CheapLLM returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+- `decisionmodels`: DecisionModels returned the public model list and checked the request schema before authentication; there was no reliable cheap key check.
+- `frequency`: The Frequency standalone language endpoint timed out during the key check.
+- `hostinger-router`: Hostinger AI Router returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+- `inferris`: Inferris returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+- `oathbreaker`: Oathbreaker returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+- `refuseless`: Refuseless returned an HTML edge refusal rather than an API authentication reply.
+- `turion`: Turion returned an edge refusal (Cloudflare 1010) on its account key list rather than an API authentication reply.
+- `zerogpu`: HeroGPU (formerly ZeroGPU) returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+- `zro`: Zro returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+
 ## Fusiform provider skips
 
 This table mirrors `FUSIFORM_PROVIDER_SKIPS` in the catalog. An uncovered provider
@@ -1355,9 +1465,6 @@ not a reason to skip it.
 - `azure`: Azure OpenAI sends each key to its own resource's host,
   `https://YOUR-RESOURCE-NAME.openai.azure.com`. See
   <https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses>.
-- `azure-cognitive-services`: Fusiform links the same Azure OpenAI documentation, and
-  its keys likewise need the resource name (`AZURE_COGNITIVE_SERVICES_RESOURCE_NAME`)
-  that sets the host.
 - `cloudflare-ai-gateway`: requests go to
   `https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/...`, so a key needs
   the account and gateway ids. See
@@ -1377,13 +1484,6 @@ not a reason to skip it.
   requests reach a model provider": the user's token goes to their own instance, which
   issues short-lived tokens for the AI gateway. See
   <https://docs.gitlab.com/user/duo_agent_platform/authentication/>.
-- `google-vertex-anthropic`: Claude models on Vertex AI are not in the express-mode
-  model list ("Only the models listed in the preceding table are supported in express
-  mode"), so they are reached at
-  `https://LOCATION-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/...`
-  with Google Cloud credentials. See
-  <https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/overview>
-  and <https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude>.
 - `kimi-for-coding`: Fusiform publishes "Kimi Code" as a manually maintained web-search
   offering, with documentation at
   <https://www.kimi.com/code/docs/kimi-code/membership.html>. Its `kimi.com` domain
@@ -1444,6 +1544,14 @@ not a reason to skip it.
   `api.code.umans.ai`, `umans-coder` and raw `x-api-key` Messages request as that
   row. An organization membership is not a second API-key offering.
 
+- `butler`: The public platform page links a console and login but gives no inference URL or key header. See <https://butlercompute.com/platform/>.
+- `cedarllm`: The provider reports that its API and portal shut down on December 1, 2026. See <https://cedarllm.com/docs>.
+- `humain`: The M3 limited preview redirects to the availability notice; it does not identify an inference host and exact key header. See <https://node.humain.com/availability>.
+- `jad-ai`: Both the published documentation and the service landing page returned 404. See <https://jadai.freesrv.com/docs>.
+- `teapot-router`: Client setup shows an OpenAI key but tells users to copy the receiving host from a signed-in setup dialog; the website is not the API endpoint. See <https://teapotrouter.com/en/docs/client-setup>.
+- `tenstorrent`: The public console provides no readable API instructions, and its documentation URLs returned 404. See <https://console.tenstorrent.com>.
+- `unbiased`: The provider explicitly says Pareto and Unbiased Chat shut down and their API keys no longer work. See <https://unbiased.ai/>.
+
 Only these reasons are permitted:
 
 - OAuth only
@@ -1461,12 +1569,10 @@ Only these reasons are permitted:
 | amazon-bedrock | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | atomic-chat | no API key in its documentation |
 | azure | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
-| azure-cognitive-services | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | cloudflare-ai-gateway | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | databricks | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | github-copilot | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | gitlab | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
-| google-vertex-anthropic | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | kimi-for-coding | a web-search offering served by an existing model key row, which keeps its model identity |
 | lmstudio | a user-hosted local server rather than a fixed provider API |
 | lynkr | no API key in its documentation |
@@ -1479,7 +1585,6 @@ Only these reasons are permitted:
 | snowflake-cortex | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | umans-ai | a duplicate offering of an existing row |
 | clarifai | the service is discontinued or unreachable |
-| lilac | the service is discontinued or unreachable |
 | llmtech | the service is discontinued or unreachable |
 | neosmith | the service is discontinued or unreachable |
 | routing-run | the service is discontinued or unreachable |
@@ -1496,6 +1601,13 @@ Only these reasons are permitted:
 | tokenrouter | its public documentation does not name both the API host and the key header |
 | vispark | its public documentation does not name both the API host and the key header |
 | watsonx | the key is exchanged for a short-lived token before use |
+| butler | its public documentation does not name both the API host and the key header |
+| cedarllm | the service is discontinued or unreachable |
+| humain | its public documentation does not name both the API host and the key header |
+| jad-ai | the service is discontinued or unreachable |
+| teapot-router | its public documentation does not name both the API host and the key header |
+| tenstorrent | its public documentation does not name both the API host and the key header |
+| unbiased | the service is discontinued or unreachable |
 
 ## Hosts without provider documentation
 

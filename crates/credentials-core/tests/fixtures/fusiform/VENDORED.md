@@ -12,7 +12,7 @@ reviewed Fusiform commit and update this table. The embedded-byte hash test in
 
 | file | source URL | commit | sha256 | fetched (UTC) |
 |---|---|---|---|---|
-| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/2b875148e286d14c2747cf29ddcf1ec7ebebd63a/test-vectors/providers-v1.json> | `2b875148e286d14c2747cf29ddcf1ec7ebebd63a` | `3db86c16575e35ff7d54fdc81416f36c4fd71b581bc36b9c79e1a76ff42461ed` | 2026-11-15 |
+| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/e67486a89adbfe6784821631ee10ace3cc641949/test-vectors/providers-v1.json> | `e67486a89adbfe6784821631ee10ace3cc641949` | `2d3255116aa49cae324dc5578955ed1de1f910735417a3156a9ed383fb157e22` | 2026-12-07 |
 
 The initial pin, `6ee693a6b093b0d488cfb06ec2ca3bf57bbe4925`, had no provider
 entry for these existing API-key rows: `kiro`, `qianfan`, `qwen-portal`,
@@ -32,9 +32,14 @@ key, routes and billing.
 Revision `638a4064e120332f9fe9d038eeb24eb92b3daeee` published the nine search
 identities and BytePlus, bringing the list to 254 providers.
 
-The current refresh copies 66,976 bytes unmodified and contains 255 providers.
-Its only entry change is the addition of the manually maintained `kimi-for-coding`
+Revision `2b875148e286d14c2747cf29ddcf1ec7ebebd63a` contains 255 providers.
+It added the manually maintained `kimi-for-coding`
 web-search offering, "Kimi Code". The existing Kimi Code key keeps its
 `kimi-code-plan-global` model identity and routing defaults. The search offering is
 recorded in `FUSIFORM_PROVIDER_SKIPS` in `src/catalog.rs`. Search routing does not
 select credentials by provider id, so the key does not need the search offering id.
+
+The current refresh copies 91,260 bytes unmodified and contains 349 providers.
+It adds 96 `models.dev` ids and the manually maintained `voyage` id, and removes
+`azure-cognitive-services`, `google-vertex-anthropic`, and `lilac`. The existing
+Voyage API-key row now joins its published id without changing its routing defaults.

@@ -43,7 +43,7 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
     let mut object = serde_json::to_value(&rules).unwrap();
     object.as_object_mut().unwrap().remove("source").unwrap();
     assert_eq!(canonical_bytes(&object).unwrap(), GITHUB_DEFAULT_BYTES);
-    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.5");
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.6");
     assert_eq!(rules.source.sha256, policy_sha256(GITHUB_DEFAULT_BYTES));
 }
 
@@ -51,11 +51,11 @@ fn github_default_source_identifies_the_exact_source_free_bytes() {
 fn github_default_passes_model_checks_and_only_allows_unprompted_reads_and_speech() {
     let rules = github_default_rule_set().unwrap();
     assert_eq!(rules.rule_set, "github");
-    assert_eq!(rules.revision, 8);
+    assert_eq!(rules.revision, 9);
     assert_eq!(rules.extractor, "github-rest-graphql/v1");
     assert_eq!(rules.hosts, ["api.github.com", "uploads.github.com"]);
     assert!(rules.redirect_hosts.is_empty());
-    assert_eq!(rules.kinds.len(), 58);
+    assert_eq!(rules.kinds.len(), 59);
     for kind in &rules.kinds {
         assert!(
             matches!(kind.class, Class::Read | Class::Speech),
@@ -490,6 +490,58 @@ fn github_revision_eight_only_adds_two_broad_token_reads() {
 }
 
 #[test]
+fn github_revision_nine_only_adds_the_review_comments_list() {
+    let revision_eight = github_rule_set_for_named_release("cortexkit-defaults-2026.12.5").unwrap();
+    let mut revision_nine =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap();
+    assert_eq!(revision_nine.revision, 9);
+    assert_eq!(revision_nine.kinds.len(), revision_eight.kinds.len() + 1);
+    let position = revision_nine
+        .kinds
+        .iter()
+        .position(|kind| kind.kind == "github.pull_request.review_comments")
+        .unwrap();
+    let added = revision_nine.kinds.remove(position);
+    // Revision 9 stores kinds in sorted order, so the remainder is compared
+    // as a map rather than positionally: it must equal revision 8 exactly.
+    let eight: std::collections::BTreeMap<_, _> = revision_eight
+        .kinds
+        .iter()
+        .map(|kind| (kind.kind.as_str(), kind))
+        .collect();
+    let nine: std::collections::BTreeMap<_, _> = revision_nine
+        .kinds
+        .iter()
+        .map(|kind| (kind.kind.as_str(), kind))
+        .collect();
+    assert_eq!(nine, eight);
+    assert_eq!(revision_nine.actions, revision_eight.actions);
+    assert_eq!(revision_nine.hosts, revision_eight.hosts);
+    assert_eq!(revision_nine.redirect_hosts, revision_eight.redirect_hosts);
+    assert_eq!(revision_nine.extractor, revision_eight.extractor);
+    assert_eq!(revision_nine.rule_set, revision_eight.rule_set);
+
+    assert_eq!(
+        serde_json::to_value(added).unwrap(),
+        serde_json::json!({
+            "approval": "none",
+            "class": "read",
+            "consent": null,
+            "credential": {"github_permissions": {"pull_requests": "read"}},
+            "identity": "agent",
+            "kind": "github.pull_request.review_comments",
+            "ownership": null,
+            "requests": [{"rest": {
+                "host": "api.github.com",
+                "method": "GET",
+                "path": "/repos/{owner}/{repo}/pulls/{number}/comments",
+                "query": {"optional": ["direction", "page", "per_page", "since", "sort"]},
+            }}],
+        })
+    );
+}
+
+#[test]
 fn github_revision_eight_rejects_a_template_overlapping_commit_get() {
     let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.5").unwrap();
     let mut overlapping = rules
@@ -561,6 +613,61 @@ fn concrete_request_matches_nothing(path: &str) {
     rules.kinds.push(probe_concrete_request(path, None));
     RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap())
         .expect("probe should match no kind");
+}
+
+#[test]
+fn github_default_review_comment_list_routes_pr_comment_reads() {
+    concrete_request_matches_only(
+        "/repos/o/r/pulls/42/comments",
+        None,
+        "github.pull_request.review_comments",
+    );
+    let all_five = Constraints {
+        optional: Some(vec![
+            "direction".into(),
+            "page".into(),
+            "per_page".into(),
+            "since".into(),
+            "sort".into(),
+        ]),
+        ..Constraints::default()
+    };
+    concrete_request_matches_only(
+        "/repos/o/r/pulls/42/comments",
+        Some(all_five),
+        "github.pull_request.review_comments",
+    );
+    // Sibling comment and file reads keep their own kinds.
+    concrete_request_matches_only(
+        "/repos/o/r/issues/42/comments",
+        None,
+        "github.issue_comments.list",
+    );
+    concrete_request_matches_only(
+        "/repos/o/r/pulls/42/files",
+        None,
+        "github.pull_request.files",
+    );
+}
+
+#[test]
+fn github_default_review_comment_list_rejects_an_undocumented_state_parameter() {
+    // `state` is not one of the five documented parameters, so a review
+    // comment list call carrying it matches no kind's template.
+    let state = Constraints {
+        fixed: Some(std::collections::BTreeMap::from([(
+            "state".to_owned(),
+            serde_json::json!("open"),
+        )])),
+        ..Constraints::default()
+    };
+    let mut rules = github_default_rule_set().unwrap();
+    rules.kinds.push(probe_concrete_request(
+        "/repos/o/r/pulls/42/comments",
+        Some(state),
+    ));
+    RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap())
+        .expect("probe with an undocumented parameter should match no kind");
 }
 
 #[test]

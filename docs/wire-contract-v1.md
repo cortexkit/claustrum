@@ -6650,7 +6650,8 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
-| 8 (current default) | `cortexkit-defaults-2026.12.5` | `github-2026.12.5.json` | `19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803` | 58 |
+| 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
+| 8 (still accepted) | `cortexkit-defaults-2026.12.5` | `github-2026.12.5.json` | `19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803` | 58 |
 | 7 (still accepted) | `cortexkit-defaults-2026.12.4` | `github-2026.12.4.json` | `c991bf642ae9751ccbfef499d6d4fee7fc9931cb28565308d5228b2151f22c21` | 56 |
 | 6 (still accepted) | `cortexkit-defaults-2026.12.3` | `github-2026.12.3.json` | `f3dcb21a72dbdbc6b83c2a64d13baf765cb213a7ccb6fce48546690ac11d05eb` | 52 |
 | 5 (still accepted) | `cortexkit-defaults-2026.12.2` | `github-2026.12.2.json` | `7b24b175b7bbbafcb0617d8900dae12c479463ce753138037b2c28d321547fb8` | 51 |
@@ -6683,8 +6684,13 @@ comment lists, so `gh --paginate` can start without a `page` parameter. Release
 `GET /repos/{owner}/{repo}/commits/{name}`, and `github.workflow_file.get`, a
 read of `GET /repos/{owner}/{repo}/contents/.github/workflows/{name}`. Both
 grant only `contents: read`, and they are the last bot reads that still needed
-a broad token. Policies that cite an earlier release are still checked against
-its unchanged rules.
+a broad token. Release `cortexkit-defaults-2026.12.6` adds
+`github.pull_request.review_comments`, a read of
+`GET /repos/{owner}/{repo}/pulls/{number}/comments` with optional `direction`,
+`page`, `per_page`, `since`, and `sort` parameters. It grants only
+`pull_requests: read`: listing a PR's review comments was the one bot read a day
+that still needed a broad token. Policies that cite an earlier release are
+still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
@@ -7009,7 +7015,7 @@ Sign and derive require the newest manifest to have no paired policy. Sign requi
 the next policy version and, if a policy is stored, the same bindings as the head,
 including identities. Derive copies the head policy's rules if one exists;
 otherwise it uses the [current embedded GitHub rule set](#rule-sets-kinds-and-actions)
-(`cortexkit-defaults-2026.12.5`). To override that choice,
+(`cortexkit-defaults-2026.12.6`). To override that choice,
 `ck auth policy derive --rules-release <release>` requests a named embedded release.
 The returned rule set contains all rules from that release and cites its name and
 SHA-256 in `source`. Derive still requires its `identities` object to map exactly
@@ -7411,6 +7417,28 @@ the corresponding `admin.op` result, under `Response.result`. Mutations use the
 existing audit chain and the actor `operator_app:alfonso-desktop`. An epoch
 change before the store-worker hand-off prevents a write. After the hand-off
 the mutation can commit, but no reply is delivered to the new epoch.
+
+On this route, `admin.remove` permanently removes a stored sign-in only after
+the computer's check (such as Touch ID, Windows Hello, or a password). Missing
+or protected ids keep their normal refusals without prompting. For an existing,
+removable id, the vault asks the daemon on the request's channel and epoch with
+`kind: "operation"` and `operation: "admin.remove"`. It shows:
+`Delete the sign-in <credential id> from this computer. This can't be undone.` If the id cannot fit
+in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
+“Delete a stored sign-in from this computer. This can't be undone.”
+
+| Refusal | Class | Reason |
+|---|---|---|
+| `approval_declined` | `permanent` | `person`, `backoff` (with `retry_after_ms` when applicable), `route_closed`, `caller_cancelled`, or `module_closed` |
+| `approval_unavailable` | `transient` | `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, or `provider_error` |
+
+The refusal is under `Response.result.error`. An unavailable client gives
+`unsupported_platform`; transport or unexpected replies give `provider_error`
+(or `timeout` on deadline). A daemon rejection of the vault's own request as
+`operator_summary_invalid` or `operator_request_not_permitted` gives a transient
+`store_error`. A confirmation refusal leaves the sign-in, its handles, and its
+grants unchanged. There is no setting for this check, and it does not apply to
+`ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
 long-lived token with a current end-date row. The same result carries `token_ends_soon`
@@ -8111,6 +8139,15 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 
 Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
 are on master and CI is green. The tag is immutable once created.
+
+The additive `crates/credentials-module/tests/fixtures/desktop-vault-actions-v2/`
+directory records `admin.remove` replies after confirmation, a person's decline,
+and unavailable operator presence. The v1 corpus is unchanged. To regenerate
+the v2 file and its checksum:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_vault_removal_samples_are_producer_generated_and_pinned
+```
 
 ## 22. Desktop key creation (`gateway.create`, `apikey.create`, `key.create`)
 

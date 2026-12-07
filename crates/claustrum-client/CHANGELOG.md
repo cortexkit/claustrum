@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.1
+
+- Accepts `subc-client-rs` 0.48 as well as 0.47 (`>=0.47.3, <0.49`), so a module on
+  0.48 can pass its own `SubcConsumer` to this client. No API change.
+
 ## 0.20.0
 
 - `ListedCredential` gains `token_ends_at_ms: Option<i64>`: the end of a local

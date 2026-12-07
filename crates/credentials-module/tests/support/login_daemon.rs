@@ -1540,6 +1540,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         ("chatgpt:openai", "openai", "browser"),
         ("apikey:openai", "openai", "key"),
         ("apikey:google", "google", "key"),
+        ("apikey:voyage", "voyage", "key"),
         ("copilot:github", "github-copilot", "device"),
     ] {
         assert_eq!(
@@ -1552,6 +1553,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         "required"
     );
     assert_eq!(row("apikey:openai")["account_id"], "none");
+    assert_eq!(row("apikey:voyage")["display_name"], "Voyage AI");
     assert_eq!(
         row("apikey:openai")["display_name"],
         api_key_provider("openai").unwrap().display_name

@@ -14,11 +14,15 @@ use std::sync::Mutex;
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::store::StoreOpError;
 use serde_json::{json, Value};
-use subc_protocol::{EnvelopeHeader, Principal};
+use subc_protocol::{
+    session::{OperatorConfirmKind, OperatorConfirmRequest},
+    EnvelopeHeader, Principal,
+};
 
 use crate::admin_surface::{
-    encoded_refusal, AdminApplyError, AdminDispatch, AdminSurface, MAX_OP_BODY_LEN,
+    encoded_refusal, validate_op, AdminApplyError, AdminDispatch, AdminSurface, MAX_OP_BODY_LEN,
 };
+use crate::desktop_confirm::require_confirmation;
 
 pub(crate) const DESKTOP_APP: &str = "alfonso-desktop";
 pub type RouteEpochMap = Mutex<HashMap<u16, u32>>;
@@ -114,15 +118,64 @@ pub async fn execute_operator_op(
     if !allowed_op(&op) {
         return Some(refusal("operator_op_not_allowed", "permanent"));
     }
+    if let AdminOpBody::Remove { id, .. } = &op {
+        if let Err(error) = validate_op(&op) {
+            return Some(apply_refusal(&error));
+        }
+        if let Err(error) = admin.preflight_operator_remove(id).await {
+            return Some(store_refusal(&error));
+        }
+        bind.while_live(epochs, || ())?;
+        let operation = op.op_name();
+        let mut request =
+            OperatorConfirmRequest::new(remove_summary(id), header.channel, header.epoch)
+                .with_kind(Some(OperatorConfirmKind::Operation));
+        request.operation = Some(operation.into());
+        if let Err(reply) =
+            require_confirmation(admin.desktop_confirmation(), request, operation).await
+        {
+            return Some(reply);
+        }
+    }
     match admin.dispatch(op, bind.actor(), Some((bind, epochs))).await {
         AdminDispatch::Local(Ok(result)) => Some(result),
-        AdminDispatch::Local(Err(AdminApplyError::UnsupportedSchemaVersion { .. })) => {
-            Some(refusal("op_version_unsupported", "permanent"))
-        }
-        AdminDispatch::Local(Err(AdminApplyError::Store(error))) => Some(store_refusal(&error)),
+        AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
         AdminDispatch::BindChanged => None,
         AdminDispatch::Daemon(_) => Some(refusal("operator_op_not_allowed", "permanent")),
     }
+}
+
+fn apply_refusal(error: &AdminApplyError) -> Value {
+    match error {
+        AdminApplyError::UnsupportedSchemaVersion { .. } => {
+            refusal("op_version_unsupported", "permanent")
+        }
+        AdminApplyError::Store(error) => store_refusal(error),
+    }
+}
+
+fn remove_summary(id: &str) -> String {
+    const FALLBACK: &str = "Delete a stored sign-in from this computer. This can't be undone.";
+    let summary = format!("Delete the sign-in {id} from this computer. This can't be undone.");
+    // Keep an unsafe label out of the system prompt rather than changing the id it shows.
+    let summary = if !id.is_empty() && id.trim() == id && valid_remove_summary(&summary) {
+        summary
+    } else {
+        FALLBACK.to_owned()
+    };
+    debug_assert!(valid_remove_summary(&summary));
+    summary
+}
+
+fn valid_remove_summary(summary: &str) -> bool {
+    (1..=200).contains(&summary.chars().count())
+        && !summary.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+                    '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180b}'..='\u{180f}' |
+                    '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' |
+                    '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+        })
 }
 
 pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
@@ -275,6 +328,24 @@ mod tests {
     use credentials_core::record::CredentialKind;
     use credentials_core::store::module_secrets::ModuleSecretError as M;
     use credentials_core::EnvelopeError;
+
+    #[test]
+    fn operator_remove_summary_keeps_visible_unicode_within_the_daemon_limit() {
+        let expected = "Delete a stored sign-in from this computer. This can't be undone.";
+        assert_eq!(remove_summary(&"é".repeat(139)).chars().count(), 200);
+        assert_eq!(remove_summary(&"é".repeat(140)), expected);
+        for unsafe_id in [
+            "key\nx",
+            "key\u{2028}x",
+            "key\u{0000}x",
+            "key\u{202e}x",
+            "key\u{200b}x",
+            " key",
+            "key ",
+        ] {
+            assert_eq!(remove_summary(unsafe_id), expected);
+        }
+    }
 
     #[test]
     fn operator_op_store_error_mapping_is_typed_and_drops_diagnostics() {

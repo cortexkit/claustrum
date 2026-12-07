@@ -80,6 +80,42 @@ pub(crate) async fn capture_operator() -> Value {
     json!({"successes":successes,"refusals":refusals})
 }
 
+pub(crate) async fn capture_operator_remove() -> Value {
+    let mut cases = serde_json::Map::new();
+    for (name, daemon_reply, result) in [
+        (
+            "confirmed",
+            confirmed(),
+            json!({"removed":true,"handles_deleted":0}),
+        ),
+        (
+            "declined",
+            refused("operator_declined", json!({"reason":"person"})),
+            json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}),
+        ),
+        (
+            "unavailable",
+            refused(
+                "operator_presence_unavailable",
+                json!({"reason":"no_presence"}),
+            ),
+            json!({"error":{"code":"approval_unavailable","class":"transient","reason":"no_presence"}}),
+        ),
+    ] {
+        let rig = Rig::new(vec![]);
+        StandIn::attach(&rig.admin, Ok(daemon_reply), None);
+        rig.put_key();
+        rig.bind_desktop().await;
+        let captured = sample(&rig.request(OP_OPERATOR_OP, remove(ID)).await);
+        assert_eq!(
+            captured,
+            json!({"frame":"Response","body":{"result":result}})
+        );
+        cases.insert(name.into(), captured);
+    }
+    Value::Object(cases)
+}
+
 fn insert_refusal(refusals: &mut serde_json::Map<String, Value>, code: &str, frame: &Frame) {
     assert_eq!(frame.header.ty, FrameType::Response);
     let captured = sample(frame);
@@ -91,6 +127,7 @@ async fn capture_additional_failures(refusals: &mut serde_json::Map<String, Valu
     const GATEWAY: &str = "apikey:anthropic-gw-acme:eu";
     const REMOTE: &str = "antigravity:google:copy";
     let rig = Rig::new(vec![]);
+    StandIn::attach(&rig.admin, Ok(confirmed()), None);
     rig.bind_desktop().await;
     rig.store
         .gateway_create_audited(

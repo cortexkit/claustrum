@@ -173,6 +173,7 @@ const LLM_AND_WEB_SEARCH: &[CredentialCategory] = &[
 const DATA_WAREHOUSE: &[CredentialCategory] = &[CredentialCategory::DataWarehouse];
 const CLOUD_INFRASTRUCTURE: &[CredentialCategory] = &[CredentialCategory::CloudInfrastructure];
 const WEB_SEARCH: &[CredentialCategory] = &[CredentialCategory::WebSearch];
+const EMBEDDING: &[CredentialCategory] = &[CredentialCategory::EmbeddingProvider];
 const NO_CATEGORIES: &[CredentialCategory] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -201,7 +202,7 @@ const BEARER_AUTH: AuthDescriptor = AuthDescriptor {
     scheme: AuthScheme::Bearer,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyValidation {
     OpenAiChat {
         base_url: &'static str,
@@ -224,6 +225,12 @@ pub enum KeyValidation {
     GetEndpoint {
         url: &'static str,
         extra_headers: &'static [(&'static str, &'static str)],
+    },
+    /// An intentionally unusable JSON request checks authentication without running
+    /// inference. Only the exact recorded status and JSON error reject the key.
+    PostForInvalidKey {
+        url: &'static str,
+        body: &'static str,
     },
     /// Cloudflare Workers AI: `GET {api_base}/accounts/{account_id}/ai/models/search?per_page=1`
     /// with a Bearer token. Free and read-only, and unlike `/user/tokens/verify` (which
@@ -278,7 +285,7 @@ pub struct AccountIdPrompt {
     pub format: AccountIdFormat,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ApiKeyProvider {
     pub key: &'static str,
     /// Published Fusiform provider id for joining display facts, independent of routing ids.
@@ -293,7 +300,8 @@ pub struct ApiKeyProvider {
     pub hosts: &'static [&'static str],
     /// Provider documentation for the key presentation and fixed receiving hosts.
     pub hosts_doc: &'static str,
-    /// Observation from a deliberately bogus key, not a rule evaluated by the vault.
+    /// Recorded refusal for a deliberately bogus key. Fixed-body POST checks use
+    /// this evidence to distinguish an invalid key from other refusals.
     pub invalid_key: Option<InvalidKeyEvidence>,
     pub validation: KeyValidation,
     /// Response header that identifies the organization on a successful GET probe.
@@ -305,7 +313,8 @@ pub struct ApiKeyProvider {
     pub account_id_prompt: Option<AccountIdPrompt>,
 }
 
-/// Rows without a published Fusiform identity pending an upstream or search-service ruling.
+/// Rows waiting for a decision about their published Fusiform provider id, or for that id
+/// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
 pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
 
@@ -323,11 +332,6 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
     // Azure OpenAI sends each key to its own resource's {resource}.openai.azure.com host.
     (
         "azure",
-        "a second secret or a per-account host in the style of Azure, Bedrock or Vertex",
-    ),
-    // Azure Cognitive Services keys likewise belong to one resource and its host.
-    (
-        "azure-cognitive-services",
         "a second secret or a per-account host in the style of Azure, Bedrock or Vertex",
     ),
     // AI Gateway requests carry the Cloudflare account id and gateway id in the URL.
@@ -351,12 +355,6 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
     // Self-Managed or Dedicated), which exchanges it for short-lived AI gateway tokens.
     (
         "gitlab",
-        "a second secret or a per-account host in the style of Azure, Bedrock or Vertex",
-    ),
-    // Claude on Vertex AI is not offered in express mode, so it needs a Google Cloud project
-    // and a regional host.
-    (
-        "google-vertex-anthropic",
         "a second secret or a per-account host in the style of Azure, Bedrock or Vertex",
     ),
     // Search does not select credentials by provider id. The same Kimi Code key keeps
@@ -412,7 +410,6 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
     ("umans-ai", "a duplicate offering of an existing row"),
     // These services have closed or their documented API/documentation hosts no longer resolve.
     ("clarifai", "the service is discontinued or unreachable"),
-    ("lilac", "the service is discontinued or unreachable"),
     ("llmtech", "the service is discontinued or unreachable"),
     ("neosmith", "the service is discontinued or unreachable"),
     ("routing-run", "the service is discontinued or unreachable"),
@@ -470,6 +467,26 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
         "watsonx",
         "the key is exchanged for a short-lived token before use",
     ),
+    // New Fusiform listings with no publicly verifiable hosted key configuration.
+    (
+        "butler",
+        "its public documentation does not name both the API host and the key header",
+    ),
+    ("cedarllm", "the service is discontinued or unreachable"),
+    (
+        "humain",
+        "its public documentation does not name both the API host and the key header",
+    ),
+    ("jad-ai", "the service is discontinued or unreachable"),
+    (
+        "teapot-router",
+        "its public documentation does not name both the API host and the key header",
+    ),
+    (
+        "tenstorrent",
+        "its public documentation does not name both the API host and the key header",
+    ),
+    ("unbiased", "the service is discontinued or unreachable"),
 ];
 
 /// The permitted dispositions for a provider researched but not added to the catalog.
@@ -1514,15 +1531,15 @@ mod tests {
         {
             provider.id = id.to_owned();
         }
-        let mut pending = API_KEY_PROVIDERS[0].clone();
+        let mut pending = API_KEY_PROVIDERS[0];
         pending.fusiform_provider_id = None;
         // Neither a matching row key nor routing defaults stand in for the display id.
         pending.key = "z-gap";
         pending.default_provider_ids = &["a-gap"];
-        let mut carried = API_KEY_PROVIDERS[0].clone();
+        let mut carried = API_KEY_PROVIDERS[0];
         carried.fusiform_provider_id = Some("covered");
         carried.default_provider_ids = &[];
-        let rows = [pending, carried.clone(), carried];
+        let rows = [pending, carried, carried];
         let missing = uncovered_fusiform_providers(&providers, &rows, &[("skipped", "OAuth only")]);
         assert_eq!(
             missing
@@ -1586,6 +1603,36 @@ mod tests {
     }
 
     #[test]
+    fn fusiform_provider_id_inventory_matches_catalog_rows() {
+        // Voyage has no joined id in the vendored catalog yet; the inventory will
+        // include it once its catalog row carries the published id.
+        let expected: BTreeSet<_> = API_KEY_PROVIDERS
+            .iter()
+            .filter_map(|row| row.fusiform_provider_id)
+            .chain(
+                LOGIN_PROVIDERS
+                    .iter()
+                    .filter_map(|row| row.fusiform_provider_id),
+            )
+            .collect();
+        let (header, listed) = include_str!("../../../../docs/fusiform-provider-ids.txt")
+            .split_once('\n')
+            .expect("Fusiform provider ID inventory needs a comment header");
+        assert!(header.starts_with("# "), "expected a comment header");
+        let canonical = expected
+            .iter()
+            .map(|id| format!("{id}\n"))
+            .collect::<String>();
+        let actual: BTreeSet<_> = listed.lines().collect();
+        assert!(
+            listed == canonical,
+            "Fusiform provider ID inventory must be sorted, unique and newline-terminated; missing: {:?}; extra: {:?}",
+            expected.difference(&actual).collect::<Vec<_>>(),
+            actual.difference(&expected).collect::<Vec<_>>(),
+        );
+    }
+
+    #[test]
     fn login_rows_reference_published_fusiform_providers() {
         assert_published_fusiform_ids(
             LOGIN_PROVIDERS
@@ -1597,7 +1644,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "names an unknown Fusiform provider id")]
     fn api_key_rows_reject_unknown_fusiform_provider_ids() {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.fusiform_provider_id = Some("not-a-published-fusiform-provider");
         assert_api_key_fusiform_ids(&[row], &[]);
     }
@@ -1605,7 +1652,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "has no Fusiform provider id and is not pending")]
     fn api_key_rows_reject_missing_fusiform_ids_unless_pending() {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.fusiform_provider_id = None;
         assert_api_key_fusiform_ids(&[row], &[]);
     }
@@ -1760,10 +1807,6 @@ mod tests {
                 "Alibaba Cloud documents Token Plan on alibabacloud.com; APIs use aliyuncs.com",
             ),
             (
-                "bailing",
-                "Ant Group documents Ling on yuque.com; keys go to api.ant-ling.com",
-            ),
-            (
                 "bothub",
                 "Bothub documents its API on bothub.ru; keys go to openai.bothub.chat",
             ),
@@ -1847,6 +1890,14 @@ mod tests {
                 "volcengine-coding-plan",
                 "Volcengine documents Coding Plan on volcengine.com; its data plane uses volces.com",
             ),
+            ("frequency", "Frequency documents its standalone LLM on miraiminds.co and serves it at llm.scalefrequency.com"),
+            ("huawei-maas", "Huawei Cloud documents MaaS on huaweicloud.com; its OpenAI-compatible endpoint uses modelarts-maas.com"),
+            ("hubris", "Hubris redirects its published hubris.pw documentation to hubris.pro; its inference API now uses api.hubris.pro"),
+            ("klingai", "Kling documents its API on kling.ai; the global API uses api-singapore.klingai.com"),
+            ("lithosai", "LithosAI documents its API on lithosai.com; inference uses api.lithosai.cloud"),
+            ("stepping-stone", "stepping stone documents the service on stepping-stone.ch and uses llm.stoney-cloud.com for AI on Demand"),
+            ("uplinkswitch", "UplinkSwitch publishes docs on uplinkswitch.ai and documents the gateway on uplinkswitch.com"),
+            ("zerogpu", "ZeroGPU now publishes its docs and inference endpoint under the HeroGPU name at herogpu.com"),
         ];
         let mut unchecked_exemptions = std::collections::BTreeSet::new();
         for &(key, reason) in EXEMPTIONS {
@@ -1988,7 +2039,7 @@ mod tests {
                 [expected]
             );
         }
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.fusiform_provider_id = Some("anthropic");
         let document = "| Fusiform id | reason |\n| --- | --- |\n| anthropic | OAuth only |\n";
         assert_eq!(
@@ -2163,14 +2214,14 @@ mod tests {
 
     #[test]
     fn fusiform_routing_gate_uses_all_serves_across_both_catalogs() {
-        let mut api = API_KEY_PROVIDERS[0].clone();
+        let mut api = API_KEY_PROVIDERS[0];
         api.default_provider_ids = &["test-alias"];
         api.serves = &[Anthropic];
         let mut login = LOGIN_PROVIDERS[0];
         login.default_provider_ids = &["test-alias"];
         login.serves = &[OpenAI];
         assert_eq!(
-            fusiform_routing_resolutions(&[api.clone()], &[login], MODEL_VENDOR_FUSIFORM_IDS),
+            fusiform_routing_resolutions(&[api], &[login], MODEL_VENDOR_FUSIFORM_IDS),
             Err(vec!["test-alias must resolve to exactly one Fusiform id, got {\"anthropic\", \"openai\"}".to_owned()])
         );
         assert_eq!(
@@ -2191,7 +2242,7 @@ mod tests {
 
     #[test]
     fn fusiform_routing_gate_rejects_empty_or_unmapped_serves_but_accepts_direct_ids() {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.default_provider_ids = &["test-alias"];
         row.serves = &[];
         assert_eq!(
@@ -2254,7 +2305,8 @@ mod tests {
             KeyValidation::AwsApiKeyGet { url }
             | KeyValidation::FirecrawlCreditUsage { url }
             | KeyValidation::TinyFishWallet { url }
-            | KeyValidation::GetEndpoint { url, .. } => Some(url),
+            | KeyValidation::GetEndpoint { url, .. }
+            | KeyValidation::PostForInvalidKey { url, .. } => Some(url),
             KeyValidation::CloudflareWorkersAiModels { api_base } => Some(api_base),
             KeyValidation::Unvalidated { .. } => None,
         }
@@ -2337,7 +2389,7 @@ mod tests {
             &["api.openai.com", "api.openai.com"],
         ];
         for &hosts in BAD_HOSTS {
-            let mut row = original.clone();
+            let mut row = *original;
             row.hosts = hosts;
             assert!(!row_model_errors(&row).is_empty(), "accepted {hosts:?}");
         }
@@ -2348,7 +2400,7 @@ mod tests {
             "x-api-key:",
             "x-api-key\n",
         ] {
-            let mut row = original.clone();
+            let mut row = *original;
             row.auth = Some(AuthDescriptor {
                 header,
                 scheme: AuthScheme::Raw,
@@ -2356,17 +2408,17 @@ mod tests {
             assert!(row_model_errors(&row).contains(&"non-canonical header"));
         }
         for doc in ["http://docs.example", "not a URL", "https:opaque"] {
-            let mut row = original.clone();
+            let mut row = *original;
             row.hosts_doc = doc;
             assert!(row_model_errors(&row).contains(&"non-https documentation"));
         }
-        let mut row = original.clone();
+        let mut row = *original;
         row.auth = None;
         assert!(row_model_errors(&row).contains(&"missing auth"));
         row.validation = KeyValidation::Unvalidated { reason: "test" };
         assert!(row_model_errors(&row).contains(&"missing auth"));
-        row = api_key_provider("kagi").unwrap().clone();
-        row.validation = original.validation.clone();
+        row = *api_key_provider("kagi").unwrap();
+        row.validation = original.validation;
         assert!(row_model_errors(&row).contains(&"checked row without auth"));
     }
 
@@ -2455,7 +2507,7 @@ mod tests {
     fn api_key_evidence_gate_refuses_missing_extra_duplicate_and_differing_lines() {
         let header = "| row | url | date | status | error_code | code field |\n| --- | --- | --- | --- | --- | --- |\n";
         let line = "| openai | https://api.openai.com/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |\n";
-        let mut row = api_key_provider("openai").unwrap().clone();
+        let mut row = *api_key_provider("openai").unwrap();
         row.invalid_key = Some(InvalidKeyEvidence {
             status: 401,
             error_code: Some("invalid_api_key"),
@@ -2909,6 +2961,7 @@ mod tests {
             ("upstage", &["upstage"]),
             ("vivgrid", &["vivgrid"]),
             ("volcengine", &["volcengine"]),
+            ("voyage", &[]),
             ("vultr", &["vultr"]),
             ("wallaby", &["wallaby"]),
             ("wally", &["wally"]),
@@ -2929,6 +2982,95 @@ mod tests {
             ("vancine", &["vancine"]),
             ("volcengine-coding-plan", &["volcengine-coding-plan"]),
             ("byteplus", &["byteplus"]),
+            ("abliteratedllm", &["abliteratedllm"]),
+            ("adaption", &["adaption"]),
+            ("adzuki", &["adzuki"]),
+            ("aigrow", &["aigrow"]),
+            ("aipg", &["aipg"]),
+            ("aistupidlevel", &["aistupidlevel"]),
+            ("anonrouter", &["anonrouter"]),
+            ("apiko", &["apiko"]),
+            ("augure", &["augure"]),
+            ("autarcho", &["autarcho"]),
+            ("bumo", &["bumo"]),
+            ("cheapaimodel", &["cheapaimodel"]),
+            ("cheapest-token", &["cheapest-token"]),
+            ("cheapllm", &["cheapllm"]),
+            ("cloudcode", &["cloudcode"]),
+            ("concentrate", &["concentrate"]),
+            ("confidential-ai", &["confidential-ai"]),
+            ("dothoosh", &["dothoosh"]),
+            ("doubleword", &["doubleword"]),
+            ("entrim", &["entrim"]),
+            ("ezkielyna", &["ezkielyna"]),
+            ("fiftyx", &["fiftyx"]),
+            ("fortytwo", &["fortytwo"]),
+            ("frequency", &["frequency"]),
+            ("gisoo", &["gisoo"]),
+            ("graphn", &["graphn"]),
+            ("hostinger-router", &["hostinger-router"]),
+            ("hubris", &["hubris"]),
+            ("inferall", &["inferall"]),
+            ("inference-coop", &["inference-coop"]),
+            ("inferenceapis", &["inferenceapis"]),
+            ("inferris", &["inferris"]),
+            ("infersia", &["infersia"]),
+            ("isoquant", &["isoquant"]),
+            ("joingonka", &["joingonka"]),
+            ("jzstoken", &["jzstoken"]),
+            ("keln", &["keln"]),
+            ("kitani", &["kitani"]),
+            ("klavo", &["klavo"]),
+            ("korouter", &["korouter"]),
+            ("kunavo", &["kunavo"]),
+            ("lithosai", &["lithosai"]),
+            ("logits", &["logits"]),
+            ("lyceum", &["lyceum"]),
+            ("mallard", &["mallard"]),
+            ("moneo", &["moneo"]),
+            ("nokeep", &["nokeep"]),
+            ("oathbreaker", &["oathbreaker"]),
+            ("obscurify", &["obscurify"]),
+            ("outerlabs", &["outerlabs"]),
+            ("paraloncloud", &["paraloncloud"]),
+            ("phala", &["phala"]),
+            ("phase", &["phase"]),
+            ("powerspring", &["powerspring"]),
+            ("primalabs", &["primalabs"]),
+            ("proxystacks", &["proxystacks"]),
+            ("refuseless", &["refuseless"]),
+            ("ruapi", &["ruapi"]),
+            ("runcrate", &["runcrate"]),
+            ("sagg", &["sagg"]),
+            ("sandbase", &["sandbase"]),
+            ("sokkan", &["sokkan"]),
+            ("sparrowcodes", &["sparrowcodes"]),
+            ("steadyrouter", &["steadyrouter"]),
+            ("stepping-stone", &["stepping-stone"]),
+            ("superbot-gg", &["superbot-gg"]),
+            ("synthorai", &["synthorai"]),
+            ("teamorouter", &["teamorouter"]),
+            ("therouter", &["therouter"]),
+            ("toapis", &["toapis"]),
+            ("tokenify", &["tokenify"]),
+            ("tokenlab", &["tokenlab"]),
+            ("tokenwatt", &["tokenwatt"]),
+            ("trustedtokens", &["trustedtokens"]),
+            ("turion", &["turion"]),
+            ("uncensuredai", &["uncensuredai"]),
+            ("unrestricted", &["unrestricted"]),
+            ("uplinkswitch", &["uplinkswitch"]),
+            ("verda", &["verda"]),
+            ("watt", &["watt"]),
+            ("xxapi", &["xxapi"]),
+            ("zerogpu", &["zerogpu"]),
+            ("zro", &["zro"]),
+            ("decisionmodels", &["decisionmodels"]),
+            ("huawei-maas", &["huawei-maas"]),
+            ("meragpt", &["meragpt"]),
+            ("nodecode", &["nodecode"]),
+            ("rayline", &["rayline"]),
+            ("klingai", &[]),
         ];
         assert_eq!(
             API_KEY_PROVIDERS
@@ -2946,7 +3088,8 @@ mod tests {
                     category_defaults(&id)
                         .iter()
                         .any(|category| category == "media-provider"),
-                    matches!(*key, "openai" | "google" | "elevenlabs")
+                    matches!(*key, "openai" | "google")
+                        || MEDIA_ONLY_KEYS.contains(key)
                         || FUSIFORM_LLM_AND_MEDIA_KEYS.contains(key),
                     "{id}"
                 );
@@ -2968,12 +3111,12 @@ mod tests {
     fn both_catalogs_have_exact_owner_supplied_assignments() {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
-        // 9 search APIs, ElevenLabs for media, and 150 rows proposed from Fusiform's
-        // provider list.
-        assert_eq!(API_KEY_PROVIDERS.len(), 217);
+        // 9 search APIs, ElevenLabs for media, Voyage for embeddings, and 239 more
+        // rows from the Fusiform provider list (see docs/provider-key-evidence.md).
+        assert_eq!(API_KEY_PROVIDERS.len(), 307);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
-        // The category tests below pin the model, search and media rows and require
-        // every row to be listed.
+        // The category tests below pin the model, search, media and embedding rows
+        // and require every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
             .iter()
             .map(|entry| {
@@ -3125,7 +3268,7 @@ mod tests {
         "searxng",
     ];
 
-    const MEDIA_ONLY_KEYS: &[&str] = &["elevenlabs"];
+    const MEDIA_ONLY_KEYS: &[&str] = &["elevenlabs", "klingai"];
 
     /// Model providers added from Fusiform's provider list, each under its Fusiform id.
     const FUSIFORM_LLM_KEYS: &[&str] = &[
@@ -3279,6 +3422,94 @@ mod tests {
         "vancine",
         "volcengine-coding-plan",
         "byteplus",
+        "abliteratedllm",
+        "adaption",
+        "adzuki",
+        "aigrow",
+        "aipg",
+        "aistupidlevel",
+        "anonrouter",
+        "apiko",
+        "augure",
+        "autarcho",
+        "bumo",
+        "cheapaimodel",
+        "cheapest-token",
+        "cheapllm",
+        "cloudcode",
+        "concentrate",
+        "confidential-ai",
+        "dothoosh",
+        "doubleword",
+        "entrim",
+        "ezkielyna",
+        "fiftyx",
+        "fortytwo",
+        "frequency",
+        "gisoo",
+        "graphn",
+        "hostinger-router",
+        "hubris",
+        "inferall",
+        "inference-coop",
+        "inferenceapis",
+        "inferris",
+        "infersia",
+        "isoquant",
+        "joingonka",
+        "jzstoken",
+        "keln",
+        "kitani",
+        "klavo",
+        "korouter",
+        "kunavo",
+        "lithosai",
+        "logits",
+        "lyceum",
+        "mallard",
+        "moneo",
+        "nokeep",
+        "oathbreaker",
+        "obscurify",
+        "outerlabs",
+        "paraloncloud",
+        "phala",
+        "phase",
+        "powerspring",
+        "primalabs",
+        "proxystacks",
+        "refuseless",
+        "ruapi",
+        "runcrate",
+        "sagg",
+        "sandbase",
+        "sokkan",
+        "sparrowcodes",
+        "steadyrouter",
+        "stepping-stone",
+        "superbot-gg",
+        "synthorai",
+        "teamorouter",
+        "therouter",
+        "toapis",
+        "tokenify",
+        "tokenlab",
+        "tokenwatt",
+        "trustedtokens",
+        "turion",
+        "uncensuredai",
+        "unrestricted",
+        "uplinkswitch",
+        "verda",
+        "watt",
+        "xxapi",
+        "zerogpu",
+        "zro",
+        "decisionmodels",
+        "huawei-maas",
+        "meragpt",
+        "nodecode",
+        "rayline",
     ];
 
     /// The rows in `FUSIFORM_LLM_KEYS` whose Fusiform entry also lists audio, image or
@@ -3306,6 +3537,9 @@ mod tests {
         "requesty",
         "regolo-ai",
         "stepfun-cn",
+        "inference-coop",
+        "steadyrouter",
+        "zerogpu",
     ];
 
     /// Catalogued keys used by both model and web-search consumers.
@@ -3386,6 +3620,7 @@ mod tests {
                     || DUAL_USE_KEYS.contains(&entry.key)
                     || SEARCH_KEYS.contains(&entry.key)
                     || MEDIA_ONLY_KEYS.contains(&entry.key)
+                    || entry.key == "voyage"
                     || entry.key == "kiro"
                     || entry.key == "anthropic"
                     || entry.key == "inception"
@@ -3417,8 +3652,8 @@ mod tests {
             without_llm,
             SEARCH_KEYS
                 .iter()
-                .chain(MEDIA_ONLY_KEYS)
                 .copied()
+                .chain(["elevenlabs", "voyage", "klingai"])
                 .collect::<Vec<_>>()
         );
     }
@@ -3432,6 +3667,18 @@ mod tests {
             for id in [format!("apikey:{key}"), format!("apikey:{key}:work")] {
                 assert_eq!(category_defaults(&id), ["media-provider"], "{id}");
             }
+        }
+    }
+
+    #[test]
+    fn voyage_joins_fusiform_without_model_routing_defaults() {
+        let row = api_key_provider("voyage").unwrap();
+        assert_eq!(row.fusiform_provider_id, Some("voyage"));
+        assert_eq!(row.default_id, "apikey:voyage");
+        assert!(row.default_provider_ids.is_empty());
+        assert!(row.serves.is_empty());
+        for id in ["apikey:voyage", "apikey:voyage:work"] {
+            assert_eq!(category_defaults(id), ["embedding-provider"], "{id}");
         }
     }
 
@@ -3543,6 +3790,16 @@ mod tests {
                 "scaleway",
                 "stackit",
                 "volcengine-coding-plan",
+                "cheapllm",
+                "frequency",
+                "hostinger-router",
+                "inferris",
+                "oathbreaker",
+                "refuseless",
+                "turion",
+                "zerogpu",
+                "zro",
+                "decisionmodels",
             ]
         );
     }
@@ -3618,6 +3875,18 @@ mod tests {
                 "inception",
             ]
         );
+    }
+
+    #[test]
+    fn api_key_catalog_keys_are_unique() {
+        let mut keys = HashSet::new();
+        for row in API_KEY_PROVIDERS {
+            assert!(
+                keys.insert(row.key),
+                "duplicate API-key catalog key: {}",
+                row.key
+            );
+        }
     }
 
     #[test]
@@ -4188,6 +4457,7 @@ mod source_ownership_tests {
                 ("upstage", vec![]),
                 ("vivgrid", vec![]),
                 ("volcengine", vec![]),
+                ("voyage", vec![]),
                 ("vultr", vec![]),
                 ("wallaby", vec![]),
                 ("wally", vec![]),
@@ -4208,6 +4478,95 @@ mod source_ownership_tests {
                 ("vancine", vec![]),
                 ("volcengine-coding-plan", vec![]),
                 ("byteplus", vec![]),
+                ("abliteratedllm", vec![]),
+                ("adaption", vec![]),
+                ("adzuki", vec![]),
+                ("aigrow", vec![]),
+                ("aipg", vec![]),
+                ("aistupidlevel", vec![]),
+                ("anonrouter", vec![]),
+                ("apiko", vec![]),
+                ("augure", vec![]),
+                ("autarcho", vec![]),
+                ("bumo", vec![]),
+                ("cheapaimodel", vec![]),
+                ("cheapest-token", vec![]),
+                ("cheapllm", vec![]),
+                ("cloudcode", vec![]),
+                ("concentrate", vec![]),
+                ("confidential-ai", vec![]),
+                ("dothoosh", vec![]),
+                ("doubleword", vec![]),
+                ("entrim", vec![]),
+                ("ezkielyna", vec![]),
+                ("fiftyx", vec![]),
+                ("fortytwo", vec![]),
+                ("frequency", vec![]),
+                ("gisoo", vec![]),
+                ("graphn", vec![]),
+                ("hostinger-router", vec![]),
+                ("hubris", vec![]),
+                ("inferall", vec![]),
+                ("inference-coop", vec![]),
+                ("inferenceapis", vec![]),
+                ("inferris", vec![]),
+                ("infersia", vec![]),
+                ("isoquant", vec![]),
+                ("joingonka", vec![]),
+                ("jzstoken", vec![]),
+                ("keln", vec![]),
+                ("kitani", vec![]),
+                ("klavo", vec![]),
+                ("korouter", vec![]),
+                ("kunavo", vec![]),
+                ("lithosai", vec![]),
+                ("logits", vec![]),
+                ("lyceum", vec![]),
+                ("mallard", vec![]),
+                ("moneo", vec![]),
+                ("nokeep", vec![]),
+                ("oathbreaker", vec![]),
+                ("obscurify", vec![]),
+                ("outerlabs", vec![]),
+                ("paraloncloud", vec![]),
+                ("phala", vec![]),
+                ("phase", vec![]),
+                ("powerspring", vec![]),
+                ("primalabs", vec![]),
+                ("proxystacks", vec![]),
+                ("refuseless", vec![]),
+                ("ruapi", vec![]),
+                ("runcrate", vec![]),
+                ("sagg", vec![]),
+                ("sandbase", vec![]),
+                ("sokkan", vec![]),
+                ("sparrowcodes", vec![]),
+                ("steadyrouter", vec![]),
+                ("stepping-stone", vec![]),
+                ("superbot-gg", vec![]),
+                ("synthorai", vec![]),
+                ("teamorouter", vec![]),
+                ("therouter", vec![]),
+                ("toapis", vec![]),
+                ("tokenify", vec![]),
+                ("tokenlab", vec![]),
+                ("tokenwatt", vec![]),
+                ("trustedtokens", vec![]),
+                ("turion", vec![]),
+                ("uncensuredai", vec![]),
+                ("unrestricted", vec![]),
+                ("uplinkswitch", vec![]),
+                ("verda", vec![]),
+                ("watt", vec![]),
+                ("xxapi", vec![]),
+                ("zerogpu", vec![]),
+                ("zro", vec![]),
+                ("decisionmodels", vec![]),
+                ("huawei-maas", vec![]),
+                ("meragpt", vec![]),
+                ("nodecode", vec![]),
+                ("rayline", vec![]),
+                ("klingai", vec![]),
             ]
         );
         let login: Vec<_> = LOGIN_PROVIDERS

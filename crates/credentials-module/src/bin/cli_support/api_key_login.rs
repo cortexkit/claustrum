@@ -67,7 +67,7 @@ mod tests {
     use credentials_core::AuthDescriptor;
 
     fn probe_row(validation: KeyValidation) -> ApiKeyProvider {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.auth = Some(AuthDescriptor {
             header: if matches!(validation, KeyValidation::AnthropicMessages { .. }) {
                 "x-api-key"
@@ -204,7 +204,7 @@ mod tests {
                 (AuthScheme::Raw, "fixture-key"),
                 (AuthScheme::Bearer, "Bearer fixture-key"),
             ] {
-                let mut row = original.clone();
+                let mut row = *original;
                 row.auth = Some(AuthDescriptor {
                     header: "x-fixture-key",
                     scheme,
@@ -232,13 +232,20 @@ mod tests {
                         "get"
                     }
                     KeyValidation::CloudflareWorkersAiModels { .. } => "cloudflare",
+                    KeyValidation::PostForInvalidKey { .. } => "post-for-invalid-key",
                     KeyValidation::Unvalidated { .. } => unreachable!(),
                 };
                 variants.insert(variant);
                 let transport = FixtureTransport::ok(200, "{}");
+                let expected_outcome =
+                    if matches!(row.validation, KeyValidation::PostForInvalidKey { .. }) {
+                        ValidationOutcome::Warning("probe did not verify key (status 200)".into())
+                    } else {
+                        ValidationOutcome::Valid
+                    };
                 assert_eq!(
                     validate_key(&transport, &row, "fixture-key", Some(CLOUDFLARE_ACCOUNT)).await,
-                    ValidationOutcome::Valid,
+                    expected_outcome,
                     "{}",
                     row.key
                 );
@@ -265,11 +272,55 @@ mod tests {
                 "tinyfish",
                 "get",
                 "cloudflare",
+                "post-for-invalid-key",
                 "unvalidated"
             ]
             .into_iter()
             .collect()
         );
+    }
+
+    #[tokio::test]
+    async fn voyage_login_posts_an_unknown_model_and_refuses_only_the_exact_invalid_key_reply() {
+        let row = credentials_core::catalog::api_key_provider("voyage").unwrap();
+        let invalid_key = r#"{"detail":"Provided API key is invalid."}"#;
+        for (status, body, rejected) in [
+            (401, invalid_key, true),
+            (
+                401,
+                r#"{"detail":"Could not authorize this request"}"#,
+                false,
+            ),
+            (401, "not JSON", false),
+            (400, r#"{"detail":"Unknown model"}"#, false),
+            (403, invalid_key, false),
+            (429, "{}", false),
+            (200, "{}", false),
+        ] {
+            let transport = FixtureTransport::ok(status, body);
+            let outcome = validate_key(&transport, row, "fixture-key", None).await;
+            if rejected {
+                assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
+            } else {
+                assert!(
+                    matches!(outcome, ValidationOutcome::Warning(_)),
+                    "status {status}"
+                );
+            }
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            assert_eq!(request.url, "https://api.voyageai.com/v1/embeddings");
+            assert_eq!(request.content_type, "application/json");
+            assert_eq!(
+                request.headers,
+                [("authorization".to_owned(), "Bearer fixture-key".to_owned())]
+            );
+            assert_eq!(
+                request.body,
+                br#"{"input":["x"],"model":"ckcred-no-such-model"}"#
+            );
+        }
     }
 
     #[tokio::test]
@@ -300,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_checked_row_without_auth_sends_no_request_and_warns() {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.auth = None;
         let transport = FixtureTransport::new(Vec::new());
         assert_eq!(
@@ -622,7 +673,7 @@ mod tests {
         );
 
         // Raw Google key header.
-        let mut validation_goog = validation_bearer.clone();
+        let mut validation_goog = validation_bearer;
         validation_goog.auth = Some(AuthDescriptor {
             header: "x-goog-api-key",
             scheme: AuthScheme::Raw,
@@ -638,7 +689,7 @@ mod tests {
             vec![("x-goog-api-key".to_string(), "test-key".to_string())]
         );
 
-        let mut validation_brave = validation_bearer.clone();
+        let mut validation_brave = validation_bearer;
         validation_brave.auth = Some(AuthDescriptor {
             header: "x-subscription-token",
             scheme: AuthScheme::Raw,

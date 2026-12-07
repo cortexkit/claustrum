@@ -1,4 +1,5 @@
-use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
+use crate::desktop_confirm::OperatorConfirmation;
+use crate::operator_confirmation::{confirmed, refused, StandIn};
 use credentials_core::{
     agent_secret::{
         self, AskingScope, FlowIdentity, SecretFlowApproval, SecretMaterial, SecretScope,
@@ -8,8 +9,7 @@ use credentials_core::{
     AdminOpBody,
 };
 use serde_json::Value;
-use std::sync::Mutex;
-use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
+use subc_protocol::session::OperatorConfirmRequest;
 
 mod phone_connect {
     use super::*;
@@ -28,39 +28,6 @@ const COMPUTER_FP: &str = "00000000000000000000000000000011";
 const DEV_FP: &str = "00000000000000000000000000000000";
 const NAME: &str = "operations-key";
 const AGENT: &str = "agent_4444444444444444";
-
-struct StandIn {
-    requests: Mutex<Vec<OperatorConfirmRequest>>,
-    reply: Value,
-    during_prompt: Option<Box<dyn Fn() + Send + Sync>>,
-}
-
-#[async_trait::async_trait]
-impl OperatorConfirmation for StandIn {
-    async fn confirm(
-        &self,
-        request: OperatorConfirmRequest,
-    ) -> Result<OperatorConfirmReply, ConfirmFailure> {
-        self.requests.lock().unwrap().push(request);
-        if let Some(hook) = &self.during_prompt {
-            hook();
-        }
-        if self.reply.get("code").is_some() {
-            return Err(ConfirmFailure::Refused(
-                serde_json::from_value(self.reply.clone()).unwrap(),
-            ));
-        }
-        Ok(serde_json::from_value(self.reply.clone()).unwrap())
-    }
-}
-
-fn confirmed() -> Value {
-    json!({"op":"operator.confirm", "outcome":"confirmed"})
-}
-
-fn refused(code: &str, detail: Value) -> Value {
-    json!({"code":code,"message":"test refusal","detail":detail})
-}
 
 async fn setup(stamped: bool, enabled: bool, reply: Value) -> (Rig, Arc<StandIn>) {
     setup_with_hook(stamped, enabled, reply, None).await
@@ -82,13 +49,7 @@ async fn setup_with_hook(
             AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
         )
         .unwrap();
-    let stand = Arc::new(StandIn {
-        requests: Mutex::default(),
-        reply,
-        during_prompt: hook,
-    });
-    rig.admin
-        .attach_desktop_confirmation(Arc::clone(&stand) as Arc<dyn OperatorConfirmation>);
+    let stand = StandIn::attach(&rig.admin, Ok(reply), hook);
     (rig, stand)
 }
 

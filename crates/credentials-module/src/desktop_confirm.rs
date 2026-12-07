@@ -1,4 +1,4 @@
-//! Operator confirmation for unsigned, daemon-stamped desktop card answers.
+//! System prompts for trusted desktop operations and approvals without a phone signature.
 use crate::secret_phone::{self, PhoneAnswer};
 use credentials_core::{
     agent_secret::SecretError,
@@ -68,15 +68,15 @@ pub(crate) async fn serve(
         Err(error) => return Some(secret_phone::answer(Err(error))),
     };
 
-    if let Some(refusal) = confirm(daemon, route, method, checked.summary()).await {
-        return Some(refusal);
+    let request = OperatorConfirmRequest::new(checked.summary(), route.channel, route.epoch);
+    if let Err(refusal) = require_confirmation(daemon, request, method).await {
+        return Some(PhoneAnswer::Reply(refusal));
     }
 
     let clock = secret_phone::broker_action_clock();
     let result = tokio::task::spawn_blocking(move || store.commit_desktop_approval(checked, clock))
         .await
         .unwrap_or(Err(SecretError::StoreError));
-    tracing::info!(target: "approvals", operation = method, outcome = "confirmed");
     Some(secret_phone::answer(result))
 }
 
@@ -103,47 +103,48 @@ pub(crate) async fn serve_batch(
         Ok(DesktopBatchCheck::Reply(reply)) => return PhoneAnswer::Reply(reply),
         Err(error) => return secret_phone::answer(Err(error)),
     };
-    if let Some(refusal) = confirm(daemon, route, BATCH_OP, batch.summary()).await {
-        return refusal;
+    let request = OperatorConfirmRequest::new(batch.summary(), route.channel, route.epoch);
+    if let Err(refusal) = require_confirmation(daemon, request, BATCH_OP).await {
+        return PhoneAnswer::Reply(refusal);
     }
     let clock = secret_phone::broker_action_clock();
     let result =
         tokio::task::spawn_blocking(move || store.commit_desktop_approval_batch(batch, clock))
             .await
             .unwrap_or(Err(SecretError::StoreError));
-    tracing::info!(target: "approvals", operation = BATCH_OP, outcome = "confirmed");
     secret_phone::answer(result)
 }
 
-async fn confirm(
+pub(crate) async fn require_confirmation(
     daemon: Option<&dyn OperatorConfirmation>,
-    route: EnvelopeHeader,
+    request: OperatorConfirmRequest,
     method: &str,
-    summary: &str,
-) -> Option<PhoneAnswer> {
-    let request = OperatorConfirmRequest::new(summary, route.channel, route.epoch);
+) -> Result<(), Value> {
     let result = match daemon {
         Some(daemon) => daemon.confirm(request).await,
         None => Err(ConfirmFailure::Unavailable("unsupported_platform")),
     };
-    let refusal = match result {
-        Ok(reply) if reply.outcome == "confirmed" => None,
-        Ok(_) => Some(unavailable("provider_error")),
-        Err(error) => Some(confirmation_refusal(method, error)),
+    let result = match result {
+        Ok(reply) if reply.outcome == "confirmed" => Ok(()),
+        Ok(_) => Err(unavailable("provider_error")),
+        Err(error) => Err(confirmation_refusal(method, error)),
     };
-    if refusal.is_some() {
-        tracing::info!(target: "approvals", operation = method, outcome = "not_confirmed");
-    }
-    refusal
+    let outcome = if result.is_ok() {
+        "confirmed"
+    } else {
+        "not_confirmed"
+    };
+    tracing::info!(target: "approvals", operation = method, outcome);
+    result
 }
 
-fn unavailable(reason: &str) -> PhoneAnswer {
-    PhoneAnswer::Reply(json!({"error": {
+fn unavailable(reason: &str) -> Value {
+    json!({"error": {
         "code": "approval_unavailable", "class": "transient", "reason": reason,
-    }}))
+    }})
 }
 
-fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> PhoneAnswer {
+fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> Value {
     let error = match failure {
         ConfirmFailure::Unavailable(reason) => return unavailable(reason),
         ConfirmFailure::Refused(error) => error,
@@ -173,7 +174,7 @@ fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> PhoneAnswer {
                     reply["retry_after_ms"] = json!(delay);
                 }
             }
-            PhoneAnswer::Reply(json!({"error": reply}))
+            json!({"error": reply})
         }
         (
             error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -194,7 +195,7 @@ fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> PhoneAnswer {
             _,
         ) => {
             tracing::warn!(target: "approvals", operation = method, code, "daemon refused the vault's confirmation request");
-            secret_phone::answer(Err(SecretError::StoreError))
+            SecretError::StoreError.body()
         }
         _ => unavailable("provider_error"),
     }

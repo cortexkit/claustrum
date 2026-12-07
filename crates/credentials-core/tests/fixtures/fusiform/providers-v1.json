@@ -1,6 +1,6 @@
 {
   "format": "providers-v1",
-  "snapshot_fetched_at": "2026-11-14T16:28:52Z",
+  "snapshot_fetched_at": "2026-11-25T17:50:37Z",
   "providers": [
     {
       "id": "302ai",
@@ -29,6 +29,18 @@
       ]
     },
     {
+      "id": "abliteratedllm",
+      "name": "AbliteratedLLM",
+      "doc": "https://abliteratedllm.dev/docs/models",
+      "source": "models.dev",
+      "env": [
+        "ABLITERATEDLLM_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "abliteration-ai",
       "name": "abliteration.ai",
       "doc": "https://docs.abliteration.ai/models",
@@ -47,6 +59,30 @@
       "source": "models.dev",
       "env": [
         "ABOVE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "adaption",
+      "name": "Adaption",
+      "doc": "https://docs.adaptionlabs.ai",
+      "source": "models.dev",
+      "env": [
+        "ADAPTION_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "adzuki",
+      "name": "Adzuki AI",
+      "doc": "https://adzukiai.com/docs",
+      "source": "models.dev",
+      "env": [
+        "ADZUKI_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -113,6 +149,18 @@
       ]
     },
     {
+      "id": "aigrow",
+      "name": "AIGROW",
+      "doc": "https://aigrow.gg/ai-api/guide",
+      "source": "models.dev",
+      "env": [
+        "AIGROW_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "aihubmix",
       "name": "AIHubMix",
       "doc": "https://docs.aihubmix.com",
@@ -145,6 +193,30 @@
       "source": "models.dev",
       "env": [
         "AINETCAFE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "aipg",
+      "name": "AI Power Grid",
+      "doc": "https://aipowergrid.io/docs/integrations",
+      "source": "models.dev",
+      "env": [
+        "AIPG_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "aistupidlevel",
+      "name": "AI Stupid Level",
+      "doc": "https://aistupidlevel.info/router/docs",
+      "source": "models.dev",
+      "env": [
+        "AISTUPIDLEVEL_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -184,7 +256,10 @@
       ],
       "output_modalities": [
         "audio",
-        "text"
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -197,7 +272,10 @@
       ],
       "output_modalities": [
         "audio",
-        "text"
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -264,7 +342,10 @@
         "AWS_BEARER_TOKEN_BEDROCK"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "embedding",
+        "text",
+        "video"
       ]
     },
     {
@@ -286,6 +367,19 @@
       "source": "models.dev",
       "env": [
         "AMD_API_KEY"
+      ],
+      "output_modalities": [
+        "audio",
+        "text"
+      ]
+    },
+    {
+      "id": "anonrouter",
+      "name": "AnonRouter",
+      "doc": "https://docs.anonrouter.ai/models",
+      "source": "models.dev",
+      "env": [
+        "ANONROUTER_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -316,6 +410,18 @@
       ]
     },
     {
+      "id": "apiko",
+      "name": "APIKO",
+      "doc": "https://apiko.app/docs/introduction",
+      "source": "models.dev",
+      "env": [
+        "APIKO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "arcee",
       "name": "Arcee",
       "doc": "https://docs.arcee.ai",
@@ -340,12 +446,36 @@
       ]
     },
     {
+      "id": "augure",
+      "name": "Augure",
+      "doc": "https://augureai.ca/docs/api",
+      "source": "models.dev",
+      "env": [
+        "AUGURE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "auriko",
       "name": "Auriko",
       "doc": "https://docs.auriko.ai",
       "source": "models.dev",
       "env": [
         "AURIKO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "autarcho",
+      "name": "Autarcho",
+      "doc": "https://autarcho.com/use/",
+      "source": "models.dev",
+      "env": [
+        "AUTARCHO_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -367,29 +497,15 @@
       ]
     },
     {
-      "id": "azure-cognitive-services",
-      "name": "Azure Cognitive Services",
-      "doc": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
-      "source": "models.dev",
-      "env": [
-        "AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",
-        "AZURE_COGNITIVE_SERVICES_API_KEY"
-      ],
-      "output_modalities": [
-        "embedding",
-        "image",
-        "text"
-      ]
-    },
-    {
       "id": "bailing",
       "name": "Bailing",
-      "doc": "https://alipaytbox.yuque.com/sxs0ba/ling/intro",
+      "doc": "https://developer.ant-ling.com/zh-CN/docs",
       "source": "models.dev",
       "env": [
         "BAILING_API_TOKEN"
       ],
       "output_modalities": [
+        "image",
         "text"
       ]
     },
@@ -475,12 +591,50 @@
       "output_modalities": []
     },
     {
+      "id": "bumo",
+      "name": "Bumo Router",
+      "doc": "https://bumo.ai/docs/api",
+      "source": "models.dev",
+      "env": [
+        "BUMO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "butler",
+      "name": "Butler",
+      "doc": "https://butlercompute.com/platform/",
+      "source": "models.dev",
+      "env": [
+        "BUTLER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "byteplus",
       "name": "BytePlus ModelArk",
       "doc": "https://docs.byteplus.com/en/docs/ModelArk/1529329",
       "source": "models.dev",
       "env": [
         "BYTEPLUS_API_KEY"
+      ],
+      "output_modalities": [
+        "audio",
+        "text",
+        "video"
+      ]
+    },
+    {
+      "id": "cedarllm",
+      "name": "CedarLLM",
+      "doc": "https://cedarllm.com/docs",
+      "source": "models.dev",
+      "env": [
+        "CEDARLLM_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -493,6 +647,42 @@
       "source": "models.dev",
       "env": [
         "CEREBRAS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "cheapaimodel",
+      "name": "cheapaimodel",
+      "doc": "https://cheapaimodel.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "CHEAPAIMODEL_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "cheapest-token",
+      "name": "CheapestToken",
+      "doc": "https://cheapest-token.com/docs/opencode",
+      "source": "models.dev",
+      "env": [
+        "CHEAPEST_TOKEN_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "cheapllm",
+      "name": "cheapllm.shop",
+      "doc": "https://cheapllm.shop/docs",
+      "source": "models.dev",
+      "env": [
+        "CHEAPLLM_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -547,6 +737,18 @@
       ]
     },
     {
+      "id": "cloudcode",
+      "name": "CloudCode.ONE",
+      "doc": "https://cloudcode.one",
+      "source": "models.dev",
+      "env": [
+        "CLOUDCODE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "cloudferro-sherlock",
       "name": "CloudFerro Sherlock",
       "doc": "https://docs.sherlock.cloudferro.com/",
@@ -569,7 +771,10 @@
         "CLOUDFLARE_GATEWAY_ID"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -582,6 +787,8 @@
         "CLOUDFLARE_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
+        "image",
         "text"
       ]
     },
@@ -594,6 +801,7 @@
         "COHERE_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -604,6 +812,30 @@
       "source": "models.dev",
       "env": [
         "CMD_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "concentrate",
+      "name": "Concentrate",
+      "doc": "https://concentrate.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "CONCENTRATE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "confidential-ai",
+      "name": "Confidential AI",
+      "doc": "https://confidential.ai/docs/inference-api/get-started",
+      "source": "models.dev",
+      "env": [
+        "CONFIDENTIAL_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -679,6 +911,19 @@
         "DATABRICKS_TOKEN"
       ],
       "output_modalities": [
+        "embedding",
+        "text"
+      ]
+    },
+    {
+      "id": "decisionmodels",
+      "name": "Decision Models",
+      "doc": "https://decisionmodels.io/models",
+      "source": "models.dev",
+      "env": [
+        "DECISIONMODELS_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -691,6 +936,7 @@
         "DEEPINFRA_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -731,6 +977,31 @@
         "DINFERENCE_API_KEY"
       ],
       "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "dothoosh",
+      "name": "DotHoosh",
+      "doc": "https://gateway.dothoosh.com/docs",
+      "source": "models.dev",
+      "env": [
+        "DOTHOOSH_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "doubleword",
+      "name": "Doubleword",
+      "doc": "https://docs.doubleword.ai/inference-api/models",
+      "source": "models.dev",
+      "env": [
+        "DOUBLEWORD_API_KEY"
+      ],
+      "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -786,11 +1057,14 @@
     {
       "id": "elevenlabs",
       "name": "ElevenLabs",
-      "doc": "https://elevenlabs.io/docs/overview/intro",
-      "source": "hand_kept",
-      "env": [],
+      "doc": "https://elevenlabs.io/docs/overview/models",
+      "source": "models.dev",
+      "env": [
+        "ELEVENLABS_API_KEY"
+      ],
       "output_modalities": [
-        "audio"
+        "audio",
+        "text"
       ]
     },
     {
@@ -818,6 +1092,19 @@
       ]
     },
     {
+      "id": "entrim",
+      "name": "Entrim",
+      "doc": "https://docs.entrim.ai/model-api/",
+      "source": "models.dev",
+      "env": [
+        "ENTRIM_API_KEY"
+      ],
+      "output_modalities": [
+        "embedding",
+        "text"
+      ]
+    },
+    {
       "id": "evroc",
       "name": "evroc",
       "doc": "https://docs.evroc.com/products/think/overview.html",
@@ -840,6 +1127,18 @@
       "output_modalities": []
     },
     {
+      "id": "ezkielyna",
+      "name": "Ezkielyna",
+      "doc": "https://ezkielyna.store/models",
+      "source": "models.dev",
+      "env": [
+        "EZKIELYNA_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "fastrouter",
       "name": "FastRouter",
       "doc": "https://fastrouter.ai/models",
@@ -848,9 +1147,22 @@
         "FASTROUTER_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "image",
         "text",
         "video"
+      ]
+    },
+    {
+      "id": "fiftyx",
+      "name": "50X",
+      "doc": "https://ai.50x.energy/docs",
+      "source": "models.dev",
+      "env": [
+        "FIFTYX_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
       ]
     },
     {
@@ -871,6 +1183,7 @@
         "FIREWORKS_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -883,12 +1196,36 @@
       "output_modalities": []
     },
     {
+      "id": "fortytwo",
+      "name": "Fortytwo",
+      "doc": "https://docs.fortytwo.network/docs/models",
+      "source": "models.dev",
+      "env": [
+        "FORTYTWO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "freemodel",
       "name": "FreeModel",
       "doc": "https://freemodel.dev",
       "source": "models.dev",
       "env": [
         "FREEMODEL_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "frequency",
+      "name": "Frequency",
+      "doc": "https://docs.miraiminds.co/v2/llm",
+      "source": "models.dev",
+      "env": [
+        "FREQUENCY_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -913,6 +1250,18 @@
       "source": "models.dev",
       "env": [
         "FROGBOT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "gisoo",
+      "name": "Gisoo",
+      "doc": "https://gisoo.pro/docs/models",
+      "source": "models.dev",
+      "env": [
+        "GISOO_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -968,7 +1317,8 @@
         "audio",
         "embedding",
         "image",
-        "text"
+        "text",
+        "video"
       ]
     },
     {
@@ -985,18 +1335,17 @@
         "audio",
         "embedding",
         "image",
-        "text"
+        "text",
+        "video"
       ]
     },
     {
-      "id": "google-vertex-anthropic",
-      "name": "Vertex (Anthropic)",
-      "doc": "https://cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude",
+      "id": "graphn",
+      "name": "GraphN",
+      "doc": "https://graphn.ai/docs/getting-started",
       "source": "models.dev",
       "env": [
-        "GOOGLE_VERTEX_PROJECT",
-        "GOOGLE_VERTEX_LOCATION",
-        "GOOGLE_APPLICATION_CREDENTIALS"
+        "GRAPHN_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1064,12 +1413,48 @@
       ]
     },
     {
+      "id": "hostinger-router",
+      "name": "Hostinger Router",
+      "doc": "https://www.hostinger.com/ai-router",
+      "source": "models.dev",
+      "env": [
+        "HOSTINGER_ROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "hpc-ai",
       "name": "HPC-AI",
       "doc": "https://www.hpc-ai.com/doc/docs/quickstart/",
       "source": "models.dev",
       "env": [
         "HPC_AI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "huawei-maas",
+      "name": "Huawei Cloud MAAS",
+      "doc": "https://support.huaweicloud.com/model-call-maas/model-call-021.html",
+      "source": "models.dev",
+      "env": [
+        "MAAS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "hubris",
+      "name": "Hubris",
+      "doc": "https://hubris.pw/models",
+      "source": "models.dev",
+      "env": [
+        "HUBRIS_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1085,6 +1470,18 @@
       ],
       "output_modalities": [
         "embedding",
+        "text"
+      ]
+    },
+    {
+      "id": "humain",
+      "name": "HUMAIN",
+      "doc": "https://platform.node.humain.com",
+      "source": "models.dev",
+      "env": [
+        "HUMAIN_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -1161,6 +1558,18 @@
       ]
     },
     {
+      "id": "inferall",
+      "name": "InferAll",
+      "doc": "https://inferall.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "INFERALL_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "inference",
       "name": "Inference",
       "doc": "https://inference.net/models",
@@ -1170,6 +1579,55 @@
       ],
       "output_modalities": [
         "embedding",
+        "text"
+      ]
+    },
+    {
+      "id": "inference-coop",
+      "name": "Inference Cooperative",
+      "doc": "https://inference.coop",
+      "source": "models.dev",
+      "env": [
+        "INFERENCE_COOP_API_KEY"
+      ],
+      "output_modalities": [
+        "image",
+        "text"
+      ]
+    },
+    {
+      "id": "inferenceapis",
+      "name": "Inference APIs",
+      "doc": "https://inferenceapis.com/models",
+      "source": "models.dev",
+      "env": [
+        "INFERENCEAPIS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "inferris",
+      "name": "Inferris",
+      "doc": "https://inferris.ai/developers.md",
+      "source": "models.dev",
+      "env": [
+        "INFERRIS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "infersia",
+      "name": "Infersia",
+      "doc": "https://infersia.com/models",
+      "source": "models.dev",
+      "env": [
+        "INFERSIA_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -1213,12 +1671,36 @@
       ]
     },
     {
+      "id": "isoquant",
+      "name": "Isoquant",
+      "doc": "https://isoquant.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "ISOQUANT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "iteracompute",
       "name": "IteraCompute",
       "doc": "https://iteracompute.com/docs.html",
       "source": "models.dev",
       "env": [
         "ITERACOMPUTE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "jad-ai",
+      "name": "Jad AI",
+      "doc": "https://jadai.freesrv.com/docs",
+      "source": "models.dev",
+      "env": [
+        "JAD_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1258,6 +1740,30 @@
       "output_modalities": []
     },
     {
+      "id": "joingonka",
+      "name": "JoinGonka",
+      "doc": "https://gate.joingonka.ai/docs/models",
+      "source": "models.dev",
+      "env": [
+        "JOINGONKA_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "jzstoken",
+      "name": "JZSTOKEN",
+      "doc": "https://jzstoken.com",
+      "source": "models.dev",
+      "env": [
+        "JZSTOKEN_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "kagi",
       "name": "Kagi",
       "doc": "https://kagi.com/api/docs",
@@ -1265,6 +1771,18 @@
       "kind": "web_search",
       "env": [],
       "output_modalities": []
+    },
+    {
+      "id": "keln",
+      "name": "Keln",
+      "doc": "https://docs.keln.ai/models-pricing/",
+      "source": "models.dev",
+      "env": [
+        "KELN_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
     },
     {
       "id": "kenari",
@@ -1277,7 +1795,8 @@
       "output_modalities": [
         "audio",
         "image",
-        "text"
+        "text",
+        "video"
       ]
     },
     {
@@ -1337,12 +1856,61 @@
       "output_modalities": []
     },
     {
+      "id": "kitani",
+      "name": "Kitani",
+      "doc": "https://kitani.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "KITANI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "klavo",
+      "name": "Klavo AI",
+      "doc": "https://ai.klavo.ru/docs",
+      "source": "models.dev",
+      "env": [
+        "KLAVO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "klingai",
+      "name": "Kling AI",
+      "doc": "https://kling.ai/document-api/guides/get-started/overview",
+      "source": "models.dev",
+      "env": [
+        "KLINGAI_API_KEY"
+      ],
+      "output_modalities": [
+        "image",
+        "video"
+      ]
+    },
+    {
       "id": "klokintegration",
       "name": "klokintegration.se",
       "doc": "https://klokintegration.se/docs/ai-api",
       "source": "models.dev",
       "env": [
         "KLOKINTEGRATION_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "korouter",
+      "name": "KoRouter",
+      "doc": "https://korouter.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "KOROUTER_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1373,12 +1941,12 @@
       ]
     },
     {
-      "id": "lilac",
-      "name": "Lilac",
-      "doc": "https://docs.getlilac.com/inference/models",
+      "id": "kunavo",
+      "name": "Kunavo",
+      "doc": "https://kunavo.com/docs/quickstart?utm_source=models.dev&utm_medium=directory",
       "source": "models.dev",
       "env": [
-        "LILAC_API_KEY"
+        "KUNAVO_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1391,6 +1959,18 @@
       "source": "models.dev",
       "env": [
         "LIQUID_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "lithosai",
+      "name": "LithosAI",
+      "doc": "https://docs.lithosai.com",
+      "source": "models.dev",
+      "env": [
+        "LITHOSAI_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1457,6 +2037,18 @@
       ]
     },
     {
+      "id": "logits",
+      "name": "Logits",
+      "doc": "https://logits.com/docs",
+      "source": "models.dev",
+      "env": [
+        "LOGITS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "longcat",
       "name": "LongCat",
       "doc": "https://longcat.chat/platform/docs/",
@@ -1493,12 +2085,37 @@
       ]
     },
     {
+      "id": "lyceum",
+      "name": "Lyceum",
+      "doc": "https://docs.lyceum.technology/docs/inference/serverless",
+      "source": "models.dev",
+      "env": [
+        "LYCEUM_API_KEY"
+      ],
+      "output_modalities": [
+        "embedding",
+        "text"
+      ]
+    },
+    {
       "id": "lynkr",
       "name": "Lynkr",
       "doc": "https://github.com/Fast-Editor/Lynkr",
       "source": "models.dev",
       "env": [
         "LYNKR_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "mallard",
+      "name": "Mallard AI",
+      "doc": "https://mallardai.co.uk/docs/",
+      "source": "models.dev",
+      "env": [
+        "MALLARD_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1529,6 +2146,18 @@
       ]
     },
     {
+      "id": "meragpt",
+      "name": "meraGPT",
+      "doc": "https://meragpt.com/docs/models",
+      "source": "models.dev",
+      "env": [
+        "MERAGPT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "merge-gateway",
       "name": "Merge Gateway",
       "doc": "https://docs.merge.dev/merge-gateway",
@@ -1537,6 +2166,7 @@
         "MERGE_GATEWAY_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "embedding",
         "image",
         "text"
@@ -1551,6 +2181,7 @@
         "META_MODEL_API_KEY"
       ],
       "output_modalities": [
+        "image",
         "text"
       ]
     },
@@ -1563,7 +2194,10 @@
         "MINIMAX_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -1575,7 +2209,10 @@
         "MINIMAX_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -1613,6 +2250,7 @@
       "output_modalities": [
         "audio",
         "embedding",
+        "image",
         "text"
       ]
     },
@@ -1701,6 +2339,18 @@
       ]
     },
     {
+      "id": "moneo",
+      "name": "Moneo",
+      "doc": "https://moneo.one/api.html",
+      "source": "models.dev",
+      "env": [
+        "MONEO_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "moonshotai",
       "name": "Moonshot AI",
       "doc": "https://platform.moonshot.ai/docs/api/chat",
@@ -1769,7 +2419,6 @@
         "NAN_API_KEY"
       ],
       "output_modalities": [
-        "image",
         "text"
       ]
     },
@@ -1822,6 +2471,7 @@
         "NEON_AI_GATEWAY_TOKEN"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -1844,6 +2494,30 @@
       "source": "models.dev",
       "env": [
         "NEURALWATT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "nodecode",
+      "name": "Nodecode",
+      "doc": "https://nodecode.ai/docs/models",
+      "source": "models.dev",
+      "env": [
+        "NODECODE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "nokeep",
+      "name": "nokeep",
+      "doc": "https://nokeep.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "NOKEEP_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1888,6 +2562,30 @@
         "image",
         "text",
         "video"
+      ]
+    },
+    {
+      "id": "oathbreaker",
+      "name": "Oathbreaker AI",
+      "doc": "https://oathbreaker.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "OATHBREAKER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "obscurify",
+      "name": "Obscurify.ai",
+      "doc": "https://obscurify.ai/api-docs",
+      "source": "models.dev",
+      "env": [
+        "OBSCURIFY_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
       ]
     },
     {
@@ -1950,7 +2648,11 @@
         "OPENCODE_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -1962,6 +2664,7 @@
         "OPENCODE_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -1987,6 +2690,7 @@
       ],
       "output_modalities": [
         "audio",
+        "embedding",
         "image",
         "text",
         "video"
@@ -2017,6 +2721,18 @@
       ]
     },
     {
+      "id": "outerlabs",
+      "name": "Outer Labs",
+      "doc": "https://outerlabs.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "OUTERLABS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "ovhcloud",
       "name": "OVHcloud AI Endpoints",
       "doc": "https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog//",
@@ -2036,6 +2752,18 @@
       "kind": "web_search",
       "env": [],
       "output_modalities": []
+    },
+    {
+      "id": "paraloncloud",
+      "name": "ParalonCloud",
+      "doc": "https://paraloncloud.com/docs/inference-api",
+      "source": "models.dev",
+      "env": [
+        "PARALONCLOUD_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
     },
     {
       "id": "pareto",
@@ -2082,6 +2810,31 @@
         "PERPLEXITY_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
+        "text"
+      ]
+    },
+    {
+      "id": "phala",
+      "name": "Phala",
+      "doc": "https://docs.phala.com/phala-cloud/confidential-ai/confidential-model/confidential-ai-api",
+      "source": "models.dev",
+      "env": [
+        "PHALA_AI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "phase",
+      "name": "Phase Router",
+      "doc": "https://router.phase.xyz/models",
+      "source": "models.dev",
+      "env": [
+        "PHASE_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -2125,6 +2878,30 @@
       ]
     },
     {
+      "id": "powerspring",
+      "name": "Powerspring",
+      "doc": "https://powerspring.eu/models",
+      "source": "models.dev",
+      "env": [
+        "POWERSPRING_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "primalabs",
+      "name": "PrimaLabs",
+      "doc": "https://docs.primalabs.ai/inference/models",
+      "source": "models.dev",
+      "env": [
+        "PRIMALABS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "prime",
       "name": "Prime Inference",
       "doc": "https://docs.primeintellect.ai/inference/overview",
@@ -2146,6 +2923,18 @@
       ],
       "output_modalities": [
         "embedding",
+        "text"
+      ]
+    },
+    {
+      "id": "proxystacks",
+      "name": "ProxyStacks Relay",
+      "doc": "https://proxystacks.com/en/docs/opencode",
+      "source": "models.dev",
+      "env": [
+        "RELAY_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -2204,12 +2993,36 @@
       "output_modalities": []
     },
     {
+      "id": "rayline",
+      "name": "Rayline",
+      "doc": "https://docs.rayline.ai/tools/opencode",
+      "source": "models.dev",
+      "env": [
+        "RAYLINE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "reflection",
       "name": "Reflection",
       "doc": "https://developers.reflection.ai/models",
       "source": "models.dev",
       "env": [
         "REFLECTION_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "refuseless",
+      "name": "Refuseless",
+      "doc": "https://docs.refuseless.com/models",
+      "source": "models.dev",
+      "env": [
+        "REFUSELESS_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2255,12 +3068,48 @@
       ]
     },
     {
+      "id": "ruapi",
+      "name": "RuAPI",
+      "doc": "https://www.ruapi.ai/pricing?lng=en",
+      "source": "models.dev",
+      "env": [
+        "RUAPI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "runcrate",
+      "name": "Runcrate",
+      "doc": "https://www.runcrate.ai/docs/models/overview",
+      "source": "models.dev",
+      "env": [
+        "RUNCRATE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "runinfra",
       "name": "RunInfra",
       "doc": "https://runinfra.ai/docs",
       "source": "models.dev",
       "env": [
         "RUNINFRA_GATEWAY_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "sagg",
+      "name": "SAGG",
+      "doc": "https://api.privatedeskai.com/docs",
+      "source": "models.dev",
+      "env": [
+        "SAGG_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2303,6 +3152,18 @@
       ]
     },
     {
+      "id": "sandbase",
+      "name": "SandBase",
+      "doc": "https://www.sandbase.ai/docs/model-api-reference/llm-models",
+      "source": "models.dev",
+      "env": [
+        "SANDBASE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "sap-ai-core",
       "name": "SAP AI Core",
       "doc": "https://help.sap.com/docs/sap-ai-core",
@@ -2318,7 +3179,7 @@
     {
       "id": "sarvam",
       "name": "Sarvam AI",
-      "doc": "https://docs.sarvam.ai/api-reference-docs/getting-started/models",
+      "doc": "https://docs.sarvam.ai/api/token-factory/models",
       "source": "models.dev",
       "env": [
         "SARVAM_API_KEY"
@@ -2439,6 +3300,30 @@
       ]
     },
     {
+      "id": "sokkan",
+      "name": "SOKKAN Router",
+      "doc": "https://router.sokkan.ch/docs",
+      "source": "models.dev",
+      "env": [
+        "SOKKAN_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "sparrowcodes",
+      "name": "SparrowCodes",
+      "doc": "https://sparrowcodes.com/models",
+      "source": "models.dev",
+      "env": [
+        "SPARROWCODES_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "stackit",
       "name": "STACKIT",
       "doc": "https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models",
@@ -2460,6 +3345,19 @@
         "STANDARDCOMPUTE_API_KEY"
       ],
       "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "steadyrouter",
+      "name": "SteadyRouter",
+      "doc": "https://www.steadyrouter.com/site/docs.html?utm_source=models.dev",
+      "source": "models.dev",
+      "env": [
+        "STEADYROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "image",
         "text"
       ]
     },
@@ -2498,6 +3396,7 @@
         "STEPFUN_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "text"
       ]
     },
@@ -2510,6 +3409,20 @@
         "STEPFUN_API_KEY"
       ],
       "output_modalities": [
+        "audio",
+        "text"
+      ]
+    },
+    {
+      "id": "stepping-stone",
+      "name": "stepping stone AG",
+      "doc": "https://www.stepping-stone.ch/en/products/artificial-intelligence",
+      "source": "models.dev",
+      "env": [
+        "STONEY_API_KEY"
+      ],
+      "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -2538,12 +3451,36 @@
       ]
     },
     {
+      "id": "superbot-gg",
+      "name": "superbot",
+      "doc": "https://superbot.gg/api",
+      "source": "models.dev",
+      "env": [
+        "SUPERBOT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "synthetic",
       "name": "Synthetic",
       "doc": "https://synthetic.new/pricing",
       "source": "models.dev",
       "env": [
         "SYNTHETIC_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "synthorai",
+      "name": "Synthorai",
+      "doc": "https://synthorai.io/docs/",
+      "source": "models.dev",
+      "env": [
+        "SYNTHORAI_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2559,17 +3496,36 @@
       "output_modalities": []
     },
     {
+      "id": "teamorouter",
+      "name": "TeamoRouter",
+      "doc": "https://teamorouter.com/docs/api-integration",
+      "source": "models.dev",
+      "env": [
+        "TEAMOROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "teapot-router",
+      "name": "Teapot Router",
+      "doc": "https://teapotrouter.com/docs",
+      "source": "models.dev",
+      "env": [
+        "TEAPOT_ROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "tempr",
       "name": "Tempr Gateway",
       "doc": "https://temprhq.io/docs/gateway-reference.html",
-      "source": "models.dev",
-      "env": [
-        "TEMPR_API_KEY"
-      ],
-      "output_modalities": [
-        "embedding",
-        "text"
-      ]
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "tencent-coding-plan",
@@ -2604,6 +3560,7 @@
         "TENCENT_TOKENHUB_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -2620,12 +3577,36 @@
       ]
     },
     {
+      "id": "tenstorrent",
+      "name": "Tenstorrent",
+      "doc": "https://console.tenstorrent.com",
+      "source": "models.dev",
+      "env": [
+        "TENSTORRENT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "the-grid-ai",
       "name": "The Grid AI",
       "doc": "https://thegrid.ai/docs",
       "source": "models.dev",
       "env": [
         "THEGRID_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "therouter",
+      "name": "TheRouter",
+      "doc": "https://therouter.ai/docs/quickstart/",
+      "source": "models.dev",
+      "env": [
+        "THEROUTER_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2665,6 +3646,18 @@
       "output_modalities": []
     },
     {
+      "id": "toapis",
+      "name": "ToAPIs",
+      "doc": "https://docs.toapis.com",
+      "source": "models.dev",
+      "env": [
+        "TOAPIS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "togetherai",
       "name": "Together AI",
       "doc": "https://docs.together.ai/docs/serverless-models",
@@ -2689,12 +3682,48 @@
       ]
     },
     {
+      "id": "tokenify",
+      "name": "Tokenify",
+      "doc": "https://www.tokenify.dev/docs/",
+      "source": "models.dev",
+      "env": [
+        "TOKENIFY_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "tokenlab",
+      "name": "TokenLab",
+      "doc": "https://tokenlab.sh/docs",
+      "source": "models.dev",
+      "env": [
+        "TOKENLAB_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "tokenrouter",
       "name": "TokenRouter",
       "doc": "https://www.tokenrouter.com/docs/tokenrouter-feature-guide/",
       "source": "models.dev",
       "env": [
         "TOKENROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "tokenwatt",
+      "name": "TokenWatt",
+      "doc": "https://www.tokenwatt.io/api.html",
+      "source": "models.dev",
+      "env": [
+        "TOKENWATT_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2713,12 +3742,41 @@
       ]
     },
     {
+      "id": "trustedtokens",
+      "name": "TrustedTokens",
+      "doc": "https://trustedtokens.eu/docs",
+      "source": "models.dev",
+      "env": [
+        "TRUSTEDTOKENS_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "turion",
+      "name": "Turion",
+      "doc": "https://turion.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "TURION_API_TOKEN"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "typesafe",
       "name": "TypeSafe",
-      "doc": "https://docs.typesafe.ai/introduction",
-      "source": "hand_kept",
-      "env": [],
-      "output_modalities": []
+      "doc": "https://docs.typesafe.ai/models",
+      "source": "models.dev",
+      "env": [
+        "TYPESAFE_API_KEY",
+        "TYPESAFE_AI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
     },
     {
       "id": "umans-ai",
@@ -2745,12 +3803,60 @@
       ]
     },
     {
+      "id": "unbiased",
+      "name": "Pareto by Unbiased",
+      "doc": "https://unbiased.ai/developers/",
+      "source": "models.dev",
+      "env": [
+        "UNBIASED_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "uncensuredai",
+      "name": "UncensuredAI",
+      "doc": "https://uncensuredai.com/en/api/reference",
+      "source": "models.dev",
+      "env": [
+        "UNCENSURED_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "unorouter",
       "name": "UnoRouter",
       "doc": "https://unorouter.com/models",
       "source": "models.dev",
       "env": [
         "UNOROUTER_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "unrestricted",
+      "name": "Unrestricted",
+      "doc": "https://unrestricted.sh/reference",
+      "source": "models.dev",
+      "env": [
+        "UNRESTRICTED_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "uplinkswitch",
+      "name": "UplinkSwitch",
+      "doc": "https://uplinkswitch.ai/models",
+      "source": "models.dev",
+      "env": [
+        "UPLINKSWITCH_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2809,6 +3915,18 @@
       ]
     },
     {
+      "id": "verda",
+      "name": "Verda",
+      "doc": "https://docs.verda.com/inference/quickstart/",
+      "source": "models.dev",
+      "env": [
+        "VERDA_INFERENCE_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "vispark",
       "name": "Vispark",
       "doc": "https://lab.vispark.in/#vision",
@@ -2841,7 +3959,9 @@
         "ARK_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "text",
+        "video"
       ]
     },
     {
@@ -2855,6 +3975,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "voyage",
+      "name": "Voyage AI",
+      "doc": "https://docs.voyageai.com/docs/introduction",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "vultr",
@@ -2871,7 +3999,7 @@
     {
       "id": "wafer.ai",
       "name": "Wafer",
-      "doc": "https://docs.wafer.ai/wafer-pass",
+      "doc": "https://docs.wafer.ai/serverless/models",
       "source": "models.dev",
       "env": [
         "WAFER_API_KEY"
@@ -2930,6 +4058,18 @@
       ]
     },
     {
+      "id": "watt",
+      "name": "Watt Cloud",
+      "doc": "https://www.watt-cloud.com/docs/",
+      "source": "models.dev",
+      "env": [
+        "WATT_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "xai",
       "name": "xAI",
       "doc": "https://docs.x.ai/docs/models",
@@ -2938,6 +4078,7 @@
         "XAI_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "image",
         "text",
         "video"
@@ -2952,6 +4093,7 @@
         "XIAOMI_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "text"
       ]
     },
@@ -3007,6 +4149,18 @@
       ]
     },
     {
+      "id": "xxapi",
+      "name": "xxapi",
+      "doc": "https://docs.xxapi.ai/opencode",
+      "source": "models.dev",
+      "env": [
+        "XXAPI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "yolo-auto",
       "name": "Yolo-Auto",
       "doc": "https://yolo-auto.com/docs",
@@ -3023,7 +4177,9 @@
         "ZHIPU_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -3056,6 +4212,7 @@
       "doc": "https://docs.zenifra.com",
       "source": "models.dev",
       "env": [
+        "ZENIFRA_AI_API_KEY",
         "ZENIFRA_AI_KEY"
       ],
       "output_modalities": [
@@ -3077,6 +4234,20 @@
       ]
     },
     {
+      "id": "zerogpu",
+      "name": "ZeroGPU",
+      "doc": "https://docs.zerogpu.ai/docs/model-catalog",
+      "source": "models.dev",
+      "env": [
+        "ZEROGPU_API_KEY"
+      ],
+      "output_modalities": [
+        "audio",
+        "embedding",
+        "text"
+      ]
+    },
+    {
       "id": "zhipuai",
       "name": "Zhipu AI",
       "doc": "https://docs.bigmodel.cn/cn/guide/start/pricing",
@@ -3085,7 +4256,10 @@
         "ZHIPU_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -3095,6 +4269,18 @@
       "source": "models.dev",
       "env": [
         "ZHIPU_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "zro",
+      "name": "Zro",
+      "doc": "https://zro.moonmath.ai/",
+      "source": "models.dev",
+      "env": [
+        "ZRO_API_KEY"
       ],
       "output_modalities": [
         "text"

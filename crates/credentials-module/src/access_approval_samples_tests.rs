@@ -1684,8 +1684,9 @@ async fn login_cases(s: &mut Samples) -> Value {
     )
     .await;
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
-    // Both published catalog samples predate hosted MCP sign-in. Live login
-    // tests separately pin the complete hosted MCP catalog rows.
+    // Both published samples predate OAuth sign-in for provider-hosted MCP servers
+    // (Model Context Protocol) and the App Store Connect token key.
+    // Live login tests separately pin the new rows.
     historical["providers"]
         .as_array_mut()
         .unwrap()
@@ -1701,6 +1702,7 @@ async fn login_cases(s: &mut Samples) -> Value {
                         | "oauth:vercel"
                         | "oauth:figma"
                         | "oauth:supabase"
+                        | "tokenkey:appstoreconnect"
                 )
             )
         });

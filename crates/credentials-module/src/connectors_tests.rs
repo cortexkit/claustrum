@@ -1294,6 +1294,7 @@ mod connectors_contract {
                 | OP_OPERATOR_OP
                 | "gateway.create"
                 | "apikey.create"
+                | "key.create"
                 | "operator.request"
                 | "operator.request_status"
                 // Read on the same routes as `connectors.list`: names and states only, no grant.

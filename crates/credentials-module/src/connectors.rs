@@ -1,9 +1,9 @@
-//! The vault's non-secret account and static-key connector inventory.
+//! The vault's non-secret account and key connector inventory.
 
 use std::sync::Arc;
 
 use credentials_core::{
-    catalog::connector_metadata,
+    catalog::{connector_metadata, CatalogKeyKind, PROVIDER_CATALOG},
     plan_detection::{effective_plan, DetectedPlan},
     record::RecordIdentity,
     store::{Condition, EncryptedStore},
@@ -192,17 +192,29 @@ fn row(
     permissions: Vec<String>,
     extra_setup: Option<Value>,
 ) -> Value {
-    let (name, catalog_category) = connector_metadata(id);
+    let token_key = (kind == "token_key")
+        .then(|| {
+            PROVIDER_CATALOG
+                .inventory_provider(id, None, CatalogKeyKind::TokenKey)
+                .token_key
+        })
+        .flatten();
+    let (name, catalog_category) = if kind == "token_key" {
+        (token_key.map(|provider| provider.display_name), None)
+    } else {
+        connector_metadata(id)
+    };
+    let key_kind = matches!(kind, "api_key" | "token_key");
     let status = match state {
         "active" => "ok",
-        "needs_reauth" if kind == "api_key" => "key_refused",
+        "needs_reauth" if key_kind => "key_refused",
         "needs_reauth" => "needs_sign_in",
         "retired" => "signed_out",
         _ => "damaged",
     };
-    let mut primary_setup = json!({"step":if kind == "api_key" {"key"} else {"sign_in"}, "state":if status == "ok" {"done"} else {"needed"}, "where":"computer"});
+    let mut primary_setup = json!({"step":if key_kind {"key"} else {"sign_in"}, "state":if status == "ok" {"done"} else {"needed"}, "where":"computer"});
     if status != "ok" {
-        primary_setup["remedy"] = json!(if kind == "api_key" {
+        primary_setup["remedy"] = json!(if key_kind {
             "replace_key"
         } else {
             "sign_in_again"
@@ -216,6 +228,9 @@ fn row(
         "status":{"state":status}, "permissions":permissions,
         "setup":setup,
     });
+    if let Some(provider) = token_key {
+        value["provider"] = json!(provider.key);
+    }
     // The stored vault groups, the same values `credential.list_scoped` carries as
     // `categories`. Sorted ascending so a picker can compare rows byte for byte.
     let mut sorted_groups = groups.to_vec();
@@ -303,14 +318,19 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             entry.permissions,
             None,
         );
-        attach_provider(&mut value, &record.id, &record.incarnation, true);
+        if record.kind != "token_key" {
+            attach_provider(&mut value, &record.id, &record.incarnation, true);
+        }
         labels(
             &mut value,
             &record.identity,
             record.plan_tier,
             record.detected_plan.as_ref(),
         );
-        if let Some(ends_at_ms) = record.token_ends_at_ms {
+        if let Some(ends_at_ms) = record
+            .token_ends_at_ms
+            .filter(|_| record.kind != "token_key")
+        {
             value["token_ends_at_ms"] = json!(ends_at_ms);
         }
         attach_condition(&mut value, entry.condition);

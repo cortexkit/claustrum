@@ -135,9 +135,9 @@ impl EncryptedStore {
                 }
                 CredentialKind::Cookie => "account",
                 CredentialKind::ApiKey if record.refresh_adapter.is_none() => "api_key",
+                CredentialKind::TokenKey => "token_key",
                 CredentialKind::Oauth
                 | CredentialKind::ApiKey
-                | CredentialKind::TokenKey
                 | CredentialKind::Dsn
                 | CredentialKind::Opaque
                 | CredentialKind::SigningKey

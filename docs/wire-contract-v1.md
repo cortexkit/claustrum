@@ -4799,7 +4799,7 @@ keys and no whitespace, then lowercase-hex encode SHA-256 of those bytes. Token
 bytes, refresh timestamps and record versions do not enter the projection.
 
 One row is emitted for each refresh-adapter OAuth login (except `github_app`),
-cookie, static API key, and local `remote_records` login copy. Classification uses
+cookie, static API key, token key, and local `remote_records` login copy. Classification uses
 the decoded record's kind and adapter, never its id. Vault-held signing and KEM
 keys, opaque values, DSNs, GitHub App records, and the `module-runtime` group are
 excluded; the runtime-group filter and credential permission ids share the
@@ -4810,8 +4810,9 @@ and the vault's health counts.
 | Field | Value |
 |---|---|
 | `id`, `incarnation` | The credential id and its current incarnation. |
-| `kind` | `account` or `api_key`. |
+| `kind` | `account`, `api_key` or `token_key`. |
 | `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
+| `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
@@ -4821,14 +4822,14 @@ and the vault's health counts.
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. |
-| `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and other rows omit it. |
+| `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 
 Access a module has through a key picked in its approved settings is not listed here.
 
 Status maps `active` to `ok`, `needs_reauth` to `needs_sign_in` for accounts and
-`key_refused` for API keys, `retired` to `signed_out`, and `corrupt` to `damaged`.
+`key_refused` for API keys and token keys, `retired` to `signed_out`, and `corrupt` to `damaged`.
 Copies map their last home state the same way. Only non-`ok` rows may carry
 `reason`: the newest existing authentication-event reason code, verbatim. No
 reason is invented when there is no recorded reason.
@@ -4918,11 +4919,13 @@ plugin's time. A failed last-use write does not change the call's reply.
 ### `login.providers`
 
 Returns `{"providers": [...], "gateway"?: {...}}`. `providers` has one row per
-sign-in the desktop can start, from the
-login table and the API-key table, sorted by `id`. Several rows may share a
+sign-in the desktop can start, plus the token-key row, sorted by `id`. Several rows may share a
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
-exactly when `login.start` with that `provider` and `id` would start it; Google
-OAuth and the proprietary drivers are not listed, while `apikey:google` is.
+when `login.start` with that `provider` and `id` would start it. The daemon
+does not serve Google OAuth or the Cursor, Devin, Snowflake, and DigitalOcean
+sign-in drivers, so those rows are absent; `apikey:google` is listed. App
+Store Connect is the exception to the `login.start` rule and uses
+[`key.create`](#keycreate).
 
 | Field | Value |
 |---|---|
@@ -4932,6 +4935,7 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
+| `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 
 | Provider | Default id | Display name | Mode | Device option | Account id |
 |---|---|---|---|---|---|
@@ -4943,6 +4947,11 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
 | `vercel` | `oauth:vercel` | Vercel | `browser` | `false` | `none` |
 | `figma` | `oauth:figma` | Figma | `browser` | `false` | `none` |
 | `supabase` | `oauth:supabase` | Supabase | `browser` | `false` | `none` |
+| `appstoreconnect` | `tokenkey:appstoreconnect` | App Store Connect | `key` | `false` | `none` |
+
+App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
+`key_id` (Key ID, `text`, 10 bytes), and `private_key` (Private key (.p8),
+`file`, 4096 bytes).
 
 All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
 category `connector`. Each uses its provider name as the default routing provider
@@ -7746,6 +7755,9 @@ vault resolves the provider's default, preferring OAuth, then Google OAuth,
 then an API-key row. A mismatched or invalid id is refused before provider I/O.
 `replace: false` refuses an existing resolved id at start; the check at commit
 is authoritative. `replace: true` may replace only a credential of the same kind.
+The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
+result refusal `use_key_create`, whether `replace` is true, false or absent.
+This refusal does not look up the record.
 
 **Signing in again by id.** `provider` may be omitted to sign in again to a
 stored login. Then `id` and `replace: true` are both required (otherwise
@@ -7935,7 +7947,7 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
 are on master and CI is green. The tag is immutable once created.
 
-## 22. Desktop key creation (`gateway.create`, `apikey.create`)
+## 22. Desktop key creation (`gateway.create`, `apikey.create`, `key.create`)
 
 Both are create-only mutations on the trusted desktop route (§ 20). Without
 the daemon's `operator_app` stamp the caller gets an `operator_carrier_required`
@@ -7995,6 +8007,43 @@ Neither case changes the provider's registration.
 `desktop-key-create.json` in `crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/`
 records both handlers, including the unstamped refusals and a named key's inventory
 row without groups. Regenerate it with the desktop samples command above.
+
+### `key.create`
+
+Like `apikey.create`, this mutation requires a local route with the daemon's
+`operator_app` stamp (§ 20). Send the closed object
+`{provider, label?, fields, connect_ref?, replace?}`. The label is 1–64
+bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
+`A-Za-z0-9._:-`. In this release `connect_ref` is validated but does not bind
+any grants. It cannot be combined with `replace: true`; optional members
+cannot be `null`.
+
+`fields` contains exactly the names advertised by `login.providers`. For App
+Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10
+uppercase ASCII letters or digits. `private_key` is the UTF-8 text of a PKCS#8
+P-256 PEM-encoded private key, not a local file path; the vault signs a test
+input without making a token. The result never echoes input values or decoder
+diagnostics.
+
+The result is `{id, incarnation}`. Creation derives the catalog's default id
+with `:<label>` appended if present and saves the field set, provider ids,
+and categories in one transaction. With `replace: true` the transaction
+requires an existing token key, assigns a new incarnation, and drops its kept
+tokens. The operation audits `Put` on create and `Overwrite` on replace, with
+`conn-<channel>` as actor. It does not mint a token or write a `TokenKeyMint`
+audit row.
+
+| Permanent refusal (`result.error.code`) | Meaning |
+|---|---|
+| `invalid_params` | Malformed request, invalid label or connection reference, or reference combined with replace. |
+| `unknown_provider` | The provider is not in the catalog. |
+| `wrong_provider_mode` | The provider does not offer a multi-field key. |
+| `invalid_fields` | A field name is missing or extra. |
+| `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
+| `exists` | Creation would occupy an id already held by any kind of record. |
+| `not_found` | The id is absent or not a token key when replacing. |
+
+The desktop samples are in `crates/credentials-module/tests/fixtures/token-key-v1/`.
 
 ## Development desktop approvals
 

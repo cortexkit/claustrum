@@ -41,6 +41,7 @@ use tokio::time::Instant;
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{store_refusal, while_live, OperatorBind};
+use crate::token_key_create;
 use crate::{
     route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
     ModuleError, RouteEpochs, RouteRequest,
@@ -66,6 +67,7 @@ pub(crate) enum Method {
     Watch,
     GatewayCreate,
     ApiKeyCreate,
+    TokenKeyCreate,
 }
 
 impl Method {
@@ -77,12 +79,16 @@ impl Method {
             "login.watch" => Self::Watch,
             "gateway.create" => Self::GatewayCreate,
             "apikey.create" => Self::ApiKeyCreate,
+            "key.create" => Self::TokenKeyCreate,
             _ => return None,
         })
     }
 
     fn is_key_create(self) -> bool {
-        matches!(self, Self::GatewayCreate | Self::ApiKeyCreate)
+        matches!(
+            self,
+            Self::GatewayCreate | Self::ApiKeyCreate | Self::TokenKeyCreate
+        )
     }
 }
 
@@ -92,6 +98,7 @@ enum Refusal {
     Exists,
     ProviderUnknown,
     ProviderUnsupported,
+    UseKeyCreate,
     SessionUnknown,
     SessionClosed,
     SessionLimit,
@@ -126,6 +133,11 @@ impl Refusal {
                 "login_provider_unsupported",
                 "permanent",
                 "The provider does not support desktop login.",
+            ),
+            Self::UseKeyCreate => (
+                "use_key_create",
+                "permanent",
+                "Use key.create to save this provider's fields.",
             ),
             Self::SessionUnknown => (
                 "login_session_unknown",
@@ -180,7 +192,8 @@ struct StartParams {
     /// provider from `id` (see [`provider_for_record`]).
     provider: Option<String>,
     id: Option<String>,
-    replace: bool,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    replace: Option<bool>,
     device: Option<bool>,
     account_id: Option<String>,
 }
@@ -287,7 +300,7 @@ impl StartParams {
         Ok((
             Target {
                 id,
-                replace: self.replace,
+                replace: self.replace.ok_or(Refusal::InvalidParams)?,
                 actor,
             },
             selection,
@@ -807,6 +820,15 @@ pub(crate) fn serve(
             });
             return;
         }
+        Method::TokenKeyCreate => {
+            tokio::spawn(async move {
+                let result =
+                    token_key_create::create(body.params, &admin, &routes, bind, header.channel)
+                        .await;
+                send_reply(writer, routes, header, result).await
+            });
+            return;
+        }
         Method::Start => {
             tokio::spawn(async move {
                 let result = start(body.params, &admin, &routes, bind, route).await;
@@ -1036,7 +1058,7 @@ async fn provider_for_record(
     params: &StartParams,
     admin: &Arc<AdminSurface>,
 ) -> Result<String, Refusal> {
-    let (Some(id), true) = (params.id.clone(), params.replace) else {
+    let (Some(id), Some(true)) = (params.id.clone(), params.replace) else {
         return Err(Refusal::InvalidParams);
     };
     let store = Arc::clone(admin.login_engine().store());
@@ -1062,10 +1084,10 @@ async fn provider_for_record(
     }
 }
 
-/// The `login.providers` reply: every catalog entry `login.start` can start with its
-/// own provider key and default id, sorted by id.
+/// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;
+/// the other entries can start with their own provider key and default id.
 ///
-/// Each entry is probed with the same `resolve` a start runs, so the list cannot offer
+/// Each login or API-key entry is probed with `resolve`, so the list cannot offer
 /// an entry the start would refuse. An entry is listed only when the probe selects that
 /// entry itself in its own kind of session (a key session for an API-key entry, a
 /// browser or device login for a login entry); a provider key both tables share must
@@ -1076,7 +1098,7 @@ pub(crate) fn providers() -> Value {
         StartParams {
             provider: Some(provider.to_owned()),
             id: Some(id.to_owned()),
-            replace: false,
+            replace: Some(false),
             device: None,
             account_id,
         }
@@ -1124,6 +1146,7 @@ pub(crate) fn providers() -> Value {
             "account_id": if required { "required" } else { "none" },
         }));
     }
+    rows.extend(token_key_create::provider_rows());
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     json!({
         "providers": rows,
@@ -1140,6 +1163,12 @@ async fn start(
 ) -> Result<Value, Refusal> {
     let sessions = &routes.3;
     let mut params = decode::<StartParams>(params)?;
+    if token_key_create::uses_key_create(params.provider.as_deref(), params.id.as_deref()) {
+        return Err(Refusal::UseKeyCreate);
+    }
+    if params.replace.is_none() {
+        return Err(Refusal::InvalidParams);
+    }
     let by_id = params.provider.is_none();
     if by_id {
         params.provider = Some(provider_for_record(&params, admin).await?);

@@ -47,6 +47,7 @@ mod hub_nats;
 mod hub_tasks;
 mod limiter;
 mod login_daemon;
+mod token_key_create;
 // Used by the login.* methods.
 #[allow(dead_code)]
 #[path = "login_shared.rs"]
@@ -228,6 +229,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("login.providers", "Show sign-in providers"),
     ("gateway.create", "Add a company AI gateway key"),
     ("apikey.create", "Add a named API key"),
+    ("key.create", "Add or replace a token key"),
     ("connectors.watch", "Watch sign-ins and keys"),
     ("permissions.revoke", "Remove access"),
     ("credential.account_token", "Get a CortexKit account token"),
@@ -3988,6 +3990,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "login.providers".into(), description: Some("Show the providers available for signing in.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "gateway.create".into(), description: Some("Save a key for a company AI gateway on this device.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "apikey.create".into(), description: Some("Save a named API key on this device.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "key.create".into(), description: Some("Save or replace a key the vault uses to make service tokens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "connectors.watch".into(), description: Some("Follow changes to saved sign-ins and keys as they happen.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.revoke".into(), description: Some("Stop a module or plugin from using a sign-in, key or secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -4697,6 +4700,7 @@ mod tests {
             ("login.providers", "Show sign-in providers"),
             ("gateway.create", "Add a company AI gateway key"),
             ("apikey.create", "Add a named API key"),
+            ("key.create", "Add or replace a token key"),
             ("connectors.watch", "Watch sign-ins and keys"),
             ("permissions.revoke", "Remove access"),
             ("credential.account_token", "Get a CortexKit account token"),

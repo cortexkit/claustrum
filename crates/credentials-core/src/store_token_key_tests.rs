@@ -246,5 +246,13 @@ fn token_key_create_and_replace_leave_preexisting_mismatched_record_alone() {
     assert!(matches!(write(&store, true), Err(StoreOpError::NotFound)));
     assert_eq!(store.credential_incarnation(ID).unwrap(), incarnation);
     assert_eq!(store.get(ID).unwrap().kind, CredentialKind::ApiKey);
+    let inventory = store.connector_inventory().unwrap();
+    let [entry] = inventory.local.as_slice() else {
+        panic!("the legacy key should still be listed");
+    };
+    assert_eq!(
+        (entry.record.id.as_str(), entry.record.kind),
+        (ID, "api_key")
+    );
     assert!(store.read_audit(None).unwrap().is_empty());
 }

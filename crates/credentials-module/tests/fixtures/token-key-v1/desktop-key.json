@@ -1,0 +1,423 @@
+{
+  "connectors.list_row": {
+    "category": "connector",
+    "groups": [
+      "connector"
+    ],
+    "id": "tokenkey:appstoreconnect",
+    "incarnation": "<incarnation>",
+    "kind": "token_key",
+    "name": "App Store Connect",
+    "permissions": [],
+    "provider": "appstoreconnect",
+    "setup": [
+      {
+        "state": "done",
+        "step": "key",
+        "where": "computer"
+      }
+    ],
+    "status": {
+      "state": "ok"
+    }
+  },
+  "key.create": {
+    "create": {
+      "body": {
+        "result": {
+          "id": "tokenkey:appstoreconnect",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response"
+    },
+    "create_labelled": {
+      "body": {
+        "result": {
+          "id": "tokenkey:appstoreconnect:work",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response"
+    },
+    "exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "The requested item already exists."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "extra_field": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_fields"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_field_type": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "key_id"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_issuer_id": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "issuer_id"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_key_id": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "key_id"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "invalid_pem": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "private_key"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "missing_field": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_fields"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "not_found": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "oversized_pem": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "private_key"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "replace": {
+      "body": {
+        "result": {
+          "id": "tokenkey:appstoreconnect",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response"
+    },
+    "replace_with_connect_ref": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "sec1_pem": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "private_key"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "sign_in_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "wrong_provider_mode"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "single_field_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "wrong_provider_mode"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "unexpected_member": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "unknown_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "unknown_provider"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "unstamped": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    }
+  },
+  "login.providers_row": {
+    "account_id": "none",
+    "device_option": false,
+    "display_name": "App Store Connect",
+    "fields": [
+      {
+        "kind": "text",
+        "label": "Issuer ID",
+        "max_bytes": 36,
+        "name": "issuer_id"
+      },
+      {
+        "kind": "text",
+        "label": "Key ID",
+        "max_bytes": 10,
+        "name": "key_id"
+      },
+      {
+        "kind": "file",
+        "label": "Private key (.p8)",
+        "max_bytes": 4096,
+        "name": "private_key"
+      }
+    ],
+    "id": "tokenkey:appstoreconnect",
+    "mode": "key",
+    "provider": "appstoreconnect"
+  },
+  "login.start": [
+    {
+      "params": {
+        "provider": "appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "provider": "appstoreconnect",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "provider": "appstoreconnect",
+        "replace": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:appstoreconnect",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:appstoreconnect",
+        "replace": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:unknown:work"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:unknown:work",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "id": "tokenkey:unknown:work",
+        "replace": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "use_key_create",
+              "message": "Use key.create to save this provider's fields."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ],
+  "v": "ck-token-key-desktop-samples/v1"
+}

@@ -25,6 +25,9 @@ mod desktop_samples;
 #[path = "desktop_key_samples.rs"]
 mod key_samples;
 
+#[path = "desktop_token_key.rs"]
+mod token_key_tests;
+
 #[path = "login_daemon_mcp.rs"]
 mod mcp_tests;
 
@@ -1368,7 +1371,7 @@ fn create_record(rig: &Rig, id: &str) {
 }
 
 #[tokio::test]
-async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
+async fn login_providers_lists_startable_entries_and_the_token_key() {
     let rig = rig(TestHooks::default());
     bind_desktop(&rig).await;
     let listed = call(&rig, "login.providers", json!({})).await;
@@ -1386,7 +1389,7 @@ async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
         StartParams {
             provider: Some(provider.into()),
             id: Some(id.into()),
-            replace: false,
+            replace: Some(false),
             device: None,
             account_id,
         }
@@ -1412,6 +1415,7 @@ async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
             }
         }
     }
+    expected.insert("tokenkey:appstoreconnect");
     assert_eq!(
         ids.iter()
             .copied()
@@ -1480,7 +1484,10 @@ async fn login_providers_lists_exactly_the_entries_the_resolver_starts() {
             "{proprietary} must not be listed"
         );
     }
-    for row in rows {
+    for row in rows
+        .iter()
+        .filter(|row| row["id"] != "tokenkey:appstoreconnect")
+    {
         let mut keys: Vec<&str> = row
             .as_object()
             .unwrap()

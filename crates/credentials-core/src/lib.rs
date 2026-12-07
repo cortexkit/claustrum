@@ -62,6 +62,9 @@ pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub use claustrum_providers::token_key::{
+    validate_fields as validate_token_key_fields, TokenKeyError,
+};
 pub mod usable;
 
 pub use process_hardening::harden_process;

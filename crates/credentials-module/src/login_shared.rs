@@ -576,34 +576,35 @@ pub(crate) async fn exchange_code_with_pkce(
         )
         .await
         .map(|exchange| exchange.tokens),
-        ExchangeWire::RfcForm | ExchangeWire::HostedMcp(_) => {
+        ExchangeWire::HostedMcp(_) => {
+            let registration = plan
+                .registration
+                .as_ref()
+                .ok_or_else(|| LoginError::Decode("MCP client registration missing".into()))?;
+            let tokens = registration
+                .exchange_code(http, callback, state, verifier, now_ms)
+                .await?;
+            if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
+                return Err(LoginError::Decode(
+                    "MCP sign-in did not return usable tokens".into(),
+                ));
+            }
+            Ok(tokens)
+        }
+        ExchangeWire::RfcForm => {
             // xAI echoes the PKCE challenge alongside the verifier; OpenAI does not.
-            let resource;
-            let extra_body: &[(&str, &str)] =
-                if let ExchangeWire::HostedMcp(profile) = wire.exchange {
-                    resource = [("resource", profile.resource)];
-                    &resource
-                } else if wire.exchange_echoes_challenge {
-                    &[
-                        ("code_challenge", challenge),
-                        ("code_challenge_method", "S256"),
-                    ]
-                } else {
-                    &[]
-                };
-            let (token_url, client_id) = plan.registration.as_ref().map_or(
-                (wire.token_url, wire.client_id),
-                |registration| {
-                    (
-                        registration.token_url.as_str(),
-                        registration.client_id.as_str(),
-                    )
-                },
-            );
-            let tokens = exchange_authorization_code_form(
+            let extra_body: &[(&str, &str)] = if wire.exchange_echoes_challenge {
+                &[
+                    ("code_challenge", challenge),
+                    ("code_challenge_method", "S256"),
+                ]
+            } else {
+                &[]
+            };
+            exchange_authorization_code_form(
                 http,
-                token_url,
-                client_id,
+                wire.token_url,
+                wire.client_id,
                 &plan.redirect_uri,
                 callback,
                 state,
@@ -611,15 +612,7 @@ pub(crate) async fn exchange_code_with_pkce(
                 extra_body,
                 now_ms,
             )
-            .await?;
-            if matches!(wire.exchange, ExchangeWire::HostedMcp(_))
-                && (tokens.access_token.is_empty() || tokens.refresh_token.is_empty())
-            {
-                return Err(LoginError::Decode(
-                    "MCP sign-in did not return usable tokens".into(),
-                ));
-            }
-            Ok(tokens)
+            .await
         }
     }
 }
@@ -872,7 +865,9 @@ fn wire_oauth_record(
         client_id: Some(
             registration.map_or_else(|| wire.client_id.to_owned(), |reg| reg.client_id.clone()),
         ),
-        client_secret: None,
+        client_secret: registration
+            .and_then(mcp::Registration::client_secret)
+            .cloned(),
         scopes: wire.scopes.iter().map(|scope| scope.to_string()).collect(),
     };
     oauth_record(wire.adapter_name, oauth, identity)

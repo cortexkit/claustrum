@@ -1,11 +1,15 @@
-//! OAuth for hosted MCP servers with authorization-server metadata and public clients.
+//! OAuth for hosted MCP servers with pinned metadata and dynamic client registration.
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Deserializer};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
-use crate::oauth_login::{login_id_is_valid, relative_expiry_ms, LoginError};
+use crate::oauth_login::{
+    exchange_authorization_code_form_with_client_auth, login_id_is_valid, relative_expiry_ms,
+    Callback, FormClientAuth, LoginError, LoginTokens,
+};
 use crate::secret::SecretString;
 
 pub const ADAPTER_NAME: &str = "hosted-mcp";
@@ -19,6 +23,30 @@ pub struct Profile {
     pub metadata_url: &'static str,
     pub resource: &'static str,
     pub scopes: &'static [&'static str],
+    endpoints: Option<Endpoints>,
+    client_auth: ClientAuth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Endpoints {
+    authorize: &'static str,
+    token: &'static str,
+    register: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientAuth {
+    Public,
+    Basic,
+}
+
+impl ClientAuth {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Public => "none",
+            Self::Basic => "client_secret_basic",
+        }
+    }
 }
 
 pub const NOTION: Profile = Profile {
@@ -28,6 +56,8 @@ pub const NOTION: Profile = Profile {
     metadata_url: "https://mcp.notion.com/.well-known/oauth-authorization-server",
     resource: "https://mcp.notion.com/mcp",
     scopes: &["default"],
+    endpoints: None,
+    client_auth: ClientAuth::Public,
 };
 
 pub const LINEAR: Profile = Profile {
@@ -37,10 +67,107 @@ pub const LINEAR: Profile = Profile {
     metadata_url: "https://mcp.linear.app/.well-known/oauth-authorization-server",
     resource: "https://mcp.linear.app/mcp",
     scopes: &["read", "write"],
+    endpoints: None,
+    client_auth: ClientAuth::Public,
 };
 
+pub const ATLASSIAN: Profile = Profile {
+    default_id: "oauth:atlassian",
+    issuer: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+    host: "mcp.atlassian.com",
+    metadata_url: "https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+    resource: "https://mcp.atlassian.com/v2/mcp",
+    scopes: &["offline_access"],
+    endpoints: Some(Endpoints {
+        authorize: "https://auth.atlassian.com/authorize",
+        token: "https://auth.atlassian.com/oauth/token",
+        register: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register",
+    }),
+    client_auth: ClientAuth::Public,
+};
+
+pub const CANVA: Profile = Profile {
+    default_id: "oauth:canva",
+    issuer: "https://mcp.canva.com",
+    host: "mcp.canva.com",
+    metadata_url: "https://mcp.canva.com/.well-known/oauth-authorization-server",
+    resource: "https://mcp.canva.com/mcp",
+    scopes: &[],
+    endpoints: Some(Endpoints {
+        authorize: "https://mcp.canva.com/authorize",
+        token: "https://mcp.canva.com/token",
+        register: "https://mcp.canva.com/register",
+    }),
+    client_auth: ClientAuth::Public,
+};
+
+pub const STRIPE: Profile = Profile {
+    default_id: "oauth:stripe",
+    issuer: "https://access.stripe.com/mcp",
+    host: "mcp.stripe.com",
+    metadata_url: "https://access.stripe.com/.well-known/oauth-authorization-server/mcp",
+    resource: "https://mcp.stripe.com",
+    scopes: &["mcp"],
+    endpoints: Some(Endpoints {
+        authorize: "https://access.stripe.com/mcp/oauth2/authorize",
+        token: "https://access.stripe.com/mcp/oauth2/token",
+        register: "https://access.stripe.com/mcp/oauth2/register",
+    }),
+    client_auth: ClientAuth::Public,
+};
+
+pub const VERCEL: Profile = Profile {
+    default_id: "oauth:vercel",
+    issuer: "https://vercel.com",
+    host: "mcp.vercel.com",
+    metadata_url: "https://vercel.com/.well-known/oauth-authorization-server",
+    resource: "https://mcp.vercel.com/",
+    scopes: &["openid", "offline_access"],
+    endpoints: Some(Endpoints {
+        authorize: "https://vercel.com/oauth/authorize",
+        token: "https://api.vercel.com/login/oauth/token",
+        register: "https://api.vercel.com/login/oauth/register",
+    }),
+    client_auth: ClientAuth::Public,
+};
+
+pub const FIGMA: Profile = Profile {
+    default_id: "oauth:figma",
+    issuer: "https://api.figma.com",
+    host: "mcp.figma.com",
+    metadata_url: "https://api.figma.com/.well-known/oauth-authorization-server",
+    resource: "https://mcp.figma.com/mcp",
+    scopes: &["mcp:connect"],
+    endpoints: Some(Endpoints {
+        authorize: "https://www.figma.com/oauth/mcp",
+        token: "https://api.figma.com/v1/oauth/token",
+        register: "https://api.figma.com/v1/oauth/mcp/register",
+    }),
+    client_auth: ClientAuth::Basic,
+};
+
+pub const SUPABASE: Profile = Profile {
+    default_id: "oauth:supabase",
+    issuer: "https://api.supabase.com",
+    host: "mcp.supabase.com",
+    metadata_url: "https://api.supabase.com/.well-known/oauth-authorization-server",
+    resource: "https://mcp.supabase.com/mcp",
+    scopes: &[],
+    endpoints: Some(Endpoints {
+        authorize: "https://api.supabase.com/v1/oauth/authorize",
+        token: "https://api.supabase.com/v1/oauth/token",
+        register: "https://api.supabase.com/platform/oauth/apps/register",
+    }),
+    client_auth: ClientAuth::Basic,
+};
+
+const PROFILES: [Profile; 8] = [
+    NOTION, LINEAR, ATLASSIAN, CANVA, STRIPE, VERCEL, FIGMA, SUPABASE,
+];
+
 impl Profile {
-    fn admits_endpoint(self, endpoint: &str) -> bool {
+    // Notion and Linear already have records with endpoints discovered on their MCP hosts.
+    fn admits_discovered_endpoint(self, endpoint: &str) -> bool {
         url::Url::parse(endpoint).is_ok_and(|url| {
             url.scheme() == "https"
                 && url.host_str() == Some(self.host)
@@ -51,6 +178,75 @@ impl Profile {
                 && url.fragment().is_none()
         })
     }
+
+    fn admits_metadata_endpoints(self, metadata: &Metadata) -> bool {
+        match self.endpoints {
+            Some(pinned) => {
+                metadata.authorization_endpoint == pinned.authorize
+                    && metadata.token_endpoint == pinned.token
+                    && metadata.registration_endpoint == pinned.register
+            }
+            None => [
+                &metadata.authorization_endpoint,
+                &metadata.token_endpoint,
+                &metadata.registration_endpoint,
+            ]
+            .into_iter()
+            .all(|url| self.admits_discovered_endpoint(url)),
+        }
+    }
+
+    fn admits_token_endpoint(self, endpoint: &str) -> bool {
+        self.endpoints.map_or_else(
+            || self.admits_discovered_endpoint(endpoint),
+            |pinned| endpoint == pinned.token,
+        )
+    }
+
+    fn token_auth(
+        self,
+        client_id: &str,
+        client_secret: Option<&SecretString>,
+    ) -> Result<TokenAuth, MissingClientSecret> {
+        match self.client_auth {
+            ClientAuth::Public => Ok(TokenAuth::Public),
+            ClientAuth::Basic => {
+                let secret = client_secret
+                    .filter(|secret| !secret.expose().trim().is_empty())
+                    .ok_or(MissingClientSecret)?;
+                // RFC 6749 encodes each credential as a form value before Basic auth.
+                let secret: SecretString =
+                    url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
+                        .collect::<String>()
+                        .into();
+                let pair: SecretString = format!(
+                    "{}:{}",
+                    url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
+                    secret.expose(),
+                )
+                .into();
+                let mut header = String::from("Basic ");
+                STANDARD.encode_string(pair.expose().as_bytes(), &mut header);
+                Ok(TokenAuth::Basic(header.into()))
+            }
+        }
+    }
+}
+
+struct MissingClientSecret;
+
+enum TokenAuth {
+    Public,
+    Basic(SecretString),
+}
+
+impl TokenAuth {
+    fn form<'a>(&'a self, client_id: &'a str) -> FormClientAuth<'a> {
+        match self {
+            Self::Public => FormClientAuth::Public(client_id),
+            Self::Basic(header) => FormClientAuth::Basic(header.expose()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -60,22 +256,59 @@ struct Metadata {
     token_endpoint: String,
     registration_endpoint: String,
     code_challenge_methods_supported: Vec<String>,
+    token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct RegistrationReply {
     client_id: String,
+    client_secret: Option<SecretString>,
     token_endpoint_auth_method: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct Registration {
     pub authorize_url: String,
     pub token_url: String,
     pub client_id: String,
     pub redirect_uri: String,
+    profile: Profile,
+    client_secret: Option<SecretString>,
 }
 
-/// Discover and pin all endpoints before registering a public client for this login.
+impl Registration {
+    pub fn client_secret(&self) -> Option<&SecretString> {
+        self.client_secret.as_ref()
+    }
+
+    pub async fn exchange_code(
+        &self,
+        http: &dyn HttpTransport,
+        callback: &Callback,
+        state: &str,
+        verifier: &str,
+        now_ms: i64,
+    ) -> Result<LoginTokens, LoginError> {
+        let auth = self
+            .profile
+            .token_auth(&self.client_id, self.client_secret())
+            .map_err(|_| LoginError::Decode("MCP client registration missing secret".into()))?;
+        exchange_authorization_code_form_with_client_auth(
+            http,
+            &self.token_url,
+            auth.form(&self.client_id),
+            &self.redirect_uri,
+            callback,
+            state,
+            verifier,
+            &[("resource", self.profile.resource)],
+            now_ms,
+        )
+        .await
+    }
+}
+
+/// Discover and pin all endpoints before registering a client for this login.
 pub async fn register(
     profile: Profile,
     redirect_uri: String,
@@ -98,14 +331,7 @@ pub async fn register(
             "unexpected MCP authorization issuer".into(),
         ));
     }
-    if ![
-        &metadata.authorization_endpoint,
-        &metadata.token_endpoint,
-        &metadata.registration_endpoint,
-    ]
-    .into_iter()
-    .all(|url| profile.admits_endpoint(url))
-    {
+    if !profile.admits_metadata_endpoints(&metadata) {
         return Err(LoginError::Decode(
             "unapproved MCP authorization endpoint".into(),
         ));
@@ -120,21 +346,34 @@ pub async fn register(
         ));
     }
 
+    let method = profile.client_auth.method();
+    // Older profiles only pin hosts and did not require this optional metadata field.
+    if profile.endpoints.is_some()
+        && !metadata
+            .token_endpoint_auth_methods_supported
+            .is_some_and(|methods| methods.iter().any(|supported| supported == method))
+    {
+        return Err(LoginError::Decode(
+            "MCP authorization server does not advertise the pinned client authentication method"
+                .into(),
+        ));
+    }
+    let mut body = serde_json::json!({
+        "client_name": "CortexKit",
+        "redirect_uris": [redirect_uri],
+        "token_endpoint_auth_method": method,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    });
+    if !profile.scopes.is_empty() {
+        body["scope"] = profile.scopes.join(" ").into();
+    }
     let response = http
         .post(
             &metadata.registration_endpoint,
             &[("Accept", "application/json")],
             "application/json",
-            serde_json::json!({
-                "client_name": "CortexKit",
-                "redirect_uris": [redirect_uri],
-                "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-                "scope": profile.scopes.join(" "),
-            })
-            .to_string()
-            .into_bytes(),
+            body.to_string().into_bytes(),
         )
         .await
         .map_err(|_| LoginError::Transport("MCP client registration failed".into()))?;
@@ -150,17 +389,34 @@ pub async fn register(
         || registration
             .token_endpoint_auth_method
             .as_deref()
-            .is_some_and(|method| method != "none")
+            .is_some_and(|returned| returned != method)
     {
-        return Err(LoginError::Decode(
-            "MCP server did not register a public client".into(),
-        ));
+        let message = match profile.client_auth {
+            ClientAuth::Public => "MCP server did not register a public client",
+            ClientAuth::Basic => {
+                "MCP server did not register the pinned client authentication method"
+            }
+        };
+        return Err(LoginError::Decode(message.into()));
     }
+    let client_secret = match profile.client_auth {
+        ClientAuth::Public => None,
+        ClientAuth::Basic => Some(
+            registration
+                .client_secret
+                .filter(|secret| !secret.expose().trim().is_empty())
+                .ok_or_else(|| {
+                    LoginError::Decode("MCP client registration missing secret".into())
+                })?,
+        ),
+    };
     Ok(Registration {
         authorize_url: metadata.authorization_endpoint,
         token_url: metadata.token_endpoint,
         client_id: registration.client_id,
         redirect_uri,
+        profile,
+        client_secret,
     })
 }
 
@@ -192,7 +448,7 @@ impl HostedMcpAdapter {
         cred: &OAuthCredential,
         http: &dyn HttpTransport,
     ) -> Result<RefreshedTokens, RefreshError> {
-        if !profile.admits_endpoint(&cred.token_url) {
+        if !profile.admits_token_endpoint(&cred.token_url) {
             return Err(RefreshError::InvalidGrant(
                 "unapproved MCP token endpoint".into(),
             ));
@@ -202,16 +458,23 @@ impl HostedMcpAdapter {
             .as_deref()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| RefreshError::InvalidGrant("MCP client registration missing".into()))?;
-        let body = form_urlencode(&[
+        let auth = profile
+            .token_auth(client_id, cred.client_secret.as_ref())
+            .map_err(|_| {
+                RefreshError::InvalidGrant("MCP client registration missing secret".into())
+            })?;
+        let mut headers = vec![("Accept", "application/json")];
+        let mut fields = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", cred.refresh_token.expose()),
-            ("client_id", client_id),
-            ("resource", profile.resource),
-        ]);
+        ];
+        auth.form(client_id).apply(&mut fields, &mut headers);
+        fields.push(("resource", profile.resource));
+        let body = form_urlencode(&fields);
         let response = http
             .post(
                 &cred.token_url,
-                &[("Accept", "application/json")],
+                &headers,
                 "application/x-www-form-urlencoded",
                 body.into_bytes(),
             )
@@ -267,9 +530,9 @@ impl RefreshAdapter for HostedMcpAdapter {
         cred: &OAuthCredential,
         http: &dyn HttpTransport,
     ) -> Result<RefreshedTokens, RefreshError> {
-        let profile = [NOTION, LINEAR]
+        let profile = PROFILES
             .into_iter()
-            .find(|profile| profile.admits_endpoint(&cred.token_url))
+            .find(|profile| profile.admits_token_endpoint(&cred.token_url))
             .ok_or_else(|| RefreshError::InvalidGrant("unapproved MCP token endpoint".into()))?;
         Self::exchange(profile, cred, http).await
     }
@@ -280,7 +543,7 @@ impl RefreshAdapter for HostedMcpAdapter {
         cred: &OAuthCredential,
         http: &dyn HttpTransport,
     ) -> Result<RefreshedTokens, RefreshError> {
-        let profile = [NOTION, LINEAR]
+        let profile = PROFILES
             .into_iter()
             .find(|profile| login_id_is_valid(profile.default_id, record_id))
             .ok_or_else(|| RefreshError::InvalidGrant("unrecognized MCP login profile".into()))?;
@@ -293,6 +556,52 @@ mod tests {
     use super::*;
     use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn hosted_mcp_public_refresh_never_sends_a_stored_secret() {
+        for profile in PROFILES
+            .into_iter()
+            .filter(|p| p.client_auth == ClientAuth::Public)
+        {
+            let token_url = profile.endpoints.map_or_else(
+                || format!("https://{}/token", profile.host),
+                |pin| pin.token.to_owned(),
+            );
+            let cred = OAuthCredential {
+                access_token: "inert-access".to_owned().into(),
+                refresh_token: "inert-refresh".to_owned().into(),
+                expires_at_ms: None,
+                token_url,
+                client_id: Some("public-test-client".into()),
+                client_secret: Some("unexpected-inert-secret".to_owned().into()),
+                scopes: Vec::new(),
+            };
+            let http = FixtureTransport::ok(200, r#"{"access_token":"inert-new-access"}"#);
+            HostedMcpAdapter
+                .refresh_for_record(profile.default_id, &cred, &http)
+                .await
+                .unwrap();
+            let requests = http.requests();
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            assert!(
+                request
+                    .headers
+                    .iter()
+                    .all(|(name, _)| !name.eq_ignore_ascii_case("authorization")),
+                "{} public refresh attached Authorization",
+                profile.default_id
+            );
+            let fields: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(&request.body).collect();
+            assert!(
+                !fields.contains_key("client_secret"),
+                "{} public refresh sent a secret",
+                profile.default_id
+            );
+            assert_eq!(fields["client_id"], "public-test-client");
+        }
+    }
 
     #[tokio::test]
     async fn hosted_mcp_refresh_rejects_missing_or_empty_access_and_non_string_refresh() {

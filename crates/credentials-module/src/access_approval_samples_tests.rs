@@ -1684,12 +1684,26 @@ async fn login_cases(s: &mut Samples) -> Value {
     )
     .await;
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
-    // Both published catalog samples predate these profiles. Live login tests
-    // separately pin their complete rows.
+    // Both published catalog samples predate hosted MCP sign-in. Live login
+    // tests separately pin the complete hosted MCP catalog rows.
     historical["providers"]
         .as_array_mut()
         .unwrap()
-        .retain(|row| !matches!(row["id"].as_str(), Some("oauth:notion" | "oauth:linear")));
+        .retain(|row| {
+            !matches!(
+                row["id"].as_str(),
+                Some(
+                    "oauth:notion"
+                        | "oauth:linear"
+                        | "oauth:atlassian"
+                        | "oauth:canva"
+                        | "oauth:stripe"
+                        | "oauth:vercel"
+                        | "oauth:figma"
+                        | "oauth:supabase"
+                )
+            )
+        });
     let catalog_with_gateway = s.cases.last().unwrap().clone();
     s.cases.last_mut().unwrap()["body"]["result"]
         .as_object_mut()

@@ -1978,6 +1978,12 @@ fn login_other_picker_lists_every_existing_row_before_other() {
         "DigitalOcean GenAI",
         "Notion",
         "Linear",
+        "Atlassian",
+        "Canva",
+        "Stripe",
+        "Vercel",
+        "Figma",
+        "Supabase",
     ]
     .into_iter()
     .chain(

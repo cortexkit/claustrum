@@ -133,30 +133,51 @@ fn run_pasted_browser(
 }
 
 #[test]
-fn cli_hosted_mcp_sign_in_saves_both_profiles_without_printing_tokens() {
+fn cli_hosted_mcp_sign_in_saves_public_and_confidential_profiles_without_printing_secrets() {
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
-    for (provider, id, issuer) in [
-        ("notion", "oauth:notion", "https://mcp.notion.com"),
-        ("linear", "oauth:linear", "https://mcp.linear.app"),
+    let inert_secret = "cli-inert-mcp-client-secret-marker";
+    for (provider, issuer, recorded) in [
+        ("notion", "https://mcp.notion.com", None),
+        ("linear", "https://mcp.linear.app", None),
+        (
+            "figma",
+            "https://api.figma.com",
+            Some(include_str!(
+                "fixtures/hosted-mcp-metadata/figma-authorization.json"
+            )),
+        ),
+        (
+            "supabase",
+            "https://api.supabase.com",
+            Some(include_str!(
+                "fixtures/hosted-mcp-metadata/supabase-authorization.json"
+            )),
+        ),
     ] {
-        let authorize_url = format!("{issuer}/authorize");
-        let registration_url = format!("{issuer}/register");
-        let token_url = format!("{issuer}/token");
+        let id = format!("oauth:{provider}");
+        let metadata: Value = recorded.map_or_else(|| json!({
+            "issuer":issuer, "authorization_endpoint":format!("{issuer}/authorize"),
+            "token_endpoint":format!("{issuer}/token"),
+            "registration_endpoint":format!("{issuer}/register"), "code_challenge_methods_supported":["S256"],
+        }), |doc| serde_json::from_str(doc).unwrap());
+        let authorize_url = metadata["authorization_endpoint"].as_str().unwrap();
+        let mut registration = json!({"client_id":"oracle-hosted-mcp-client"});
+        if recorded.is_some() {
+            registration["client_secret"] = json!(inert_secret);
+            registration["token_endpoint_auth_method"] = json!("client_secret_basic");
+        }
         let case = Case {
             name: format!("hosted-mcp-{provider}"),
             provider: provider.into(),
-            id: id.into(),
+            id: id.clone(),
             device: false,
             browser: None,
             key: None,
             account_id: None,
             replies: vec![
-                json!({"method":"GET", "url":format!("{issuer}/.well-known/oauth-authorization-server"), "status":200, "body":{
-                    "issuer":issuer, "authorization_endpoint":authorize_url, "token_endpoint":token_url,
-                    "registration_endpoint":registration_url, "code_challenge_methods_supported":["S256"],
-                }}),
-                json!({"method":"POST", "url":registration_url, "status":201, "body":{"client_id":"oracle-public-client"}}),
-                json!({"method":"POST", "url":token_url, "status":200, "body":{
+                json!({"method":"GET", "url":format!("{issuer}/.well-known/oauth-authorization-server"), "status":200, "body":metadata}),
+                json!({"method":"POST", "url":metadata["registration_endpoint"], "status":201, "body":registration}),
+                json!({"method":"POST", "url":metadata["token_endpoint"], "status":200, "body":{
                     "access_token":"cli-inert-mcp-access-marker", "refresh_token":"cli-inert-mcp-refresh-marker", "expires_in":3600,
                 }}),
             ],
@@ -164,7 +185,7 @@ fn cli_hosted_mcp_sign_in_saves_both_profiles_without_printing_tokens() {
         let vault = Vault::new(&case.name, &inputs);
         let output = run_pasted_browser(
             vault.login_command(&case, inputs.wall_ms),
-            &authorize_url,
+            authorize_url,
             "cli-inert-mcp-code-marker",
         );
         assert!(output.status.success(), "{provider}: ck-auth login failed");
@@ -175,6 +196,7 @@ fn cli_hosted_mcp_sign_in_saves_both_profiles_without_printing_tokens() {
             "cli-inert-mcp-access-marker",
             "cli-inert-mcp-refresh-marker",
             "cli-inert-mcp-code-marker",
+            inert_secret,
         ] {
             assert!(
                 !stdout.contains(marker) && !stderr.contains(marker),
@@ -182,13 +204,20 @@ fn cli_hosted_mcp_sign_in_saves_both_profiles_without_printing_tokens() {
             );
         }
         let store = EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap();
-        let record = store.get(id).unwrap();
+        let record = store.get(&id).unwrap();
         assert_eq!(record.refresh_adapter.as_deref(), Some("hosted-mcp"));
         let oauth = record.oauth.unwrap();
-        assert_eq!(oauth.client_id.as_deref(), Some("oracle-public-client"));
+        assert_eq!(oauth.client_id.as_deref(), Some("oracle-hosted-mcp-client"));
         assert_eq!(oauth.expires_at_ms, Some(inputs.wall_ms + 3_600_000));
-        assert!(oauth.client_secret.is_none());
-        assert_eq!(store.provider_ids(id).unwrap(), [provider]);
+        assert!(
+            oauth
+                .client_secret
+                .as_ref()
+                .map(|secret| secret.expose().as_str())
+                == recorded.map(|_| inert_secret)
+        );
+        assert!(!format!("{oauth:?}").contains(inert_secret));
+        assert_eq!(store.provider_ids(&id).unwrap(), [provider]);
     }
 }
 

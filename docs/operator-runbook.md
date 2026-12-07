@@ -757,11 +757,13 @@ after sign-in, independent of how often they refresh. The vault discovers this a
 does not repair a revoked token. Long-lived Claude logins do not refresh: follow the
 [end date in the inventory](#claude-sign-in-again-before-the-token-ends) instead.
 
-**Notion and Linear MCP.** Run `ck auth login --provider notion` or
-`ck auth login --provider linear` and approve in the browser, or select the same
-provider in the desktop sign-in picker. No OAuth app setup or client secret is
-needed. Use `--id oauth:notion:work` (or `oauth:linear:work`) for an additional
-account. If the provider revokes the refresh token, sign in again with `--replace`.
+**Hosted MCP connectors.** Run `ck auth login --provider <name>` and approve in
+the browser, or select the connector in the desktop sign-in picker. The names
+are `notion`, `linear`, `atlassian`, `canva`, `stripe`, `vercel`, `figma` and
+`supabase`. The vault registers the OAuth client for you, including handling the
+client secret for Figma and Supabase. Use a labeled id such as
+`--id oauth:notion:work` for an additional account. If the provider revokes the
+refresh token, sign in again with `--replace`.
 
 ---
 
@@ -788,7 +790,7 @@ credential is stamped with at creation:
   catalog row; its categories must be assigned explicitly rather than inferred from the catalog.
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
   (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
-  Notion and Linear (`connector`).
+  Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase (`connector`).
 - A credential that speaks a provider's OAuth protocol is also stamped `<adapter>-native`.
 - Every new `cookie:` record is stamped only `browser-session`.
 

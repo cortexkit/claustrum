@@ -1,7 +1,16 @@
 use super::*;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use credentials_core::{engine::RefreshEngine, refresh_adapters::registered_refresh_adapters};
-use credentials_core::{http::ReqwestTransport, refresh_adapters::fixture::RecordedRequest};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use credentials_core::{
+    engine::RefreshEngine,
+    http::ReqwestTransport,
+    refresh_adapters::{
+        fixture::{FixtureTransport, RecordedRequest},
+        mcp, registered_refresh_adapters,
+    },
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -56,6 +65,9 @@ impl StandIn {
                     match key.to_ascii_lowercase().as_str() {
                         "content-length" => length = value.trim().parse().unwrap(),
                         "content-type" => request.content_type = value.trim().to_owned(),
+                        "authorization" => request
+                            .headers
+                            .push(("authorization".into(), value.trim().into())),
                         _ => (),
                     }
                 }
@@ -323,4 +335,293 @@ async fn hosted_mcp_desktop_loopback_registers_each_sign_in_and_refresh_uses_rep
     assert_eq!(refresh["client_id"], "public-linear-replacement");
     assert!(refresh["refresh_token"] == "inert-linear-replacement");
     assert!(!refresh.contains_key("client_secret"));
+}
+
+struct RecordedProfile {
+    profile: mcp::Profile,
+    name: &'static str,
+    key: &'static str,
+    category: &'static str,
+    metadata_url: &'static str,
+    server: &'static str,
+    resource: &'static str,
+    scope: Option<&'static str>,
+    method: &'static str,
+}
+
+macro_rules! recorded_profile {
+    ($profile:ident, $name:literal, $key:literal, $category:literal, $url:literal, $scope:expr, $method:literal) => {
+        RecordedProfile {
+            profile: mcp::$profile,
+            name: $name,
+            key: $key,
+            category: $category,
+            metadata_url: $url,
+            server: include_str!(concat!(
+                "../fixtures/hosted-mcp-metadata/",
+                $key,
+                "-authorization.json"
+            )),
+            resource: include_str!(concat!(
+                "../fixtures/hosted-mcp-metadata/",
+                $key,
+                "-resource.json"
+            )),
+            scope: $scope,
+            method: $method,
+        }
+    };
+}
+
+const RECORDED: [RecordedProfile; 6] = [
+    recorded_profile!(ATLASSIAN, "Atlassian", "atlassian", "documents", "https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3", Some("offline_access"), "none"),
+    recorded_profile!(CANVA, "Canva", "canva", "design", "https://mcp.canva.com/.well-known/oauth-authorization-server", None, "none"),
+    recorded_profile!(STRIPE, "Stripe", "stripe", "data", "https://access.stripe.com/.well-known/oauth-authorization-server/mcp", Some("mcp"), "none"),
+    recorded_profile!(VERCEL, "Vercel", "vercel", "infrastructure", "https://vercel.com/.well-known/oauth-authorization-server", Some("openid offline_access"), "none"),
+    recorded_profile!(FIGMA, "Figma", "figma", "design", "https://api.figma.com/.well-known/oauth-authorization-server", Some("mcp:connect"), "client_secret_basic"),
+    recorded_profile!(SUPABASE, "Supabase", "supabase", "data", "https://api.supabase.com/.well-known/oauth-authorization-server", None, "client_secret_basic"),
+];
+
+const RECORDED_CLIENT_ID: &str = "fixture:client";
+const RECORDED_CLIENT_SECRET: &str = "inert fixture:secret";
+
+impl RecordedProfile {
+    fn metadata_reply(&self) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            body: self.server.as_bytes().to_vec(),
+        }
+    }
+
+    fn register_reply(&self) -> HttpResponse {
+        // Even a public registration can return unsolicited secret material.
+        provider_reply(
+            201,
+            json!({
+                "client_id": RECORDED_CLIENT_ID,
+                "client_secret": RECORDED_CLIENT_SECRET,
+                "token_endpoint_auth_method": self.method,
+            }),
+        )
+    }
+
+    fn check_token_auth(&self, req: &RecordedRequest, form: &BTreeMap<String, String>) {
+        let header = req.headers.iter().find(|(name, _)| name == "authorization");
+        assert!(!form.contains_key("client_secret"));
+        if self.method == "none" {
+            assert!(header.is_none(), "public profile must not use Basic auth");
+            assert_eq!(form["client_id"], RECORDED_CLIENT_ID);
+        } else {
+            assert!(
+                !form.contains_key("client_id"),
+                "Basic auth is the only client authentication"
+            );
+            let basic = header.unwrap().1.strip_prefix("Basic ").unwrap();
+            assert!(STANDARD.decode(basic).unwrap() == b"fixture%3Aclient:inert+fixture%3Asecret");
+        }
+    }
+}
+
+#[tokio::test]
+async fn hosted_mcp_new_profiles_reject_off_host_metadata_before_registration() {
+    for fixture in &RECORDED {
+        for field in [
+            "authorization_endpoint",
+            "token_endpoint",
+            "registration_endpoint",
+        ] {
+            let metadata: Value = serde_json::from_str(fixture.server).unwrap();
+            let url = reqwest::Url::parse(metadata[field].as_str().unwrap()).unwrap();
+            let mut off_host = url.clone();
+            off_host.set_host(Some("mcp.linear.app")).unwrap();
+            let mut wrong_path = url;
+            wrong_path.set_path("/unexpected-mcp-endpoint");
+            for unpinned in [off_host, wrong_path] {
+                let mut reply = metadata.clone();
+                reply[field] = json!(unpinned.as_str());
+                let http = FixtureTransport::new(vec![
+                    Ok(provider_reply(200, reply)),
+                    Ok(fixture.register_reply()),
+                ]);
+                let result = mcp::register(
+                    fixture.profile,
+                    "http://127.0.0.1:54545/callback".into(),
+                    &http,
+                )
+                .await;
+                assert!(
+                    matches!(result, Err(credentials_core::oauth_login::LoginError::Decode(ref message)) if message == "unapproved MCP authorization endpoint"),
+                    "{} accepted unpinned {field}",
+                    fixture.key
+                );
+                assert_eq!(http.requests().len(), 1, "refuse before registration");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hosted_mcp_confidential_profiles_refuse_a_missing_secret_before_browser() {
+    for fixture in RECORDED.iter().filter(|fixture| fixture.method != "none") {
+        let http = Arc::new(FixtureTransport::new(vec![
+            Ok(fixture.metadata_reply()),
+            Ok(provider_reply(
+                201,
+                json!({
+                    "client_id": RECORDED_CLIENT_ID,
+                    "token_endpoint_auth_method": fixture.method,
+                }),
+            )),
+        ]));
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        let result = call(
+            &rig,
+            "login.start",
+            json!({"provider":fixture.key,"replace":false}),
+        )
+        .await;
+        error(&result, "login_start_failed", "transient");
+        assert!(result.get("url").is_none());
+        assert_no_session(&rig);
+        assert!(rig.store.get(fixture.profile.default_id).is_err());
+        assert_eq!(http.requests().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn hosted_mcp_new_profiles_use_recorded_metadata_for_sign_in_and_refresh() {
+    for fixture in &RECORDED {
+        let id = format!("oauth:{}:work", fixture.key);
+        let resource: Value = serde_json::from_str(fixture.resource).unwrap();
+        let metadata: Value = serde_json::from_str(fixture.server).unwrap();
+        let mcp_url = resource["resource"].as_str().unwrap();
+        let resource_host = reqwest::Url::parse(mcp_url)
+            .unwrap()
+            .host_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(fixture.profile.issuer, metadata["issuer"]);
+        assert_eq!(
+            resource["authorization_servers"],
+            json!([fixture.profile.issuer])
+        );
+        let (http, server) = StandIn::start(vec![
+            fixture.metadata_reply(),
+            fixture.register_reply(),
+            provider_reply(200, json!({"access_token":"inert-access","refresh_token":"inert-initial-refresh","expires_in":3600})),
+            provider_reply(200, json!({"access_token":"inert-rotated-access","refresh_token":"inert-rotated-refresh","expires_in":3600})),
+        ]).await;
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        let authorize = sign_in(
+            &rig,
+            json!({"provider":fixture.key, "id":id, "replace":false}),
+            &id,
+        )
+        .await;
+        let record = rig.store.get(&id).unwrap();
+        let oauth = record.oauth.as_ref().unwrap();
+        let secret = (fixture.method != "none").then_some(RECORDED_CLIENT_SECRET);
+        assert_eq!(oauth.client_id.as_deref(), Some(RECORDED_CLIENT_ID));
+        assert_eq!(oauth.token_url, metadata["token_endpoint"]);
+        let stored_secret = oauth
+            .client_secret
+            .as_ref()
+            .map(|secret| secret.expose().as_str());
+        assert!(stored_secret == secret);
+        assert!(!format!("{record:?} {oauth:?}").contains(RECORDED_CLIENT_SECRET));
+        assert_eq!(rig.store.provider_ids(&id).unwrap(), [fixture.key]);
+        assert_eq!(
+            credentials_core::catalog::connector_metadata(&id),
+            (Some(fixture.name), Some(fixture.category))
+        );
+        assert_eq!(
+            credentials_core::catalog::login_hosts(&id, "hosted-mcp"),
+            Some([resource_host.as_str()].as_slice())
+        );
+        let listed = call(&rig, "connectors.list", json!({})).await;
+        let rows = listed["rows"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["name"], fixture.name);
+        assert_eq!(row["category"], "connector");
+        assert!(row["groups"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("connector")));
+
+        let engine = RefreshEngine::new(
+            rig.store.clone(),
+            registered_refresh_adapters(Default::default()),
+            http,
+        );
+        let refreshed = engine
+            .get_with_refresh_status(&id, None, true)
+            .await
+            .unwrap();
+        let rotated = refreshed.record.oauth.unwrap();
+        assert!(rotated.refresh_token.expose() == "inert-rotated-refresh");
+        let rotated_secret = rotated
+            .client_secret
+            .as_ref()
+            .map(|secret| secret.expose().as_str());
+        assert!(rotated_secret == secret);
+
+        let requests = wait_for_event("MCP stand-in completing the requests", server)
+            .await
+            .unwrap();
+        let [discovery, register, exchange, refresh] = requests.as_slice() else {
+            panic!("expected one request per OAuth step");
+        };
+        assert_eq!(discovery.method, "GET");
+        assert_eq!(discovery.url, fixture.metadata_url);
+        assert_eq!(register.method, "POST");
+        assert_eq!(register.url, metadata["registration_endpoint"]);
+        assert_eq!(register.content_type, "application/json");
+        let auth_params: BTreeMap<_, _> = authorize.query_pairs().into_owned().collect();
+        assert_eq!(
+            authorize.as_str().split_once('?').unwrap().0,
+            metadata["authorization_endpoint"]
+        );
+        assert_eq!(auth_params["resource"], mcp_url);
+        assert_eq!(auth_params["response_type"], "code");
+        assert_eq!(auth_params["client_id"], RECORDED_CLIENT_ID);
+        assert_eq!(auth_params.get("scope").map(String::as_str), fixture.scope);
+        assert_eq!(auth_params["code_challenge_method"], "S256");
+        assert!(!authorize.as_str().contains("client_secret"));
+        let body: Value = serde_json::from_slice(&register.body).unwrap();
+        assert_eq!(body["redirect_uris"], json!([auth_params["redirect_uri"]]));
+        assert_eq!(body["token_endpoint_auth_method"], fixture.method);
+        assert_eq!(
+            body["grant_types"],
+            json!(["authorization_code", "refresh_token"])
+        );
+        assert_eq!(body.get("scope").and_then(Value::as_str), fixture.scope);
+        assert!(body.get("client_secret").is_none());
+        for req in [exchange, refresh] {
+            assert_eq!(req.url, metadata["token_endpoint"]);
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.content_type, "application/x-www-form-urlencoded");
+            let form = params(&req.body);
+            assert_eq!(form["resource"], mcp_url);
+            fixture.check_token_auth(req, &form);
+        }
+        let exchanged = params(&exchange.body);
+        assert_eq!(exchanged["grant_type"], "authorization_code");
+        assert_eq!(exchanged["redirect_uri"], auth_params["redirect_uri"]);
+        assert!(exchanged["code"] == "mcp-test-code");
+        assert!(
+            URL_SAFE_NO_PAD.encode(Sha256::digest(exchanged["code_verifier"].as_bytes()))
+                == auth_params["code_challenge"]
+        );
+        let refreshed = params(&refresh.body);
+        assert_eq!(refreshed["grant_type"], "refresh_token");
+        assert!(refreshed["refresh_token"] == "inert-initial-refresh");
+    }
 }

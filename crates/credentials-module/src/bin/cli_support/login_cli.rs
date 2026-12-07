@@ -207,6 +207,12 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("digitalocean", "DigitalOcean GenAI"),
     ("notion", "Notion"),
     ("linear", "Linear"),
+    ("atlassian", "Atlassian"),
+    ("canva", "Canva"),
+    ("stripe", "Stripe"),
+    ("vercel", "Vercel"),
+    ("figma", "Figma"),
+    ("supabase", "Supabase"),
 ];
 
 /// What the interactive flow decided beyond the provider: an id override (labeled
@@ -1601,11 +1607,17 @@ mod login_regressions {
     }
 
     #[test]
-    fn the_login_picker_offers_notion_and_linear() {
+    fn the_login_picker_offers_all_hosted_mcp_profiles() {
         let rows = login_picker_rows();
         for (key, name, id) in [
             ("notion", "Notion", "oauth:notion"),
             ("linear", "Linear", "oauth:linear"),
+            ("atlassian", "Atlassian", "oauth:atlassian"),
+            ("canva", "Canva", "oauth:canva"),
+            ("stripe", "Stripe", "oauth:stripe"),
+            ("vercel", "Vercel", "oauth:vercel"),
+            ("figma", "Figma", "oauth:figma"),
+            ("supabase", "Supabase", "oauth:supabase"),
         ] {
             assert!(rows.contains(&(key.into(), name.into(), id.into())));
             assert_eq!(default_login_id(key), id);

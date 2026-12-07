@@ -1064,7 +1064,7 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | `meta` | `oauth` |
 | `Oauth` | `cursor` | `oauth` |
 | `Oauth` | `github-copilot` | `oauth` |
-| `Oauth` | `hosted-mcp` (Notion and Linear) | `oauth` |
+| `Oauth` | `hosted-mcp` (Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase) | `oauth` |
 | `Oauth` | `antigravity` | `antigravity` |
 | `Oauth` | `github_app` | omitted |
 | `Oauth` | `devin` | omitted |
@@ -4872,9 +4872,16 @@ OAuth and the proprietary drivers are not listed, while `apikey:google` is.
 |---|---|---|---|---|---|
 | `notion` | `oauth:notion` | Notion | `browser` | `false` | `none` |
 | `linear` | `oauth:linear` | Linear | `browser` | `false` | `none` |
+| `atlassian` | `oauth:atlassian` | Atlassian | `browser` | `false` | `none` |
+| `canva` | `oauth:canva` | Canva | `browser` | `false` | `none` |
+| `stripe` | `oauth:stripe` | Stripe | `browser` | `false` | `none` |
+| `vercel` | `oauth:vercel` | Vercel | `browser` | `false` | `none` |
+| `figma` | `oauth:figma` | Figma | `browser` | `false` | `none` |
+| `supabase` | `oauth:supabase` | Supabase | `browser` | `false` | `none` |
 
-Both store `oauth` credentials with category `connector`. The default routing
-provider ids are `notion` and `linear` respectively, including for labeled ids.
+All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
+category `connector`. Each uses its provider name as the default routing provider
+id, including for labeled ids.
 
 `gateway`, when present, supplies the desktop's company AI gateway form choices:
 
@@ -7707,12 +7714,15 @@ not serve device login is also invalid. Google OAuth and proprietary drivers
 Google OAuth and is refused, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
 
-Notion and Linear use hosted MCP OAuth (loopback only on desktop). A start,
-including a replacement, discovers pinned authorization-server metadata and
-registers a public client for the exact loopback redirect. The registration
-and discovery use the existing five-minute start limit and `login_start_failed`
-refusal. The vault stores the public client id for later refreshes; neither the
-registration nor the token exchange uses a client secret.
+The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
+desktop). A start, including a replacement, discovers pinned authorization-server
+metadata and registers a client for the exact loopback redirect. Registration and
+discovery use the existing five-minute start limit and `login_start_failed`
+refusal. Notion, Linear, Atlassian, Canva, Stripe and Vercel register public clients
+and do not use a client secret. Figma and Supabase require a client secret in
+the registration reply. The vault keeps it private and uses HTTP Basic client
+authentication for both the token exchange and refresh. The desktop receives
+neither the client secret nor the tokens.
 
 There are at most four starting, live or committing sessions per vault. A
 refused start leaves no session or held slot. A device start waits for the

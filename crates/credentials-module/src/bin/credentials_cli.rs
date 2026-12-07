@@ -1242,7 +1242,8 @@ fn help_verb(verb: &str) -> String {
              the default with ck auth provider set --service <service>.\n\
              \n\
              Providers: anthropic, openai, xai, google, gmail, antigravity, github-copilot,\n\
-              kimi, cursor, devin, snowflake, digitalocean, notion, linear, plus API keys\n\
+               kimi, cursor, devin, snowflake, digitalocean, notion, linear, atlassian,\n\
+               canva, stripe, vercel, figma, supabase, plus API keys\n\
              (zai, openrouter, deepseek, groq, cloudflare-workers-ai, ...) and web-search\n\
              keys (tavily, kagi, exa, parallel, brave, firecrawl, jina, tinyfish, searxng).\n\
              SearXNG keys are optional: store one only if your instance requires an API key.\n\

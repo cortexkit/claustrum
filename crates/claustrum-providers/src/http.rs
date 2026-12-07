@@ -81,6 +81,13 @@ impl ReqwestTransport {
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(body);
         for (k, v) in headers {
+            if k.eq_ignore_ascii_case(reqwest::header::AUTHORIZATION.as_str()) {
+                if let Ok(mut value) = reqwest::header::HeaderValue::from_str(v) {
+                    value.set_sensitive(true);
+                    req = req.header(reqwest::header::AUTHORIZATION, value);
+                    continue;
+                }
+            }
             req = req.header(*k, *v);
         }
         req.send()

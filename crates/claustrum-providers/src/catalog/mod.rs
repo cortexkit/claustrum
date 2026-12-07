@@ -545,6 +545,7 @@ pub struct LoginProvider {
 const fn mcp_login(
     key: &'static str,
     display: &'static str,
+    category: &'static str,
     profile: refresh_adapters::mcp::Profile,
     hosts: &'static [&'static str],
     provider_ids: &'static [&'static str],
@@ -552,7 +553,7 @@ const fn mcp_login(
     LoginProvider {
         key,
         connector_display_name: Some(display),
-        connector_category: Some("connector"),
+        connector_category: Some(category),
         fusiform_provider_id: None,
         authorize_url: "",
         token_url: "",
@@ -909,8 +910,14 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         hosts: &[],
         default_provider_ids: &[],
     },
-    mcp_login("notion", "Notion", refresh_adapters::mcp::NOTION, &[refresh_adapters::mcp::NOTION.host], &["notion"]),
-    mcp_login("linear", "Linear", refresh_adapters::mcp::LINEAR, &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
+    mcp_login("notion", "Notion", "connector", refresh_adapters::mcp::NOTION, &[refresh_adapters::mcp::NOTION.host], &["notion"]),
+    mcp_login("linear", "Linear", "connector", refresh_adapters::mcp::LINEAR, &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
+    mcp_login("atlassian", "Atlassian", "documents", refresh_adapters::mcp::ATLASSIAN, &[refresh_adapters::mcp::ATLASSIAN.host], &["atlassian"]),
+    mcp_login("canva", "Canva", "design", refresh_adapters::mcp::CANVA, &[refresh_adapters::mcp::CANVA.host], &["canva"]),
+    mcp_login("stripe", "Stripe", "data", refresh_adapters::mcp::STRIPE, &[refresh_adapters::mcp::STRIPE.host], &["stripe"]),
+    mcp_login("vercel", "Vercel", "infrastructure", refresh_adapters::mcp::VERCEL, &[refresh_adapters::mcp::VERCEL.host], &["vercel"]),
+    mcp_login("figma", "Figma", "design", refresh_adapters::mcp::FIGMA, &[refresh_adapters::mcp::FIGMA.host], &["figma"]),
+    mcp_login("supabase", "Supabase", "data", refresh_adapters::mcp::SUPABASE, &[refresh_adapters::mcp::SUPABASE.host], &["supabase"]),
 ];
 
 pub fn api_key_provider(key: &str) -> Option<&'static ApiKeyProvider> {
@@ -2882,7 +2889,7 @@ mod tests {
         // 9 search APIs, ElevenLabs for media, and 150 rows proposed from Fusiform's
         // provider list.
         assert_eq!(API_KEY_PROVIDERS.len(), 217);
-        assert_eq!(LOGIN_PROVIDERS.len(), 15);
+        assert_eq!(LOGIN_PROVIDERS.len(), 21);
         // The category tests below pin the model, search and media rows and require
         // every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
@@ -2916,6 +2923,12 @@ mod tests {
                 ("oauth:digitalocean", vec!["cloud-infrastructure"]),
                 ("oauth:notion", vec!["connector"]),
                 ("oauth:linear", vec!["connector"]),
+                ("oauth:atlassian", vec!["connector"]),
+                ("oauth:canva", vec!["connector"]),
+                ("oauth:stripe", vec!["connector"]),
+                ("oauth:vercel", vec!["connector"]),
+                ("oauth:figma", vec!["connector"]),
+                ("oauth:supabase", vec!["connector"]),
             ]
         );
         assert_eq!(
@@ -4149,6 +4162,12 @@ mod source_ownership_tests {
                 ("oauth:digitalocean", vec![]),
                 ("oauth:notion", vec![]),
                 ("oauth:linear", vec![]),
+                ("oauth:atlassian", vec![]),
+                ("oauth:canva", vec![]),
+                ("oauth:stripe", vec![]),
+                ("oauth:vercel", vec![]),
+                ("oauth:figma", vec![]),
+                ("oauth:supabase", vec![]),
             ]
         );
     }

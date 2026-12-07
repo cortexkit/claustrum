@@ -94,8 +94,11 @@ pub fn build_authorize_url(
         pairs
             .append_pair("client_id", client_id)
             .append_pair("response_type", "code")
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("scope", &scopes.join(" "))
+            .append_pair("redirect_uri", redirect_uri);
+        if !scopes.is_empty() {
+            pairs.append_pair("scope", &scopes.join(" "));
+        }
+        pairs
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", CODE_CHALLENGE_METHOD)
             .append_pair("state", state);
@@ -462,6 +465,50 @@ pub async fn exchange_authorization_code_form(
     extra_body: &[(&str, &str)],
     now_ms: i64,
 ) -> Result<LoginTokens, LoginError> {
+    exchange_authorization_code_form_with_client_auth(
+        http,
+        token_url,
+        FormClientAuth::Public(client_id),
+        redirect_uri,
+        callback,
+        expected_state,
+        verifier,
+        extra_body,
+        now_ms,
+    )
+    .await
+}
+
+pub(crate) enum FormClientAuth<'a> {
+    Public(&'a str),
+    Basic(&'a str),
+}
+
+impl<'a> FormClientAuth<'a> {
+    pub(crate) fn apply(
+        self,
+        fields: &mut Vec<(&'a str, &'a str)>,
+        headers: &mut Vec<(&'a str, &'a str)>,
+    ) {
+        match self {
+            Self::Public(client_id) => fields.push(("client_id", client_id)),
+            Self::Basic(header) => headers.push(("Authorization", header)),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn exchange_authorization_code_form_with_client_auth(
+    http: &dyn HttpTransport,
+    token_url: &str,
+    client_auth: FormClientAuth<'_>,
+    redirect_uri: &str,
+    callback: &Callback,
+    expected_state: &str,
+    verifier: &str,
+    extra_body: &[(&str, &str)],
+    now_ms: i64,
+) -> Result<LoginTokens, LoginError> {
     if !states_equal(&callback.state, expected_state) {
         return Err(LoginError::StateMismatch);
     }
@@ -470,16 +517,17 @@ pub async fn exchange_authorization_code_form(
         ("grant_type", "authorization_code"),
         ("code", callback.code.as_str()),
         ("redirect_uri", redirect_uri),
-        ("client_id", client_id),
-        ("code_verifier", verifier),
     ];
+    let mut headers = Vec::new();
+    client_auth.apply(&mut fields, &mut headers);
+    fields.push(("code_verifier", verifier));
     fields.extend_from_slice(extra_body);
     let body = crate::refresh_adapters::form_urlencode(&fields);
 
     let resp = http
         .post(
             token_url,
-            &[],
+            &headers,
             "application/x-www-form-urlencoded",
             body.into_bytes(),
         )

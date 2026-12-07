@@ -67,7 +67,7 @@ mod tests {
     use credentials_core::AuthDescriptor;
 
     fn probe_row(validation: KeyValidation) -> ApiKeyProvider {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.auth = Some(AuthDescriptor {
             header: if matches!(validation, KeyValidation::AnthropicMessages { .. }) {
                 "x-api-key"
@@ -204,7 +204,7 @@ mod tests {
                 (AuthScheme::Raw, "fixture-key"),
                 (AuthScheme::Bearer, "Bearer fixture-key"),
             ] {
-                let mut row = original.clone();
+                let mut row = *original;
                 row.auth = Some(AuthDescriptor {
                     header: "x-fixture-key",
                     scheme,
@@ -351,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_checked_row_without_auth_sends_no_request_and_warns() {
-        let mut row = API_KEY_PROVIDERS[0].clone();
+        let mut row = API_KEY_PROVIDERS[0];
         row.auth = None;
         let transport = FixtureTransport::new(Vec::new());
         assert_eq!(
@@ -673,7 +673,7 @@ mod tests {
         );
 
         // Raw Google key header.
-        let mut validation_goog = validation_bearer.clone();
+        let mut validation_goog = validation_bearer;
         validation_goog.auth = Some(AuthDescriptor {
             header: "x-goog-api-key",
             scheme: AuthScheme::Raw,
@@ -689,7 +689,7 @@ mod tests {
             vec![("x-goog-api-key".to_string(), "test-key".to_string())]
         );
 
-        let mut validation_brave = validation_bearer.clone();
+        let mut validation_brave = validation_bearer;
         validation_brave.auth = Some(AuthDescriptor {
             header: "x-subscription-token",
             scheme: AuthScheme::Raw,

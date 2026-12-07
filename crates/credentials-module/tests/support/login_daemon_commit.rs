@@ -572,7 +572,7 @@ fn registered_key_fixture() -> &'static ApiKeyProvider {
     // login row an uncatalogued id so it exercises registered default resolution.
     static ROW: OnceLock<ApiKeyProvider> = OnceLock::new();
     ROW.get_or_init(|| {
-        let mut row = api_key_provider(KEY_PROVIDER).unwrap().clone();
+        let mut row = *api_key_provider(KEY_PROVIDER).unwrap();
         row.default_id = REGISTERED_ID;
         row
     })

@@ -2547,17 +2547,17 @@ impl EncryptedStore {
             }
 
             // 1. The record.
-            let existing: Option<(i64, Vec<u8>)> = tx
+            let existing: Option<(i64, String, Vec<u8>)> = tx
                 .query_row(
-                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                    "SELECT record_version, incarnation, envelope FROM credentials WHERE credential_id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let version = match existing {
                 None => 1u64,
                 Some(_) if !acceptance.replace => return Ok(Err(StoreOpError::AlreadyExists)),
-                Some((current_version, envelope_bytes)) => {
+                Some((current_version, incarnation, envelope_bytes)) => {
                     let current = match Self::check_replacement_kind(
                         &self.key,
                         id,
@@ -2575,6 +2575,9 @@ impl EncryptedStore {
                              eligible record of the same kind"
                                 .into(),
                         )));
+                    }
+                    if record.kind == CredentialKind::ApiKey {
+                        super::flow_entries::mark_overwritten_pins(tx, id, &incarnation, &audit_key, current.as_ref(), &record)?;
                     }
                     (current_version as u64).saturating_add(1)
                 }

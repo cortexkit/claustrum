@@ -16,6 +16,9 @@ pub use phone::{
 pub(super) use phone::{DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING};
 #[path = "store_secret_approval.rs"]
 mod approval;
+#[path = "store_flow_entry_approval.rs"]
+mod entry_approval;
+pub use entry_approval::EntryApprovalSelector;
 #[path = "store_credential_permissions.rs"]
 mod credential_permissions;
 #[path = "store_secret_use.rs"]

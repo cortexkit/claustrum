@@ -191,13 +191,32 @@ fn desktop_approval_hint(conn: &rusqlite::Connection) -> Result<Value, SecretErr
     Ok(json!({"mode":mode,"device_fingerprint":fingerprint}))
 }
 
-fn desktop_computer(conn: &rusqlite::Connection) -> Result<String, Result<Value, SecretError>> {
+fn desktop_computer(
+    conn: &rusqlite::Connection,
+    op: DesktopApprovalOp,
+    envelope: &[u8],
+) -> Result<String, Result<Value, SecretError>> {
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
-    // Point callers at the remote secrets home before validating the envelope.
-    // Even a vault allowed to hold secrets needs its own member id to confirm.
+    // Entry grants reside on this computer, even when its agent secrets live elsewhere.
+    // Other envelopes are refused locally before validation; the reply names the secrets home.
     let role = operator::secret_home_role_conn(conn);
+    if matches!(op, DesktopApprovalOp::Secret)
+        && matches!(role, operator::SecretHomeRole::Remote { .. })
+    {
+        let computer = phone::self_member(conn).map_err(Err)?;
+        if let Some(envelope) = desktop_fingerprint(&computer)
+            .ok()
+            .and_then(|fingerprint| ApprovalEnvelope::parse_canonical(envelope, fingerprint).ok())
+        {
+            if super::entry_approval::has_single_entry_request(conn, &envelope)
+                .map_err(|_| Err(SecretError::StoreError))?
+            {
+                return Ok(computer);
+            }
+        }
+    }
     if matches!(
         role,
         operator::SecretHomeRole::Remote { .. } | operator::SecretHomeRole::StoreError
@@ -285,7 +304,7 @@ pub(in crate::store) const MAX_OPERATOR_SUMMARY_SCALARS: usize = 200;
 
 // Keep the fixed wording and suffixes intact. Allocate only the remaining scalars
 // to labels, letting short labels leave their unused space to the long ones.
-fn summary(literals: &[&str], labels: &[&str]) -> String {
+pub(super) fn summary(literals: &[&str], labels: &[&str]) -> String {
     let mut budget =
         MAX_OPERATOR_SUMMARY_SCALARS - literals.iter().map(|s| s.chars().count()).sum::<usize>();
     let labels: Vec<String> = labels.iter().map(|label| clean_label(label)).collect();
@@ -378,7 +397,7 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                let computer = match desktop_computer(&read) {
+                let computer = match desktop_computer(&read, op, &bytes) {
                     Ok(computer) => computer,
                     Err(reply) => return Ok(reply.map(DesktopApprovalCheck::Reply)),
                 };
@@ -408,7 +427,7 @@ impl EncryptedStore {
     ) -> Result<Value, SecretError> {
         let result = self
             .fenced_write_or_rollback(|tx| {
-                let computer = match desktop_computer(tx) {
+                let computer = match desktop_computer(tx, plan.op, &plan.bytes) {
                     Ok(computer) => computer,
                     Err(reply) => return Ok(Err(reply)),
                 };

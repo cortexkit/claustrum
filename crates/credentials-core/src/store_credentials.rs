@@ -815,19 +815,19 @@ impl EncryptedStore {
             {
                 return Ok(Ok(None));
             }
-            let existing: Option<Vec<u8>> = tx.query_row(
-                "SELECT envelope FROM credentials WHERE credential_id = ?1 AND record_version = ?2",
+            let existing: Option<(String, Vec<u8>)> = tx.query_row(
+                "SELECT incarnation, envelope FROM credentials WHERE credential_id = ?1 AND record_version = ?2",
                 rusqlite::params![credential_id, current.record_version as i64],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?;
-            let Some(existing) = existing else {
+            let Some((incarnation, existing)) = existing else {
                 return Ok(Err(StoreOpError::CasMismatch));
             };
-            match Self::check_replacement_kind(&self.key, credential_id, current.record_version as i64, &existing, record.kind) {
-                Ok(Some(_)) => {}
+            let existing_record = match Self::check_replacement_kind(&self.key, credential_id, current.record_version as i64, &existing, record.kind) {
+                Ok(Some(record)) => record,
                 Ok(None) => return Ok(Err(StoreOpError::CasMismatch)),
                 Err(error) => return Ok(Err(error)),
-            }
+            };
             let companion = managed_github_app_companion(tx, credential_id)?;
             let n = tx.execute(
                 "UPDATE credentials \
@@ -846,6 +846,7 @@ impl EncryptedStore {
                 ],
             )?;
             if n > 0 {
+                super::flow_entries::mark_overwritten_pins(tx, credential_id, &incarnation, &audit_key, Some(&existing_record), &record)?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 clear_plan_on_account_change_tx(
                     tx,
@@ -951,14 +952,14 @@ impl EncryptedStore {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
-            let existing: Option<(i64, Vec<u8>)> = tx
+            let existing: Option<(i64, String, Vec<u8>)> = tx
                 .query_row(
-                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                    "SELECT record_version, incarnation, envelope FROM credentials WHERE credential_id = ?1",
                     rusqlite::params![credential_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((current_version, existing_envelope)) = existing else {
+            let Some((current_version, incarnation, existing_envelope)) = existing else {
                 return Ok(Ok((IdentityPolicyOverwriteOutcome::NotFound, RecordIdentity::default())));
             };
             if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
@@ -1020,6 +1021,7 @@ impl EncryptedStore {
                 ],
             )?;
             if n > 0 {
+                super::flow_entries::mark_overwritten_pins(tx, credential_id, &incarnation, &audit_key, existing_record.as_ref(), &sealed)?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(

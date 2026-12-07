@@ -296,6 +296,64 @@ fn no_prompt(stand: &StandIn) {
     assert!(stand.requests.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn flow_entry_approval_checks_admission_and_grammar_before_resolving_a_provider() {
+    use crate::secret_use::{serve_flow_approval, UseAnswer};
+    use credentials_core::catalog::PROVIDER_CATALOG;
+    use subc_protocol::Principal;
+
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let row = PROVIDER_CATALOG.token_key_provider("appstoreconnect").unwrap();
+    let mut params = secret_golden("request_flow_approval.request.api_key");
+    params["provider"] = json!(row.key);
+    params["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/"});
+    let store = &rig.store;
+    let basal = Principal::Reserved { module_id: "basal".into() };
+    let ask = |params: &Value| serve_flow_approval(store, Some(&basal), params, || NOW);
+    assert!(matches!(serve_flow_approval(store, None, &Value::Null, || NOW), UseAnswer::Reply(reply)
+        if reply == agent_secret::SecretError::NotFound.body()));
+    for (key, value) in [("credential", json!(row.default_id)), ("credential", Value::Null), ("methods", Value::Null), ("provider", Value::Null)] {
+        let mut bad = params.clone();
+        bad[key] = value;
+        assert!(matches!(ask(&bad), UseAnswer::InvalidParams), "{key}");
+    }
+    for target in [json!({"origin":format!("https://{}", row.hosts[0])}), json!({"scheme":"https","host":row.hosts[0],"path":"/apps/"}), json!({"scheme":"https","host":row.hosts[0],"path":"/","query":"x=1"})] {
+        let mut bad = params.clone();
+        bad["target"] = target;
+        assert!(matches!(ask(&bad), UseAnswer::InvalidParams));
+    }
+    let mut bad = params.clone();
+    bad.as_object_mut().unwrap().remove("provider");
+    bad["connect_ref"] = json!("ref-alone");
+    assert!(matches!(ask(&bad), UseAnswer::InvalidParams));
+
+    let mut bad = params.clone();
+    bad["provider"] = json!("missing-provider");
+    bad["target"]["port"] = json!(8443);
+    assert!(matches!(ask(&bad), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"unknown_provider","class":"permanent"})));
+    bad["provider"] = json!(row.key);
+    assert!(matches!(ask(&bad), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"host_not_allowed","class":"permanent"})));
+    assert!(matches!(ask(&params), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"needs_connect","class":"permanent","provider":row.key})));
+    assert_eq!(db(&rig).query_row("SELECT COUNT(*) FROM flow_entry_requests", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+    params["connect_ref"] = json!("install-card");
+    let mut reserved = params.clone();
+    reserved["flow"]["flow_id"] = json!(std::str::from_utf8(agent_secret::FLOW_CONNECT_STATEMENT_TAG).unwrap());
+    assert!(matches!(ask(&reserved), UseAnswer::InvalidParams));
+    let mut legacy = secret_golden("request_flow_approval.request.api_key");
+    seed_api(&rig, "key", 1);
+    legacy["flow"]["flow_id"] = reserved["flow"]["flow_id"].clone();
+    assert!(matches!(ask(&legacy), UseAnswer::Reply(reply) if reply["status"] == "approval_required"));
+
+    let UseAnswer::Reply(request) = ask(&params) else { panic!("expected a connect request") };
+    assert_eq!(request["status"], "approval_required");
+    let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
+    let item = json!({"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+    let reply = route(&rig, "secret.approve", use_params(&[item], COMPUTER_FP, NOW, "version")).await;
+    assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+    assert_eq!(one_summary(&stand), "Allow the automation daily-fetch to use the App Store Connect key connected on this card.");
+}
+
 fn sample(name: &str, method: &str, params: Value, frame: &Frame, summary: Option<&str>) {
     let mut value = case(name, method, &frame.body);
     value["request"]["params"] = params;

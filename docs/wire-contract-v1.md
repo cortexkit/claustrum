@@ -3920,6 +3920,56 @@ shape `secret.use` answers in the same case:
 The request expiry is a 24-hour pending lifetime for flow requests. Approval grants a duration
 `version` grant, which has no expiry of its own; the two are unrelated.
 
+#### Flow approval for a Sign-ins & keys entry
+
+Basal can also send `secret.request_flow_approval` with `provider` (a catalog key)
+or `credential` (an exact credential id), in addition to `name`, `flow`, `target`
+and `methods`. `connect_ref` is optional with `provider` only; it is 1–128 bytes
+of `A-Za-z0-9._:-`. This form is served by the local vault even if its agent
+secrets live on another member. A forwarded request may not carry any of these
+three new fields.
+
+The selector form does not look up an agent secret. Its checks are ordered:
+
+| Step | Check | Refusal or outcome |
+|---|---|---|
+| 1 | Caller is not `reserved:basal` | uniform `not_found` |
+| 2 | Grammar, including at most one selector, `connect_ref` only with `provider`, a required list of 1–5 distinct methods, and an HTTP target with no `query` or trailing slash except `/` | transport `invalid_params`, or `limit_exceeded` (`context_overflow`) for an existing size limit |
+| 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
+| 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
+| 5 | For `provider`, choose among its local, active, flow-usable entries | Multiple entries: `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id). No entry and no `connect_ref`: `needs_connect`, with `provider`. No entry with `connect_ref`: a `connect` request. Exactly one: a `cred` request, ignoring `connect_ref`. A usable exact `credential` always makes a `cred` request |
+| 6 | Check the current live grant for this flow identity and provider | `grant_conflict` for a different source or name, except a `cred` may replace a same-named unbound `connect` |
+| 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
+| 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
+| 9 | Otherwise | `approval_required` with a new request, expiring in 24 hours |
+
+The new refusal codes above are `permanent` Result errors, with `provider` and
+`candidates` inside `error` where present. Store failures remain `store_error`
+(`transient`). Reuse includes the full flow identity, name, selector, host, path
+prefix and sorted methods. For `cred`, the selector includes the id and
+incarnation, and the request also pins the material fingerprint privately. A
+`connect` selector includes the provider and connection reference. Changes to a
+signed catalog location require a fresh request.
+
+A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
+`credential` object `{id,incarnation,name}`; a `connect` statement
+(`ck-secret-flow-connect-statement/v1`) signs `{connect_ref,name,provider}` in
+`connect` instead. Both are canonical JSON, with `durations:["version"]` and
+`use:{host,location,methods,path_prefix}` for the single requested host. The
+fingerprint is not signed. The approval envelope must name the request id and
+hash of those exact bytes. These two tags are reserved as flow ids only on
+selector-form requests.
+
+On a trusted desktop with confirmation enabled, a single local entry envelope
+can be approved even when agent secrets live on another member. Approval checks
+the pin and conflicts again in the write transaction. It refuses
+`credential_replaced` (permanent) if the pinned material changed or disappeared,
+and `provider_not_flow_usable` (permanent) if the signed host or location no
+longer matches the catalog. An identical-byte overwrite does not replace a pin;
+overwriting with different bytes marks existing pins replaced even if the old
+bytes are later restored. Agent-secret approvals and entry approvals do not
+replace or conflict with one another.
+
 #### `secret.use` from a flow run
 
 Basal's `secret.use` has the key set `{name, stamp, target, method?}`: no `coverage` (an

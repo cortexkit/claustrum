@@ -2,14 +2,15 @@
 
 use super::*;
 use credentials_core::catalog::{AuthScheme, CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG};
-use credentials_core::store::{TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply};
+use credentials_core::store::{
+    flow_entries::{valid_token_scope_method, TOKEN_SCOPE_MAX_ENTRY_BYTES},
+    TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply,
+};
 
 // THRESHOLD: a present scope contains at least one request.
 const TOKEN_SCOPE_MIN_ENTRIES: usize = 1;
 // THRESHOLD: maximum number of requests carried in one narrowed token.
 const TOKEN_SCOPE_MAX_ENTRIES: usize = 16;
-// THRESHOLD: maximum byte length of a single scope entry.
-const TOKEN_SCOPE_MAX_ENTRY_BYTES: usize = 512;
 
 #[cfg_attr(test, derive(Serialize))]
 pub struct Scope(Vec<String>);
@@ -38,7 +39,7 @@ impl Scope {
 fn valid_scope_entry(entry: &str) -> bool {
     entry.len() <= TOKEN_SCOPE_MAX_ENTRY_BYTES
         && entry.split_once(' ').is_some_and(|(method, path)| {
-            matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+            valid_token_scope_method(method)
                 && credentials_core::agent_secret::validate_path(path).is_ok()
         })
 }

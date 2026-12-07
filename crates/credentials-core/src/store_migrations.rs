@@ -1140,6 +1140,41 @@ pub(super) const MIGRATIONS: &[Migration] = &[
              DELETE FROM stored_tokens WHERE credential_id = OLD.credential_id; \
          END;",
     },
+    Migration {
+        version: 63,
+        statements: "CREATE TABLE flow_connect_bindings (\
+            provider TEXT NOT NULL, connect_ref TEXT NOT NULL, \
+            credential_id TEXT NOT NULL, incarnation TEXT NOT NULL, fingerprint BLOB NOT NULL, \
+            replaced INTEGER NOT NULL DEFAULT 0, \
+            PRIMARY KEY (provider, connect_ref)\
+         ); \
+         CREATE INDEX flow_connect_bindings_pin ON flow_connect_bindings(credential_id, incarnation); \
+         CREATE TABLE flow_entry_grants (\
+            grant_id TEXT NOT NULL PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL, \
+            flow_id TEXT NOT NULL, flow_version INTEGER NOT NULL, flow_code_hash TEXT NOT NULL, flow_install_id TEXT NOT NULL, \
+            connect_ref TEXT, credential_id TEXT, incarnation TEXT, fingerprint BLOB, replaced INTEGER NOT NULL DEFAULT 0, \
+            host TEXT NOT NULL, location TEXT NOT NULL, path_prefix TEXT NOT NULL, methods TEXT NOT NULL, \
+            granted_at_ms INTEGER NOT NULL, envelope_sha256 TEXT NOT NULL, card_ref TEXT, \
+            first_released INTEGER NOT NULL DEFAULT 0, last_use_ms INTEGER, \
+            UNIQUE (flow_install_id, flow_version, flow_id, flow_code_hash, provider), \
+            CHECK ((credential_id IS NULL) = (incarnation IS NULL) AND (credential_id IS NULL) = (fingerprint IS NULL)), \
+            CHECK (connect_ref IS NOT NULL OR credential_id IS NOT NULL)\
+         ); \
+         CREATE INDEX flow_entry_grants_pin ON flow_entry_grants(credential_id, incarnation); \
+         CREATE INDEX flow_entry_grants_pair ON flow_entry_grants(provider, connect_ref); \
+         CREATE TABLE flow_entry_requests (\
+            request_id TEXT NOT NULL PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL, \
+            flow_id TEXT NOT NULL, flow_version INTEGER NOT NULL, flow_code_hash TEXT NOT NULL, flow_install_id TEXT NOT NULL, \
+            connect_ref TEXT, credential_id TEXT, incarnation TEXT, fingerprint BLOB, replaced INTEGER NOT NULL DEFAULT 0, \
+            host TEXT NOT NULL, location TEXT NOT NULL, path_prefix TEXT NOT NULL, methods TEXT NOT NULL, \
+            member_id TEXT NOT NULL, statement_bytes BLOB NOT NULL, request_expires_at_ms INTEGER NOT NULL, \
+            consumed INTEGER NOT NULL DEFAULT 0, \
+            CHECK ((credential_id IS NULL) = (incarnation IS NULL) AND (credential_id IS NULL) = (fingerprint IS NULL)), \
+            CHECK ((connect_ref IS NULL) != (credential_id IS NULL))\
+         ); \
+         CREATE INDEX flow_entry_requests_pin ON flow_entry_requests(credential_id, incarnation); \
+         CREATE INDEX flow_entry_requests_install ON flow_entry_requests(flow_install_id);",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

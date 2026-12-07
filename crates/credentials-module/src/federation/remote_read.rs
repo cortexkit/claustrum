@@ -1926,11 +1926,14 @@ impl RemoteReader {
 
     /// Serve a sender's secret call by this vault's role, read on every call. A vault
     /// that serves its own secrets answers [`SecretRoute::Local`] and the caller serves
-    /// it as before. A remote-role vault looks nothing up locally: it forwards the call
-    /// to the home and relays the answer. A setting that names a member while this
+    /// it as before. A remote-role vault serves local entry calls and forwards agent-secret
+    /// calls to the home and relays the answer. A setting that names a member while this
     /// vault's self id is unset or equal to it refuses `remote_setup_incomplete`
     /// naming this vault, and an unreadable setting refuses `store_error`.
     pub async fn route_secret_call(&self, call: SecretCall<'_>) -> SecretRoute {
+        if crate::secret_use::is_local_entry_call(&call) {
+            return SecretRoute::Local;
+        }
         let refused = |refusal: RemoteRefusal| {
             SecretRoute::Answer(SecretForwardAnswer::Reply(
                 json!({ "error": refusal.body() }),
@@ -1980,7 +1983,18 @@ impl RemoteReader {
         let budget = tokio::time::Instant::now() + SECRET_FORWARD_DEADLINE;
         let outcome = match &call {
             SecretCall::Use { sender, call } => {
-                self.forward_use(home, *sender, call, budget, false).await
+                let params = match crate::secret_use::strip_forwarded_name_query(call) {
+                    Ok(params) => params,
+                    Err(()) => return SecretForwardAnswer::InvalidParams,
+                };
+                self.forward_use(
+                    home,
+                    *sender,
+                    params.as_ref().unwrap_or(call),
+                    budget,
+                    false,
+                )
+                .await
             }
             SecretCall::SshSign(call) => {
                 self.forward_use(home, SecretSender::Aft, call, budget, true)

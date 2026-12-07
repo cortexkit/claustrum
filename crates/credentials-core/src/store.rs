@@ -1819,6 +1819,9 @@ mod transfer_key_fence_tests;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 
+#[path = "store_flow_entries.rs"]
+pub mod flow_entries;
+
 #[path = "store_module_secrets.rs"]
 pub mod module_secrets;
 
@@ -1954,8 +1957,8 @@ pub use store_agent_secrets::{
 pub use store_agent_secrets::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,
     secret_multi_host_status_read_only, secret_phone_gate_status_read_only, DesktopApproval,
-    DesktopApprovalCheck, DesktopApprovalOp, PhoneDeposit, PhoneOperation, SecretDepositPublicKey,
-    SecretUseOutcome,
+    DesktopApprovalCheck, DesktopApprovalOp, EntryApprovalSelector, PhoneDeposit, PhoneOperation,
+    SecretDepositPublicKey, SecretUseOutcome,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.

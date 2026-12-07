@@ -921,6 +921,78 @@ async fn an_agent_key_asked_on_a_member_is_approved_on_the_home_and_released_sea
     rig.assert_reply_custody(&[]);
 }
 
+#[tokio::test]
+async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_without_query() {
+    use claustrum_module_probe::secret_use::{sender_call, serve_flow_approval, UseAnswer};
+    use credentials_core::catalog::PROVIDER_CATALOG;
+
+    let rig = Rig::new("flow-entry-remote-routing").await;
+    let basal = Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    let mut params = golden("request_flow_approval.request.api_key");
+    let row = PROVIDER_CATALOG
+        .token_key_provider("appstoreconnect")
+        .unwrap();
+    params["provider"] = json!(row.key);
+    params["connect_ref"] = json!("card");
+    params["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/"});
+    params["methods"] = json!(["GET"]);
+    let call = sender_call("secret.request_flow_approval", Some(&basal), &params).unwrap();
+    assert!(matches!(
+        rig.reader.route_secret_call(call).await,
+        SecretRoute::Local
+    ));
+    let UseAnswer::Reply(reply) = serve_flow_approval(&rig._b.store, Some(&basal), &params, || {
+        rig.vaults.b.clock.wall_ms()
+    }) else {
+        panic!("expected a local connect statement");
+    };
+    assert_eq!(statement(&reply)["member_id"], rig.requester().as_str());
+    assert_eq!(statement(&reply)["connect"]["provider"], row.key);
+    assert!(matches!(
+        rig.home
+            .serve(&rig.requester(), OP_SECRET_REQUEST_FLOW_APPROVAL, &params)
+            .await,
+        HomeAnswer::InvalidParams(_)
+    ));
+
+    let mut use_params = golden("use.request.flow.api_key");
+    let mut provider_use = use_params.clone();
+    provider_use.as_object_mut().unwrap().remove("name");
+    provider_use["provider"] = json!(row.key);
+    let call = sender_call("secret.use", Some(&basal), &provider_use).unwrap();
+    assert!(matches!(
+        rig.reader.route_secret_call(call).await,
+        SecretRoute::Local
+    ));
+
+    let asked = rig
+        .on_b(
+            "basal",
+            "secret.request_flow_approval",
+            &golden("request_flow_approval.request.api_key"),
+        )
+        .await;
+    rig.grant(&asked, "version");
+    let UseAnswer::Reply(local) = serve_flow_approval(&rig.a.store, Some(&basal), &params, || {
+        rig.vaults.a.clock.wall_ms()
+    }) else {
+        panic!("expected a local connect statement on the home");
+    };
+    rig.grant(&local, "version");
+    let named = rig.use_on_b("basal", &use_params).await;
+    assert_eq!(named["status"], "released");
+    use_params["target"]["query"] = json!("opaque=value%20here");
+    assert_eq!(rig.use_on_b("basal", &use_params).await, named);
+    use_params["target"]["query"] = json!("#fragment");
+    let call = sender_call("secret.use", Some(&basal), &use_params).unwrap();
+    assert!(matches!(
+        rig.reader.route_secret_call(call).await,
+        SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
+    ));
+}
+
 /// The same flow for Cerebellum's site login releases the username, the password and
 /// the TOTP code for A's virtual time, and a later release follows A's clock.
 #[tokio::test]

@@ -14,6 +14,7 @@ use subc_protocol::{
 
 #[path = "secret_flow.rs"]
 mod flow;
+pub(crate) use flow::{is_local_entry_call, strip_forwarded_name_query};
 pub use flow::{
     serve_approval as serve_flow_approval,
     serve_approval_forwarded as serve_flow_approval_forwarded,
@@ -486,8 +487,10 @@ pub fn sender_call<'a>(
     let Some(Principal::Reserved { module_id }) = principal else {
         return None;
     };
+    // Basal's provider selector names a grant even though it has no `name` member.
+    let provider_flow = module_id == "basal" && params.get("provider").is_some();
     if method == "secret.use"
-        && (is_local_use(params) || is_target_only(params))
+        && (is_local_use(params) || (is_target_only(params) && !provider_flow))
         && module_id != "aft"
     {
         return None;

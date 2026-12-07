@@ -3701,6 +3701,61 @@ fn incarnation_transfer_acceptance_creates_then_preserves_row_identity() {
 }
 
 #[test]
+fn flow_entry_incoming_transfer_replacement_marks_a_pin_in_the_same_transaction() {
+    let (_root, store) = rig("federation-entry-pin", 231);
+    let original = acceptance(TRANSFER_ID, 5, vec![]);
+    let id = &original.credential_id;
+    store
+        .insert_incoming_transfer(&new_incoming(HOME, TRANSFER_ID, 5))
+        .unwrap();
+    store.accept_incoming_transfer_audited(&original).unwrap();
+    store.fenced_write(|tx| {
+        let (pin, _) = store.local_flow_entry(tx, id, true)?.unwrap();
+        tx.execute("INSERT INTO flow_connect_bindings(provider,connect_ref,credential_id,incarnation,fingerprint) VALUES('openai','card',?1,?2,?3)", rusqlite::params![id, pin.incarnation, pin.fingerprint])?;
+        Ok(())
+    }).unwrap();
+    let is_replaced = || {
+        store
+            .store
+            .with_conn(|conn| {
+                conn.query_row("SELECT replaced FROM flow_connect_bindings", [], |r| {
+                    r.get::<_, bool>(0)
+                })
+            })
+            .unwrap()
+    };
+
+    let mut same = acceptance(&transfer_id(2), 6, vec![]);
+    same.replace = true;
+    store
+        .insert_incoming_transfer(&new_incoming(HOME, &same.transfer_id, 6))
+        .unwrap();
+    store.accept_incoming_transfer_audited(&same).unwrap();
+    assert!(!is_replaced());
+
+    let mut changed = acceptance(&transfer_id(3), 7, vec!["invalid provider id".into()]);
+    changed.replace = true;
+    changed.record = VaultRecord::new_static(
+        CredentialKind::ApiKey,
+        "transfer",
+        b"different fixture bytes".to_vec(),
+        None,
+    );
+    store
+        .insert_incoming_transfer(&new_incoming(HOME, &changed.transfer_id, 7))
+        .unwrap();
+    assert!(matches!(
+        store.accept_incoming_transfer_audited(&changed),
+        Err(StoreOpError::InvalidProviderId { .. })
+    ));
+    assert!(!is_replaced());
+
+    changed.provider_ids.clear();
+    store.accept_incoming_transfer_audited(&changed).unwrap();
+    assert!(is_replaced());
+}
+
+#[test]
 fn sharing_source_migration_preserves_operator_rows_and_constrains_sources() {
     use crate::federation::MemberGrantSource;
     let (_root, sqlite) = sqlite("sharing-source-migration", 241);
@@ -3767,7 +3822,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 62);
+    assert_eq!(newest_migration_version(), 63);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

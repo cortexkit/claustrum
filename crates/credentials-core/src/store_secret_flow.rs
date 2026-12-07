@@ -1,8 +1,6 @@
 use super::*;
-use agent_secret::{
-    SecretFlowApproval, SecretFlowUse, FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS,
-    MAX_FLOW_SECRET_PENDING_PER_INSTALL, MAX_FLOW_SECRET_PENDING_TOTAL,
-};
+use crate::store::flow_entries::{clean_flow_requests, flow_request_limit_reached};
+use agent_secret::{SecretFlowApproval, SecretFlowUse, FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS};
 
 impl EncryptedStore {
     pub fn secret_request_flow_approval(
@@ -394,7 +392,7 @@ fn flow_pending(
     };
     // Housekeeping only: drop consumed and expired requests, and requests whose serving
     // member id is no longer this vault's. Live requests from any asker stay.
-    tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", rusqlite::params![now, member])?;
+    clean_flow_requests(tx, &member, now)?;
     // Reused only for the same asker: the same flow identity on another computer gets
     // its own approval request.
     let prior = tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND incarnation=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4 AND flow_install_id=?5 AND methods IS ?6 AND mapped_owner IS NULL AND mapped_kind IS NULL AND mapped_ref IS NULL AND mapped_epoch IS NULL AND coverage IS NULL AND agent_id IS NULL AND asking_member_id=?7", rusqlite::params![record.incarnation, call.flow.flow_id, super::sql_i64(call.flow.version)?, call.flow.code_hash, call.flow.install_id, methods, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,Vec<u8>>(1)?, r.get::<_,i64>(2)?))).optional()?;
@@ -403,8 +401,7 @@ fn flow_pending(
     }
     // The per-install limit counts this asker's requests only, like the agent path's
     // per-scope limit.
-    let (total, install): (usize,usize) = tx.query_row("SELECT COUNT(*),COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NOT NULL", rusqlite::params![call.flow.install_id, asking_member], |r| Ok((super::get_sql_uint(r, 0)?, super::get_sql_uint(r, 1)?)))?;
-    if total >= MAX_FLOW_SECRET_PENDING_TOTAL || install >= MAX_FLOW_SECRET_PENDING_PER_INSTALL {
+    if flow_request_limit_reached(tx, &call.flow.install_id, asking_member)? {
         return Ok(Err(SecretError::PendingLimit));
     }
     let id =

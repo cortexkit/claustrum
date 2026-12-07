@@ -1,7 +1,10 @@
 //! Basal's install-time consent and flow-only release boundary.
 use super::*;
 use credentials_core::agent_secret;
-use credentials_core::store::SecretUseOutcome;
+use credentials_core::catalog::PROVIDER_CATALOG;
+use credentials_core::store::{
+    flow_entries::EntryFlowError, EntryApprovalSelector, SecretUseOutcome,
+};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -11,6 +14,16 @@ struct ApprovalParams {
     flow: FlowIdentity,
     target: Target,
     methods: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_selector")]
+    provider: Option<String>,
+    #[serde(default, deserialize_with = "present_selector")]
+    credential: Option<String>,
+    #[serde(default, deserialize_with = "present_selector")]
+    connect_ref: Option<String>,
+}
+
+fn present_selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -76,7 +89,16 @@ pub fn serve_approval(
         return UseAnswer::Reply(SecretError::NotFound.body());
     }
     match parse_approval(store, params, false) {
-        Ok(call) => outcome(store, store.secret_request_flow_approval(&call, clock)),
+        Ok((call, None)) => outcome(store, store.secret_request_flow_approval(&call, clock)),
+        Ok((call, Some(selector))) => {
+            match store.request_entry_flow_approval(&call, &selector, PROVIDER_CATALOG, clock) {
+                Ok(reply) => UseAnswer::Reply(reply),
+                Err(EntryFlowError::Secret(SecretError::InvalidParams)) => {
+                    invalid(store, ValidationError::InvalidParams)
+                }
+                Err(error) => UseAnswer::Reply(error.body()),
+            }
+        }
         Err(answer) => answer,
     }
 }
@@ -94,7 +116,7 @@ pub fn serve_approval_forwarded(
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
     match parse_approval(store, params, true) {
-        Ok(call) => outcome(
+        Ok((call, _)) => outcome(
             store,
             store.secret_request_flow_approval_from(&call, asking_member, pairing_id, clock),
         ),
@@ -106,7 +128,7 @@ fn parse_approval(
     store: &EncryptedStore,
     params: &Value,
     forwarded: bool,
-) -> Result<SecretFlowApproval, UseAnswer> {
+) -> Result<(SecretFlowApproval, Option<EntryApprovalSelector>), UseAnswer> {
     let parsed: ApprovalParams = match serde_json::from_value(params.clone()) {
         Ok(p) => p,
         Err(_) => return Err(invalid(store, ValidationError::InvalidParams)),
@@ -115,6 +137,7 @@ fn parse_approval(
         Ok(target) => target,
         Err(error) => return Err(invalid(store, error)),
     };
+    let has_selector = parsed.provider.is_some() || parsed.credential.is_some();
     let validation = (|| {
         validate_name(&parsed.name)?;
         parsed.flow.validate()?;
@@ -126,7 +149,15 @@ fn parse_approval(
         {
             return Err(ValidationError::InvalidParams);
         }
+        agent_secret::validate_credential_flow_id(&parsed.flow.flow_id, has_selector)?;
         target.validate()?;
+        if (forwarded && has_entry_approval_params(params))
+            || (parsed.provider.is_some() && parsed.credential.is_some())
+            || (parsed.connect_ref.is_some() && parsed.provider.is_none())
+            || (has_selector && !matches!(&target, UseTarget::ApiKey { .. }))
+        {
+            return Err(ValidationError::InvalidParams);
+        }
         // Even a null methods key is forbidden for a login target.
         if matches!(target, UseTarget::SiteLogin { .. }) && params.get("methods").is_some() {
             return Err(ValidationError::InvalidParams);
@@ -134,14 +165,66 @@ fn parse_approval(
         validate_flow_methods(&target, parsed.methods.as_deref())
     })();
     match validation {
-        Ok(methods) => Ok(SecretFlowApproval {
-            name: parsed.name,
-            flow: parsed.flow,
-            target,
-            methods,
-        }),
+        Ok(methods) => Ok((
+            SecretFlowApproval {
+                name: parsed.name,
+                flow: parsed.flow,
+                target,
+                methods,
+            },
+            match (parsed.provider, parsed.credential) {
+                (Some(provider), _) => Some(EntryApprovalSelector::Provider {
+                    provider,
+                    connect_ref: parsed.connect_ref,
+                }),
+                (_, Some(id)) => Some(EntryApprovalSelector::Credential(id)),
+                _ => None,
+            },
+        )),
         Err(error) => Err(invalid(store, error)),
     }
+}
+
+fn has_entry_approval_params(params: &Value) -> bool {
+    ["provider", "credential", "connect_ref"]
+        .iter()
+        .any(|key| params.get(*key).is_some())
+}
+
+pub(crate) fn is_local_entry_call(call: &crate::federation::remote_read::SecretCall<'_>) -> bool {
+    use crate::federation::remote_read::SecretCall;
+    match call {
+        SecretCall::RequestFlowApproval(params) => has_entry_approval_params(params),
+        SecretCall::Use {
+            sender: SecretSender::Basal,
+            call,
+        } => call.get("provider").is_some(),
+        _ => false,
+    }
+}
+
+/// A name grant does not match the query, so the receiving vault need not understand it.
+pub(crate) fn strip_forwarded_name_query(params: &Value) -> Result<Option<Value>, ()> {
+    if params.get("name").is_none() || params.get("provider").is_some() {
+        return Ok(None);
+    }
+    let Some(query) = params.get("target").and_then(|target| target.get("query")) else {
+        return Ok(None);
+    };
+    if params["target"].get("path").is_none()
+        || !query.as_str().is_some_and(|query| {
+            query
+                .bytes()
+                .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'#')
+        })
+    {
+        return Err(());
+    }
+    let mut params = params.clone();
+    if let Some(target) = params["target"].as_object_mut() {
+        target.remove("query");
+    }
+    Ok(Some(params))
 }
 
 // Admission is performed by secret_use::serve before entering the flow parser.

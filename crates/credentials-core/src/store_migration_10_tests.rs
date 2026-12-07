@@ -1112,10 +1112,13 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 62);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 63);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
+    assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
+    assert_eq!(after.remove("flow_entry_grants"), Some(vec![]));
+    assert_eq!(after.remove("flow_entry_requests"), Some(vec![]));
     remove_access_request_additions(&mut after);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
@@ -1287,10 +1290,13 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 62);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 63);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
+        assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
+        assert_eq!(after.remove("flow_entry_grants"), Some(vec![]));
+        assert_eq!(after.remove("flow_entry_requests"), Some(vec![]));
         remove_access_request_additions(&mut after);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
@@ -1473,6 +1479,9 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
         "fleet_epochs",
         "fleet_removal_receipts",
         "fleet_removals",
+        "flow_connect_bindings",
+        "flow_entry_grants",
+        "flow_entry_requests",
         "hub_login_homes",
         "hub_login_targets",
         "hub_manifest_high_water",
@@ -2449,6 +2458,68 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
     };
 
     for (table, expected) in [
+        (
+            "flow_connect_bindings",
+            vec![
+                column("provider", "TEXT", true, None, true),
+                column("connect_ref", "TEXT", true, None, true),
+                column("credential_id", "TEXT", true, None, false),
+                column("incarnation", "TEXT", true, None, false),
+                column("fingerprint", "BLOB", true, None, false),
+                column("replaced", "INTEGER", true, Some("0"), false),
+            ],
+        ),
+        (
+            "flow_entry_grants",
+            vec![
+                column("grant_id", "TEXT", true, None, true),
+                column("provider", "TEXT", true, None, false),
+                column("name", "TEXT", true, None, false),
+                column("flow_id", "TEXT", true, None, false),
+                column("flow_version", "INTEGER", true, None, false),
+                column("flow_code_hash", "TEXT", true, None, false),
+                column("flow_install_id", "TEXT", true, None, false),
+                column("connect_ref", "TEXT", false, None, false),
+                column("credential_id", "TEXT", false, None, false),
+                column("incarnation", "TEXT", false, None, false),
+                column("fingerprint", "BLOB", false, None, false),
+                column("replaced", "INTEGER", true, Some("0"), false),
+                column("host", "TEXT", true, None, false),
+                column("location", "TEXT", true, None, false),
+                column("path_prefix", "TEXT", true, None, false),
+                column("methods", "TEXT", true, None, false),
+                column("granted_at_ms", "INTEGER", true, None, false),
+                column("envelope_sha256", "TEXT", true, None, false),
+                column("card_ref", "TEXT", false, None, false),
+                column("first_released", "INTEGER", true, Some("0"), false),
+                column("last_use_ms", "INTEGER", false, None, false),
+            ],
+        ),
+        (
+            "flow_entry_requests",
+            vec![
+                column("request_id", "TEXT", true, None, true),
+                column("provider", "TEXT", true, None, false),
+                column("name", "TEXT", true, None, false),
+                column("flow_id", "TEXT", true, None, false),
+                column("flow_version", "INTEGER", true, None, false),
+                column("flow_code_hash", "TEXT", true, None, false),
+                column("flow_install_id", "TEXT", true, None, false),
+                column("connect_ref", "TEXT", false, None, false),
+                column("credential_id", "TEXT", false, None, false),
+                column("incarnation", "TEXT", false, None, false),
+                column("fingerprint", "BLOB", false, None, false),
+                column("replaced", "INTEGER", true, Some("0"), false),
+                column("host", "TEXT", true, None, false),
+                column("location", "TEXT", true, None, false),
+                column("path_prefix", "TEXT", true, None, false),
+                column("methods", "TEXT", true, None, false),
+                column("member_id", "TEXT", true, None, false),
+                column("statement_bytes", "BLOB", true, None, false),
+                column("request_expires_at_ms", "INTEGER", true, None, false),
+                column("consumed", "INTEGER", true, Some("0"), false),
+            ],
+        ),
         (
             "stored_tokens",
             vec![

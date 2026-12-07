@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use credentials_core::{
     catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
-    store::{EncryptedStore, StoreOpError},
+    store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError},
     validate_token_key_fields, TokenKeyError,
 };
 use serde::{Deserialize, Deserializer};
@@ -18,8 +18,6 @@ use crate::{
 
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-// THRESHOLD: limit the byte length of a connection reference.
-const MAX_KEY_CONNECT_REF_BYTES: usize = 128;
 
 /// A member may be omitted, but an explicitly supplied value must have its declared type.
 pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -159,14 +157,6 @@ fn prepare_fields(
 
 fn valid_label(label: &str) -> bool {
     !label.is_empty() && label.len() <= MAX_KEY_LABEL_BYTES && label.bytes().all(label_byte)
-}
-
-fn valid_connect_ref(reference: &str) -> bool {
-    !reference.is_empty()
-        && reference.len() <= MAX_KEY_CONNECT_REF_BYTES
-        && reference
-            .bytes()
-            .all(|byte| label_byte(byte) || byte == b':')
 }
 
 fn label_byte(byte: u8) -> bool {

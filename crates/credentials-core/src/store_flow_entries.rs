@@ -1,0 +1,389 @@
+//! Catalog resolution, local credential pins, and grant source checks for flow approvals.
+use super::*;
+use crate::agent_secret::{
+    self, FlowIdentity, SecretError, ValidationError, MAX_FLOW_SECRET_PENDING_PER_INSTALL,
+    MAX_FLOW_SECRET_PENDING_TOTAL,
+};
+use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, CatalogKeyKind, ProviderCatalog};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::{json, Value};
+
+// THRESHOLD: maximum byte length of a card's connection reference.
+pub const MAX_KEY_CONNECT_REF_BYTES: usize = 128;
+// THRESHOLD: maximum byte length of a single scope entry.
+pub const TOKEN_SCOPE_MAX_ENTRY_BYTES: usize = 512;
+
+pub fn valid_connect_ref(reference: &str) -> bool {
+    (1..=MAX_KEY_CONNECT_REF_BYTES).contains(&reference.len())
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+}
+
+pub fn valid_token_scope_method(method: &str) -> bool {
+    matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EntryFlowError {
+    Secret(SecretError),
+    UnknownProvider,
+    ProviderNotFlowUsable,
+    HostNotAllowed,
+    NeedsConnect(Option<String>),
+    EntryChoiceRequired(Vec<EntryChoice>),
+    GrantConflict,
+    CredentialReplaced,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct EntryChoice {
+    pub id: String,
+    pub label: Option<String>,
+}
+
+impl From<SecretError> for EntryFlowError {
+    fn from(error: SecretError) -> Self {
+        Self::Secret(error)
+    }
+}
+
+impl From<ValidationError> for EntryFlowError {
+    fn from(error: ValidationError) -> Self {
+        Self::Secret(error.into())
+    }
+}
+
+impl EntryFlowError {
+    pub fn body(self) -> Value {
+        let code = match self {
+            Self::Secret(error) => return error.body(),
+            Self::UnknownProvider => "unknown_provider",
+            Self::ProviderNotFlowUsable => "provider_not_flow_usable",
+            Self::HostNotAllowed => "host_not_allowed",
+            Self::NeedsConnect(Some(provider)) => {
+                return json!({"error":{"code":"needs_connect","class":"permanent","provider":provider}});
+            }
+            Self::NeedsConnect(None) => "needs_connect",
+            Self::EntryChoiceRequired(candidates) => {
+                return json!({"error":{"code":"entry_choice_required","class":"permanent","candidates":candidates}});
+            }
+            Self::GrantConflict => "grant_conflict",
+            Self::CredentialReplaced => "credential_replaced",
+        };
+        json!({"error":{"code":code,"class":"permanent"}})
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::store) struct FlowProvider {
+    pub key: &'static str,
+    pub display_name: &'static str,
+    pub default_id: &'static str,
+    pub hosts: &'static [&'static str],
+    pub kind: CredentialKind,
+    auth: Option<AuthDescriptor>,
+}
+
+impl FlowProvider {
+    pub(in crate::store) fn by_key(catalog: ProviderCatalog<'_>, provider: &str) -> Option<Self> {
+        if let Some(row) = catalog.api_key_provider(provider) {
+            Some(Self {
+                key: row.key,
+                display_name: row.display_name,
+                default_id: row.default_id,
+                hosts: row.hosts,
+                kind: CredentialKind::ApiKey,
+                auth: row.auth,
+            })
+        } else {
+            catalog.token_key_provider(provider).map(|row| Self {
+                key: row.key,
+                display_name: row.display_name,
+                default_id: row.default_id,
+                hosts: row.hosts,
+                kind: CredentialKind::TokenKey,
+                auth: row.auth,
+            })
+        }
+    }
+
+    pub(in crate::store) fn for_entry(
+        catalog: ProviderCatalog<'_>,
+        id: &str,
+        kind: CredentialKind,
+    ) -> Option<Self> {
+        let key = match kind {
+            CredentialKind::ApiKey => {
+                catalog
+                    .inventory_provider(id, None, CatalogKeyKind::Legacy)
+                    .api_key?
+                    .key
+            }
+            CredentialKind::TokenKey => {
+                catalog
+                    .inventory_provider(id, None, CatalogKeyKind::TokenKey)
+                    .token_key?
+                    .key
+            }
+            _ => return None,
+        };
+        Self::by_key(catalog, key).filter(|row| row.kind == kind)
+    }
+
+    pub(in crate::store) fn location(self) -> Option<String> {
+        let auth = self.auth?;
+        let location = match auth.scheme {
+            AuthScheme::Bearer if auth.header.eq_ignore_ascii_case("authorization") => {
+                "authorization_bearer".to_owned()
+            }
+            AuthScheme::Raw => format!("header:{}", auth.header),
+            _ => return None,
+        };
+        agent_secret::validate_location(&location).ok()?;
+        Some(location)
+    }
+
+    pub(in crate::store) fn allows_signed_use(self, host: &str, location: &str) -> bool {
+        self.hosts.contains(&host) && self.location().as_deref() == Some(location)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::store) struct EntryPin {
+    pub id: String,
+    pub incarnation: String,
+    pub fingerprint: Vec<u8>,
+    pub replaced: bool,
+}
+
+impl EntryPin {
+    pub(in crate::store) fn read_optional(
+        row: &rusqlite::Row<'_>,
+        first: usize,
+    ) -> rusqlite::Result<Option<Self>> {
+        row.get::<_, Option<String>>(first)?
+            .map(|id| {
+                Ok(Self {
+                    id,
+                    incarnation: row.get(first + 1)?,
+                    fingerprint: row.get(first + 2)?,
+                    replaced: row.get(first + 3)?,
+                })
+            })
+            .transpose()
+    }
+}
+
+impl EncryptedStore {
+    /// Read only the local table. The caller chooses whether state is relevant; a pin stays
+    /// live in needs_reauth, but a new request can select only an active entry.
+    pub(in crate::store) fn local_flow_entry(
+        &self,
+        conn: &Connection,
+        id: &str,
+        active_only: bool,
+    ) -> rusqlite::Result<Option<(EntryPin, CredentialKind)>> {
+        let row: Option<(String, i64, Vec<u8>)> = conn
+            .query_row(
+                "SELECT incarnation, record_version, envelope FROM credentials \
+                 WHERE credential_id=?1 AND (NOT ?2 OR state='active') \
+                 AND NOT EXISTS(SELECT 1 FROM credential_gateway_settings WHERE credential_id=?1)",
+                params![id, active_only],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((incarnation, record_version, blob)) = row else {
+            return Ok(None);
+        };
+        let binding = RecordBinding {
+            credential_id: id,
+            record_version: record_version as u64,
+        };
+        let Ok(plaintext) = open_credential_envelope(&self.key, &blob, &binding) else {
+            return Ok(None);
+        };
+        let Ok(record) = VaultRecord::decode(&plaintext) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            EntryPin {
+                id: id.to_owned(),
+                incarnation,
+                fingerprint: audit::payload_fingerprint(&self.audit_key, record.payload.expose())
+                    .to_vec(),
+                replaced: false,
+            },
+            record.kind,
+        )))
+    }
+
+    pub(in crate::store) fn flow_pin_is_replaced(
+        &self,
+        conn: &Connection,
+        pin: &EntryPin,
+    ) -> rusqlite::Result<bool> {
+        Ok(pin.replaced
+            || self
+                .local_flow_entry(conn, &pin.id, false)?
+                .as_ref()
+                .map(|(current, _)| current)
+                != Some(pin))
+    }
+
+    pub(in crate::store) fn check_entry_grant_conflict(
+        &self,
+        conn: &Connection,
+        flow: &FlowIdentity,
+        provider: &str,
+        name: &str,
+        source: GrantSource<'_>,
+    ) -> rusqlite::Result<bool> {
+        let existing = conn
+            .query_row(
+                "SELECT name, connect_ref, credential_id, incarnation, fingerprint, replaced \
+             FROM flow_entry_grants WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
+             AND flow_code_hash=?4 AND provider=?5",
+                params![
+                    flow.install_id,
+                    sql_i64(flow.version)?,
+                    flow.flow_id,
+                    flow.code_hash,
+                    provider
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        EntryPin::read_optional(row, 2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((old_name, old_ref, old_pin)) = existing else {
+            return Ok(false);
+        };
+        if let Some(pin) = old_pin.as_ref() {
+            if self.flow_pin_is_replaced(conn, pin)? {
+                return Ok(false);
+            }
+        }
+        if old_name != name {
+            return Ok(true);
+        }
+        Ok(match (source, old_pin.as_ref()) {
+            (GrantSource::BoundConnect(pin) | GrantSource::Credential(pin), Some(old)) => {
+                pin.id != old.id || pin.incarnation != old.incarnation
+            }
+            (GrantSource::Credential(_), None) => false,
+            (GrantSource::Connect(reference), None) => old_ref.as_deref() != Some(reference),
+            (GrantSource::Connect(_), Some(_)) | (GrantSource::BoundConnect(_), None) => true,
+        })
+    }
+}
+
+pub(in crate::store) enum GrantSource<'a> {
+    Credential(&'a EntryPin),
+    BoundConnect(&'a EntryPin),
+    Connect(&'a str),
+}
+
+pub(in crate::store) fn connect_binding(
+    conn: &Connection,
+    provider: &str,
+    connect_ref: &str,
+) -> rusqlite::Result<Option<EntryPin>> {
+    Ok(conn
+        .query_row(
+            "SELECT credential_id, incarnation, fingerprint, replaced FROM flow_connect_bindings \
+         WHERE provider=?1 AND connect_ref=?2",
+            params![provider, connect_ref],
+            |row| EntryPin::read_optional(row, 0),
+        )
+        .optional()?
+        .flatten())
+}
+
+pub(super) fn mark_overwritten_pins(
+    tx: &Transaction<'_>,
+    id: &str,
+    incarnation: &str,
+    key: &[u8; 32],
+    previous: Option<&VaultRecord>,
+    next: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if previous.is_some_and(|previous| {
+        audit::payload_fingerprint(key, previous.payload.expose())
+            == audit::payload_fingerprint(key, next.payload.expose())
+    }) {
+        return Ok(());
+    }
+    tx.execute("UPDATE flow_entry_requests SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
+    tx.execute("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
+    tx.execute("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
+    Ok(())
+}
+
+pub(in crate::store) fn clean_flow_requests(
+    tx: &Transaction<'_>,
+    member: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", params![now, member])?;
+    tx.execute("DELETE FROM flow_entry_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", params![now, member])?;
+    Ok(())
+}
+
+pub(in crate::store) fn flow_request_limit_reached(
+    conn: &Connection,
+    install: &str,
+    asking_member: &str,
+) -> rusqlite::Result<bool> {
+    let (total, install) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) \
+         FROM (SELECT flow_install_id, asking_member_id FROM secret_pending_requests \
+               WHERE request_kind='approve' AND flow_id IS NOT NULL \
+               UNION ALL SELECT flow_install_id, '' FROM flow_entry_requests)",
+        params![install, asking_member],
+        |r| Ok((get_sql_uint::<usize>(r, 0)?, get_sql_uint::<usize>(r, 1)?)),
+    )?;
+    Ok(total >= MAX_FLOW_SECRET_PENDING_TOTAL || install >= MAX_FLOW_SECRET_PENDING_PER_INSTALL)
+}
+
+pub(in crate::store) struct FlowBindingSubject<'a> {
+    pub provider: &'a str,
+    pub reference: &'a str,
+    pub flow: &'a FlowIdentity,
+    pub name: &'a str,
+}
+
+pub(in crate::store) fn audit_flow_binding(
+    tx: &Transaction<'_>,
+    key: &[u8; 32],
+    pin: &EntryPin,
+    subject: FlowBindingSubject<'_>,
+    actor: &str,
+) -> rusqlite::Result<()> {
+    let FlowBindingSubject {
+        provider,
+        reference,
+        flow,
+        name,
+    } = subject;
+    let fields = format!(
+        "{provider}\n{reference}\n{}\n{}\n{}\n{}\n{name}",
+        flow.flow_id, flow.version, flow.code_hash, flow.install_id
+    );
+    append_audit_tx(
+        tx,
+        key,
+        &AuditRecord {
+            op: AuditOp::FlowGrantBind,
+            credential_id: Some(pin.id.clone()),
+            payload_hash: Some(hex32(&audit::payload_fingerprint(key, fields.as_bytes()))),
+            actor: actor.to_owned(),
+            alarm: None,
+        },
+    )?;
+    Ok(())
+}

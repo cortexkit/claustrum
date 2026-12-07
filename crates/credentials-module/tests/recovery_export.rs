@@ -231,7 +231,8 @@ fn recovery_export_unfinished_change_precedes_confirmed_row_and_destination_chec
             .store()
             .stage_recovery_key(RecoveryChange::Imported, &RecoveryKey::new([0x62; 32]))
             .unwrap();
-        // An unopenable pending row survives the normal offline heal.
+        // Corrupt the pending row. The repair every offline command runs first can't
+        // open it, so the row stays and export must refuse until it is discarded.
         vault.sql("UPDATE vault_secrets SET envelope = X'00' WHERE name = 'recovery_key_pending'");
         let dest = vault.root.join("occupied");
         fs::write(&dest, b"pre-existing bytes").unwrap();

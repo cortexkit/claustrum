@@ -164,6 +164,7 @@ use credentials_core::credential_id::{default_refresh_adapter, parse_credential_
 use credentials_core::http::ensure_tls_provider;
 use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
+use credentials_core::recovery::RecoveryRotationError;
 use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
@@ -186,7 +187,11 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            if matches!(e, CliError::RecoveryKeyUnreadable { .. }) {
+                eprintln!("{e}");
+            } else {
+                eprintln!("error: {e}");
+            }
             // RESTATE A USAGE REFUSAL AFTER THE HELP PAGE, because the help page is
             // longer than the refusal and buries it.
             //
@@ -243,6 +248,9 @@ enum CliError {
     },
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
+    RecoveryKeyUnreadable {
+        pending: bool,
+    },
     Store(StoreOpError),
     StoreOpen(StoreError),
     Io(String),
@@ -283,6 +291,7 @@ impl CliError {
             // treat it as a clean failure and blindly retry a possibly-committed op.
             CliError::RouteIndeterminate(_) => ExitCode::from(5),
             CliError::NothingRevoked(_) => ExitCode::from(6),
+            CliError::RecoveryKeyUnreadable { .. } => ExitCode::from(19),
             _ => ExitCode::FAILURE,
         }
     }
@@ -320,6 +329,19 @@ impl std::fmt::Display for CliError {
                  verify --key-path points to an existing operator key file"
             ),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
+            CliError::RecoveryKeyUnreadable { pending } => {
+                writeln!(f, "refused: recovery_key_unreadable")?;
+                let reason = if *pending {
+                    "a recovery key change is unfinished"
+                } else {
+                    "the kept recovery key is unreadable"
+                };
+                write!(f, "{reason}: run ck auth recovery-key create --replace")?;
+                if *pending {
+                    f.write_str(" --discard-pending")?;
+                }
+                Ok(())
+            }
             CliError::Store(StoreOpError::ConditionHomeOwned) => {
                 f.write_str("condition_home_owned/permanent")
             }
@@ -345,6 +367,40 @@ impl std::fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+impl From<RecoveryRotationError> for CliError {
+    fn from(error: RecoveryRotationError) -> Self {
+        match error {
+            RecoveryRotationError::KeyUnreadable { pending } => {
+                Self::RecoveryKeyUnreadable { pending }
+            }
+            RecoveryRotationError::Custody(error) => Self::MasterKey(error),
+            RecoveryRotationError::Store(error) => Self::Store(error),
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rotation_recovery_refusal_names_the_repair_and_exits_19() {
+    for (pending, repair) in [
+        (false, "ck auth recovery-key create --replace"),
+        (
+            true,
+            "ck auth recovery-key create --replace --discard-pending",
+        ),
+    ] {
+        let error = CliError::from(RecoveryRotationError::KeyUnreadable { pending });
+        assert_eq!(error.exit_code(), ExitCode::from(19));
+        let message = error.to_string();
+        assert_eq!(
+            message.lines().next(),
+            Some("refused: recovery_key_unreadable")
+        );
+        assert_eq!(message.split_once(": run ").unwrap().1, repair);
+    }
+}
 
 struct GlobalArgs {
     data_dir: PathBuf,

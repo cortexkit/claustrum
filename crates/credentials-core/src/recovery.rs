@@ -9,6 +9,7 @@ mod bip39_english;
 mod derive;
 mod export_file;
 mod heal;
+mod rotate;
 mod rows;
 #[cfg(test)]
 mod vectors_test;
@@ -24,6 +25,8 @@ pub use export_file::{
     read_export_file, seal_export_file, ExportFile, ExportSealError, RecoveryFileInvalid,
 };
 pub use heal::{heal_recovery, RecoveryHealError};
+pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
+pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,

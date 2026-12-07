@@ -60,6 +60,8 @@ use crate::key::{KeyId, MasterKey};
 use crate::oauth::{is_custody_tombstone, CUSTODY_TOMBSTONE_PREFIX};
 pub use crate::record::RecordState;
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
+use crate::recovery::{self, RecoveryHealError, RecoveryRotationError, RecoveryRotationReport};
+use crate::resolver::ResolverConfig;
 
 #[path = "store_migrations.rs"]
 mod migrations;
@@ -2187,7 +2189,24 @@ impl EncryptedStore {
             .newly_quarantined)
     }
 
-    /// Rotate the key and report new quarantines separately from already-corrupt rows.
+    /// Rotate an offline vault, using the key that opened this store for recovery preflight.
+    /// The caller must pass the `ResolverConfig` for this store's data directory.
+    pub fn rotate_master_key_offline(
+        &mut self,
+        config: &ResolverConfig,
+        new_key: MasterKey,
+        on_heal_error: impl FnOnce(RecoveryHealError),
+        after_stage: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        let recovery_key =
+            recovery::prepare_rotation(&config.data_dir, self, &self.key, on_heal_error)?;
+        recovery::rotate_prepared(config, self, new_key, recovery_key, after_stage)
+    }
+
+    /// Commit the database portion of rotation and report new quarantines separately from
+    /// already-corrupt rows. Use [`Self::rotate_master_key_offline`] for the full handover.
+    /// It publishes the file containing the encrypted new master key before committing
+    /// if the vault has a recovery key.
     pub fn rotate_master_key_with_report(
         &mut self,
         new_key: MasterKey,
@@ -2262,6 +2281,8 @@ impl EncryptedStore {
                 store_agent_secrets::rotate_agent_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
+                recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
+                    .map_err(|error| rusqlite_err(&error.to_string()))?;
 
                 // Re-seal the audit-key secret row under the new key.
                 tx.execute(

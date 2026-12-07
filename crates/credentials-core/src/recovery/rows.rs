@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::fmt;
 use zeroize::Zeroizing;
 
-const RECOVERY_KEY_ROW: &str = "recovery_key";
+pub(super) const RECOVERY_KEY_ROW: &str = "recovery_key";
 const RECOVERY_KEY_PENDING_ROW: &str = "recovery_key_pending";
 
 /// A pending change's on-disk op byte, preserved across interrupted changes.
@@ -177,7 +177,7 @@ fn binding(name: &str) -> RecordBinding<'_> {
     }
 }
 
-fn write_secret_tx(
+pub(super) fn write_secret_tx(
     tx: &Transaction<'_>,
     master_key: &MasterKey,
     name: &str,

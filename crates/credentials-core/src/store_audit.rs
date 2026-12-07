@@ -58,14 +58,7 @@ fn load_audit_key(
         .map_err(StoreOpError::from)?;
 
     if let Some(blob) = existing {
-        // Decrypt with the master key — fail-closed on a wrong key (KeyMismatch) or
-        // tampering, never a panic.
-        let plaintext = envelope::open(key, &blob, &binding).map_err(StoreOpError::Decrypt)?;
-        let bytes: [u8; 32] = plaintext
-            .as_slice()
-            .try_into()
-            .map_err(|_| StoreOpError::CorruptVault("audit key is not 32 bytes".to_string()))?;
-        return Ok(Zeroizing::new(bytes));
+        return open_audit_key(key, &blob);
     }
 
     if !allow_create {
@@ -129,6 +122,41 @@ fn load_audit_key(
     Ok(audit_key)
 }
 
+fn open_audit_key(key: &MasterKey, blob: &[u8]) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    let binding = RecordBinding {
+        credential_id: AUDIT_KEY_SECRET_NAME,
+        record_version: AUDIT_KEY_RECORD_VERSION,
+    };
+    let plaintext = envelope::open(key, blob, &binding).map_err(StoreOpError::Decrypt)?;
+    let bytes = plaintext
+        .as_slice()
+        .try_into()
+        .map_err(|_| StoreOpError::CorruptVault("audit key is not 32 bytes".into()))?;
+    Ok(Zeroizing::new(bytes))
+}
+
+fn read_existing_audit_key(conn: &rusqlite::Connection) -> Result<Vec<u8>, StoreOpError> {
+    conn.query_row(
+        "SELECT envelope FROM vault_secrets WHERE name = ?1",
+        rusqlite::params![AUDIT_KEY_SECRET_NAME],
+        |r| r.get(0),
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => StoreOpError::NotFound,
+        other => StoreError::Backend(other.to_string()).into(),
+    })
+}
+
+impl EncryptedStore {
+    /// Authenticate the existing audit-key row without provisioning it or reading the chain.
+    pub(crate) fn authenticate_audit_key_read_only(
+        conn: &rusqlite::Connection,
+        key: &MasterKey,
+    ) -> Result<(), StoreOpError> {
+        open_audit_key(key, &read_existing_audit_key(conn)?).map(drop)
+    }
+}
+
 /// Verify the audit chain from a store file WITHOUT taking the single-writer lease.
 ///
 /// Separate from [`EncryptedStore::verify_audit_chain`] for the reason that method
@@ -159,34 +187,17 @@ pub fn verify_audit_chain_read_only(
     // never opened by a build that provisions one, and reporting "verified" for a store
     // whose key cannot be found would be the exact false green the chain exists to
     // prevent.
-    let sealed: Vec<u8> = conn
-        .query_row(
-            "SELECT envelope FROM vault_secrets WHERE name = ?1",
-            rusqlite::params![AUDIT_KEY_SECRET_NAME],
-            |r| r.get(0),
-        )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => StoreOpError::NotFound,
-            other => map(other),
-        })?;
-    let binding = RecordBinding {
-        credential_id: AUDIT_KEY_SECRET_NAME,
-        record_version: AUDIT_KEY_RECORD_VERSION,
-    };
+    let sealed = read_existing_audit_key(&conn)?;
     // A decrypt failure here is the WRONG KEY, not a broken chain: say so, because
     // "verification failed" would send an operator hunting tampering when the real
     // answer is that the vault is sealed under a different master key.
-    let plain = envelope::open(key, &sealed, &binding).map_err(|e| {
-        StoreOpError::from(StoreError::Backend(format!(
+    let audit_key = open_audit_key(key, &sealed).map_err(|e| match e {
+        StoreOpError::Decrypt(e) => StoreOpError::from(StoreError::Backend(format!(
             "the audit key does not open under this master key ({e:?}) -- wrong key, \
              not a broken chain"
-        )))
+        ))),
+        _ => StoreOpError::from(StoreError::Backend("audit key length".into())),
     })?;
-    let audit_key: [u8; 32] = plain
-        .as_slice()
-        .try_into()
-        .map_err(|_| StoreOpError::from(StoreError::Backend("audit key length".into())))?;
-    let audit_key = Zeroizing::new(audit_key);
 
     verify_audit_cursor(&conn, &audit_key).map_err(map)
 }

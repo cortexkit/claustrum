@@ -9,6 +9,7 @@ mod bip39_english;
 mod derive;
 mod export_file;
 mod heal;
+pub mod recover;
 mod rotate;
 mod rows;
 #[cfg(test)]

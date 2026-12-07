@@ -5,7 +5,15 @@ use super::{
     MasterKeyError, ParsedOptions, ResolverConfig, StoreError,
 };
 use cortexkit_store::{acquire_store_lease, open_sqlite};
-use credentials_core::{recovery, secret::Secret, usable::open_store_read_only};
+use credentials_core::{
+    recovery::{
+        self,
+        recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight},
+    },
+    resolver::{RecoveryCustody, RecoveryCustodyError},
+    secret::Secret,
+    usable::open_store_read_only,
+};
 use recovery::{
     ExportFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
 };
@@ -20,7 +28,6 @@ pub(super) const UNFINISHED_REPAIR: &str = "a recovery key change is unfinished:
 const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
 
 /// Stable CLI statuses, independent of the order in which commands use them.
-#[allow(dead_code, reason = "the table includes refusals for recover")]
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub(super) enum RecoveryRefusal {
@@ -123,6 +130,16 @@ pub(super) fn cmd_recovery_key(
 
 pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
+        "recover" => {
+            "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\n\
+            \x20 --data-dir <folder>    restored vault directory (required)\n\
+            \x20 --key-path <file>      use an operator key file instead of the OS store\n\
+            \x20 --recovery-file <file> use a password-protected file instead of words\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. A terminal on stdin is\n\
+            required. Enter the words or file password at a hidden prompt.\n\n\
+            On Windows, keep stderr on the console if you redirect stdout."
+        }
         "recovery-key create" => {
             "ck auth recovery-key create [flags]\n\n\
             \x20 --replace          replace the kept recovery key\n\
@@ -158,6 +175,70 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 import   use the recovery key from another vault"
         }
     }
+}
+
+pub(super) fn cmd_recover(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    let _ready = preflight_recover(
+        globals,
+        options,
+        prompt_recovery_input,
+        resolver::preflight_recovery_custody,
+    )?;
+    // The preflight-only command cannot report recovery until it can install the key.
+    Err(CliError::RecoverPreflightOnly)
+}
+
+fn preflight_recover(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+    prompt: impl FnOnce(Option<ExportFile>) -> Result<RecoveryKey, CliError>,
+    inspect_custody: impl FnOnce(
+        &Path,
+        Option<&Path>,
+        credentials_core::KeyId,
+    ) -> Result<RecoveryCustody, RecoveryCustodyError>,
+) -> Result<(RecoveryKey, AuthenticatedRecovery, RecoveryCustody), CliError> {
+    let data_dir = std::path::absolute(globals.required("--data-dir")?)
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    if let Some(path) = key_path.as_deref() {
+        check_key_path(&data_dir, path)?;
+    }
+    require_existing_store(&data_dir)?;
+    let preflight = RecoveryPreflight::open(&descriptor_for(&data_dir)).map_err(recover_error)?;
+    let file = options
+        .optional("--recovery-file")
+        .map(|path| recovery::read_export_file(Path::new(&path)))
+        .transpose()
+        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
+
+    let key = prompt(file)?;
+    let verified = preflight.authenticate(&key).map_err(recover_error)?;
+    let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.master_key.key_id())
+        .map_err(|error| match error {
+            RecoveryCustodyError::Unavailable => RecoveryRefusal::KeyStoreUnavailable,
+            RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied,
+        })?;
+    Ok((key, verified, custody))
+}
+
+fn recover_error(error: PreflightError) -> CliError {
+    match error {
+        PreflightError::DaemonRunning => {
+            return CliError::DaemonRunning {
+                route_path_exists: false,
+            }
+        }
+        PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
+        PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
+        PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
+        PreflightError::InputInvalid => RecoveryRefusal::RecoveryInputInvalid,
+        PreflightError::WrapStale => RecoveryRefusal::RecoveryWrapStale,
+    }
+    .into()
 }
 
 /// Check that the store exists for create, export, import and recover. Call after
@@ -720,6 +801,84 @@ fn output_failed(_: io::Error) -> CliError {
 mod tests {
     use super::{CliError, MasterKeyError, RecoveryRefusal::*};
     use std::process::ExitCode;
+
+    #[test]
+    fn recover_preflight_does_not_consult_custody_before_hidden_input() {
+        use super::{
+            descriptor_for, fs, preflight_recover, recovery, EncryptedStore, ParsedOptions,
+        };
+        use cortexkit_store::open_sqlite;
+        use credentials_core::{recovery::WrapFileFault, test_support::TestTempDir, MasterKey};
+
+        let root = TestTempDir::new(format!("recover-cli-input-order-{}", std::process::id()));
+        let data_dir = root.canonicalize().unwrap().join("vault");
+        let descriptor = descriptor_for(&data_dir);
+        let sqlite = open_sqlite(&descriptor).unwrap();
+        let master = MasterKey::from_bytes([0x61; 32]);
+        EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+        let store = EncryptedStore::open(sqlite, master).unwrap();
+        let key = recovery::RecoveryKey::new([0x43; 32]);
+        store.publish_recovery_wrap(&data_dir, &key).unwrap();
+        drop(store);
+
+        let mut globals = ParsedOptions::default();
+        globals
+            .values
+            .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
+        let mut options = ParsedOptions::default();
+        let no_slot_reads = |_: &std::path::Path, _: Option<&std::path::Path>, _| {
+            panic!("recover inspected custody before authenticating the wrap and audit key")
+        };
+
+        let fault = recovery::inject_wrap_file_fault(&data_dir, WrapFileFault::Read);
+        let outcome = preflight_recover(
+            &globals,
+            &options,
+            |_| panic!("an inconclusive wrap read must not prompt"),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: RecoveryWrapUnreadable,
+                ..
+            })
+        ));
+        drop(fault);
+
+        let export = root.join("malformed-export");
+        fs::write(&export, b"not an export file").unwrap();
+        options
+            .values
+            .insert("--recovery-file".into(), export.to_str().unwrap().into());
+        let outcome = preflight_recover(
+            &globals,
+            &options,
+            |_| panic!("a malformed export file must not prompt or derive a key"),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: RecoveryFileInvalid,
+                ..
+            })
+        ));
+
+        let outcome = preflight_recover(
+            &globals,
+            &ParsedOptions::default(),
+            |_| Err(NeedsTerminal.into()),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: NeedsTerminal,
+                ..
+            })
+        ));
+    }
 
     #[cfg(unix)]
     mod export_publication {

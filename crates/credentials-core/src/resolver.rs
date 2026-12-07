@@ -707,6 +707,15 @@ pub(super) fn native_source_for(platform: &str) -> KeySource {
     }
 }
 
+fn key_source_is_supported(source: &KeySource, platform: &str) -> bool {
+    match source {
+        KeySource::Keychain => platform == "macos",
+        KeySource::CredentialManager => platform == "windows",
+        KeySource::SecretService => platform == "linux",
+        KeySource::OperatorPath { .. } => true,
+    }
+}
+
 /// Refuse to create a new master key in another OS's native store (for example
 /// Credential Manager on Linux), before anything is written or recorded. Whether the
 /// store is reachable and unlocked is checked separately, by the store itself, before
@@ -716,13 +725,7 @@ fn refuse_unsupported_bootstrap(
     recorded: bool,
     platform: &str,
 ) -> Result<(), MasterKeyError> {
-    let supported = match source {
-        KeySource::Keychain => platform == "macos",
-        KeySource::CredentialManager => platform == "windows",
-        KeySource::SecretService => platform == "linux",
-        KeySource::OperatorPath { .. } => true,
-    };
-    if !recorded && !supported {
+    if !recorded && !key_source_is_supported(source, platform) {
         if matches!(source, KeySource::Keychain) && matches!(platform, "linux" | "windows") {
             return Err(MasterKeyError::KeySourceInvalid(
                 "this vault predates the key-source record; start it with --key-path <its key file> or CK_MASTER_KEY_PATH=<its key file> (no new key was generated)".into(),
@@ -733,6 +736,69 @@ fn refuse_unsupported_bootstrap(
         ));
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryCustodyError {
+    Unavailable,
+    Occupied,
+}
+
+pub struct RecoveryCustody {
+    pub config: ResolverConfig,
+    pub current_matches: bool,
+}
+
+/// Inspect the destination for an authenticated recovery. The caller must hold
+/// the writer lease and must have checked the operator path before taking it.
+/// A copied `key-source` describes the old computer, not this destination.
+pub fn preflight_recovery_custody(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    key_id: KeyId,
+) -> Result<RecoveryCustody, RecoveryCustodyError> {
+    use RecoveryCustodyError::Unavailable;
+
+    ensure_vault_dir(data_dir).map_err(|_| Unavailable)?;
+    let platform = std::env::consts::OS;
+    let source = match key_path {
+        Some(path) => KeySource::OperatorPath {
+            path: std::path::absolute(path).map_err(|_| Unavailable)?,
+        },
+        None => native_source_for(platform),
+    };
+    if !key_source_is_supported(&source, platform) {
+        return Err(Unavailable);
+    }
+    let current_matches = inspect_recovery_slots(source.backend().as_ref(), data_dir, key_id)?;
+    Ok(RecoveryCustody {
+        config: ResolverConfig {
+            data_dir: data_dir.to_owned(),
+            source,
+        },
+        current_matches,
+    })
+}
+
+fn inspect_recovery_slots(
+    backend: &dyn MasterKeyStore,
+    data_dir: &Path,
+    key_id: KeyId,
+) -> Result<bool, RecoveryCustodyError> {
+    let read = |slot| {
+        backend
+            .load_slot(data_dir, slot)
+            .map(|key| key.map(|key| key.key_id()))
+            .map_err(|_| RecoveryCustodyError::Unavailable)
+    };
+    let current = read(KeySlot::Current)?;
+    // A matching Current doesn't make it safe to ignore Next: an aborted rotation
+    // may have left a different key there that recovery must not overwrite.
+    let next = read(KeySlot::Next)?;
+    if [current, next].into_iter().flatten().any(|id| id != key_id) {
+        return Err(RecoveryCustodyError::Occupied);
+    }
+    Ok(current.is_some())
 }
 
 /// Create a fresh vault's master key in the selected store. Refuses if a key already

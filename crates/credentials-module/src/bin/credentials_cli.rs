@@ -190,7 +190,10 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(e, CliError::Recovery { .. }) {
+            if matches!(
+                e,
+                CliError::Recovery { .. } | CliError::RecoverPreflightOnly
+            ) {
                 eprintln!("{e}");
             } else {
                 eprintln!("error: {e}");
@@ -255,6 +258,7 @@ enum CliError {
         code: RecoveryRefusal,
         detail: Option<&'static str>,
     },
+    RecoverPreflightOnly,
     Store(StoreOpError),
     StoreOpen(StoreError),
     Io(String),
@@ -339,6 +343,9 @@ impl std::fmt::Display for CliError {
                     write!(f, "\n{detail}")?;
                 }
                 Ok(())
+            }
+            CliError::RecoverPreflightOnly => {
+                f.write_str("recovery checks passed; nothing was changed")
             }
             CliError::Store(StoreOpError::ConditionHomeOwned) => {
                 f.write_str("condition_home_owned/permanent")
@@ -497,6 +504,9 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     if command == "recovery-key" {
         return recovery_cli::cmd_recovery_key(&args, &globals, &options);
     }
+    if command == "recover" {
+        return recovery_cli::cmd_recover(&globals, &options);
+    }
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
@@ -586,6 +596,7 @@ type FlagSpec = (&'static [&'static str], &'static [&'static str]);
 fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
         "recovery-key" => return recovery_cli::flag_spec(subcommand),
+        "recover" => return (&["--recovery-file"], &[]),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -948,7 +959,7 @@ fn scan_verb_args(
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
                 // Report unknown options by name, but never echo misplaced recovery words.
-                if (command == "recovery-key" && !arg.starts_with('-'))
+                if (matches!(command.as_str(), "recovery-key" | "recover") && !arg.starts_with('-'))
                     || (command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child)
                 {
                     return Err(CliError::Usage(format!(
@@ -1058,8 +1069,9 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          federation          member setup and config-file sharing status\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
-       rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-        recovery-key        create, export or import a recovery key (offline)\n\
+        rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
+        recover             check a restored vault with its recovery key (offline)\n\
+         recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
      GLOBAL FLAGS\n\
@@ -1079,8 +1091,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      directory targets THAT vault and stays offline unless a connection file is\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
-     (daemon must be stopped). rotate-master-key, recovery-key and bootstrap are\n\
-     always offline.";
+      (daemon must be stopped). rotate-master-key, recover, recovery-key and bootstrap\n\
+      are always offline.";
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
 /// This is where the long-form semantics live — login listener fallback,
@@ -1093,7 +1105,11 @@ fn help_verb(verb: &str) -> String {
     }
     if matches!(
         verb,
-        "recovery-key" | "recovery-key create" | "recovery-key export" | "recovery-key import"
+        "recover"
+            | "recovery-key"
+            | "recovery-key create"
+            | "recovery-key export"
+            | "recovery-key import"
     ) {
         return recovery_cli::help_text(verb).into();
     }

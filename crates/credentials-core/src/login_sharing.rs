@@ -65,7 +65,10 @@ pub fn schema() -> serde_json::Value {
             "x-ck-apply": "live", "x-ck-layers": ["user"],
             // An everyday on/off choice, so the Settings page shows it at its
             // simplest level.
-            "x-ck-level": "simple"
+            "x-ck-level": "simple",
+            // Sharing travels between computers through Connected Devices, so
+            // without it this setting does nothing. Apps use this to say why.
+            "x-ck-requires": ["connected-devices/v1"]
         }}
     })
 }

@@ -1441,6 +1441,11 @@ async fn assert_remove_serializes_behind_refresh() {
         biased;
         _ = &mut mutation => panic!("the op completed before the refresh released its lock"),
         _ = prompt.notified() => {},
+        // A remove that skips the computer's check would wait for the held lock
+        // forever and hang this test; the guard turns that into a failure.
+        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+            panic!("the remove never asked for the computer's check")
+        }
     }
     // Drain the single blocking worker while the refresh still holds the id lock.
     // A remove submitted without waiting for the lock would run before this marker.

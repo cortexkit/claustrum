@@ -33,6 +33,9 @@ pub use validation::*;
 #[path = "agent_secret_approval.rs"]
 mod approval;
 pub use approval::*;
+#[path = "agent_secret_credential_flow.rs"]
+mod credential_flow;
+pub use credential_flow::*;
 
 pub fn validate_phone_approval_key(bytes: &[u8]) -> Result<(), ValidationError> {
     if bytes.len() != 65 || bytes.first() != Some(&4) {

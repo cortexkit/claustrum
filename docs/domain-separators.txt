@@ -30,6 +30,8 @@ crates/claustrum-model/src/agent_secret.rs ck-secret-use-statement/v2 ck-secret-
 crates/claustrum-model/src/agent_secret.rs ck-secret-use-statement/v3 ck-secret-use-statement/v3
 crates/claustrum-model/src/agent_secret.rs cortexkit/claustrum/secret-deposit/v1 cortexkit/claustrum/secret-deposit/v1
 crates/claustrum-model/src/agent_secret_approval.rs ck-secret-local-use-statement/v1 ck-secret-local-use-statement/v1
+crates/claustrum-model/src/agent_secret_credential_flow.rs ck-secret-flow-connect-statement/v1 ck-secret-flow-connect-statement/v1
+crates/claustrum-model/src/agent_secret_credential_flow.rs ck-secret-flow-credential-statement/v1 ck-secret-flow-credential-statement/v1
 crates/claustrum-model/src/envelope.rs cortexkit-credentials/envelope-aad/v1 cortexkit-credentials/envelope-aad/v1
 crates/claustrum-model/src/key.rs cortexkit-credentials/key-id/v1 cortexkit-credentials/key-id/v1
 crates/credentials-core/src/admin_auth.rs cortexkit-credentials/admin-mac-key/v1 cortexkit-credentials/admin-mac-key/v1

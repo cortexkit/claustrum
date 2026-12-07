@@ -260,6 +260,7 @@ fn refusal(status: u16, body: &Value) -> AccountTokenError {
         "machine_revoked" => "machine_revoked",
         "machine_not_found" => "machine_not_found",
         "account_not_active" => "account_not_active",
+        "account_deleted" => "account_deleted",
         "challenge_expired" => "challenge_expired",
         "challenge_spent" => "challenge_spent",
         "issuance_expired" => "issuance_expired",

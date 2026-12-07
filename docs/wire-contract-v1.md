@@ -2286,10 +2286,14 @@ Refusals use the ordinary `result.error` object with `code`, `class`, and option
 | `store_error` | `transient`; the scoped grant lookup failed |
 | `account_login_required` | `auth_required`; run `ck account login` |
 | `machine_revoked`, `machine_not_found`, `account_not_active` | `auth_required`; re-login |
+| `account_deleted` | `auth_required` |
 | `invalid_request`, `auth_failed`, `signature_invalid`, `account_exchange_invalid` | `permanent`; signer/contract mismatch, fixed-text operator warning |
 | `challenge_expired`, `challenge_spent`, `issuance_expired` | `transient`; a 409 fetches a new challenge and retries once within this call, then refuses |
 | `rate_limited`, `exchange_disabled`, `account_check_unavailable` | `transient`; service `retry_after_s` is converted to `retry_after_ms` |
 | `account_exchange_unavailable` | `transient`; network, unusable upstream response, or already-expired delivery |
+
+For `account_deleted`, the CortexKit account was deleted; the vault stops asking
+the account service until this computer signs in again.
 
 At either exchange stage, malformed response bodies and unrecognized service error
 codes use `account_exchange_unavailable` / `transient`, including HTTP 400 and 403.

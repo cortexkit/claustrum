@@ -308,7 +308,8 @@ pub struct ApiKeyProvider {
     pub account_id_prompt: Option<AccountIdPrompt>,
 }
 
-/// Rows waiting for a Fusiform decision or for their published identity to be vendored.
+/// Rows waiting for a decision about their published Fusiform provider id, or for that id
+/// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
 pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
 

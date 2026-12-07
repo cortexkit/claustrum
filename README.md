@@ -79,7 +79,7 @@ A bug fix ships with a test that fails without the fix.
 ## Install and operate
 
 `ck setup claustrum` installs the vault. **Claustrum releases require subc-core (the
-supervisor core), version 0.24.8 or newer.** Before installing v0.4.0, run `ck upgrade`
+supervisor core), version 0.24.99 or newer.** Before installing v0.4.0, run `ck upgrade`
 to get that core. This applies whether you install with `ck setup claustrum` or from the release page.
 
 Public releases support Apple Silicon Macs, plus Linux and Windows on x64 and ARM64.

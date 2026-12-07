@@ -241,6 +241,36 @@ pub(crate) async fn probe_api_key(
             Ok(resp) => ValidationOutcome::Warning(format!("unexpected status {}", resp.status)),
             Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
         },
+        KeyValidation::PostForInvalidKey { url, body } => match transport
+            .post(url, &headers, "application/json", body.as_bytes().to_vec())
+            .await
+        {
+            Ok(resp) => {
+                let invalid = row.invalid_key.is_some_and(|evidence| {
+                    resp.status == evidence.status
+                        && evidence
+                            .error_code
+                            .zip(evidence.error_code_field)
+                            .is_some_and(|(code, pointer)| {
+                                serde_json::from_slice::<serde_json::Value>(&resp.body).is_ok_and(
+                                    |body| {
+                                        body.pointer(pointer).and_then(serde_json::Value::as_str)
+                                            == Some(code)
+                                    },
+                                )
+                            })
+                });
+                if invalid {
+                    ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
+                } else {
+                    ValidationOutcome::Warning(format!(
+                        "probe did not verify key (status {})",
+                        resp.status
+                    ))
+                }
+            }
+            Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+        },
         KeyValidation::GetEndpoint { .. } => match row.probe_get(transport, key, None).await {
             Ok(resp) => {
                 if resp.status == 401 || resp.status == 403 {

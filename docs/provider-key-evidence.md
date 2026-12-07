@@ -171,6 +171,7 @@ are unchanged.
 | venice | https://api.venice.ai/api/v1/chat/completions | 2026-11-10 | 401 | - | - |
 | vivgrid | https://api.vivgrid.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | volcengine | https://ark.cn-beijing.volces.com/api/v3/chat/completions | 2026-11-11 | 401 | AuthenticationError | /error/code |
+| voyage | https://api.voyageai.com/v1/embeddings | 2026-12-07 | 401 | Provided API key is invalid. | /detail |
 | sensenova | https://token.sensenova.cn/v1/models | 2026-11-11 | 401 | - | - |
 | vancine | https://vancine.com/v1/models | 2026-11-11 | 401 | vancine_error | /error/type |
 | vultr | https://api.vultrinference.com/v1/chat/completions | 2026-11-11 | 401 | auth_error | /error/type |
@@ -190,6 +191,17 @@ are unchanged.
 | zenifra | https://ai.zenifra.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | zhipu-coding-plan | https://open.bigmodel.cn/api/coding/paas/v4/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | zhipuai | https://open.bigmodel.cn/api/paas/v4/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
+
+## Voyage AI key check
+
+On 2026-12-07, `GET /v1/models` returned HTTP 404. With a deliberately bogus
+bearer key, `POST /v1/embeddings` with `{"input":[]}` returned HTTP 400 before
+checking the key. Sending `{"input":["x"],"model":"ckcred-no-such-model"}`
+instead returned HTTP 401 with `{"detail":"Provided API key is invalid."}`.
+The unknown model cannot generate a billable embedding. Only the exact recorded
+401 response rejects the key; a model error or any other result leaves it unverified.
+The [embeddings API reference](https://docs.voyageai.com/reference/embeddings-api)
+documents the host and bearer header.
 
 ## ElevenLabs key check
 

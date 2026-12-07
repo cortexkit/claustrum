@@ -1684,8 +1684,8 @@ async fn login_cases(s: &mut Samples) -> Value {
     )
     .await;
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
-    // Both published catalog samples predate hosted MCP sign-in. Live login
-    // tests separately pin the complete hosted MCP catalog rows.
+    // Both published catalog samples predate hosted Model Context Protocol (MCP)
+    // sign-in and Voyage AI. Live login tests separately pin those catalog rows.
     historical["providers"]
         .as_array_mut()
         .unwrap()
@@ -1693,7 +1693,8 @@ async fn login_cases(s: &mut Samples) -> Value {
             !matches!(
                 row["id"].as_str(),
                 Some(
-                    "oauth:notion"
+                    "apikey:voyage"
+                        | "oauth:notion"
                         | "oauth:linear"
                         | "oauth:atlassian"
                         | "oauth:canva"

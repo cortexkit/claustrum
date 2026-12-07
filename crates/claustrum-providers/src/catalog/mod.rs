@@ -168,6 +168,7 @@ const LLM_AND_WEB_SEARCH: &[CredentialCategory] = &[
 const DATA_WAREHOUSE: &[CredentialCategory] = &[CredentialCategory::DataWarehouse];
 const CLOUD_INFRASTRUCTURE: &[CredentialCategory] = &[CredentialCategory::CloudInfrastructure];
 const WEB_SEARCH: &[CredentialCategory] = &[CredentialCategory::WebSearch];
+const EMBEDDING: &[CredentialCategory] = &[CredentialCategory::EmbeddingProvider];
 const NO_CATEGORIES: &[CredentialCategory] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -219,6 +220,12 @@ pub enum KeyValidation {
     GetEndpoint {
         url: &'static str,
         extra_headers: &'static [(&'static str, &'static str)],
+    },
+    /// An intentionally unusable JSON request checks authentication without running
+    /// inference. Only the exact recorded status and JSON error reject the key.
+    PostForInvalidKey {
+        url: &'static str,
+        body: &'static str,
     },
     /// Cloudflare Workers AI: `GET {api_base}/accounts/{account_id}/ai/models/search?per_page=1`
     /// with a Bearer token. Free and read-only, and unlike `/user/tokens/verify` (which
@@ -288,7 +295,8 @@ pub struct ApiKeyProvider {
     pub hosts: &'static [&'static str],
     /// Provider documentation for the key presentation and fixed receiving hosts.
     pub hosts_doc: &'static str,
-    /// Observation from a deliberately bogus key, not a rule evaluated by the vault.
+    /// Recorded refusal for a deliberately bogus key. Fixed-body POST checks use
+    /// this evidence to distinguish an invalid key from other refusals.
     pub invalid_key: Option<InvalidKeyEvidence>,
     pub validation: KeyValidation,
     /// Response header that identifies the organization on a successful GET probe.
@@ -300,9 +308,12 @@ pub struct ApiKeyProvider {
     pub account_id_prompt: Option<AccountIdPrompt>,
 }
 
-/// Rows without a published Fusiform identity pending an upstream or search-service ruling.
+const VOYAGE_PENDING_FUSIFORM_REFRESH: &str = "Fusiform published `voyage` at 64267c8393d20baf5cab0b7b7694fd02deb70275; join the row at the next catalog refresh";
+
+/// Rows waiting for a Fusiform decision or for their published identity to be vendored.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
-pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
+pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] =
+    &[("voyage", VOYAGE_PENDING_FUSIFORM_REFRESH)];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1474,7 +1485,7 @@ mod tests {
                 matches!(
                     reason,
                     "pending_fusiform_decision" | "search_service_pending_ruling"
-                ),
+                ) || (key == "voyage" && reason == VOYAGE_PENDING_FUSIFORM_REFRESH),
                 "{key} has an unknown Fusiform pending reason: {reason}"
             );
             let Some(row) = rows.iter().find(|row| row.key == key) else {
@@ -1501,6 +1512,36 @@ mod tests {
     #[test]
     fn api_key_rows_reference_published_fusiform_providers() {
         assert_api_key_fusiform_ids(API_KEY_PROVIDERS, PENDING_FUSIFORM_PROVIDER_IDS);
+    }
+
+    #[test]
+    fn fusiform_provider_id_inventory_matches_catalog_rows() {
+        // Voyage has no joined id in the vendored catalog yet; the inventory will
+        // include it once its catalog row carries the published id.
+        let expected: BTreeSet<_> = API_KEY_PROVIDERS
+            .iter()
+            .filter_map(|row| row.fusiform_provider_id)
+            .chain(
+                LOGIN_PROVIDERS
+                    .iter()
+                    .filter_map(|row| row.fusiform_provider_id),
+            )
+            .collect();
+        let (header, listed) = include_str!("../../../../docs/fusiform-provider-ids.txt")
+            .split_once('\n')
+            .expect("Fusiform provider ID inventory needs a comment header");
+        assert!(header.starts_with("# "), "expected a comment header");
+        let canonical = expected
+            .iter()
+            .map(|id| format!("{id}\n"))
+            .collect::<String>();
+        let actual: BTreeSet<_> = listed.lines().collect();
+        assert!(
+            listed == canonical,
+            "Fusiform provider ID inventory must be sorted, unique and newline-terminated; missing: {:?}; extra: {:?}",
+            expected.difference(&actual).collect::<Vec<_>>(),
+            actual.difference(&expected).collect::<Vec<_>>(),
+        );
     }
 
     #[test]
@@ -2172,7 +2213,8 @@ mod tests {
             KeyValidation::AwsApiKeyGet { url }
             | KeyValidation::FirecrawlCreditUsage { url }
             | KeyValidation::TinyFishWallet { url }
-            | KeyValidation::GetEndpoint { url, .. } => Some(url),
+            | KeyValidation::GetEndpoint { url, .. }
+            | KeyValidation::PostForInvalidKey { url, .. } => Some(url),
             KeyValidation::CloudflareWorkersAiModels { api_base } => Some(api_base),
             KeyValidation::Unvalidated { .. } => None,
         }
@@ -2827,6 +2869,7 @@ mod tests {
             ("upstage", &["upstage"]),
             ("vivgrid", &["vivgrid"]),
             ("volcengine", &["volcengine"]),
+            ("voyage", &[]),
             ("vultr", &["vultr"]),
             ("wallaby", &["wallaby"]),
             ("wally", &["wally"]),
@@ -2886,12 +2929,12 @@ mod tests {
     fn both_catalogs_have_exact_owner_supplied_assignments() {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
-        // 9 search APIs, ElevenLabs for media, and 150 rows proposed from Fusiform's
-        // provider list.
-        assert_eq!(API_KEY_PROVIDERS.len(), 217);
+        // 9 search APIs, ElevenLabs for media, Voyage for embeddings, and 150 rows
+        // proposed from Fusiform's provider list.
+        assert_eq!(API_KEY_PROVIDERS.len(), 218);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
-        // The category tests below pin the model, search and media rows and require
-        // every row to be listed.
+        // The category tests below pin the model, search, media and embedding rows
+        // and require every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
             .iter()
             .map(|entry| {
@@ -3304,6 +3347,7 @@ mod tests {
                     || DUAL_USE_KEYS.contains(&entry.key)
                     || SEARCH_KEYS.contains(&entry.key)
                     || MEDIA_ONLY_KEYS.contains(&entry.key)
+                    || entry.key == "voyage"
                     || entry.key == "kiro"
                     || entry.key == "anthropic"
                     || entry.key == "inception"
@@ -3336,6 +3380,7 @@ mod tests {
             SEARCH_KEYS
                 .iter()
                 .chain(MEDIA_ONLY_KEYS)
+                .chain([&"voyage"])
                 .copied()
                 .collect::<Vec<_>>()
         );
@@ -3350,6 +3395,18 @@ mod tests {
             for id in [format!("apikey:{key}"), format!("apikey:{key}:work")] {
                 assert_eq!(category_defaults(&id), ["media-provider"], "{id}");
             }
+        }
+    }
+
+    #[test]
+    fn voyage_resolves_to_an_embedding_only_key_before_its_fusiform_join() {
+        let row = api_key_provider("voyage").unwrap();
+        assert_eq!(row.fusiform_provider_id, None);
+        assert_eq!(row.default_id, "apikey:voyage");
+        assert!(row.default_provider_ids.is_empty());
+        assert!(row.serves.is_empty());
+        for id in ["apikey:voyage", "apikey:voyage:work"] {
+            assert_eq!(category_defaults(id), ["embedding-provider"], "{id}");
         }
     }
 
@@ -4106,6 +4163,7 @@ mod source_ownership_tests {
                 ("upstage", vec![]),
                 ("vivgrid", vec![]),
                 ("volcengine", vec![]),
+                ("voyage", vec![]),
                 ("vultr", vec![]),
                 ("wallaby", vec![]),
                 ("wally", vec![]),

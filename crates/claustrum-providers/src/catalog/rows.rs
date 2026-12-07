@@ -4348,6 +4348,29 @@ pub const API_KEY_PROVIDERS: &[ApiKeyProvider] = &[
         account_id_prompt: None,
     },
     ApiKeyProvider {
+        key: "voyage",
+        fusiform_provider_id: None,
+        auth: Some(BEARER_AUTH),
+        hosts: &["api.voyageai.com"],
+        hosts_doc: "https://docs.voyageai.com/reference/embeddings-api",
+        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("Provided API key is invalid."), error_code_field: Some("/detail") }),
+        default_provider_ids: &[],
+        display_name: "Voyage AI",
+        default_id: "apikey:voyage",
+        dashboard_url: "https://dashboard.voyageai.com/",
+        placeholder: "pa-...",
+        validation: KeyValidation::PostForInvalidKey {
+            url: "https://api.voyageai.com/v1/embeddings",
+            // An empty input is rejected before authentication; an unknown model
+            // lets Voyage check the key without generating an embedding.
+            body: r#"{"input":["x"],"model":"ckcred-no-such-model"}"#,
+        },
+        categories: EMBEDDING,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    ApiKeyProvider {
         key: "vultr",
         fusiform_provider_id: Some("vultr"),
         auth: Some(BEARER_AUTH),

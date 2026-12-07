@@ -489,6 +489,50 @@ fn non_cookie_key_file_trims_whitespace_at_both_ends() {
 }
 
 #[test]
+fn voyage_put_stores_the_embedding_provider_category_in_a_fresh_vault() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("fixture.key");
+    std::fs::write(&path, VALUE).unwrap();
+    let id = "apikey:voyage";
+    let output = fixture
+        .command(&["put", "--id", id, "--payload-file", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = fixture.store();
+    assert_eq!(store.get(id).unwrap().kind, CredentialKind::ApiKey);
+    assert_eq!(store.categories(id).unwrap(), ["embedding-provider"]);
+    assert!(store.registered_providers().unwrap().is_empty());
+}
+
+#[test]
+fn voyage_login_stores_the_embedding_provider_category_in_a_fresh_vault() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command(&["login", "--provider", "voyage"]);
+    command.env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+    let (status, screen) = terminal_cli::run(
+        command,
+        &[("Enter API key for", format!("{VALUE}\r").as_bytes(), true)],
+    );
+    assert!(!screen.contains(VALUE));
+    assert!(status.success(), "{screen}");
+    let store = fixture.store();
+    assert_eq!(
+        store.get("apikey:voyage").unwrap().kind,
+        CredentialKind::ApiKey
+    );
+    assert_eq!(
+        store.categories("apikey:voyage").unwrap(),
+        ["embedding-provider"]
+    );
+    assert!(store.registered_providers().unwrap().is_empty());
+}
+
+#[test]
 fn oauth_callback_paste_does_not_echo() {
     let fixture = Fixture::new();
     let (status, screen) = terminal_cli::run(
@@ -647,7 +691,7 @@ fn registered_provider_prompt_saves_groups_routes_and_a_second_key_reuses_them()
 #[test]
 fn registered_provider_no_groups_prints_exact_grant_hint_for_real_credential_id() {
     let fixture = Fixture::new();
-    let id = "apikey:voyage:private-work";
+    let id = "apikey:unregistered-embeddings:private-work";
     let screen = fixture.terminal(
         &["put", "--id", id],
         &[
@@ -680,7 +724,7 @@ fn registered_provider_no_groups_prints_exact_grant_hint_for_real_credential_id(
 #[test]
 fn registered_provider_embedding_group_stores_raw_category_name() {
     let fixture = Fixture::new();
-    let id = "apikey:voyage:embeddings";
+    let id = "apikey:unregistered-embeddings:embeddings";
     let screen = fixture.terminal(
         &["put", "--id", id],
         &[

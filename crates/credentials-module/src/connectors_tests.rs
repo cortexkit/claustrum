@@ -1265,6 +1265,8 @@ mod connectors_contract {
                 "secret.phone_keys_register"
                 | "secret.deposit_keys"
                 | "secret.deposit"
+                | "key.deposit"
+                | "connect.describe"
                 | "secret.approve"
                 | "secret.approve_batch"
                 | "manifest.approve"

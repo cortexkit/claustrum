@@ -11,6 +11,16 @@ use serde_json::Value;
 use std::sync::Mutex;
 use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
 
+mod phone_connect {
+    use super::*;
+    include!("phone_connect_tests.rs");
+
+    mod flow_refusals {
+        use super::*;
+        include!("flow_refusal_samples_tests.rs");
+    }
+}
+
 const FIXTURE_SEED: u8 = 239;
 const CONFIRM_EPOCH: u32 = 17;
 const NOW: i64 = 1_700_000_000_000;

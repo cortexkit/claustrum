@@ -1958,11 +1958,12 @@ pub use store_agent_secrets::{
 };
 
 pub use store_agent_secrets::{
-    secret_basic_auth_status_read_only, secret_local_programs_status_read_only,
-    secret_multi_host_status_read_only, secret_phone_gate_status_read_only, DesktopApproval,
-    DesktopApprovalBatch, DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck,
-    DesktopBatchItem, EntryApprovalSelector, PhoneDeposit, PhoneOperation, SecretDepositPublicKey,
-    SecretUseOutcome,
+    prepare_token_key_fields, secret_basic_auth_status_read_only,
+    secret_local_programs_status_read_only, secret_multi_host_status_read_only,
+    secret_phone_gate_status_read_only, DesktopApproval, DesktopApprovalBatch,
+    DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
+    EntryApprovalSelector, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
+    SecretDepositPublicKey, SecretUseOutcome,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.

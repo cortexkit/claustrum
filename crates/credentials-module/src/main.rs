@@ -34,6 +34,7 @@ mod broker_action;
 #[cfg(test)]
 #[path = "../tests/support/claude_token_samples.rs"]
 mod claude_token_samples;
+mod connect_describe;
 mod connectors;
 mod desktop_confirm;
 mod error_class;
@@ -176,6 +177,8 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("secret.phone_keys_register", "Register a phone's keys"),
     ("secret.deposit_keys", "Show deposit keys"),
     ("secret.deposit", "Save a secret"),
+    ("key.deposit", "Save a key from the phone"),
+    ("connect.describe", "Describe service connections"),
     ("secret.approve", "Approve a secret request"),
     (
         desktop_confirm::BATCH_OP,
@@ -2261,6 +2264,7 @@ impl std::fmt::Debug for ReadRequest {
                 | broker_action::OP_REQUEST_ACTION
                 | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
+                | secret_phone::KEY_DEPOSIT_OP
                 | policy_token::OP_POLICY_TOKEN
                 | github_installations::TOKEN
         ) || login_daemon::Method::parse(&self.method).is_some()
@@ -2326,6 +2330,7 @@ fn secret_carrier(
                 | secret_phone::DELETE_OP
                 | "secret.approve"
                 | desktop_confirm::BATCH_OP
+                | connect_describe::OP
                 | "manifest.approve"
                 | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
@@ -2518,7 +2523,10 @@ async fn dispatch_request(
                     && !delete_commit
                     && matches!(
                         request.method.as_str(),
-                        secret_phone::HOME_OP | secret_phone::LIST_OP | secret_phone::DELETE_OP
+                        secret_phone::HOME_OP
+                            | secret_phone::LIST_OP
+                            | secret_phone::DELETE_OP
+                            | connect_describe::OP
                     )
             }) {
                 let answer = secret_phone::serve_trusted_desktop(
@@ -2653,6 +2661,17 @@ async fn send_phone_answer(
     match answer {
         secret_phone::PhoneAnswer::Reply(reply) => {
             send_route_result(writer, header, wrap_result(reply)).await
+        }
+        secret_phone::PhoneAnswer::ConnectDescription {
+            providers,
+            connected,
+        } => {
+            send_route_result(
+                writer,
+                header,
+                wrap_result(connect_describe::reply(&providers, &connected)),
+            )
+            .await
         }
         secret_phone::PhoneAnswer::PermissionsOperatorRequired => send_route_error(
             writer,
@@ -3975,6 +3994,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "key.deposit".into(), description: Some("Save a sealed service key from a registered phone.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "connect.describe".into(), description: Some("Show catalog fields and whether each service is connected.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.approve".into(), description: Some("Allow an agent or automation to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve_batch".into(), description: Some("Approve several vault permissions with one desktop confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
@@ -4286,6 +4307,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         .expect("connectors.watch requires a declared inventory read")
         .operation_requires("secret.deposit", vec!["secret.deposit_keys".to_owned()])
         .expect("secret.deposit requires declared deposit keys")
+        .operation_requires("key.deposit", vec!["secret.deposit_keys".to_owned()])
+        .expect("key.deposit requires declared deposit keys")
         .operation_requires(
             "operator.request_status",
             vec!["operator.request".to_owned()],
@@ -4557,6 +4580,7 @@ mod tests {
             let kind = if matches!(
                 name,
                 "secret.deposit_keys"
+                    | connect_describe::OP
                     | "secret.list"
                     | "secret.home"
                     | "permissions.list"
@@ -4667,6 +4691,8 @@ mod tests {
             ("secret.phone_keys_register", "Register a phone's keys"),
             ("secret.deposit_keys", "Show deposit keys"),
             ("secret.deposit", "Save a secret"),
+            ("key.deposit", "Save a key from the phone"),
+            ("connect.describe", "Describe service connections"),
             ("secret.approve", "Approve a secret request"),
             (
                 "secret.approve_batch",
@@ -4825,6 +4851,10 @@ mod tests {
             ),
             (
                 "secret.deposit".to_owned(),
+                vec!["secret.deposit_keys".to_owned()],
+            ),
+            (
+                "key.deposit".to_owned(),
                 vec!["secret.deposit_keys".to_owned()],
             ),
         ]);
@@ -7862,6 +7892,7 @@ mod tests {
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::LIST_OP
                         | secret_phone::DELETE_OP
+                        | connect_describe::OP
                         | secret_phone::HOME_OP => {
                             assert_operator_carrier_required(direct.0, &direct.1, op);
                         }
@@ -8299,6 +8330,15 @@ mod tests {
             ("secret.phone_keys_register", flow.register_request()),
             ("secret.deposit_keys", json!({})),
             ("secret.deposit", deposit.clone()),
+            (
+                secret_phone::KEY_DEPOSIT_OP,
+                json!({
+                    "deposit_id": deposit["deposit_id"], "member_id": deposit["member_id"],
+                    "provider": "openai", "enc_b64url": deposit["enc_b64url"],
+                    "ciphertext_b64url": deposit["ciphertext_b64url"],
+                }),
+            ),
+            (connect_describe::OP, json!({"providers":["openai"]})),
             (
                 "secret.approve",
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),

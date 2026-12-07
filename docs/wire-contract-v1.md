@@ -3113,16 +3113,17 @@ with the caller, the gates or the stored state.
   `{"code":"permissions_operator_required","message":"permissions operations need reserved:cingulate or the local operator's direct route"}`.
 * **OCR**: the desktop carrier `Error` frame in [§ 20](#20-operatorop--desktop-vault-operations).
 
-The eight phone operations are `secret.phone_keys_register`, `secret.deposit_keys`,
-`secret.deposit`, `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`
-and `secret.revoke_grant`. `policy.approve_action` follows the same routing matrix,
+The phone operations include `secret.phone_keys_register`, `secret.deposit_keys`,
+`secret.deposit`, `key.deposit`, `connect.describe`, `secret.approve`,
+`manifest.approve`, `secret.list`, `secret.delete` and `secret.revoke_grant`.
+`policy.approve_action` follows the same routing matrix,
 but also requires the exact `production` build mark on a phone route and admits a
 trusted desktop on the development path only while its switch is on (see
 [Approve a broker action](#approve-a-broker-action)).
 For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
-`access.approve` and `policy.approve_action`, the phone-op NF cells on a non-phone
-route become OCR unless the caller is the trusted desktop. Phone-gate refusals
-stay as shown.
+`access.approve`, `policy.approve_action` and `connect.describe`, a non-phone route
+without the trusted desktop stamp gets the operator-carrier refusal (OCR) instead
+of uniform `not_found` (NF). Phone-gate refusals stay as shown.
 "Credential get" is `credential.get` with a valid `handle`;
 "scoped get" is `credential.get_scoped` without `enrollment_token`.
 
@@ -3426,6 +3427,9 @@ its own mark.
 mark because they read inventory, home location or public deposit keys rather
 than grant authority. `secret.deposit` is unchanged: its authenticated Hybrid
 Public Key Encryption (HPKE) deposit creates a secret but grants no access.
+`key.deposit` uses the same phone admission as `secret.deposit`, with its own
+envelope; it may bind grants that were already approved. `connect.describe`
+also needs no build mark because it only reads catalog data and connected flags.
 `secret.revoke_grant` is also
 unchanged: it is unsigned and only removes access. Their existing pairing,
 registration, home-role and feature gates still apply.
@@ -3542,6 +3546,73 @@ used deposit id gives `deposit_conflict`. A new id for an existing name gives `n
 Invalid plaintext writes no tombstone, so a corrected ciphertext may reuse the id. A
 `member_id` that is not the current one, or associated data that does not open, answers
 `not_found`.
+
+#### `key.deposit`
+
+Phone route only. Send the closed object
+`{deposit_id, member_id, provider, label?, connect_ref?, enc_b64url, ciphertext_b64url}`.
+`deposit_id` is the same canonical Crockford ULID as `secret.deposit`, and
+`member_id` is the destination `fed-computer:<fingerprint>`. `provider` is a
+catalog key (1–64 bytes of `a-z0-9._-`), `label` is 1–64 bytes of `A-Za-z0-9._-`,
+and `connect_ref` is 1–128 bytes of `A-Za-z0-9._:-`. Omit either `label` or
+`connect_ref` when not used; neither may be `null`. `enc` decodes to 32 bytes and ciphertext to at
+most 16,384 bytes of strict unpadded base64url.
+
+HPKE Auth uses the registered phone deposit key and the vault public key from
+`secret.deposit_keys`, with info `ck-key-deposit/v1`. Associated data is
+compact UTF-8 JSON with the present keys in bytewise order: `connect_ref`,
+`deposit_id`, `label`, `member_id`, `provider`. Omit absent members; no whitespace
+or escapes are needed. Neither deposit operation can open the other's envelope.
+The plaintext is a JSON object mapping field names to strings. For a multi-field
+provider, the names and validation are those of `key.create`. A single-field
+provider takes only `{"key":"…"}`. The vault refuses a blank key (including one
+that becomes empty when trimmed) and runs local checks only, not a network
+probe; it stores the UTF-8 key bytes without trimming them.
+
+| Step | Check | Refusal or outcome |
+|---|---|---|
+| 1 | Closed request grammar, decoded sizes, catalog lookup | `invalid_params` (transport Error, no class); `limit_exceeded` (`context_overflow`); `unknown_provider`, `wrong_provider_mode` (sign-in only), or `account_id_required` (key row needs a separate account id), all permanent |
+| 2 | Shared phone admission: uncached pairing lookup, observation, current pairing, secrets-home role, registered keys | `pairing_unavailable` (transient), `phone_not_registered` or the role refusal (permanent) |
+| 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
+| 4 | Require the current member and open the envelope for that member | `not_found` for a wrong member or unopenable envelope; `secret_setup_incomplete` if the vault's member id or deposit key is unusable (permanent) |
+| 5 | Verify the plaintext, exact field names and values | `invalid_fields` or `invalid_field` (permanent; `field` names only the catalog field) |
+| 6 | Create at the catalog default id, with `:<label>` if present | `exists` (permanent) if any record occupies the id, otherwise `{id, incarnation}` |
+| any | Store or audit failure | `store_error` (transient) |
+
+The digest covers `deposit_id`, `enc`, ciphertext and AAD, with the same framing
+as `secret.deposit`. Tombstones store the target credential id, or `agent_secret`
+for agent-secret deposits. An identical resend advances the phone observation but
+does not write another credential, tombstone, binding or audit row. Creation writes
+the record, provider ids, categories, tombstone and any binding for `connect_ref`
+in one fenced transaction. It audits `Put` with actor `fed-phone:<fingerprint>`
+and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
+multi-field token key creates `token_key`, and neither makes a token on deposit.
+
+#### `connect.describe`
+
+Send the closed object `{providers}` on the registered `fed-phone:` route or the
+trusted desktop route (the same `operator_app` admission as `apikey.create`).
+On the phone, pairing, home-role and registration checks are the same as for
+`key.deposit`; the desktop checks its own vault without requiring phone keys or
+a local secrets home. Other routes cannot use this operation. There is no
+`connectors.connected` operation.
+
+`providers` is a list of 1–32 distinct provider ids, each 1–64 bytes of
+`a-z0-9._-`. Bad lists, ids or request keys yield the transport `invalid_params`
+Error (no class). The successful Result has the form:
+
+```json
+{"providers":{"openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key"},"missing":{"unknown":true}}}
+```
+
+The display name and mode (`browser`, `device` or `key`) come from
+`login.providers`. If both a sign-in and key row share an id, the key row wins.
+`fields` appears only for multi-field rows and uses the same objects as
+`login.providers`. An id with no listed row gets only `{"unknown":true}`.
+`connected` counts active, local `api_key`, `token_key` or `oauth` records with
+that catalog key; remote copies, gateways, uncatalogued records and inactive
+records do not count. A non-token record at a reserved `tokenkey:` id does not
+count. The result includes no entry ids, labels, accounts, values or logo field.
 
 #### `secret.approve`
 
@@ -4333,7 +4404,7 @@ the message is fixed text and never echoes the request.
 | `phone_not_registered` | `permanent` | result error | the phone is absent from callosum, or has no keys under its current pairing |
 | `phone_not_attested` | `permanent` | result error | a key registration, secret approval/delete or manifest approval arrived without the route's production build mark |
 | `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) |
-| `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, member id or a deleted record |
+| `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, a different member or operation, or an incarnation that no longer exists |
 | `name_exists` | `permanent` | result error | a new deposit for a name that already has a record, corrupt included |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |

@@ -271,10 +271,9 @@ impl EncryptedStore {
     /// flow-usable entry of that provider created with it is pinned, and a later
     /// entry with the same reference never is. Call it after inserting the new
     /// credential, inside the same transaction, before committing. `key.create`
-    /// and key-mode `login.start` call it today; the phone's key deposit (a key
-    /// sealed on the phone and stored here) will call it in the transaction that
-    /// stores the key and marks that deposit as used. Replacements and writes
-    /// without a reference never call it.
+    /// and key-mode `login.start` use it to create a credential; `key.deposit`
+    /// also records the consumed deposit id in that transaction. Replacements
+    /// and writes without a reference never call it.
     pub(super) fn bind_created_flow_entry_in_tx(
         &self,
         tx: &Transaction<'_>,

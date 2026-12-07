@@ -1,0 +1,45 @@
+{
+  "cached_narrowed": {
+    "params": {
+      "credential_id": "tokenkey:appstoreconnect",
+      "scope": [
+        "POST /v1/builds",
+        "GET /v1/apps"
+      ]
+    },
+    "result": {
+      "auth": {
+        "header": "authorization",
+        "scheme": "bearer"
+      },
+      "credential_id": "tokenkey:appstoreconnect",
+      "expires_at_ms": 21140000,
+      "hosts": [
+        "api.appstoreconnect.apple.com"
+      ],
+      "invalid_key": null,
+      "payload": "<jwt>",
+      "record_version": 1
+    }
+  },
+  "method": "credential.get_scoped",
+  "unscoped": {
+    "params": {
+      "credential_id": "tokenkey:appstoreconnect"
+    },
+    "result": {
+      "auth": {
+        "header": "authorization",
+        "scheme": "bearer"
+      },
+      "credential_id": "tokenkey:appstoreconnect",
+      "expires_at_ms": 21140000,
+      "hosts": [
+        "api.appstoreconnect.apple.com"
+      ],
+      "invalid_key": null,
+      "payload": "<jwt>",
+      "record_version": 1
+    }
+  }
+}

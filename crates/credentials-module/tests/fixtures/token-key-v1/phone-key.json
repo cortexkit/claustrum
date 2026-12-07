@@ -1,0 +1,478 @@
+{
+  "cases": {
+    "backslash_in_label": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "a\\b",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "blank_key": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "key"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "edited_connect_ref": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "edited_label": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "new-label",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "edited_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "existing_id": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "invalid_fields": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_fields"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "invalid_private_key": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_field",
+            "field": "private_key"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "legacy_hpke_info": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "limit_exceeded": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "context_overflow",
+            "code": "limit_exceeded"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "missing-provider"
+      }
+    },
+    "needs_account_id": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "account_id_required"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "cloudflare-workers-ai"
+      }
+    },
+    "no_pairing": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "non_ascii_label": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "é",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "null_connect_ref": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": null,
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "null_label": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": null,
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "pairing_unavailable": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "pairing_unavailable"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "quote_in_label": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "a\"b",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "remote_role": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "secret_home_elsewhere",
+            "remedy_member": "fed-computer:00000000000000000000000000000021"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "replay_cross_operation": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "deposit_conflict"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "replay_edited_outer": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "deposit_conflict"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "new-label",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "replay_new_envelope": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "deposit_conflict"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "sign_in_only": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "wrong_provider_mode"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "cursor"
+      }
+    },
+    "stored": {
+      "body": {
+        "result": {
+          "id": "tokenkey:appstoreconnect",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "unknown_field": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "extra": false,
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "unknown_provider": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "unknown_provider"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "missing-provider"
+      }
+    },
+    "unregistered": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "appstoreconnect"
+      }
+    },
+    "wrong_member": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000021",
+        "provider": "appstoreconnect"
+      }
+    }
+  },
+  "hpke_info_hex": "636b2d6b65792d6465706f7369742f7631",
+  "method": "key.deposit"
+}

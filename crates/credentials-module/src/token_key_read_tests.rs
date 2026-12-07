@@ -218,6 +218,13 @@ async fn token_key_serves_verified_jwts_and_audits_each_read_path() {
         .await);
     assert!(cached.payload == narrowed.payload);
     assert_eq!(cached.expires_at_ms, narrowed.expires_at_ms);
+    let mut scoped_wire = serde_json::to_value(&cached).unwrap();
+    scoped_wire["payload"] = json!("<jwt>");
+    pin_token_key_read_sample("scoped-read.json", json!({
+        "method": OP_GET_SCOPED,
+        "unscoped": {"params":{"credential_id":ID},"result":wire},
+        "cached_narrowed": {"params":{"credential_id":ID,"scope":["POST /v1/builds","GET /v1/apps"]},"result":scoped_wire},
+    }));
 
     let handle = handle(&store, ID);
     let params = read_surface::GetParams {
@@ -278,6 +285,20 @@ async fn token_key_serves_verified_jwts_and_audits_each_read_path() {
     );
 }
 
+fn pin_token_key_read_sample(filename: &str, mut sample: Value) {
+    sample.sort_all_objects();
+    let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+    assert!(!bytes.contains(ISSUER));
+    assert!(!bytes.contains(KEY_ID));
+    assert!(!bytes.contains("BEGIN PRIVATE KEY"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/token-key-v1").join(filename);
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    assert!(std::fs::read_to_string(path).unwrap() == bytes, "{filename} drifted");
+}
+
 #[tokio::test]
 async fn token_key_scope_grammar_precedes_admission_and_kind_follows_it() {
     let Rig {
@@ -295,16 +316,19 @@ async fn token_key_scope_grammar_precedes_admission_and_kind_follows_it() {
             json!({"credential_id": id, "scope": scope}),
         )
     };
-    for malformed in [
-        json!(null),
-        json!(["GET /x?q=do-not-echo"]),
-        json!(["GET /x", "GET /x"]),
+    let mut cases = serde_json::Map::new();
+    for (name, malformed) in [
+        ("null_scope", json!(null)),
+        ("query_in_scope", json!(["GET /x?q=do-not-echo"])),
+        ("duplicate_scope", json!(["GET /x", "GET /x"])),
     ] {
-        let frame = call(None, ID, malformed).await;
+        let frame = call(None, ID, malformed.clone()).await;
         assert_eq!(frame.header.ty, FrameType::Error);
         let body = deposit_cookie_body(&frame);
         assert_eq!(body["code"], "invalid_params");
         assert!(!body.to_string().contains("do-not-echo"));
+        let sample_scope = if name == "query_in_scope" { json!(["GET /x?<query>"]) } else { malformed };
+        cases.insert(name.to_owned(), json!({"frame":"Error","params":{"credential_id":ID,"scope":sample_scope},"body":body}));
     }
 
     const LOCAL: &str = "apikey:active";
@@ -341,7 +365,15 @@ async fn token_key_scope_grammar_precedes_admission_and_kind_follows_it() {
             deposit_cookie_body(&allowed)["result"]["error"],
             json!({"code": "scope_unsupported", "class": "permanent"})
         );
+        cases.insert(if id == LOCAL { "local_not_token_key" } else { "remote_copy" }.to_owned(),
+            json!({"frame":"Response","params":{"credential_id":id,"scope":["GET /x"]},"body":deposit_cookie_body(&allowed)}));
     }
+    let ttl = deposit_cookie_frame(&surface, &admin, Some(reserved("reader")), OP_GET_SCOPED,
+        json!({"credential_id": ID,"min_ttl_ms":1_080_001})).await;
+    let ttl_body = deposit_cookie_body(&ttl);
+    assert_eq!(ttl_body["result"]["error"], json!({"code":"ttl_unsatisfiable","class":"context_overflow"}));
+    cases.insert("ttl_unsatisfiable".into(), json!({"frame":"Response","params":{"credential_id":ID,"min_ttl_ms":1_080_001},"body":ttl_body}));
+    pin_token_key_read_sample("scoped-refusals.json", json!({"method":OP_GET_SCOPED,"cases":cases}));
 }
 
 #[tokio::test]

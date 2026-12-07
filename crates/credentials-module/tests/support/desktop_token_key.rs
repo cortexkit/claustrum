@@ -3,7 +3,6 @@ use crate::operator_op_tests::desktop_samples::sample;
 use credentials_core::catalog::PROVIDER_CATALOG;
 use credentials_core::store::TokenKeyReadRequest;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
-use sha2::{Digest, Sha256};
 
 const PROVIDER: &str = "appstoreconnect";
 const ID: &str = "tokenkey:appstoreconnect";
@@ -460,16 +459,13 @@ fn pin_samples(corpus: &Value) {
             "sample unexpectedly contains private input"
         );
     }
-    let hash = format!("{:x}  desktop-key.json\n", Sha256::digest(bytes.as_bytes()));
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/token-key-v1");
-    for (name, content) in [("desktop-key.json", bytes), ("SHA256SUMS", hash)] {
-        let path = path.join(name);
-        if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
-            std::fs::write(&path, &content).unwrap();
-        }
-        assert!(
-            std::fs::read_to_string(path).unwrap() == content,
-            "{name} drifted"
-        );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/token-key-v1/desktop-key.json");
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
     }
+    assert!(
+        std::fs::read_to_string(path).unwrap() == bytes,
+        "desktop-key.json drifted"
+    );
 }

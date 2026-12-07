@@ -1,0 +1,263 @@
+{
+  "cases": {
+    "desktop_connected": {
+      "body": {
+        "result": {
+          "providers": {
+            "appstoreconnect": {
+              "connected": false,
+              "display_name": "App Store Connect",
+              "fields": [
+                {
+                  "kind": "text",
+                  "label": "Issuer ID",
+                  "max_bytes": 36,
+                  "name": "issuer_id"
+                },
+                {
+                  "kind": "text",
+                  "label": "Key ID",
+                  "max_bytes": 10,
+                  "name": "key_id"
+                },
+                {
+                  "kind": "file",
+                  "label": "Private key (.p8)",
+                  "max_bytes": 4096,
+                  "name": "private_key"
+                }
+              ],
+              "mode": "key"
+            },
+            "cursor": {
+              "unknown": true
+            },
+            "openai": {
+              "connected": true,
+              "display_name": "OpenAI (API Key)",
+              "mode": "key"
+            },
+            "unknown-id": {
+              "unknown": true
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "desktop_disconnected": {
+      "body": {
+        "result": {
+          "providers": {
+            "appstoreconnect": {
+              "connected": false,
+              "display_name": "App Store Connect",
+              "fields": [
+                {
+                  "kind": "text",
+                  "label": "Issuer ID",
+                  "max_bytes": 36,
+                  "name": "issuer_id"
+                },
+                {
+                  "kind": "text",
+                  "label": "Key ID",
+                  "max_bytes": 10,
+                  "name": "key_id"
+                },
+                {
+                  "kind": "file",
+                  "label": "Private key (.p8)",
+                  "max_bytes": 4096,
+                  "name": "private_key"
+                }
+              ],
+              "mode": "key"
+            },
+            "cursor": {
+              "unknown": true
+            },
+            "openai": {
+              "connected": false,
+              "display_name": "OpenAI (API Key)",
+              "mode": "key"
+            },
+            "unknown-id": {
+              "unknown": true
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "invalid_desktop": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "providers": [
+          "openai",
+          "openai"
+        ]
+      }
+    },
+    "invalid_phone": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "Error",
+      "params": {
+        "providers": [
+          "openai",
+          "openai"
+        ]
+      }
+    },
+    "phone_connected": {
+      "body": {
+        "result": {
+          "providers": {
+            "appstoreconnect": {
+              "connected": false,
+              "display_name": "App Store Connect",
+              "fields": [
+                {
+                  "kind": "text",
+                  "label": "Issuer ID",
+                  "max_bytes": 36,
+                  "name": "issuer_id"
+                },
+                {
+                  "kind": "text",
+                  "label": "Key ID",
+                  "max_bytes": 10,
+                  "name": "key_id"
+                },
+                {
+                  "kind": "file",
+                  "label": "Private key (.p8)",
+                  "max_bytes": 4096,
+                  "name": "private_key"
+                }
+              ],
+              "mode": "key"
+            },
+            "cursor": {
+              "unknown": true
+            },
+            "openai": {
+              "connected": true,
+              "display_name": "OpenAI (API Key)",
+              "mode": "key"
+            },
+            "unknown-id": {
+              "unknown": true
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "phone_pairing_unavailable": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "pairing_unavailable"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "phone_remote_role": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "secret_home_elsewhere",
+            "remedy_member": "fed-computer:00000000000000000000000000000021"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "phone_unregistered": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    },
+    "untrusted_route": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error",
+      "params": {
+        "providers": [
+          "appstoreconnect",
+          "openai",
+          "cursor",
+          "unknown-id"
+        ]
+      }
+    }
+  },
+  "method": "connect.describe"
+}

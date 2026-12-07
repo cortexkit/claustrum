@@ -1,0 +1,92 @@
+{
+  "cases": {
+    "duplicate_scope": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid token scope"
+      },
+      "frame": "Error",
+      "params": {
+        "credential_id": "tokenkey:appstoreconnect",
+        "scope": [
+          "GET /x",
+          "GET /x"
+        ]
+      }
+    },
+    "local_not_token_key": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "scope_unsupported"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "credential_id": "apikey:active",
+        "scope": [
+          "GET /x"
+        ]
+      }
+    },
+    "null_scope": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid token scope"
+      },
+      "frame": "Error",
+      "params": {
+        "credential_id": "tokenkey:appstoreconnect",
+        "scope": null
+      }
+    },
+    "query_in_scope": {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid token scope"
+      },
+      "frame": "Error",
+      "params": {
+        "credential_id": "tokenkey:appstoreconnect",
+        "scope": [
+          "GET /x?<query>"
+        ]
+      }
+    },
+    "remote_copy": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "scope_unsupported"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "credential_id": "oauth:anthropic:token-scope",
+        "scope": [
+          "GET /x"
+        ]
+      }
+    },
+    "ttl_unsatisfiable": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "context_overflow",
+            "code": "ttl_unsatisfiable"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "credential_id": "tokenkey:appstoreconnect",
+        "min_ttl_ms": 1080001
+      }
+    }
+  },
+  "method": "credential.get_scoped"
+}

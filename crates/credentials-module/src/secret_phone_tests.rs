@@ -37,6 +37,7 @@ fn paired() -> Value {
 fn code(answer: PhoneAnswer) -> String {
     match answer {
         PhoneAnswer::Reply(v) => v["error"]["code"].as_str().unwrap().to_owned(),
+        PhoneAnswer::ConnectDescription { .. } => panic!("expected a refusal, not catalog data"),
         PhoneAnswer::InvalidParams(_) => "invalid_params".into(),
         PhoneAnswer::PermissionsOperatorRequired => "permissions_operator_required".into(),
     }
@@ -102,7 +103,7 @@ fn phone_mapping_requires_both_gates_and_exact_authenticated_harness() {
 #[tokio::test]
 async fn phone_allowlist_and_bearers_fail_before_lookup() {
     let (_root, store) = rig("allowlist");
-    assert_eq!(PHONE_OPS.len(), 10);
+    assert_eq!(PHONE_OPS.len(), 12);
     for method in [
         "credential.get",
         "credential.get_scoped",

@@ -1,0 +1,957 @@
+use credentials_core::{
+    catalog::PROVIDER_CATALOG,
+    kem,
+    record::{RecordIdentity, VaultRecord},
+};
+
+const KEY_OP: &str = crate::secret_phone::KEY_DEPOSIT_OP;
+const DESCRIBE: &str = crate::connect_describe::OP;
+const INFO: &[u8] = "ck-key-deposit/v1".as_bytes();
+const FIRST_DEPOSIT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const STATIC_KEY: &str = " \tfixture-api-key\n ";
+const CARD: &str = "install-card:01";
+
+async fn phone(rig: &Rig, method: &str, params: &Value, lookup: Option<Value>, now: i64) -> Frame {
+    use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
+    let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+    let answer = crate::secret_phone::serve_with_lookup(
+        Arc::clone(&rig.store),
+        PHONE_FP,
+        Some("production"),
+        method,
+        params,
+        tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE,
+        async move { lookup },
+    )
+    .await;
+    BROKER_ACTION_TEST_CLOCK_MS.set(old);
+    let (writer, mut replies) = mpsc::channel(1);
+    let header = Frame::build_with_version(
+        PROTOCOL_VERSION,
+        FrameType::Request,
+        Flags::new(false, Priority::Interactive, false),
+        PHONE_CHANNEL,
+        1,
+        1,
+        vec![],
+    )
+    .unwrap()
+    .header;
+    crate::send_phone_answer(&writer, header, answer)
+        .await
+        .unwrap();
+    replies.try_recv().unwrap()
+}
+
+async fn paired_phone(rig: &Rig, method: &str, params: &Value, now: i64) -> Frame {
+    phone(rig, method, params, Some(paired_devices()), now).await
+}
+
+async fn register(rig: &Rig) -> (String, Vec<u8>) {
+    rig.store.ensure_secret_deposit_key().unwrap();
+    let keys = paired_phone(rig, "secret.deposit_keys", &json!({}), NOW).await;
+    let vault = sc_unhex(result(&keys)["keys"][0]["pub"].as_str().unwrap());
+    let pem = kem::pem_from_scalar(&[19; 32]);
+    let (phone_pub, _) = kem::public_half(&pem).unwrap();
+    let signer = p256::ecdsa::SigningKey::from_slice(&[21; 32]).unwrap();
+    let params = json!({
+        "deposit_pub":sc_hex(&phone_pub),
+        "approval_pub":sc_hex(signer.verifying_key().to_encoded_point(false).as_bytes()),
+    });
+    assert_eq!(
+        result(&paired_phone(rig, "secret.phone_keys_register", &params, NOW).await),
+        json!({"status":"stored"})
+    );
+    (pem, vault)
+}
+
+fn outer(deposit: &str, provider: &str) -> Value {
+    json!({"deposit_id":deposit,"member_id":SELF_MEMBER,"provider":provider,
+        "enc_b64url":sc_b64(&[0; 32]),"ciphertext_b64url":"AA"})
+}
+
+fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: &[u8]) -> Value {
+    // Encode the sender's JSON independently of the store, including the optional members.
+    let aad = [
+        "connect_ref",
+        "deposit_id",
+        "label",
+        "member_id",
+        "provider",
+    ]
+    .into_iter()
+    .filter_map(|key| request.get(key).map(|value| format!("\"{key}\":{value}")))
+    .collect::<Vec<_>>()
+    .join(",");
+    let (enc, ct) = kem::seal_auth(
+        &keys.0,
+        &keys.1,
+        plaintext,
+        info,
+        format!("{{{aad}}}").as_bytes(),
+    )
+    .unwrap();
+    request["enc_b64url"] = json!(sc_b64(&enc));
+    request["ciphertext_b64url"] = json!(sc_b64(&ct));
+    request
+}
+
+fn permanent(code: &str) -> Value {
+    json!({"error":{"code":code,"class":"permanent"}})
+}
+
+fn transport(frame: &Frame, code: &str) {
+    assert_eq!(frame.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(body["code"], code);
+    assert!(body.get("class").is_none());
+}
+
+fn record_sample(params: &Value, frame: &Frame) -> Value {
+    let mut params = params.clone();
+    for (field, placeholder) in [
+        ("enc_b64url", "<enc_b64url>"),
+        ("ciphertext_b64url", "<ciphertext_b64url>"),
+    ] {
+        if params[field].is_string() {
+            params[field] = json!(placeholder);
+        }
+    }
+    let mut body: Value = serde_json::from_slice(&frame.body).unwrap();
+    if body["result"]["incarnation"].is_string() {
+        body["result"]["incarnation"] = json!("<incarnation>");
+    }
+    json!({"params":params,"frame":if frame.header.ty == FrameType::Response {"Response"} else {"Error"},"body":body})
+}
+
+fn pin_sample(folder: &str, filename: &str, mut sample: Value) {
+    sample.sort_all_objects();
+    let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+    assert!(!bytes.contains("fixture-api-key"));
+    assert!(!bytes.contains("BEGIN PRIVATE KEY"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(folder)
+        .join(filename);
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).unwrap() == bytes,
+        "{filename} drifted"
+    );
+}
+
+#[test]
+fn phone_connect_sample_checksums_cover_every_published_file() {
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        return;
+    }
+    for folder in ["token-key-v1", "connect-flow-v1"] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(folder);
+        let mut files = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "SHA256SUMS")
+            .collect::<Vec<_>>();
+        files.sort();
+        let expected = files
+            .into_iter()
+            .map(|file| {
+                let bytes = std::fs::read(dir.join(&file)).unwrap();
+                format!("{}  {file}\n", sc_sha256_hex(&bytes))
+            })
+            .collect::<String>();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+            expected
+        );
+    }
+}
+
+fn table_count(conn: &rusqlite::Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+fn deposit_counts(conn: &rusqlite::Connection) -> [i64; 7] {
+    [
+        "credentials",
+        "credential_provider_ids",
+        "credential_categories",
+        "flow_connect_bindings",
+        "flow_entry_grants",
+        "secret_deposit_tombstones",
+        "audit_log",
+    ]
+    .map(|table| table_count(conn, table))
+}
+
+#[test]
+fn connect_describe_count_accepts_32_and_refuses_33_and_empty() {
+    let accepts = |providers: &[String]| {
+        crate::secret_phone::parse_connect_describe(&json!({"providers":providers})).is_ok()
+    };
+    let providers: Vec<_> = (0..33).map(|n| format!("provider-{n}")).collect();
+    assert!(accepts(&providers[..1]));
+    assert!(accepts(&providers[..32]));
+    assert!(!accepts(&providers));
+    assert!(!accepts(&providers[..0]));
+    assert!(accepts(&["p".repeat(64)]));
+    assert!(!accepts(&["p".repeat(65)]));
+    assert!(!accepts(&[String::new()]));
+    assert!(!accepts(&["id".into(), "id".into()]));
+    assert!(!accepts(&["AppStoreConnect".into()]));
+    assert!(!accepts(&["appstore:connect".into()]));
+}
+
+#[tokio::test]
+async fn phone_key_deposit_binds_and_replays_in_one_write() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let keys = register(&rig).await;
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let basal = subc_protocol::Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    let channel = 215;
+    bind_reserved_route(
+        &rig.surface,
+        &rig.admin,
+        &rig.routes,
+        channel,
+        1,
+        "basal",
+        "",
+    )
+    .await;
+    let target = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    let mut ask = secret_golden("request_flow_approval.request.api_key");
+    ask["provider"] = json!(row.key);
+    ask["target"] = target.clone();
+    ask["connect_ref"] = json!(CARD);
+    let request = sc_use_answer(crate::secret_use::serve_flow_approval(
+        &rig.store,
+        Some(&basal),
+        &ask,
+        || NOW,
+    ));
+    assert_eq!(request["status"], "approval_required");
+    let bytes = sc_unb64(request["statement_b64url"].as_str().unwrap());
+    let mut statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        statement["connect"],
+        json!({"connect_ref":CARD,"name":ask["name"],"provider":"openai"})
+    );
+    assert_eq!(statement["request_id"], request["request_id"]);
+    statement["request_id"] = json!("<request_id>");
+    let item = json!({"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&bytes)});
+    let approval = route(
+        &rig,
+        "secret.approve",
+        use_params(&[item], COMPUTER_FP, NOW, "version"),
+    )
+    .await;
+    assert_eq!(
+        result(&approval)["results"][0]["outcome"],
+        "granted",
+        "{}",
+        result(&approval)
+    );
+    assert_eq!(
+        one_summary(&stand),
+        format!(
+            "Allow the automation daily-fetch to use the {} key connected on this card.",
+            row.display_name
+        )
+    );
+
+    let mut use_params = secret_golden("use.request.flow.api_key");
+    use_params.as_object_mut().unwrap().remove("name");
+    use_params["provider"] = json!(row.key);
+    use_params["target"] = target.clone();
+    let unbound = rig.route(channel, "secret.use", use_params.clone()).await;
+    assert_eq!(result(&unbound)["error"]["code"], "needs_connect");
+
+    let mut params = outer(FIRST_DEPOSIT, row.key);
+    params["connect_ref"] = json!(CARD);
+    params["label"] = json!("work");
+    let plaintext = serde_json::to_vec(&json!({"key":STATIC_KEY})).unwrap();
+    params = sealed(&keys, params, &plaintext, INFO);
+    let conn = db(&rig);
+    let write_counts = deposit_counts(&conn);
+    conn.execute_batch("CREATE TRIGGER reject_phone_bind BEFORE INSERT ON audit_log WHEN NEW.op='flow_grant_bind' \
+        BEGIN SELECT RAISE(ABORT, 'fixture rejected binding audit'); END;").unwrap();
+    let refused = paired_phone(&rig, KEY_OP, &params, NOW + 1).await;
+    assert_eq!(
+        result(&refused),
+        agent_secret::SecretError::StoreError.body()
+    );
+    assert_eq!(deposit_counts(&conn), write_counts);
+    assert_eq!(
+        result(&rig.route(channel, "secret.use", use_params.clone()).await)["error"]["code"],
+        "needs_connect"
+    );
+    conn.execute_batch("DROP TRIGGER reject_phone_bind")
+        .unwrap();
+
+    let stored_frame = paired_phone(&rig, KEY_OP, &params, NOW + 2).await;
+    let stored = result(&stored_frame);
+    let id = format!("{}:work", row.default_id);
+    assert_eq!(stored["id"], id);
+    let incarnation = stored["incarnation"].as_str().unwrap();
+    assert_eq!(incarnation.len(), 32);
+    assert_eq!(
+        conn.query_row(
+            "SELECT target, incarnation FROM secret_deposit_tombstones WHERE deposit_id=?1",
+            [FIRST_DEPOSIT],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        )
+        .unwrap(),
+        (id.clone(), incarnation.to_owned())
+    );
+    assert_eq!(conn.query_row("SELECT credential_id, incarnation FROM flow_connect_bindings WHERE provider='openai' AND connect_ref=?1", [CARD],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_,String>(1)?))).unwrap(), (id.clone(), incarnation.to_owned()));
+    assert_eq!(
+        rig.store.provider_ids(&id).unwrap(),
+        row.default_provider_ids
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM credential_categories WHERE credential_id=?1",
+            [&id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        row.categories.len() as i64
+    );
+    let audit = rig.store.read_audit(None).unwrap();
+    for op in [AuditOp::Put, AuditOp::FlowGrantBind] {
+        assert_eq!(
+            audit
+                .iter()
+                .filter(|entry| entry.op == op.as_str()
+                    && entry.credential_id.as_deref() == Some(id.as_str())
+                    && entry.actor == format!("fed-phone:{PHONE_FP}"))
+                .count(),
+            1
+        );
+    }
+    let after_store = deposit_counts(&conn);
+    let resent = paired_phone(&rig, KEY_OP, &params, NOW + 3).await;
+    assert_eq!(resent.body, stored_frame.body);
+    assert_eq!(deposit_counts(&conn), after_store);
+    assert_eq!(
+        conn.query_row(
+            "SELECT observed_at_ms FROM secret_phone_observations WHERE fingerprint=?1",
+            [PHONE_FP],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        NOW + 3
+    );
+
+    let release = rig.route(channel, "secret.use", use_params.clone()).await;
+    let mut released = result(&release);
+    assert_eq!(released["location"], "authorization_bearer");
+    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM audit_log WHERE op='token_key_mint'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    released["key_b64url"] = json!("<key_b64url>");
+
+    let mut asked_sample = request;
+    asked_sample["request_id"] = json!("<request_id>");
+    asked_sample["statement_b64url"] = json!("<statement_b64url>");
+    // Check an exact-id request yields the other statement family now the key exists.
+    let mut by_entry = ask.clone();
+    by_entry.as_object_mut().unwrap().remove("provider");
+    by_entry.as_object_mut().unwrap().remove("connect_ref");
+    by_entry["credential"] = json!(&id);
+    let cred = sc_use_answer(crate::secret_use::serve_flow_approval(
+        &rig.store,
+        Some(&basal),
+        &by_entry,
+        || NOW,
+    ));
+    let cred_bytes = sc_unb64(cred["statement_b64url"].as_str().unwrap());
+    let mut cred_statement: Value = serde_json::from_slice(&cred_bytes).unwrap();
+    assert_eq!(cred_statement["credential"]["incarnation"], incarnation);
+    assert_eq!(cred_statement["request_id"], cred["request_id"]);
+    cred_statement["request_id"] = json!("<request_id>");
+    cred_statement["credential"]["incarnation"] = json!("<incarnation>");
+
+    rig.store
+        .remove_audited(&id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    let deleted = paired_phone(&rig, KEY_OP, &params, NOW + 4).await;
+    assert_eq!(
+        result(&deleted),
+        agent_secret::SecretError::DepositConflict.body()
+    );
+
+    pin_sample(
+        "connect-flow-v1",
+        "provider-flow.json",
+        json!({
+            "secret.request_flow_approval": {"by_provider":{"params":ask,"result":asked_sample,"statement":statement},
+                "by_entry":{"params":by_entry,"statement":cred_statement}},
+            "secret.use":{"params":use_params,"unbound":result(&unbound),"released":released},
+            "phone_deposit":{"stored":record_sample(&params, &stored_frame),"resent":record_sample(&params, &resent),
+                "deleted":record_sample(&params, &deleted),"failed_audit":record_sample(&params, &refused)},
+        }),
+    );
+}
+
+#[tokio::test]
+async fn phone_key_deposit_samples_cover_preflight_envelope_fields_and_replay() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let conn = db(&rig);
+    let mut cases = serde_json::Map::new();
+    let baseline = outer(FIRST_DEPOSIT, "appstoreconnect");
+    let preflight_counts = deposit_counts(&conn);
+
+    for (name, provider, wanted) in [
+        ("unknown_provider", "missing-provider", "unknown_provider"),
+        ("sign_in_only", "cursor", "wrong_provider_mode"),
+        (
+            "needs_account_id",
+            "cloudflare-workers-ai",
+            "account_id_required",
+        ),
+    ] {
+        let params = outer(FIRST_DEPOSIT, provider);
+        let frame = phone(&rig, KEY_OP, &params, None, NOW).await;
+        assert_eq!(result(&frame), permanent(wanted));
+        cases.insert(name.to_owned(), record_sample(&params, &frame));
+    }
+    for (name, field, value) in [
+        ("null_label", "label", Value::Null),
+        ("null_connect_ref", "connect_ref", Value::Null),
+        ("quote_in_label", "label", json!("a\"b")),
+        ("backslash_in_label", "label", json!("a\\b")),
+        ("non_ascii_label", "label", json!("é")),
+        ("unknown_field", "extra", json!(false)),
+    ] {
+        let mut params = baseline.clone();
+        params[field] = value;
+        let frame = phone(&rig, KEY_OP, &params, None, NOW).await;
+        transport(&frame, "invalid_params");
+        cases.insert(name.to_owned(), record_sample(&params, &frame));
+    }
+    let mut too_big = outer(FIRST_DEPOSIT, "missing-provider");
+    let max = crate::secret_phone::MAX_DEPOSIT_CIPHERTEXT;
+    too_big["ciphertext_b64url"] = json!(sc_b64(&vec![0; max]));
+    let boundary = phone(&rig, KEY_OP, &too_big, None, NOW).await;
+    assert_eq!(result(&boundary), permanent("unknown_provider"));
+    too_big["ciphertext_b64url"] = json!(sc_b64(&vec![0; max + 1]));
+    let oversize = phone(&rig, KEY_OP, &too_big, None, NOW).await;
+    assert_eq!(
+        result(&oversize),
+        agent_secret::SecretError::LimitExceeded.body()
+    );
+    cases.insert(
+        "limit_exceeded".to_owned(),
+        record_sample(&too_big, &oversize),
+    );
+    assert_eq!(table_count(&conn, "secret_phone_observations"), 0);
+
+    for (name, lookup, error) in [
+        (
+            "pairing_unavailable",
+            None,
+            agent_secret::SecretError::PairingUnavailable,
+        ),
+        (
+            "no_pairing",
+            Some(json!({"devices":[]})),
+            agent_secret::SecretError::PhoneNotRegistered,
+        ),
+        (
+            "unregistered",
+            Some(paired_devices()),
+            agent_secret::SecretError::PhoneNotRegistered,
+        ),
+    ] {
+        let frame = phone(&rig, KEY_OP, &baseline, lookup, NOW).await;
+        assert_eq!(result(&frame), error.body());
+        cases.insert(name.to_owned(), record_sample(&baseline, &frame));
+    }
+    assert_eq!(deposit_counts(&conn), preflight_counts);
+    rig.set_home(Some(HOME_MEMBER));
+    let role = paired_phone(&rig, KEY_OP, &baseline, NOW + 1).await;
+    assert_eq!(
+        result(&role),
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":HOME_MEMBER}})
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT observed_at_ms FROM secret_phone_observations WHERE fingerprint=?1",
+            [PHONE_FP],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        NOW
+    );
+    cases.insert("remote_role".to_owned(), record_sample(&baseline, &role));
+    rig.set_home(None);
+
+    let keys = register(&rig).await;
+    let pem = p256::ecdsa::SigningKey::from_slice(&[42; 32])
+        .unwrap()
+        .to_pkcs8_pem(LineEnding::LF)
+        .unwrap();
+    let fields = json!({"issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":"FIXTURE001", "private_key":pem.as_str()});
+    let valid = sealed(
+        &keys,
+        baseline.clone(),
+        &serde_json::to_vec(&fields).unwrap(),
+        INFO,
+    );
+    let mut cases_before_create = Vec::new();
+    for (name, field, value) in [
+        ("edited_label", "label", json!("new-label")),
+        ("edited_connect_ref", "connect_ref", json!(CARD)),
+        ("edited_provider", "provider", json!("openai")),
+        ("wrong_member", "member_id", json!(HOME_MEMBER)),
+    ] {
+        let mut params = valid.clone();
+        params[field] = value;
+        cases_before_create.push((name, params, agent_secret::SecretError::NotFound.body()));
+    }
+    cases_before_create.push((
+        "legacy_hpke_info",
+        sealed(
+            &keys,
+            baseline.clone(),
+            &serde_json::to_vec(&fields).unwrap(),
+            agent_secret::DEPOSIT_INFO,
+        ),
+        agent_secret::SecretError::NotFound.body(),
+    ));
+    cases_before_create.push((
+        "invalid_fields",
+        sealed(&keys, baseline.clone(), br#"{"key":"<key>"}"#, INFO),
+        permanent("invalid_fields"),
+    ));
+    cases_before_create.push(("invalid_private_key", sealed(&keys, baseline.clone(), &serde_json::to_vec(&json!({"issuer_id":fields["issuer_id"],"key_id":fields["key_id"],"private_key":"not-pem"})).unwrap(), INFO),
+        json!({"error":{"code":"invalid_field","class":"permanent","field":"private_key"}})));
+    cases_before_create.push((
+        "blank_key",
+        sealed(
+            &keys,
+            outer(FIRST_DEPOSIT, "openai"),
+            br#"{"key":" \t "}"#,
+            INFO,
+        ),
+        json!({"error":{"code":"invalid_field","class":"permanent","field":"key"}}),
+    ));
+    let before_create = deposit_counts(&conn);
+    for (name, params, want) in cases_before_create {
+        let frame = paired_phone(&rig, KEY_OP, &params, NOW + 2).await;
+        assert_eq!(result(&frame), want, "{name}");
+        assert_eq!(deposit_counts(&conn), before_create, "{name}");
+        cases.insert(name.to_owned(), record_sample(&params, &frame));
+    }
+
+    let stored = paired_phone(&rig, KEY_OP, &valid, NOW + 3).await;
+    assert_eq!(result(&stored)["id"], "tokenkey:appstoreconnect");
+    assert!(result(&stored)["incarnation"].is_string());
+    cases.insert("stored".to_owned(), record_sample(&valid, &stored));
+    let after_create = deposit_counts(&conn);
+    let mut edited = valid.clone();
+    edited["label"] = json!("new-label");
+    let fresh_envelope = sealed(&keys, baseline, &serde_json::to_vec(&fields).unwrap(), INFO);
+    for (name, params) in [
+        ("replay_edited_outer", edited),
+        ("replay_new_envelope", fresh_envelope),
+    ] {
+        let frame = paired_phone(&rig, KEY_OP, &params, NOW + 4).await;
+        assert_eq!(
+            result(&frame),
+            agent_secret::SecretError::DepositConflict.body()
+        );
+        assert_eq!(deposit_counts(&conn), after_create);
+        cases.insert(name.to_owned(), record_sample(&params, &frame));
+    }
+    let new_id = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+    let exists = sealed(
+        &keys,
+        outer(new_id, "appstoreconnect"),
+        &serde_json::to_vec(&fields).unwrap(),
+        INFO,
+    );
+    let frame = paired_phone(&rig, KEY_OP, &exists, NOW + 5).await;
+    assert_eq!(result(&frame), permanent("exists"));
+    cases.insert("existing_id".to_owned(), record_sample(&exists, &frame));
+
+    let mut legacy = secret_golden("deposit.request.api_key");
+    legacy["member_id"] = json!(SELF_MEMBER);
+    legacy["deposit_id"] = json!(FIRST_DEPOSIT);
+    let clash = paired_phone(&rig, "secret.deposit", &legacy, NOW + 6).await;
+    assert_eq!(
+        result(&clash),
+        agent_secret::SecretError::DepositConflict.body()
+    );
+    assert_eq!(deposit_counts(&conn), after_create);
+
+    legacy["deposit_id"] = json!(new_id);
+    let scope = SecretScope::ApiKey {
+        host: legacy["host"].as_str().unwrap().to_owned(),
+        path_prefix: legacy["path_prefix"].as_str().map(str::to_owned),
+        location: legacy["location"].as_str().unwrap().to_owned(),
+    };
+    let aad = agent_secret::deposit_aad(
+        new_id,
+        SELF_MEMBER,
+        legacy["name"].as_str().unwrap(),
+        &scope,
+    )
+    .unwrap();
+    let plaintext = agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(
+        credentials_core::secret::Secret::new(STATIC_KEY.as_bytes().to_vec()),
+    ));
+    let (enc, ct) = kem::seal_auth(
+        &keys.0,
+        &keys.1,
+        plaintext.expose(),
+        agent_secret::DEPOSIT_INFO,
+        &aad,
+    )
+    .unwrap();
+    legacy["enc_b64url"] = json!(sc_b64(&enc));
+    legacy["ciphertext_b64url"] = json!(sc_b64(&ct));
+    let legacy_stored = paired_phone(&rig, "secret.deposit", &legacy, NOW + 6).await;
+    assert_eq!(result(&legacy_stored)["status"], "stored");
+    let mut cross_op = outer(new_id, "openai");
+    cross_op["enc_b64url"] = legacy["enc_b64url"].clone();
+    cross_op["ciphertext_b64url"] = legacy["ciphertext_b64url"].clone();
+    let cross_counts = deposit_counts(&conn);
+    let clashes = paired_phone(&rig, KEY_OP, &cross_op, NOW + 7).await;
+    assert_eq!(
+        result(&clashes),
+        agent_secret::SecretError::DepositConflict.body()
+    );
+    assert_eq!(deposit_counts(&conn), cross_counts);
+    cases.insert(
+        "replay_cross_operation".to_owned(),
+        record_sample(&cross_op, &clashes),
+    );
+
+    pin_sample(
+        "token-key-v1",
+        "phone-key.json",
+        json!({"method":KEY_OP,
+        "hpke_info_hex":sc_hex(INFO), "cases":cases}),
+    );
+}
+
+#[tokio::test]
+async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let params = json!({"providers":["appstoreconnect","openai","cursor","unknown-id"]});
+    let mut cases = serde_json::Map::new();
+    let desktop = rig
+        .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone())
+        .await;
+    assert_eq!(desktop.header.ty, FrameType::Response);
+    let catalog = crate::login_daemon::providers();
+    let fields = catalog["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["provider"] == "appstoreconnect")
+        .unwrap()["fields"]
+        .clone();
+    let expected = json!({"providers":{
+        "appstoreconnect":{"connected":false,"display_name":"App Store Connect","mode":"key","fields":fields},
+        "openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key"},
+        "cursor":{"unknown":true},"unknown-id":{"unknown":true}
+    }});
+    assert_eq!(result(&desktop), expected);
+    cases.insert(
+        "desktop_disconnected".into(),
+        record_sample(&params, &desktop),
+    );
+
+    let unregistered = paired_phone(&rig, DESCRIBE, &params, NOW).await;
+    assert_eq!(
+        result(&unregistered),
+        agent_secret::SecretError::PhoneNotRegistered.body()
+    );
+    cases.insert(
+        "phone_unregistered".into(),
+        record_sample(&params, &unregistered),
+    );
+    register(&rig).await;
+    let openai_login = PROVIDER_CATALOG
+        .logins
+        .iter()
+        .find(|row| row.key == "openai")
+        .unwrap();
+    let id = format!("{}:private-label", openai_login.default_id);
+    let oauth = VaultRecord::new_oauth(
+        "fixture",
+        openai_login.adapter_name,
+        credentials_core::oauth::OAuthCredential {
+            access_token: "never-described".to_owned().into(),
+            refresh_token: "never-described".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: vec![],
+        },
+        b"never-described".to_vec(),
+    )
+    .with_identity(RecordIdentity {
+        account_id: Some("private-account".into()),
+        ..Default::default()
+    });
+    rig.store.create(&id, &oauth).unwrap();
+    let mut connected = expected.clone();
+    connected["providers"]["openai"]["connected"] = json!(true);
+    let phone_reply = paired_phone(&rig, DESCRIBE, &params, NOW + 1).await;
+    assert_eq!(result(&phone_reply), connected);
+    cases.insert(
+        "phone_connected".into(),
+        record_sample(&params, &phone_reply),
+    );
+    let desktop = rig
+        .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone())
+        .await;
+    assert_eq!(desktop.body, phone_reply.body);
+    cases.insert("desktop_connected".into(), record_sample(&params, &desktop));
+
+    let conn = db(&rig);
+    conn.execute(
+        "UPDATE credentials SET state='needs_reauth' WHERE credential_id=?1",
+        [&id],
+    )
+    .unwrap();
+    rig.store
+        .remote_add_audited(&credentials_core::federation::NewRemoteRecord {
+            credential_id: format!("{}:remote", openai_login.default_id),
+            home_member: HOME_MEMBER.to_owned(),
+            refresh_adapter: Some(openai_login.adapter_name.to_owned()),
+            home_version: 1,
+            categories: vec![],
+            detected_plan: None,
+            provider_ids: vec![],
+            identity: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        result(&paired_phone(&rig, DESCRIBE, &params, NOW + 2).await),
+        expected
+    );
+    rig.set_home(Some(HOME_MEMBER));
+    let role = paired_phone(&rig, DESCRIBE, &params, NOW + 3).await;
+    assert_eq!(result(&role)["error"]["code"], "secret_home_elsewhere");
+    cases.insert("phone_remote_role".into(), record_sample(&params, &role));
+    assert_eq!(
+        result(
+            &rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone())
+                .await
+        ),
+        expected
+    );
+
+    // This real phone-bound route reaches pairing; only the stand-in supplies an answer.
+    let routed_phone = rig.route(PHONE_CHANNEL, DESCRIBE, params.clone()).await;
+    assert_eq!(
+        result(&routed_phone),
+        agent_secret::SecretError::PairingUnavailable.body()
+    );
+    cases.insert(
+        "phone_pairing_unavailable".into(),
+        record_sample(&params, &routed_phone),
+    );
+    let refused = rig.route(PRINCIPAL_CHANNEL, DESCRIBE, params.clone()).await;
+    assert_operator_carrier_required(refused.header.ty, &refused.body, DESCRIBE);
+    cases.insert("untrusted_route".into(), record_sample(&params, &refused));
+    let retired = rig
+        .route(PHONE_CHANNEL, "connectors.connected", params.clone())
+        .await;
+    assert_eq!(result(&retired), agent_secret::SecretError::NotFound.body());
+    let denied_deposit = rig
+        .route_at(
+            DESKTOP_CHANNEL,
+            CONFIRM_EPOCH,
+            KEY_OP,
+            outer(FIRST_DEPOSIT, "openai"),
+        )
+        .await;
+    assert_eq!(
+        result(&denied_deposit),
+        agent_secret::SecretError::NotFound.body()
+    );
+
+    let bad = json!({"providers":["openai","openai"]});
+    let bad_phone = phone(&rig, DESCRIBE, &bad, None, NOW + 4).await;
+    let bad_desktop = rig
+        .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, bad.clone())
+        .await;
+    for (name, frame) in [
+        ("invalid_phone", bad_phone),
+        ("invalid_desktop", bad_desktop),
+    ] {
+        transport(&frame, "invalid_params");
+        cases.insert(name.into(), record_sample(&bad, &frame));
+    }
+    pin_sample(
+        "connect-flow-v1",
+        "connect-describe.json",
+        json!({"method": DESCRIBE,"cases":cases}),
+    );
+}
+
+#[tokio::test]
+async fn connect_flow_token_release_samples_keep_query_only_in_the_verified_token() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let row = PROVIDER_CATALOG
+        .token_key_provider("appstoreconnect")
+        .unwrap();
+    let signer = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
+    let pem = signer.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let created = route(&rig, "key.create", json!({"provider":row.key,"fields":{
+        "issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":"FIXTURE001", "private_key":pem.as_str(),
+    }})).await;
+    assert_eq!(result(&created)["id"], row.default_id);
+    let basal = subc_protocol::Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    let mut ask = secret_golden("request_flow_approval.request.api_key");
+    let target = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    ask["provider"] = json!(row.key);
+    ask["target"] = target.clone();
+    let asked = sc_use_answer(crate::secret_use::serve_flow_approval(
+        &rig.store,
+        Some(&basal),
+        &ask,
+        || NOW,
+    ));
+    assert_eq!(asked["status"], "approval_required");
+    let statement = sc_unb64(asked["statement_b64url"].as_str().unwrap());
+    let item =
+        json!({"request_id":asked["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+    let approval = route(
+        &rig,
+        "secret.approve",
+        use_params(&[item], COMPUTER_FP, NOW, "version"),
+    )
+    .await;
+    assert_eq!(result(&approval)["results"][0]["outcome"], "granted");
+
+    let mut params = secret_golden("use.request.flow.api_key");
+    params.as_object_mut().unwrap().remove("name");
+    params["provider"] = json!(row.key);
+    params["target"] = target.clone();
+    let release = |params: &Value| {
+        let store = rig.store.clone();
+        let basal = basal.clone();
+        let params = params.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                sc_use_answer(crate::secret_use::serve(
+                    &store,
+                    Some(&basal),
+                    &params,
+                    || NOW,
+                ))
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let mut cases = serde_json::Map::new();
+    for (name, query) in [
+        ("without_query", None),
+        ("with_query", Some("sort=%2F&limit=1")),
+    ] {
+        let mut input = params.clone();
+        if let Some(query) = query {
+            input["target"]["query"] = json!(query);
+        }
+        let mut reply = release(&input).await;
+        assert_eq!(reply["status"], "released");
+        assert_eq!(reply["location"], "authorization_bearer");
+        let jwt = sc_unb64(reply["key_b64url"].as_str().unwrap());
+        let jwt = std::str::from_utf8(&jwt).unwrap();
+        let (signed, sig) = jwt.rsplit_once('.').unwrap();
+        let public = signer.verifying_key().to_encoded_point(false);
+        assert!(ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            public.as_bytes()
+        )
+        .verify(signed.as_bytes(), &sc_unb64(sig))
+        .is_ok());
+        let body: Value =
+            serde_json::from_slice(&sc_unb64(signed.split_once('.').unwrap().1)).unwrap();
+        let expected = query.map_or_else(
+            || "GET /apps".to_owned(),
+            |query| format!("GET /apps?{query}"),
+        );
+        assert!(body["scope"] == json!([expected]));
+        reply["key_b64url"] = json!("<jwt_b64url>");
+        if query.is_some() {
+            input["target"]["query"] = json!("<query>");
+        }
+        cases.insert(name.to_owned(), json!({"params":input,"result":reply}));
+    }
+    let mut oversized = params.clone();
+    oversized["target"]["query"] = json!("q".repeat(512));
+    assert_eq!(release(&oversized).await, permanent("scope_invalid"));
+    oversized["target"]["query"] = json!("<oversized_query>");
+    cases.insert(
+        "scope_invalid".into(),
+        json!({"params":oversized,"result":permanent("scope_invalid")}),
+    );
+
+    let conn = db(&rig);
+    let audit_rows = || {
+        conn.query_row(
+            "SELECT count(*) FROM audit_log WHERE op='token_key_mint'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(audit_rows(), 2);
+    for n in 2..60 {
+        params["target"]["path"] = json!(format!("/apps/fixture-{n}"));
+        assert_eq!(release(&params).await["status"], "released");
+    }
+    params["target"]["path"] = json!("/apps/over-budget");
+    let limited = release(&params).await;
+    assert_eq!(
+        limited,
+        json!({"error":{"code":"rate_limited","class":"transient"}})
+    );
+    assert_eq!(audit_rows(), 60);
+    cases.insert(
+        "rate_limited".into(),
+        json!({"params":params,"result":limited}),
+    );
+    let audit = rig.store.read_audit(None).unwrap();
+    assert!(audit.iter().all(|row| row
+        .credential_id
+        .as_deref()
+        .is_none_or(|id| !id.contains("sort=%2F"))));
+    pin_sample(
+        "connect-flow-v1",
+        "token-flow.json",
+        json!({"method":"secret.use","cases":cases}),
+    );
+}

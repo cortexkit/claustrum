@@ -5565,7 +5565,7 @@ fn exact_selectors_are_literal_not_like_patterns() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        63,
+        64,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."
@@ -5583,4 +5583,44 @@ fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
             m.version
         );
     }
+}
+
+#[test]
+fn key_deposit_migration_pins_columns_and_defaults_old_tombstones_to_agent_secret() {
+    let root = TestTempDir::new("ck-cred-key-deposit-migration");
+    let descriptor = StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: root.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let store = open_sqlite(&descriptor).unwrap();
+    migrate_through_for_test(&store, 63).unwrap();
+    store.with_conn(|conn| conn.execute(
+        "INSERT INTO secret_deposit_tombstones VALUES ('deposit', 'digest', 'member', 'incarnation')", [],
+    )).unwrap();
+    EncryptedStore::migrate(&store).unwrap();
+    store
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM pragma_table_info('secret_deposit_tombstones') ORDER BY cid",
+            )?;
+            let columns = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(
+                columns,
+                ["deposit_id", "digest", "member_id", "incarnation", "target"]
+            );
+            let target: String = conn.query_row(
+                "SELECT target FROM secret_deposit_tombstones WHERE deposit_id='deposit'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(target, "agent_secret");
+            Ok(())
+        })
+        .unwrap();
 }

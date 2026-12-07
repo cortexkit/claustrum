@@ -169,6 +169,8 @@ pub enum PhoneOperation {
     },
     DepositKeys,
     Deposit(PhoneDeposit),
+    KeyDeposit(super::KeyDeposit),
+    ConnectedProviders(crate::catalog::ProviderCatalog<'static>, Vec<String>),
     List,
     Approve {
         envelope: Vec<u8>,
@@ -474,6 +476,8 @@ impl EncryptedStore {
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
+                PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
+                PhoneOperation::ConnectedProviders(catalog, providers) => self.connected_catalog_providers_conn(tx, *catalog, providers).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
@@ -557,14 +561,19 @@ impl EncryptedStore {
             Ok(p) => p,
             Err(e) => return Ok(Err(e)),
         };
-        let tombstone: Option<(String,String,String)> = tx.query_row("SELECT digest,member_id,incarnation FROM secret_deposit_tombstones WHERE deposit_id=?1", [&d.deposit_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        if let Some((old_digest, old_member, incarnation)) = tombstone {
+        if let Some(tombstone) = super::key_deposit::deposit_tombstone(tx, &d.deposit_id)? {
+            if tombstone.target != "agent_secret"
+                || tombstone.digest != digest
+                || tombstone.member != member
+            {
+                return Ok(Err(SecretError::DepositConflict));
+            }
             let live: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE incarnation=?1)",
-                [&incarnation],
+                [&tombstone.incarnation],
                 |r| r.get(0),
             )?;
-            return Ok(if old_digest == digest && old_member == member && live {
+            return Ok(if live {
                 Ok(json!({"status":"already_stored"}))
             } else {
                 Err(SecretError::DepositConflict)
@@ -679,7 +688,7 @@ pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value,
     }
 }
 
-fn deposit_key_error(error: StoreOpError) -> SecretError {
+pub(in crate::store) fn deposit_key_error(error: StoreOpError) -> SecretError {
     match error {
         StoreOpError::SecretSetupIncomplete => SecretError::SecretSetupIncomplete,
         _ => SecretError::StoreError,

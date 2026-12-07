@@ -8,8 +8,13 @@ pub use desktop::{
     DesktopBatchCheck, DesktopBatchItem,
 };
 
+#[path = "store_key_deposit.rs"]
+mod key_deposit;
 #[path = "store_secret_phone.rs"]
 pub(super) mod phone;
+pub use key_deposit::{prepare_token_key_fields, KeyDeposit, KeyDepositEnvelope};
+#[path = "store_connect_describe.rs"]
+mod connect_describe;
 pub(super) use phone::{local_programs_enabled, mapping_gates_from_conn};
 pub use phone::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,

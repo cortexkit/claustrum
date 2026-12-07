@@ -1,0 +1,275 @@
+{
+  "secret.request_flow_approval": {
+    "entry_choice_required": {
+      "body": {
+        "result": {
+          "error": {
+            "candidates": [
+              {
+                "id": "apikey:openai",
+                "label": null
+              },
+              {
+                "id": "apikey:openai:work",
+                "label": "work"
+              }
+            ],
+            "class": "permanent",
+            "code": "entry_choice_required"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "provider": "openai",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "grant_conflict": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "grant_conflict"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "credential": "apikey:openai:work",
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "other-key",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "host_not_allowed": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "host_not_allowed"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "provider": "openai",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "port": 8443,
+          "scheme": "https"
+        }
+      }
+    },
+    "needs_connect": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "needs_connect",
+            "provider": "openai"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "provider": "openai",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "provider_not_flow_usable": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "provider_not_flow_usable"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "provider": "kagi",
+        "target": {
+          "host": "kagi.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    }
+  },
+  "secret.use": {
+    "credential_replaced": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "credential_replaced"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "method": "GET",
+        "provider": "openai",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "credential_unavailable": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "credential_unavailable"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "method": "GET",
+        "provider": "openai",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "invalid_request": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_request"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "method": "GET",
+        "name": "key",
+        "provider": "openai",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    }
+  }
+}

@@ -1,11 +1,13 @@
 //! Desktop creation of provider-defined, multi-field token keys.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use credentials_core::{
     catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
-    store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError, TokenKeyWriteMode},
-    validate_token_key_fields, TokenKeyError,
+    store::{
+        flow_entries::valid_connect_ref, prepare_token_key_fields, EncryptedStore, StoreOpError,
+        TokenKeyWriteMode,
+    },
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -13,11 +15,9 @@ use serde_json::{json, Map, Value};
 use crate::{
     admin_surface::AdminSurface,
     operator_admission::{store_refusal, OperatorBind},
+    secret_phone::valid_label,
     uniform_not_found, wrap_result, RouteEpochs,
 };
-
-// THRESHOLD: limit the byte length of a user-supplied credential id suffix.
-const MAX_KEY_LABEL_BYTES: usize = 64;
 
 /// A member may be omitted, but an explicitly supplied value must have its declared type.
 pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -89,7 +89,7 @@ impl<'a> Create<'a> {
         Ok(Self {
             id,
             provider,
-            field_set: prepare_fields(provider, fields)?,
+            field_set: prepare_token_key_fields(provider, fields)?,
             connect_ref,
             replace,
         })
@@ -129,48 +129,8 @@ impl<'a> Create<'a> {
     }
 }
 
-fn prepare_fields(
-    provider: &TokenKeyProvider,
-    mut fields: Map<String, Value>,
-) -> Result<Vec<u8>, Value> {
-    if fields.len() != provider.fields.len()
-        || provider
-            .fields
-            .iter()
-            .any(|field| !fields.contains_key(field.name))
-    {
-        return Err(permanent("invalid_fields"));
-    }
-    let fields = provider
-        .fields
-        .iter()
-        .map(|field| match fields.remove(field.name) {
-            Some(Value::String(value)) => Ok((field.name.to_owned(), value)),
-            _ => Err(invalid_field(field.name)),
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    match validate_token_key_fields(provider, &fields) {
-        Ok(()) => serde_json::to_vec(&fields).map_err(|_| store_error()),
-        Err(TokenKeyError::InvalidField(field)) => Err(invalid_field(field)),
-        Err(TokenKeyError::InvalidFields) => Err(permanent("invalid_fields")),
-        Err(TokenKeyError::InvalidTime) => Err(store_error()),
-    }
-}
-
-fn valid_label(label: &str) -> bool {
-    !label.is_empty() && label.len() <= MAX_KEY_LABEL_BYTES && label.bytes().all(label_byte)
-}
-
-fn label_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-}
-
 fn permanent(code: &str) -> Value {
     json!({"error":{"code":code,"class":"permanent"}})
-}
-
-fn invalid_field(field: &str) -> Value {
-    json!({"error":{"code":"invalid_field","class":"permanent","field":field}})
 }
 
 fn store_error() -> Value {

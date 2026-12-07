@@ -694,8 +694,8 @@ mod secret_home_vectors {
         enable_dev_delete(&rig);
         let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
         for method in secret_phone::PHONE_OPS {
-            // These have their own development-only desktop dispatch.
-            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE | secret_phone::LIST_OP | secret_phone::DELETE_OP) {
+            // These operations have their own desktop dispatch.
+            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE | secret_phone::LIST_OP | secret_phone::DELETE_OP | connect_describe::OP) {
                 continue;
             }
             let reply = rig.route(DESKTOP_CHANNEL, method, json!({})).await;

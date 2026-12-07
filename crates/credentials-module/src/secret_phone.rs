@@ -3,10 +3,16 @@ use crate::federation::{self, Lookup, OutboundClient};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{self, SecretError, SecretScope},
-    store::{EncryptedStore, PhoneDeposit, PhoneOperation},
+    catalog::PROVIDER_CATALOG,
+    store::{
+        flow_entries::valid_connect_ref, EncryptedStore, KeyDeposit, KeyDepositEnvelope,
+        PhoneDeposit, PhoneOperation,
+    },
+    MAX_PROVIDER_ID_LEN,
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -20,10 +26,18 @@ pub(crate) const OP_APPROVE_ACTION: &str = "policy.approve_action";
 pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
 pub(crate) const LIST_OP: &str = "secret.list";
 pub(crate) const DELETE_OP: &str = "secret.delete";
-pub const PHONE_OPS: [&str; 10] = [
+pub(crate) const KEY_DEPOSIT_OP: &str = "key.deposit";
+pub(crate) const OP_CONNECT_DESCRIBE: &str = "connect.describe";
+// THRESHOLD: bound the number of provider descriptions resolved by one request.
+const MAX_DESCRIBED_PROVIDERS: usize = 32;
+// THRESHOLD: limit the byte length of a user-supplied credential id suffix.
+const MAX_KEY_LABEL_BYTES: usize = 64;
+pub const PHONE_OPS: [&str; 12] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
+    KEY_DEPOSIT_OP,
+    OP_CONNECT_DESCRIBE,
     "secret.approve",
     "manifest.approve",
     OP_APPROVE_ACTION,
@@ -88,6 +102,10 @@ pub(crate) fn broker_action_clock() -> impl Fn() -> i64 {
 
 pub enum PhoneAnswer {
     Reply(Value),
+    ConnectDescription {
+        providers: Vec<String>,
+        connected: BTreeSet<String>,
+    },
     InvalidParams(String),
     PermissionsOperatorRequired,
 }
@@ -199,6 +217,19 @@ pub async fn serve_trusted_desktop(
         Ok(op) => op,
         Err(error) => return answer(Err(error)),
     };
+    if let PhoneOperation::ConnectedProviders(catalog, providers) = op {
+        return tokio::task::spawn_blocking(move || {
+            match store.connected_catalog_providers(catalog, &providers) {
+                Ok(connected) => PhoneAnswer::ConnectDescription {
+                    providers,
+                    connected,
+                },
+                Err(_) => answer(Err(SecretError::StoreError)),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| answer(Err(SecretError::StoreError)));
+    }
     let clock = broker_action_clock();
     answer(
         tokio::task::spawn_blocking(move || match op {
@@ -326,9 +357,9 @@ async fn serve_with_pairing(
     if !is_phone_route_op(method) {
         return answer(Err(SecretError::NotFound));
     }
-    let op = match parse(method, params) {
+    let op = match parse_phone_operation(method, params) {
         Ok(op) => op,
-        Err(e) => return answer(Err(e)),
+        Err(reply) => return reply,
     };
     let pairing = if matches!(op, PhoneOperation::DepositKeys) {
         None
@@ -345,7 +376,13 @@ async fn serve_with_pairing(
     // Recorded samples can fix the clock shared with the desktop variants.
     let fixable_clock = matches!(
         method,
-        OP_APPROVE_ACTION | OP_ACCESS_APPROVE | LIST_OP | DELETE_OP
+        OP_APPROVE_ACTION
+            | OP_ACCESS_APPROVE
+            | LIST_OP
+            | DELETE_OP
+            | KEY_DEPOSIT_OP
+            | OP_CONNECT_DESCRIBE
+            | "secret.phone_keys_register"
     );
     let clock = move || {
         if fixable_clock {
@@ -358,21 +395,35 @@ async fn serve_with_pairing(
     let fingerprint = fingerprint.to_owned();
     // Do not timeout the blocking job: it checks admission after acquiring SQLite's
     // write transaction, and an admitted transaction must finish even after the budget.
-    answer_for_method(
-        method,
-        tokio::task::spawn_blocking(move || {
-            store.secret_phone_operation(
-                &fingerprint,
-                pairing.as_deref(),
-                now,
-                &op,
-                || before_deadline(tokio::time::Instant::now(), deadline),
-                clock,
-            )
-        })
-        .await
-        .unwrap_or(Err(SecretError::StoreError)),
-    )
+    let Ok((op, result)) = tokio::task::spawn_blocking(move || {
+        let result = store.secret_phone_operation(
+            &fingerprint,
+            pairing.as_deref(),
+            now,
+            &op,
+            || before_deadline(tokio::time::Instant::now(), deadline),
+            clock,
+        );
+        (op, result)
+    })
+    .await
+    else {
+        return answer_for_method(method, Err(SecretError::StoreError));
+    };
+    match (op, result) {
+        // The store returns role refusals unchanged; the daemon projects a
+        // successful set of connected ids through the same catalog as the desktop.
+        (PhoneOperation::ConnectedProviders(_, providers), Ok(value)) if value.is_array() => {
+            match serde_json::from_value(value) {
+                Ok(connected) => PhoneAnswer::ConnectDescription {
+                    providers,
+                    connected,
+                },
+                Err(_) => answer(Err(SecretError::StoreError)),
+            }
+        }
+        (_, result) => answer_for_method(method, result),
+    }
 }
 
 fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str, SecretError> {
@@ -430,8 +481,108 @@ fn base64(value: &str) -> Result<Vec<u8>, SecretError> {
 
 pub use credentials_core::broker_action::valid_ulid;
 
+pub(crate) fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= MAX_KEY_LABEL_BYTES && label.bytes().all(label_byte)
+}
+
+fn label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+fn provider_id_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_PROVIDER_ID_LEN
+        && id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+}
+
+pub(crate) fn parse_connect_describe(params: &Value) -> Result<Vec<String>, SecretError> {
+    keys(params, &["providers"], &[])?;
+    let list = params["providers"]
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?;
+    if list.is_empty() || list.len() > MAX_DESCRIBED_PROVIDERS {
+        return Err(SecretError::InvalidParams);
+    }
+    let mut ids = BTreeSet::new();
+    for item in list {
+        let id = item
+            .as_str()
+            .filter(|id| provider_id_valid(id))
+            .ok_or(SecretError::InvalidParams)?;
+        if !ids.insert(id) {
+            return Err(SecretError::InvalidParams);
+        }
+    }
+    Ok(ids.into_iter().map(str::to_owned).collect())
+}
+
+fn parse_phone_operation(method: &str, params: &Value) -> Result<PhoneOperation, PhoneAnswer> {
+    if method == KEY_DEPOSIT_OP {
+        let envelope = parse_key_deposit(params).map_err(|error| answer(Err(error)))?;
+        KeyDeposit::prepare(envelope, PROVIDER_CATALOG)
+            .map(PhoneOperation::KeyDeposit)
+            .map_err(PhoneAnswer::Reply)
+    } else {
+        parse(method, params).map_err(|error| answer(Err(error)))
+    }
+}
+
+fn parse_key_deposit(params: &Value) -> Result<KeyDepositEnvelope, SecretError> {
+    keys(
+        params,
+        &[
+            "deposit_id",
+            "member_id",
+            "provider",
+            "enc_b64url",
+            "ciphertext_b64url",
+        ],
+        &["label", "connect_ref"],
+    )?;
+    let deposit_id = text(params, "deposit_id")?;
+    let member_id = text(params, "member_id")?;
+    let provider = text(params, "provider")?;
+    let label = params
+        .get("label")
+        .map(|_| text(params, "label"))
+        .transpose()?;
+    let connect_ref = params
+        .get("connect_ref")
+        .map(|_| text(params, "connect_ref"))
+        .transpose()?;
+    if !valid_ulid(deposit_id)
+        || !credentials_core::federation::valid_member_id(member_id)
+        || !provider_id_valid(provider)
+        || label.is_some_and(|label| !valid_label(label))
+        || connect_ref.is_some_and(|reference| !valid_connect_ref(reference))
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    let enc = base64(text(params, "enc_b64url")?)?;
+    if enc.len() != 32 {
+        return Err(SecretError::InvalidParams);
+    }
+    let ciphertext = base64(text(params, "ciphertext_b64url")?)?;
+    if ciphertext.len() > MAX_DEPOSIT_CIPHERTEXT {
+        return Err(SecretError::LimitExceeded);
+    }
+    Ok(KeyDepositEnvelope {
+        deposit_id: deposit_id.to_owned(),
+        member_id: member_id.to_owned(),
+        provider: provider.to_owned(),
+        label: label.map(str::to_owned),
+        connect_ref: connect_ref.map(str::to_owned),
+        enc,
+        ciphertext,
+    })
+}
+
 pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
     match method {
+        OP_CONNECT_DESCRIBE => parse_connect_describe(params)
+            .map(|ids| PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, ids)),
         "secret.deposit_keys" | LIST_OP | HOME_OP => {
             keys(params, &[], &[])?;
             Ok(match method {

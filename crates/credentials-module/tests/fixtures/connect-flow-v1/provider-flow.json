@@ -1,0 +1,225 @@
+{
+  "phone_deposit": {
+    "deleted": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "deposit_conflict"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "failed_audit": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "store_error"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "resent": {
+      "body": {
+        "result": {
+          "id": "apikey:openai:work",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    "stored": {
+      "body": {
+        "result": {
+          "id": "apikey:openai:work",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    }
+  },
+  "secret.request_flow_approval": {
+    "by_entry": {
+      "params": {
+        "credential": "apikey:openai:work",
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "statement": {
+        "credential": {
+          "id": "apikey:openai:work",
+          "incarnation": "<incarnation>",
+          "name": "key"
+        },
+        "durations": [
+          "version"
+        ],
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "request_expires_at_ms": 1700086400000,
+        "request_id": "<request_id>",
+        "use": {
+          "host": "api.openai.com",
+          "location": "authorization_bearer",
+          "methods": [
+            "GET"
+          ],
+          "path_prefix": "/apps"
+        },
+        "v": "ck-secret-flow-credential-statement/v1"
+      }
+    },
+    "by_provider": {
+      "params": {
+        "connect_ref": "install-card:01",
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "provider": "openai",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "expires_at_ms": 1700086400000,
+        "request_id": "<request_id>",
+        "statement_b64url": "<statement_b64url>",
+        "status": "approval_required"
+      },
+      "statement": {
+        "connect": {
+          "connect_ref": "install-card:01",
+          "name": "key",
+          "provider": "openai"
+        },
+        "durations": [
+          "version"
+        ],
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "request_expires_at_ms": 1700086400000,
+        "request_id": "<request_id>",
+        "use": {
+          "host": "api.openai.com",
+          "location": "authorization_bearer",
+          "methods": [
+            "GET"
+          ],
+          "path_prefix": "/apps"
+        },
+        "v": "ck-secret-flow-connect-statement/v1"
+      }
+    }
+  },
+  "secret.use": {
+    "params": {
+      "method": "GET",
+      "provider": "openai",
+      "stamp": {
+        "attributes": {
+          "agent_id": "agent-A",
+          "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "flow_install_id": "install-A",
+          "flow_version": 7
+        },
+        "kind": "head",
+        "owner": {
+          "kind": "reserved",
+          "module_id": "prefrontal-core"
+        },
+        "owner_authorized": true,
+        "ref": "H",
+        "scope_epoch": 7
+      },
+      "target": {
+        "host": "api.openai.com",
+        "path": "/apps",
+        "scheme": "https"
+      }
+    },
+    "released": {
+      "key_b64url": "<key_b64url>",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "status": "released"
+    },
+    "unbound": {
+      "error": {
+        "class": "permanent",
+        "code": "needs_connect"
+      }
+    }
+  }
+}

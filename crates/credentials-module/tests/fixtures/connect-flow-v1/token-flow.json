@@ -1,0 +1,143 @@
+{
+  "cases": {
+    "rate_limited": {
+      "params": {
+        "method": "GET",
+        "provider": "appstoreconnect",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.appstoreconnect.apple.com",
+          "path": "/apps/over-budget",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "rate_limited"
+        }
+      }
+    },
+    "scope_invalid": {
+      "params": {
+        "method": "GET",
+        "provider": "appstoreconnect",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.appstoreconnect.apple.com",
+          "path": "/apps",
+          "query": "<oversized_query>",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "scope_invalid"
+        }
+      }
+    },
+    "with_query": {
+      "params": {
+        "method": "GET",
+        "provider": "appstoreconnect",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.appstoreconnect.apple.com",
+          "path": "/apps",
+          "query": "<query>",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "key_b64url": "<jwt_b64url>",
+        "kind": "agent_api_key",
+        "location": "authorization_bearer",
+        "status": "released"
+      }
+    },
+    "without_query": {
+      "params": {
+        "method": "GET",
+        "provider": "appstoreconnect",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.appstoreconnect.apple.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "key_b64url": "<jwt_b64url>",
+        "kind": "agent_api_key",
+        "location": "authorization_bearer",
+        "status": "released"
+      }
+    }
+  },
+  "method": "secret.use"
+}

@@ -1175,6 +1175,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          CREATE INDEX flow_entry_requests_pin ON flow_entry_requests(credential_id, incarnation); \
          CREATE INDEX flow_entry_requests_install ON flow_entry_requests(flow_install_id);",
     },
+    Migration {
+        version: 64,
+        statements: "ALTER TABLE secret_deposit_tombstones \
+                     ADD COLUMN target TEXT NOT NULL DEFAULT 'agent_secret';",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -206,6 +206,7 @@ impl Samples {
                 .await
             }
             PhoneAnswer::PermissionsOperatorRequired => panic!("approval routed to permissions"),
+            PhoneAnswer::ConnectDescription { .. } => panic!("approval returned catalog data"),
         }
         .unwrap();
         let response = rx.recv().await.unwrap();

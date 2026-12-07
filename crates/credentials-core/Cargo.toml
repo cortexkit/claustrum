@@ -109,6 +109,7 @@ rusqlite = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 chacha20poly1305 = { workspace = true }
+argon2 = { workspace = true }
 getrandom = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }

@@ -75,6 +75,9 @@ mod credentials;
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::refuse_token_key_deposit;
+#[path = "store_token_serving.rs"]
+mod token_serving;
+pub use token_serving::{TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply};
 
 #[cfg(test)]
 #[path = "store_condition_tests.rs"]
@@ -1348,6 +1351,7 @@ pub struct EncryptedStore {
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
     policy_token_memo: policy_token::ParsedPolicyMemo,
+    token_keys: Mutex<token_serving::TokenRuntime>,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -1986,6 +1990,7 @@ impl EncryptedStore {
             mapping_gates: Mutex::new(gates),
             mapping_gate_writes: Mutex::new(()),
             policy_token_memo: policy_token::ParsedPolicyMemo::default(),
+            token_keys: Mutex::default(),
             key,
             key_id,
             audit_key,

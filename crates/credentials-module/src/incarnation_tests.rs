@@ -44,7 +44,7 @@ fn assert_not_found(answer: read_surface::GetOutcome) {
 }
 
 #[tokio::test]
-async fn token_key_fields_are_not_an_ordinary_handle_or_scoped_payload() {
+async fn invalid_token_key_fields_never_become_an_ordinary_handle_or_scoped_payload() {
     let (surface, _admin, store) = scoped_rig(188);
     let id = "tokenkey:appstoreconnect";
     store.store_token_key_audited(id, b"inert field set".to_vec(), &[], &["connector".into()], false, "test").unwrap();
@@ -60,7 +60,7 @@ async fn token_key_fields_are_not_an_ordinary_handle_or_scoped_payload() {
         let read_surface::GetOutcome::Err { error } = answer else {
             panic!("a read returned the stored field set");
         };
-        assert_eq!(error.code, read_surface::ReadError::KindNotGettable);
+        assert_eq!(error.code, read_surface::ReadError::Corrupt);
     }
 }
 

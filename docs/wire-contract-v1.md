@@ -49,9 +49,9 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 |---|---|---|
 | `not_found` | permanent | unknown handle, revoked handle, or an id no grant covers — indistinguishable by design |
 | `kind_not_gettable` | permanent | `credential.get` on a `SigningKey`; use `credential.sign` or `credential.public_key` |
-| `kind_not_signable` | permanent | `credential.sign` on a record that is not a `SigningKey` |
+| `kind_not_signable` | permanent | `credential.sign` on a record that is not a `SigningKey`; also `credential.public_key`, `credential.seal` or `credential.open` on a token key |
 | `reserved_payload_prefix` | permanent | `credential.sign` on `signing:fleet-record:*` with decoded payload bytes beginning with ASCII `ck-vault-hub/` |
-| `kind_not_openable` | permanent | authorized `credential.open` on a record that is not a `KemKey` |
+| `kind_not_openable` | permanent | authorized `credential.open` on a record that is neither a `KemKey` nor a token key |
 | `bus_seal_info_domain` | permanent | authorized bus-seal open with a missing, wrong or bare caller-specific `info` prefix |
 | `open_failed` | permanent | KEM payload or HPKE opening failed; all crypto faults have the same reply |
 | `open_rate_limited` | transient | this connection has reached the scoped-open refusal threshold |
@@ -82,7 +82,9 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `too_many_items` | context_overflow | a batch exceeded the per-request cap |
 | `sign_payload_too_large` | context_overflow | a sign payload or the combined `credential.open` fields exceeded 1 MiB (`MAX_SIGN_PAYLOAD`) |
 | `seal_input_too_large` | context_overflow | a `credential.seal` plaintext over 64 KiB, or info or aad over 1 KiB |
-| `ttl_unsatisfiable` | context_overflow | a freshly minted token still cannot satisfy your `min_ttl_ms` |
+| `ttl_unsatisfiable` | context_overflow | a freshly minted token still cannot satisfy your `min_ttl_ms`, or an App Store Connect token read requested more than 1,080,000 ms |
+| `scope_unsupported` | permanent | an authorized `credential.get_scoped` supplied `scope` for a remote copy or a record other than a token key |
+| `rate_limited` | transient | the token key exhausted its mint budget for the sliding window |
 
 An unresolved refresh intent prevents reads with
 `needs_reauth`/`auth_required`: a storage failure after rotation must not cause the old
@@ -846,7 +848,8 @@ explicit revocation (`revoke-handle`, `revoke-all-handles`) or when the credenti
 taken out of service (`invalidate`, `logout`), so a handle that stops resolving means
 someone withdrew it, never that the credential behind it was fixed.
 
-Two optional levers, and they are the same lever pointed differently:
+For other credentials, the following optional levers control refresh. For token keys,
+see below.
 
 - `force_refresh: true` — exchange before serving if the record has a refresh adapter.
   A record with no refresh adapter still serves its stored secret.
@@ -861,6 +864,57 @@ hold a short-lived in-memory copy of the token it needs for in-flight calls, key
 `record_version`, and must discard it when `record_version` changes or a read answers
 `needs_reauth`. When the vault is unreachable, retry the route and the read a bounded number
 of times, then fail clearly.
+
+### Token key reads
+
+For a `token_key` record, `credential.get`, its handle-based batch form, and
+`credential.get_scoped` return a JWT as ASCII bytes, never the stored key fields.
+`expires_at_ms` is the served JWT's `exp` × 1000, including on a cache hit.
+Minting does not advance `record_version` or the connector inventory version.
+The reply omits `project_id`, `account_id`, `email`, and `org_name`. Status reports
+the credential's state, not the lifetime of a particular JWT.
+
+A scoped read uses an ordinary `read` grant, including a `connector` category
+grant. Settings-only access cannot read a token key. Each read is pinned to the
+record incarnation admitted before authorization: a replacement during the read
+gives `not_found`, not a token of the replacement. `get_scoped` projects the token
+key's catalog `hosts` and `auth` with `invalid_key: null`. For App Store Connect
+the receiving host is `api.appstoreconnect.apple.com` and the descriptor is
+`{"header":"authorization","scheme":"bearer"}`.
+
+Only `credential.get_scoped` accepts `scope`, a wire-only optional list of 1–16
+distinct strings of at most 512 bytes each. Each entry is `<METHOD> <path>`;
+methods are `GET`, `POST`, `PUT`, `PATCH`, and `DELETE`, and each path follows the
+vault path grammar (no query or fragment). The vault checks this grammar before
+authorization. A present `null`, an empty list, or any malformed entry returns
+the transport Error `invalid_params`. A well-formed list is sorted bytewise and
+becomes the JWT's `scope` claim. If omitted, the claim is absent. After
+authorization a scoped request for a remote copy or other record kind gets
+`scope_unsupported` without calling a remote vault.
+
+App Store Connect JWTs use `ES256`, with `kid` from the key and `typ: "JWT"`.
+Claims are `iss`, `iat` (whole seconds from the vault clock), `exp` (`iat + 1140`),
+`aud: "appstoreconnect-v1"`, and optional `scope`. The vault reuses a token only
+while its remaining life is strictly greater than both 300,000 ms and any
+`min_ttl_ms` supplied. A demand above 1,080,000 ms is refused before minting.
+`force_refresh` on a handle read asks for a mint instead of reuse.
+
+Identical in-flight mints share a result by credential, incarnation and sorted
+scope. The vault permits 60 mints per credential in a sliding 60,000 ms window;
+the window starts empty after restart. An unscoped token is sealed to its
+credential id, incarnation and expiry and can be reused after restart. A
+stored token that fails authenticated decryption is treated as absent. The
+vault keeps narrowed tokens only in memory, evicting least recently used tokens
+past 64 per credential or 1,024 overall. Deletion, replacement and leaving
+`active` discard kept tokens.
+
+Each committed mint writes one `token_key_mint` audit row. Its `credential_id`
+is the id plus `|scope:` and the compact sorted JSON scope array when narrowed;
+any request query is removed. `payload_hash` is the keyed fingerprint of the
+decoded JWT payload bytes. The actor is the admitted scoped principal (with
+`enrolled:` prefix for enrolled callers) or `conn-<channel>` for handle reads,
+including the batch form. A shared mint names its starting caller. A cache hit
+writes no mint row, and an audit failure serves and keeps no newly minted token.
 
 ### `credential.list_scoped`
 
@@ -1587,10 +1641,19 @@ the point of failure.
 
 `credential.report_auth_failure { handle, provider_status, record_version, reporter_source? }`
 
+**Token keys.** A 403 and a stale `record_version` are accepted without changes.
+The first current-version 401 discards kept tokens but leaves the record active.
+A repeat 401 with no committed mint since then changes nothing; an in-flight or
+failed mint does not count. A current-version 401 after a committed mint moves
+the key to `needs_reauth`. Replace the key to create a new incarnation; operator
+reactivation of a token key refuses `kind_mismatch`. The 401 latch clears on a
+restart or replacement.
+
 **Report only when you believe the credential itself is invalid** — not because an
 endpoint refused a request for resource permissions, rate limits, or a missing repo
 selection. A 403 for "this app cannot see that repository" is not a dead credential, and
-reporting it as one takes a working credential out of service.
+reporting it as one can take a working credential out of service. The remaining
+rules in this section describe reports on other credential kinds.
 
 `record_version` is a compare-and-swap fence: a report naming a superseded version is a
 state no-op (it still records a diagnostic row, so the report is never invisible). This
@@ -1951,7 +2014,8 @@ Checks run in order:
    `sign_payload_too_large`, context_overflow.
 4. Connection-scoped refusal counter gate (`open_rate_limited`, transient, without delay or disconnect).
 5. Scoped authorization for `open` (`not_found` on unknown or unauthorized id).
-6. KEM kind fence (`kind_not_openable`, permanent).
+6. KEM kind fence (`kind_not_signable` for a token key, `kind_not_openable` for
+   other non-KEM records; both permanent).
 7. For `kem:bus-seal:<n>` only, check the decoded `info` domain (`bus_seal_info_domain`, permanent).
 8. PKCS#8 parse and fresh RFC 9180 base-mode receiver opening sequence zero
    (`open_failed`, permanent, identically for invalid encapsulation, wrong recipient,
@@ -2287,7 +2351,8 @@ Checks run in order, each only after its predecessors pass:
    transient, until the window passes. Successful seals do not count;
 6. authorization by an **exact** `seal` grant for the resolved principal (enrollment
    token first, then the route-bound reserved principal);
-7. the record is read and must be a `KemKey`;
+7. the record is read and must be a `KemKey`; a token key returns the permanent
+   refusal `kind_not_signable`;
 8. the seal. A low-order recipient point, whose shared secret would be all zeros, is
    refused here `invalid_recipient_key` with no ciphertext. A stored key that will
    not parse is `corrupt`;
@@ -2295,8 +2360,8 @@ Checks run in order, each only after its predecessors pass:
 
 Steps 2 to 5 run before anything is authorized or read, so a malformed request never
 touches a key. An unknown id, no grant, a revoked grant, a grant for another operation
-(`read`, `open`, `sign`, `list`), a seal grant on a record that is not a `KemKey`, and a
-store fault while reading the record all return the identical `not_found` / permanent
+(`read`, `open`, `sign`, `list`), a seal grant on a non-KEM record other than a token
+key, and a store fault while reading the record all return the identical `not_found` / permanent
 body. A store fault while checking the grant instead returns `store_error` / transient,
 regardless of the requested key or its coverage. Both refusals count toward the refusal
 threshold. A `seal` grant authorizes no other operation, and no other grant authorizes `seal`.

@@ -385,6 +385,10 @@ impl RefreshEngine {
         self
     }
 
+    pub fn clock_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
     /// The underlying store (for the module's read/admin surfaces).
     pub fn store(&self) -> &Arc<EncryptedStore> {
         &self.store

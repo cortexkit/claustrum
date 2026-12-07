@@ -1711,7 +1711,11 @@ impl EncryptedStore {
             }
             Ok(Some((n > 0, opened_outage)))
         })?;
-        changed.ok_or(StoreOpError::NotFound)
+        let (changed, opened_outage) = changed.ok_or(StoreOpError::NotFound)?;
+        if changed {
+            self.prune_token_key_runtime(credential_id);
+        }
+        Ok((changed, opened_outage))
     }
 
     /// Mark only the current token stale after a consumer reports it refused.
@@ -1807,7 +1811,7 @@ impl EncryptedStore {
         self.check_vault_transfer_key_writable(credential_id)?;
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse(|tx| {
+        let outcome = self.fenced_write_or_refuse(|tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -1859,7 +1863,11 @@ impl EncryptedStore {
                 intent_cleared,
                 handles_revoked: revoked,
             }))
-        })
+        })?;
+        if outcome.state_changed {
+            self.prune_token_key_runtime(credential_id);
+        }
+        Ok(outcome)
     }
 
     /// The COMPOUND authoritative invalidate: mark `needs_reauth`, clear any
@@ -1895,7 +1903,7 @@ impl EncryptedStore {
         self.check_vault_transfer_key_writable(credential_id)?;
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse(|tx| {
+        let outcome = self.fenced_write_or_refuse(|tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -1948,7 +1956,11 @@ impl EncryptedStore {
                 intent_cleared,
                 handles_revoked: revoked,
             }))
-        })
+        })?;
+        if outcome.state_changed {
+            self.prune_token_key_runtime(credential_id);
+        }
+        Ok(outcome)
     }
 
     /// PERMANENTLY remove a credential: delete the row, its refresh intent, and its
@@ -2108,6 +2120,7 @@ impl EncryptedStore {
         if removed == 0 {
             return Err(StoreOpError::NotFound);
         }
+        self.prune_token_key_runtime(credential_id);
         Ok(handles)
     }
 
@@ -2170,7 +2183,11 @@ impl EncryptedStore {
             )
             .map(Some)
         })?;
-        Ok(changed.ok_or(StoreOpError::NotFound)? == 1)
+        let changed = changed.ok_or(StoreOpError::NotFound)? == 1;
+        if changed {
+            self.prune_token_key_runtime(credential_id);
+        }
+        Ok(changed)
     }
 
     /// Mark a record `needs_reauth` but RETAIN its refresh intent. Used by
@@ -2232,7 +2249,21 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_or_refuse(|tx| {
+            if credential_id.starts_with("tokenkey:") {
+                let row: Option<(i64, Vec<u8>)> = tx.query_row(
+                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",
+                    [credential_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional()?;
+                if let Some((version, blob)) = row {
+                    if let Ok(plaintext) = open_credential_read_only(&self.key, credential_id, version, &blob) {
+                        if VaultRecord::decode(&plaintext).is_ok_and(|record| record.kind == CredentialKind::TokenKey) {
+                            return Ok(Err(StoreOpError::TokenKeyWriteReserved));
+                        }
+                    }
+                }
+            }
             // The state predicate is IN the UPDATE, so the guard cannot be defeated by a
             // concurrent writer between a read and a write.
             let n = tx.execute(
@@ -2259,9 +2290,8 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(n > 0)
+            Ok(Ok(n > 0))
         })
-        .map_err(StoreOpError::from)
     }
 
     fn set_state(
@@ -2276,7 +2306,7 @@ impl EncryptedStore {
         // off `Active`.
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
+        let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
             let n = tx.execute(
                 "UPDATE credentials SET state = ?2, updated_at_ms = ?3 \
                  WHERE credential_id = ?1 AND state <> ?2 AND state <> 'corrupt'",
@@ -2302,7 +2332,11 @@ impl EncryptedStore {
                     )?;
                 }
             }
-            Ok(())
-        })
+            Ok(n > 0)
+        })?;
+        if changed {
+            self.prune_token_key_runtime(credential_id);
+        }
+        Ok(())
     }
 }

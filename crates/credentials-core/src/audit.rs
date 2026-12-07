@@ -125,6 +125,8 @@ pub enum AuditOp {
     RotateMasterKey,
     /// A vault-owned refresh that committed new tokens.
     RefreshCommit,
+    /// A provider JWT made from a token key; no credential version changes.
+    TokenKeyMint,
     /// A consumer-reported auth failure that marked the credential needs_reauth.
     ReportAuthFailure,
     /// A consumer set or replaced a provider login condition.
@@ -332,6 +334,7 @@ impl AuditOp {
             AuditOp::Invalidate => "invalidate",
             AuditOp::RotateMasterKey => "rotate_master_key",
             AuditOp::RefreshCommit => "refresh_commit",
+            AuditOp::TokenKeyMint => "token_key_mint",
             AuditOp::ReportAuthFailure => "report_auth_failure",
             AuditOp::ReportCondition => "report_condition",
             AuditOp::ClearCondition => "clear_condition",
@@ -1118,6 +1121,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::Invalidate => AuditOp::Invalidate.as_str(),
                 AuditOp::RotateMasterKey => AuditOp::RotateMasterKey.as_str(),
                 AuditOp::RefreshCommit => AuditOp::RefreshCommit.as_str(),
+                AuditOp::TokenKeyMint => AuditOp::TokenKeyMint.as_str(),
                 AuditOp::ReportAuthFailure => AuditOp::ReportAuthFailure.as_str(),
                 AuditOp::ReportCondition => AuditOp::ReportCondition.as_str(),
                 AuditOp::ClearCondition => AuditOp::ClearCondition.as_str(),

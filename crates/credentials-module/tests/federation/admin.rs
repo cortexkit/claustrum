@@ -1739,6 +1739,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "config_gate_tests.rs",
         "lib.rs",
         "read_surface.rs",
+        "token_key_read.rs",
+        "token_key_read_tests.rs",
         "consumer_conditions.rs",
         "limiter.rs",
         "manifest.rs",

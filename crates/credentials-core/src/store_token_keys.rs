@@ -66,7 +66,7 @@ impl EncryptedStore {
             &self.audit_key,
             record.payload.expose(),
         ));
-        self.fenced_write_or_refuse(|tx| {
+        let incarnation = self.fenced_write_or_refuse(|tx| {
             let now = now_ms();
             if replace {
                 if let Err(error) = self.replace_token_key_in_tx(tx, id, &mut record, &categories, now)? {
@@ -95,7 +95,11 @@ impl EncryptedStore {
                 |row| row.get(0),
             )?;
             Ok(Ok(incarnation))
-        })
+        })?;
+        if replace {
+            self.prune_token_key_runtime(id);
+        }
+        Ok(incarnation)
     }
 
     fn replace_token_key_in_tx(

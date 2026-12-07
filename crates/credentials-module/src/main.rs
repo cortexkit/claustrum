@@ -4354,6 +4354,9 @@ mod tests {
     mod incarnation_tests {
         include!("incarnation_tests.rs");
     }
+    mod token_key_read_tests {
+        include!("token_key_read_tests.rs");
+    }
     mod usage_report_tests {
         include!("usage_report_tests.rs");
     }
@@ -12357,6 +12360,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&read_surface::GetScopedParams {
+                scope: None,
                 credential_id: "oauth:anthropic".into(),
                 enrollment_token: Some("t".repeat(64)),
                 min_ttl_ms: Some(300_000),
@@ -13655,6 +13659,7 @@ mod tests {
     fn credential_get_scoped_request_key_set_is_pinned() {
         assert_request_key_set(
             read_surface::GetScopedParams {
+                scope: None,
                 credential_id: "apikey:request-shape".to_owned(),
                 enrollment_token: None,
                 min_ttl_ms: None,
@@ -13664,6 +13669,7 @@ mod tests {
         );
         assert_request_key_set(
             read_surface::GetScopedParams {
+                scope: None,
                 credential_id: "apikey:request-shape".to_owned(),
                 enrollment_token: Some("cke_request_shape".to_owned()),
                 min_ttl_ms: Some(120_000),
@@ -13718,6 +13724,7 @@ mod tests {
             .get_scoped(
                 &crate::federation::ingress::ScopedCaller::hand_only((Some(&principal)).cloned()),
                 &read_surface::GetScopedParams {
+                    scope: None,
                     credential_id: "oauth:ttl-scoped".to_owned(),
                     enrollment_token: None,
                     min_ttl_ms: Some(DEMAND_MS),
@@ -13799,6 +13806,7 @@ mod tests {
             .get_scoped(
                 &crate::federation::ingress::ScopedCaller::hand_only(None),
                 &read_surface::GetScopedParams {
+                    scope: None,
                     credential_id: "apikey:enrolled-read".to_owned(),
                     enrollment_token: Some(token.clone()),
                     min_ttl_ms: None,
@@ -13821,6 +13829,7 @@ mod tests {
             .get_scoped(
                 &crate::federation::ingress::ScopedCaller::hand_only(None),
                 &read_surface::GetScopedParams {
+                    scope: None,
                     credential_id: "apikey:enrolled-read".to_owned(),
                     enrollment_token: Some(token.clone()),
                     min_ttl_ms: None,
@@ -15712,6 +15721,7 @@ mod tests {
             .get_scoped(
                 &crate::federation::ingress::ScopedCaller::hand_only((Some(&broca)).cloned()),
                 &read_surface::GetScopedParams {
+                    scope: None,
                     credential_id: id.into(),
                     enrollment_token: None,
                     min_ttl_ms: None,
@@ -16052,6 +16062,7 @@ mod tests {
 
         // get_scoped returns the token itself: refused for list, served for read.
         let get = |credential_id: &str| read_surface::GetScopedParams {
+            scope: None,
             credential_id: credential_id.into(),
             enrollment_token: None,
             min_ttl_ms: None,
@@ -21280,6 +21291,7 @@ mod tests {
                         .get_scoped(
                             direct,
                             &read_surface::GetScopedParams {
+                                scope: None,
                                 credential_id: api_id.to_owned(),
                                 enrollment_token: t,
                                 min_ttl_ms: None,

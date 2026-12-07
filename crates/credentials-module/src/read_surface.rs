@@ -67,6 +67,8 @@ use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 
 #[path = "account_token.rs"]
 mod account_token;
+#[path = "token_key_read.rs"]
+mod token_key_read;
 pub use account_token::AccountTokenParams;
 
 #[path = "consumer_conditions.rs"]
@@ -264,6 +266,12 @@ pub struct GetScopedParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_ttl_ms: Option<i64>,
     pub credential_id: String,
+    #[serde(
+        default,
+        deserialize_with = "token_key_read::Scope::deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scope: Option<token_key_read::Scope>,
 }
 
 /// A quota reading relayed only after the caller's ordinary scoped read check.
@@ -651,7 +659,7 @@ pub struct ReportAuthFailureParams {
 }
 
 /// A successful `get` result. `payload` is opaque to the consumer.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct GetResult {
     pub payload: Vec<u8>,
     pub expires_at_ms: Option<i64>,
@@ -742,7 +750,11 @@ impl ScopedDescriptor {
         login_adapter: Option<&str>,
         gateway: Option<&credentials_core::StoredGatewaySettings>,
         providers: &[credentials_core::store::RegisteredProvider],
+        token_key: Option<&credentials_core::catalog::TokenKeyProvider>,
     ) -> Option<Self> {
+        if let Some(row) = token_key {
+            return token_key_read::descriptor(row);
+        }
         if let Some(gateway) = gateway {
             return Some(Self::Key(ScopedKeyDescriptor::for_gateway(gateway)));
         }
@@ -1247,6 +1259,7 @@ mod get_scoped_tests {
             let settings = gateway_settings(base_url, with_headers);
             create_gateway(&store, id, &settings, b"k");
             let params = GetScopedParams {
+                scope: None,
                 credential_id: id.into(),
                 min_ttl_ms: None,
                 enrollment_token: None,
@@ -1374,6 +1387,7 @@ mod get_scoped_tests {
                         (Some(&principal)).cloned(),
                     ),
                     &GetScopedParams {
+                        scope: None,
                         credential_id: id.into(),
                         min_ttl_ms: None,
                         enrollment_token: None,
@@ -1415,6 +1429,7 @@ mod get_scoped_tests {
                 module_id: "gateway-reader".into(),
             };
             let params = GetScopedParams {
+                scope: None,
                 credential_id: ID.into(),
                 min_ttl_ms: None,
                 enrollment_token: None,
@@ -1480,6 +1495,7 @@ mod get_scoped_tests {
             module_id: "gateway-reader".into(),
         };
         let params = GetScopedParams {
+            scope: None,
             credential_id: ID.into(),
             min_ttl_ms: None,
             enrollment_token: None,
@@ -1621,6 +1637,7 @@ mod get_scoped_tests {
                         (Some(&principal)).cloned(),
                     ),
                     &GetScopedParams {
+                        scope: None,
                         credential_id: id.into(),
                         min_ttl_ms: None,
                         enrollment_token: None,
@@ -1757,6 +1774,7 @@ mod get_scoped_tests {
                         (Some(&principal)).cloned(),
                     ),
                     &GetScopedParams {
+                        scope: None,
                         credential_id: id.into(),
                         min_ttl_ms: None,
                         enrollment_token: None,
@@ -1835,6 +1853,7 @@ mod get_scoped_tests {
                         (Some(&principal)).cloned(),
                     ),
                     &GetScopedParams {
+                        scope: None,
                         credential_id: id.into(),
                         min_ttl_ms: None,
                         enrollment_token: None,
@@ -1895,6 +1914,7 @@ mod get_scoped_tests {
             .get_scoped(
                 &crate::federation::ingress::ScopedCaller::hand_only((Some(&principal)).cloned()),
                 &GetScopedParams {
+                    scope: None,
                     credential_id: id.into(),
                     min_ttl_ms: None,
                     enrollment_token: None,
@@ -1962,6 +1982,8 @@ pub enum ReadError {
     /// A fresh token minted for this request still misses its supplied `min_ttl_ms`.
     /// The credential remains usable for callers that ask for less time.
     TtlUnsatisfiable,
+    ScopeUnsupported,
+    RateLimited,
     /// `credential.get` resolved a signing key. Use `credential.sign` for private-key
     /// operations or `credential.public_key` for its public half; no retry can make the
     /// private PKCS#8 payload safe to return through `get`.
@@ -2037,6 +2059,7 @@ impl ReadError {
             | ReadError::OpenFailed
             | ReadError::MalformedEncoding
             | ReadError::InvalidRecipientKey
+            | ReadError::ScopeUnsupported
             | ReadError::ReportStatusNotCredentialDeath
             | ReadError::ConditionNotAdmitted
             | ReadError::ConditionStatusRefused
@@ -2049,6 +2072,7 @@ impl ReadError {
             | ReadError::StoreError
             | ReadError::VaultLocked
             | ReadError::OpenRateLimited
+            | ReadError::RateLimited
             | ReadError::SealRateLimited => ErrorClass::Transient,
             // Over the `get_many` cap, over the signing-payload cap, or a minimum-TTL
             // demand a fresh token cannot meet: reduce the request and retry. All are
@@ -3193,6 +3217,9 @@ impl ReadSurface {
             .get_snapshot(&credential_id, &resolved.incarnation)
             .map_err(|error| map_store_error(&error))?
             .record;
+        if record.kind == credentials_core::record::CredentialKind::TokenKey {
+            return Err(ReadError::KindNotSignable);
+        }
         if record.kind != credentials_core::record::CredentialKind::KemKey {
             return Err(ReadError::KindNotOpenable);
         }
@@ -3333,6 +3360,9 @@ impl ReadSurface {
             }
         };
         let record = snapshot.record;
+        if record.kind == credentials_core::record::CredentialKind::TokenKey {
+            return Err(ReadError::KindNotSignable);
+        }
         // Only a vault-held KEM key can seal. A seal grant on any other kind answers
         // exactly like no grant at all.
         if record.kind != credentials_core::record::CredentialKind::KemKey {
@@ -3543,6 +3573,12 @@ impl ReadSurface {
         #[cfg(test)]
         self.run_incarnation_hook("admitted");
 
+        if let Some(outcome) = self
+            .read_token_key_handle(connection_id, params, &credential_id, &incarnation)
+            .await
+        {
+            return outcome;
+        }
         match self
             .engine
             .get_in_incarnation(
@@ -4394,6 +4430,12 @@ impl ReadSurface {
         };
         // A remote id is served by its home vault, never from the local store. The
         // grant check above already covered it, through this vault's own categories.
+        if let Err(code) = token_key_read::check_remote_scope(
+            params,
+            remote_record.as_ref().is_ok_and(Option::is_some),
+        ) {
+            return err(code);
+        }
         match remote_record {
             Ok(Some(record)) => {
                 if authorization.settings_read.is_some() {
@@ -4413,6 +4455,12 @@ impl ReadSurface {
         #[cfg(test)]
         self.run_incarnation_hook("admitted");
 
+        if let Some(outcome) = self
+            .read_token_key_scoped(caller, params, &authorization, &incarnation)
+            .await
+        {
+            return outcome;
+        }
         // Scoped callers cannot force a refresh, which would ask the provider for a
         // new token on every call.
         let result = if let Some(pin) = authorization.settings_read.as_ref() {
@@ -4515,6 +4563,7 @@ impl ReadSurface {
                     login_adapter,
                     gateway.as_ref(),
                     &providers,
+                    None,
                 );
                 GetOutcome::Ok(GetResult {
                     payload: record.payload.into_inner().to_vec(),
@@ -4734,6 +4783,15 @@ impl ReadSurface {
                 Some((_, name)) => name.clone(),
                 None => format!("conn-{}", connection_id as u16),
             };
+            if self.report_token_key(
+                &credential_id,
+                &incarnation,
+                params,
+                settings_read.is_some(),
+                &actor,
+            )? {
+                return Ok(());
+            }
             let parsed = parse_credential_id(&credential_id);
             let refreshable = default_refresh_adapter(parsed.method, &parsed.provider).is_some();
             let audit = AuditCtx {
@@ -4954,8 +5012,10 @@ impl ReadSurface {
             }
         }) {
             Ok(meta) => {
-                if settings_read.is_some_and(|pin| !pin.matches(&incarnation, meta.record_version))
-                {
+                if settings_read.is_some_and(|pin| {
+                    !pin.matches(&incarnation, meta.record_version)
+                        || self.token_key_denies_settings(&credential_id, &incarnation)
+                }) {
                     return unavailable(None);
                 }
                 // The field is a LATENCY PREDICTOR for the next get, and the prediction
@@ -5295,6 +5355,7 @@ fn remote_get_outcome(
                 get.refresh_adapter.as_deref(),
                 None,
                 providers,
+                None,
             )
             .map(Box::new),
         }),
@@ -5815,6 +5876,8 @@ mod error_class_tests {
         ConditionStatusRefused => "condition_status_refused", "permanent";
         ConditionLinkRefused => "condition_link_refused", "permanent";
         TtlUnsatisfiable => "ttl_unsatisfiable", "context_overflow";
+        ScopeUnsupported => "scope_unsupported", "permanent";
+        RateLimited => "rate_limited", "transient";
         KindNotGettable => "kind_not_gettable", "permanent";
         KindNotSignable => "kind_not_signable", "permanent";
         SignPayloadTooLarge => "sign_payload_too_large", "context_overflow";

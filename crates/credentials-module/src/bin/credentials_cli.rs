@@ -1059,7 +1059,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
        rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-       recovery-key        create, replace or import a recovery key (offline)\n\
+        recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
      GLOBAL FLAGS\n\
@@ -1093,7 +1093,7 @@ fn help_verb(verb: &str) -> String {
     }
     if matches!(
         verb,
-        "recovery-key" | "recovery-key create" | "recovery-key import"
+        "recovery-key" | "recovery-key create" | "recovery-key export" | "recovery-key import"
     ) {
         return recovery_cli::help_text(verb).into();
     }

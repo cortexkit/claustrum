@@ -2048,6 +2048,15 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)?
     }
 
+    /// Read the confirmed recovery key using the master key that opened this store.
+    pub fn read_confirmed_recovery_key(
+        &self,
+    ) -> Result<Option<recovery::RecoveryKey>, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| Ok(recovery::read_recovery_key(conn, &self.key)))
+            .map_err(StoreOpError::from)?
+    }
+
     /// Durably publish this store's master-key wrap for a staged recovery change.
     pub fn publish_recovery_wrap(
         &self,

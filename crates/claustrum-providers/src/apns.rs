@@ -29,8 +29,7 @@
 //! the hour so a token minted just before a refresh check is still valid when it
 //! arrives.
 
-use base64::Engine as _;
-use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use p256::ecdsa::SigningKey;
 
 /// How long a minted provider token may be reused before it must be replaced.
 ///
@@ -141,15 +140,6 @@ impl ProviderToken {
     }
 }
 
-fn b64url(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-/// Mint an APNs provider token from a PKCS#8 PEM `.p8` and its identity.
-///
-/// `issued_at_secs` is a parameter rather than read from the clock so the output is
-/// a pure function of its inputs — which is what makes the shape testable against
-/// Apple's published example without a fixed-clock seam.
 /// What a PKCS#8 PEM actually contains, for a refusal that describes the OPERATOR'S
 /// file rather than the parser's expectation.
 ///
@@ -201,8 +191,7 @@ fn describe_key_material(pem: &str) -> Option<&'static str> {
     }
 }
 
-/// Standard-alphabet base64 decode for the PEM body. Separate from [`b64url`], which
-/// emits the URL alphabet the JWT wants and cannot read this.
+/// Standard-alphabet base64 decode for the PEM body, not the JWT's URL alphabet.
 fn base64_decode_standard(s: &str) -> Option<Vec<u8>> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::new();
@@ -223,6 +212,9 @@ fn base64_decode_standard(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Mint an APNs provider token from a PKCS#8 PEM `.p8` and its identity.
+///
+/// `issued_at_secs` is supplied by the caller so signing does not read the clock.
 pub fn mint_provider_token(
     p8_pem: &str,
     identity: &ApnsKeyIdentity,
@@ -282,16 +274,8 @@ pub fn mint_provider_token(
         serde_json::json!({"alg": "ES256", "kid": identity.key_id, "typ": "JWT"}).to_string();
     let claims = serde_json::json!({"iss": identity.team_id, "iat": issued_at_secs}).to_string();
 
-    let signing_input = format!(
-        "{}.{}",
-        b64url(header.as_bytes()),
-        b64url(claims.as_bytes())
-    );
-
-    // to_bytes(), NOT to_der(). See the module header: DER is a valid ECDSA
-    // encoding that APNs rejects, and nothing local can tell the difference.
-    let signature: Signature = signing_key.sign(signing_input.as_bytes());
-    let jwt = format!("{}.{}", signing_input, b64url(&signature.to_bytes()));
+    let jwt = crate::es256::sign_jwt(&signing_key, header.as_bytes(), claims.as_bytes())
+        .expect("signature operation failed");
 
     Ok(ProviderToken {
         jwt,
@@ -310,7 +294,8 @@ use p256::pkcs8::DecodePrivateKey as _;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::ecdsa::{signature::Verifier, VerifyingKey};
+    use base64::Engine as _;
+    use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 
     /// A throwaway P-256 key in the same PKCS#8 PEM shape Apple issues. Generated
     /// once for tests; it authorizes nothing.
@@ -355,6 +340,18 @@ OF/2NxApJCzGCEDdfSp6VQO30hyhRANCAAQRWz+jn65BtOMvdyHKcvjBeBSDZH2r\n\
             key_id: "3Y54KF7PCW".to_string(),
             team_id: "5R5846NBPW".to_string(),
         }
+    }
+
+    #[test]
+    fn existing_vector_mints_byte_identical_jwt() {
+        use sha2::{Digest, Sha256};
+
+        let token = mint_provider_token(TEST_P8, &identity(), 1_754_000_000).expect("mint");
+        // Pin the digest of the entire compact JWS, not just its decoded shape.
+        assert_eq!(
+            format!("{:x}", Sha256::digest(token.jwt.as_bytes())),
+            "bbc73b87c15f9eb9c2d4c9391ba9924239443ead15e0253bcb8948d1f9bfdc46"
+        );
     }
 
     /// The token has the three-part shape APNs parses, and its claims carry the

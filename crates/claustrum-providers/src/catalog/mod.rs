@@ -8,6 +8,11 @@ use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
 use ModelVendor::{DeepSeek, Inception, MiniMax, Qwen, Zhipu};
 
+mod token_keys;
+pub use token_keys::{
+    TokenKeyField, TokenKeyFieldKind, TokenKeyJwtFormat, TokenKeyProvider, TOKEN_KEY_PROVIDERS,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CredentialCategory {
     LlmProvider,
@@ -1026,12 +1031,12 @@ fn uncovered_fusiform_providers<'a>(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum CatalogEntry {
-    ApiKey(&'static ApiKeyProvider),
-    Login(&'static LoginProvider),
+enum CatalogEntry<'a> {
+    ApiKey(&'a ApiKeyProvider),
+    Login(&'a LoginProvider),
 }
 
-impl CatalogEntry {
+impl CatalogEntry<'_> {
     fn categories(self) -> &'static [CredentialCategory] {
         match self {
             Self::ApiKey(entry) => entry.categories,
@@ -1058,28 +1063,34 @@ pub fn take_catalog_lookups() -> usize {
     CATALOG_LOOKUPS.with(|lookups| lookups.replace(0))
 }
 
-fn catalog_match(id: &str) -> Option<CatalogEntry> {
-    catalog_lookup(id, None).0
+fn catalog_match(id: &str) -> Option<CatalogEntry<'static>> {
+    catalog_lookup(PROVIDER_CATALOG, id, None).0
 }
 
-fn catalog_lookup(
-    id: &str,
-    login_adapter: Option<&str>,
-) -> (Option<CatalogEntry>, Option<&'static [&'static str]>) {
-    #[cfg(feature = "test-support")]
-    CATALOG_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+fn catalog_id_matches(id: &str) -> impl Fn(&str) -> bool + '_ {
     let boundary_id = id
         .match_indices(':')
         .nth(1)
         .map_or(id, |(end, _)| &id[..end]);
-    let matches = |default_id: &str| id == default_id || boundary_id == default_id;
+    move |default_id| id == default_id || boundary_id == default_id
+}
 
-    let mut entry = API_KEY_PROVIDERS
+fn catalog_lookup<'a>(
+    catalog: ProviderCatalog<'a>,
+    id: &str,
+    login_adapter: Option<&str>,
+) -> (Option<CatalogEntry<'a>>, Option<&'static [&'static str]>) {
+    #[cfg(feature = "test-support")]
+    CATALOG_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+    let matches = catalog_id_matches(id);
+
+    let mut entry = catalog
+        .api_keys
         .iter()
         .find(|entry| matches(entry.default_id))
         .map(CatalogEntry::ApiKey);
     let mut login_hosts = None;
-    for login in LOGIN_PROVIDERS {
+    for login in catalog.logins {
         if entry.is_some() && (login_adapter.is_none() || login_hosts.is_some()) {
             break;
         }
@@ -1094,23 +1105,94 @@ fn catalog_lookup(
     (entry, login_hosts)
 }
 
+/// A borrowed catalog. Tests can supply alternate rows to simulate changes to receiving hosts
+/// or auth descriptors without changing the tables used in production.
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderCatalog<'a> {
+    pub api_keys: &'a [ApiKeyProvider],
+    pub logins: &'a [LoginProvider],
+    pub token_keys: &'a [TokenKeyProvider],
+}
+
+pub const PROVIDER_CATALOG: ProviderCatalog<'static> = ProviderCatalog {
+    api_keys: API_KEY_PROVIDERS,
+    logins: LOGIN_PROVIDERS,
+    token_keys: TOKEN_KEY_PROVIDERS,
+};
+
+/// The store maps record kinds onto this gate before looking up inventory metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogKeyKind {
+    /// Existing kinds retain the API-key and login tables' ID-based matching.
+    Legacy,
+    /// Only a token-key record can match a row in the token-key table.
+    TokenKey,
+}
+
+impl<'a> ProviderCatalog<'a> {
+    pub fn api_key_provider(self, key: &str) -> Option<&'a ApiKeyProvider> {
+        self.api_keys.iter().find(|row| row.key == key)
+    }
+
+    pub fn token_key_provider(self, key: &str) -> Option<&'a TokenKeyProvider> {
+        self.token_keys.iter().find(|row| row.key == key)
+    }
+
+    pub fn inventory_provider(
+        self,
+        id: &str,
+        login_adapter: Option<&str>,
+        kind: CatalogKeyKind,
+    ) -> InventoryProviderView<'a> {
+        match kind {
+            CatalogKeyKind::Legacy if id.starts_with("tokenkey:") => {
+                InventoryProviderView::default()
+            }
+            CatalogKeyKind::Legacy => legacy_inventory_provider(self, id, login_adapter),
+            CatalogKeyKind::TokenKey => {
+                let matches = catalog_id_matches(id);
+                let token_key = self.token_keys.iter().find(|row| matches(row.default_id));
+                InventoryProviderView {
+                    catalogued: token_key.is_some(),
+                    token_key,
+                    serves: token_key.map(|row| row.serves).unwrap_or_default(),
+                    ..InventoryProviderView::default()
+                }
+            }
+        }
+    }
+}
+
+pub type InventoryProvider = InventoryProviderView<'static>;
+
 /// Catalog data for an inventory row's provider card, receiving hosts, and vendors.
-pub struct InventoryProvider {
+#[derive(Default)]
+pub struct InventoryProviderView<'a> {
     pub catalogued: bool,
-    pub api_key: Option<&'static ApiKeyProvider>,
+    pub api_key: Option<&'a ApiKeyProvider>,
+    pub token_key: Option<&'a TokenKeyProvider>,
     pub login_fusiform_provider_id: Option<&'static str>,
     pub login_hosts: Option<&'static [&'static str]>,
     pub serves: &'static [ModelVendor],
 }
 
 pub fn inventory_provider(id: &str, login_adapter: Option<&str>) -> InventoryProvider {
-    let (entry, login_hosts) = catalog_lookup(id, login_adapter);
-    InventoryProvider {
+    legacy_inventory_provider(PROVIDER_CATALOG, id, login_adapter)
+}
+
+fn legacy_inventory_provider<'a>(
+    catalog: ProviderCatalog<'a>,
+    id: &str,
+    login_adapter: Option<&str>,
+) -> InventoryProviderView<'a> {
+    let (entry, login_hosts) = catalog_lookup(catalog, id, login_adapter);
+    InventoryProviderView {
         catalogued: entry.is_some(),
         api_key: match entry {
             Some(CatalogEntry::ApiKey(key)) => Some(key),
             _ => None,
         },
+        token_key: None,
         login_fusiform_provider_id: match entry {
             Some(CatalogEntry::Login(login)) => login.fusiform_provider_id,
             _ => None,

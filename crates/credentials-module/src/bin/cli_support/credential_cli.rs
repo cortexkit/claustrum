@@ -229,7 +229,7 @@ pub(super) fn cmd_put(
         && options
             .optional("--kind")
             .is_none_or(|kind| kind == "api_key")
-        && !put_prompt::provider(global, &id, replacing)?
+        && !put_prompt::provider(global, &id, replacing, !categories.is_empty())?
     {
         return Ok(());
     }

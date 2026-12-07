@@ -722,7 +722,41 @@ fn registered_provider_no_groups_prints_exact_grant_hint_for_real_credential_id(
 }
 
 #[test]
-fn registered_provider_embedding_group_stores_raw_category_name() {
+fn put_with_category_skips_unknown_provider_questions_and_prints_hint() {
+    let fixture = Fixture::new();
+    let id = "apikey:unregistered-embeddings:embeddings";
+    let screen = fixture.terminal(
+        &["put", "--id", id, "--category", "embedding-provider"],
+        &[("Value (hidden)", format!("{VALUE}\r").as_bytes(), true)],
+    );
+    let hint = "Unknown provider unregistered-embeddings; use ck auth provider set --service unregistered-embeddings to choose defaults for future keys.";
+    assert_eq!(
+        screen.lines().filter(|line| *line == hint).count(),
+        1,
+        "{screen}"
+    );
+    let (_, after_hint) = screen.split_once(hint).unwrap();
+    assert!(after_hint.contains("Value (hidden)"), "{screen}");
+    for prompt in [
+        "Groups for this provider",
+        MODELS,
+        ADDRESSES,
+        "Which provider is this in Fusiform's list?",
+        "Save these provider settings and continue?",
+    ] {
+        assert!(
+            !screen.contains(prompt),
+            "unexpected prompt {prompt}: {screen}"
+        );
+    }
+    let store = fixture.store();
+    assert_eq!(store.categories(id).unwrap(), ["embedding-provider"]);
+    assert!(store.registered_providers().unwrap().is_empty());
+    assert!(store.get(id).unwrap().payload.expose() == VALUE.as_bytes());
+}
+
+#[test]
+fn put_without_category_asks_provider_questions_and_stores_raw_group_name() {
     let fixture = Fixture::new();
     let id = "apikey:unregistered-embeddings:embeddings";
     let screen = fixture.terminal(
@@ -746,6 +780,10 @@ fn registered_provider_embedding_group_stores_raw_category_name() {
     );
     assert!(
         screen.contains("embedding-provider: embedding models"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("ck auth provider set --service"),
         "{screen}"
     );
     assert!(!screen.contains("No groups chosen."), "{screen}");

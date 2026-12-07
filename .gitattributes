@@ -24,6 +24,9 @@ crates/credentials-module/tests/vectors/** -text
 # The agent-secret contract tests read golden JSON blocks out of this doc byte for
 # byte, so a CRLF checkout would hide every golden on Windows.
 docs/wire-contract-v1.md -text
+# Fusiform vendors this list by sha256, and a catalog test compares it byte for byte
+# with the rows, so a CRLF checkout would fail that test on Windows.
+docs/fusiform-provider-ids.txt -text
 
 # THE LIST ABOVE IS NOW ENFORCED, because the instruction in this comment did not
 # survive contact with a new directory. `scripts/check-fixture-line-endings.py`

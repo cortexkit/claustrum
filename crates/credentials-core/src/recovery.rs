@@ -1,8 +1,9 @@
-//! Recovery key generation, transcription, derivations, and sealed file formats.
+//! Recovery keys, their sealed vault rows, and portable recovery files.
 
 mod bip39_english;
 mod derive;
 mod export_file;
+mod rows;
 #[cfg(test)]
 mod vectors_test;
 mod words;
@@ -15,6 +16,11 @@ use zeroize::Zeroizing;
 pub use derive::{derive_engram_key, derive_wrap_key, recovery_key_id};
 pub use export_file::{
     read_export_file, seal_export_file, ExportFile, ExportSealError, RecoveryFileInvalid,
+};
+pub use rows::{
+    has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
+    PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,
+    RecoveryTransaction,
 };
 pub use words::{encode_words, read_words, RecoveryInputInvalid};
 pub use wrap_file::{

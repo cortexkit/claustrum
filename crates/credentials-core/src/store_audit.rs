@@ -1,6 +1,10 @@
 //! Audit-chain persistence and authentication observations.
 
 use super::*;
+use crate::recovery::{
+    RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
+    RecoveryTransaction,
+};
 
 /// Load the vault's sealed audit key, or create it on a brand-new vault.
 ///
@@ -843,6 +847,49 @@ impl EncryptedStore {
         let audit_key = self.audit_key.clone();
         self.fenced_write(|tx| append_audit_tx(tx, &audit_key, record))
             .map_err(StoreOpError::from)
+    }
+
+    /// Run recovery writes in one transaction that checks the writer lease before writing.
+    /// Restore uses this to adopt the key that opened its wrap, discard pending state and
+    /// audit recovery in one commit.
+    /// Propagate operation errors from the closure so they roll back the whole transaction.
+    pub fn with_recovery_transaction<T>(
+        &self,
+        f: impl FnOnce(&RecoveryTransaction<'_, '_>) -> Result<T, RecoveryRowError>,
+    ) -> Result<T, RecoveryRowError> {
+        self.fenced_write_or_rollback(|tx| {
+            Ok(f(&RecoveryTransaction::new(tx, &self.key, &self.audit_key)))
+        })
+        .map_err(StoreOpError::from)?
+    }
+
+    /// Commit the pending change before create, replace or import publishes the wrap.
+    pub fn stage_recovery_key(
+        &self,
+        change: RecoveryChange,
+        key: &RecoveryKey,
+    ) -> Result<(), RecoveryRowError> {
+        self.with_recovery_transaction(|tx| tx.stage_pending(change, key))
+    }
+
+    /// After durable wrap publication (or heal validating that wrap), keep the pending key,
+    /// delete the pending row and audit its stored op in one commit.
+    pub fn confirm_recovery_key(&self, actor: RecoveryChangeActor) -> Result<(), RecoveryRowError> {
+        self.with_recovery_transaction(|tx| tx.confirm_pending(actor))
+    }
+
+    /// Commit pending deletion during heal or repair without changing the kept key.
+    pub fn discard_pending_recovery_key(&self) -> Result<(), RecoveryRowError> {
+        self.with_recovery_transaction(|tx| tx.discard_pending())
+    }
+
+    /// Commit an export or derived-key audit event before releasing its result. Restore may
+    /// combine its audit event with row changes using [`Self::with_recovery_transaction`].
+    pub fn append_recovery_audit(
+        &self,
+        event: RecoveryAudit<'_>,
+    ) -> Result<AuditEntry, RecoveryRowError> {
+        self.with_recovery_transaction(|tx| tx.append_audit(event))
     }
 
     /// Record a confirmed relay slot open without storing any credential or slot URL.

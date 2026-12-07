@@ -947,7 +947,8 @@ fn scan_verb_args(
                 _ => false,
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
-                if command == "recovery-key"
+                // Report unknown options by name, but never echo misplaced recovery words.
+                if (command == "recovery-key" && !arg.starts_with('-'))
                     || (command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child)
                 {
                     return Err(CliError::Usage(format!(

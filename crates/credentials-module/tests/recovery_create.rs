@@ -271,6 +271,25 @@ fn shown_key<'a>(lines: &mut impl Iterator<Item = &'a str>) -> (RecoveryKey, Str
 }
 
 #[test]
+fn recovery_create_names_invalid_options_before_opening_a_vault() {
+    let vault = Vault::new("invalid-options");
+    for option in ["--json", "--census-bad-option", "-z"] {
+        let output = vault.output(&["recovery-key", "create", option]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr.lines().next().expect("refusal has a reason");
+        assert!(
+            reason.contains(option),
+            "the refusal must name {option}: {reason}"
+        );
+        assert!(reason.contains("ck auth recovery-key create --help"));
+    }
+    assert!(!vault.data.exists());
+    assert!(!vault.key.exists());
+}
+
+#[test]
 fn recovery_create_orders_usage_path_store_and_lease_checks() {
     let vault = Vault::new("order");
     let usage = vault.output(&["recovery-key", "create", "--discard-pending"]);

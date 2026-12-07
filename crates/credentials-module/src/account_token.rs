@@ -39,7 +39,6 @@ pub struct AccountTokenParams {
 type Flight = watch::Receiver<Option<Mint>>;
 #[derive(Default)]
 struct Entry {
-    identity: String,
     cached: Option<AccountTokenResult>,
     flight: Option<Flight>,
 }
@@ -53,8 +52,15 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
+struct TokenCache {
+    identity: String,
+    deletion: Option<AccountTokenError>,
+    entries: HashMap<String, Entry>,
+}
+
 pub(super) struct AccountTokens {
-    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    cache: Arc<Mutex<TokenCache>>,
     machine_path: Option<PathBuf>,
     transport: Option<Arc<dyn HttpTransport>>,
     clock: Option<i64>,
@@ -65,7 +71,7 @@ pub(super) struct AccountTokens {
 impl AccountTokens {
     pub(super) fn new() -> Self {
         Self {
-            entries: Arc::default(),
+            cache: Arc::default(),
             machine_path: None,
             transport: None,
             clock: None,
@@ -110,7 +116,7 @@ impl ReadSurface {
         // Queue preflights ahead of exchange completion, so requests already
         // checking the same key can share even a failed exchange. Release the
         // guard before waiting on HTTP or on another request's result.
-        let mut entries = config.entries.lock().await;
+        let mut cache = config.cache.lock().await;
         let surface = Arc::clone(self);
         let caller = caller.clone();
         let audience = params.audience.clone();
@@ -134,17 +140,20 @@ impl ReadSurface {
         })
         .await
         .map_err(|_| AccountTokenError::network())??;
-        let minimum = params.min_ttl_ms.unwrap_or(0).max(60_000);
-        if let Some(entry) = entries
-            .get(&params.audience)
-            .filter(|entry| entry.identity == candidate.identity)
-        {
-            if let Some(token) = entry.token(config.now(), minimum) {
-                return Ok(token);
+        if cache.identity == candidate.identity {
+            // Deletion applies to the signer, even for an audience with a live token.
+            if let Some(error) = &cache.deletion {
+                return Err(error.clone());
             }
-            if let Some(flight) = entry.flight.clone() {
-                drop(entries);
-                return wait_for_flight(flight).await;
+            if let Some(entry) = cache.entries.get(&params.audience) {
+                let minimum = params.min_ttl_ms.unwrap_or(0).max(60_000);
+                if let Some(token) = entry.token(config.now(), minimum) {
+                    return Ok(token);
+                }
+                if let Some(flight) = entry.flight.clone() {
+                    drop(cache);
+                    return wait_for_flight(flight).await;
+                }
             }
         }
         let identity = candidate.identity.clone();
@@ -162,17 +171,17 @@ impl ReadSurface {
 
         let flight = {
             let (sender, receiver) = watch::channel(None);
-            let entry = entries.entry(params.audience.clone()).or_default();
-            if entry.identity != identity {
-                *entry = Entry {
+            if cache.identity != identity {
+                *cache = TokenCache {
                     identity: identity.clone(),
-                    ..Entry::default()
+                    ..TokenCache::default()
                 };
             }
+            let entry = cache.entries.entry(params.audience.clone()).or_default();
             entry.flight = Some(receiver.clone());
             let audience = params.audience.clone();
             let engine = Arc::clone(&self.engine);
-            let entries = Arc::clone(&config.entries);
+            let cache = Arc::clone(&config.cache);
             let transport = config.transport.clone();
             let clock = config.clock;
             // Detached from the request so cancellation cannot strand waiters or
@@ -198,11 +207,18 @@ impl ReadSurface {
                         }
                     },
                 };
-                let mut entries = entries.lock().await;
-                if let Some(entry) = entries.get_mut(&audience) {
-                    // A re-login can replace the identity while an older exchange is
-                    // in flight; its result belongs only to the original waiters.
-                    if entry.identity == identity {
+                let mut cache = cache.lock().await;
+                // A re-login can replace the identity while an older exchange is
+                // in flight; its result belongs only to the original waiters.
+                if cache.identity == identity {
+                    if let Err(error) = &outcome {
+                        if error.code == "account_deleted"
+                            && error.class == ErrorClass::AuthRequired
+                        {
+                            cache.deletion = Some(error.clone());
+                        }
+                    }
+                    if let Some(entry) = cache.entries.get_mut(&audience) {
                         if let Ok(token) = &outcome {
                             entry.cached = Some(token.clone());
                         }
@@ -213,7 +229,7 @@ impl ReadSurface {
             });
             receiver
         };
-        drop(entries);
+        drop(cache);
         wait_for_flight(flight).await
     }
 }

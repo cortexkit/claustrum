@@ -225,29 +225,39 @@ async fn hub_audience_planted_grant_is_not_found_without_exchange_or_cache_acces
         let refusal = error(outcome);
         assert_eq!(refusal.code, "not_found");
         assert_eq!(refusal.class, ErrorClass::Permanent);
-        assert!(rig.surface.account_tokens.entries.lock().await.is_empty());
+        assert!(rig
+            .surface
+            .account_tokens
+            .cache
+            .lock()
+            .await
+            .entries
+            .is_empty());
         assert_eq!(rig.store.audit_tip().unwrap(), tip);
 
-        rig.surface.account_tokens.entries.lock().await.insert(
-            "cortexkit-hub".into(),
-            Entry {
-                identity: "untouched".into(),
-                cached: Some(AccountTokenResult {
-                    jwt: credentials_core::secret::Secret::new("test-cached-token".into()),
-                    expires_at_ms: 1_800_000_900_000,
-                    audience: "cortexkit-hub".into(),
-                    account: ACCOUNT.into(),
-                }),
-                flight: None,
-            },
-        );
+        {
+            let mut cache = rig.surface.account_tokens.cache.lock().await;
+            cache.identity = "untouched".into();
+            cache.entries.insert(
+                "cortexkit-hub".into(),
+                Entry {
+                    cached: Some(AccountTokenResult {
+                        jwt: credentials_core::secret::Secret::new("test-cached-token".into()),
+                        expires_at_ms: 1_800_000_900_000,
+                        audience: "cortexkit-hub".into(),
+                        account: ACCOUNT.into(),
+                    }),
+                    flight: None,
+                },
+            );
+        }
         assert_eq!(
             error(rig.surface.account_token(&caller, &p).await).code,
             "not_found"
         );
-        let entries = rig.surface.account_tokens.entries.lock().await;
-        let cached = entries.get("cortexkit-hub").unwrap();
-        assert_eq!(cached.identity, "untouched");
+        let cache = rig.surface.account_tokens.cache.lock().await;
+        let cached = cache.entries.get("cortexkit-hub").unwrap();
+        assert_eq!(cache.identity, "untouched");
         assert_eq!(
             cached.cached.as_ref().unwrap().jwt.expose(),
             "test-cached-token"
@@ -299,7 +309,14 @@ async fn hub_audience_enrolled_token_cannot_borrow_ckbus_identity() {
         let refusal = error(outcome);
         assert_eq!(refusal.code, "not_found");
         assert_eq!(refusal.class, ErrorClass::Permanent);
-        assert!(rig.surface.account_tokens.entries.lock().await.is_empty());
+        assert!(rig
+            .surface
+            .account_tokens
+            .cache
+            .lock()
+            .await
+            .entries
+            .is_empty());
     }
 }
 
@@ -721,6 +738,73 @@ async fn account_token_failed_flight_is_shared_and_audited_once() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn account_token_deleted_stops_dialing_all_audiences_until_identity_changes() {
+    let other_audience = "cortexkit-account";
+    let rig = Rig::new(
+        exchange_for_audience(other_audience)
+            .into_iter()
+            .chain([reply(403, json!({"error":"account_deleted"}))])
+            .chain(exchange())
+            .collect(),
+    );
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            "ck-motor",
+            SelectorKind::Audience,
+            other_audience,
+            GrantOperation::AccountToken,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(principal()));
+    let other = AccountTokenParams {
+        audience: other_audience.into(),
+        ..params()
+    };
+    rig.surface.account_token(&caller, &other).await.unwrap();
+
+    let assert_deleted = |outcome| {
+        let refusal = error(outcome);
+        assert_eq!(refusal.code, "account_deleted");
+        assert_eq!(refusal.class, ErrorClass::AuthRequired);
+        assert_eq!(refusal.retry_after_ms, None);
+    };
+    assert_deleted(rig.call().await);
+    assert_eq!(rig.http.requests().len(), 3, "no retry after the 403");
+    for params in [params(), other] {
+        let outcome = rig.surface.account_token(&caller, &params).await;
+        assert_eq!(
+            rig.http.requests().len(),
+            3,
+            "{} dialed again",
+            params.audience
+        );
+        assert_deleted(outcome);
+    }
+    let events = rig.store.recent_auth_events(64).unwrap();
+    let observations: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == "scoped_read_refusal"
+                && event.detail.as_deref() == Some("account_deleted")
+        })
+        .collect();
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].provider_status, Some(403));
+    assert_eq!(observations[0].repeat_count, 1);
+
+    // Recreating the signer row gives it a new incarnation, even with the same key bytes.
+    let key = rig.store.get(VAULT_KEY).unwrap();
+    rig.store
+        .remove_audited(VAULT_KEY, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    rig.store.create(VAULT_KEY, &key).unwrap();
+    rig.call().await.unwrap();
+    assert_eq!(rig.http.requests().len(), 5);
 }
 
 #[tokio::test]

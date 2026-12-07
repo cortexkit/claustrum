@@ -1,0 +1,40 @@
+{
+  "operator.op": {
+    "admin.remove": {
+      "confirmed": {
+        "body": {
+          "result": {
+            "handles_deleted": 0,
+            "removed": true
+          }
+        },
+        "frame": "Response"
+      },
+      "declined": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "approval_declined",
+              "reason": "person"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "unavailable": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "approval_unavailable",
+              "reason": "no_presence"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "v": "ck-desktop-vault-actions-samples/v2"
+}

@@ -17,6 +17,7 @@ use subc_protocol::scope::{ScopeKind, ScopeStamp};
 use subc_protocol::Principal;
 
 use super::*;
+use crate::operator_confirmation::{confirmed, refused, StandIn};
 
 #[path = "operator_op_bodies.rs"]
 mod bodies;
@@ -322,6 +323,250 @@ fn remove(id: &str) -> Value {
     json!({"op":"admin.remove", "v":1, "id":id})
 }
 
+fn seed_removal(rig: &Rig) -> String {
+    rig.put_key();
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            "fixture",
+            SelectorKind::Exact,
+            ID,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    admin_surface::apply_unlocked(
+        &rig.store,
+        credentials_core::AdminOpBody::MintHandle {
+            v: 1,
+            id: ID.into(),
+        },
+        "fixture",
+    )
+    .unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn operator_remove_requires_confirmed_on_the_desktop_route() {
+    let rig = Rig::new(vec![]);
+    let handle = seed_removal(&rig);
+    let store = Arc::clone(&rig.store);
+    let stand = StandIn::attach(
+        &rig.admin,
+        Ok(confirmed()),
+        Some(Box::new(move || {
+            assert!(
+                store.meta(ID).is_ok(),
+                "credential was removed before confirmation"
+            );
+        })),
+    );
+    rig.bind_desktop().await;
+
+    let reply = rig.request(OP_OPERATOR_OP, remove(ID)).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap(),
+        json!({
+            "result":{"removed":true,"handles_deleted":1},
+        })
+    );
+    assert!(matches!(rig.store.meta(ID), Err(StoreOpError::NotFound)));
+    assert!(matches!(
+        rig.store.resolve_handle(&handle),
+        Err(StoreOpError::NotFound)
+    ));
+    let requests = stand.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&requests[0]).unwrap(),
+        json!({
+            "op":"operator.confirm", "kind":"operation", "operation":"admin.remove",
+            "summary":"Delete the sign-in apikey:operator-fixture from this computer. This can't be undone.",
+            "route_channel":CHANNEL, "route_epoch":EPOCH,
+        })
+    );
+}
+
+async fn assert_remove_refusal(daemon_reply: Option<Result<Value, &'static str>>, error: Value) {
+    let rig = Rig::new(vec![]);
+    let handle = seed_removal(&rig);
+    rig.bind_desktop().await;
+    let stand = daemon_reply.map(|reply| StandIn::attach(&rig.admin, reply, None));
+    let before = store_rows(&rig, false);
+    assert_eq!(before["read_grants"].len(), 1);
+    assert_eq!(before["handles"].len(), 1);
+    let audit = rig.store.audit_tip().unwrap();
+
+    let reply = rig.request(OP_OPERATOR_OP, remove(ID)).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap(),
+        json!({"result":{"error":error}})
+    );
+    assert!(
+        store_rows(&rig, false) == before,
+        "refusal changed the store"
+    );
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert!(
+        rig.engine.get(ID, None, true).await.is_ok(),
+        "credential no longer serves"
+    );
+    assert!(rig.store.resolve_handle(&handle).is_ok_and(|id| id == ID));
+    if let Some(stand) = stand {
+        assert_eq!(stand.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn operator_remove_person_decline_preserves_record_handles_and_grants() {
+    assert_remove_refusal(
+        Some(Ok(refused("operator_declined", json!({"reason":"person"})))),
+        json!({"code":"approval_declined","class":"permanent","reason":"person"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn operator_remove_backoff_preserves_record_handles_grants_and_retry_delay() {
+    assert_remove_refusal(
+        Some(Ok(refused("operator_declined", json!({"reason":"backoff","retry_after_ms":725})))),
+        json!({"code":"approval_declined","class":"permanent","reason":"backoff","retry_after_ms":725}),
+    ).await;
+}
+
+#[tokio::test]
+async fn operator_remove_unavailable_preserves_record_handles_and_grants() {
+    for (reply, reason) in [
+        (
+            Ok(refused(
+                "operator_presence_unavailable",
+                json!({"reason":"no_presence"}),
+            )),
+            "no_presence",
+        ),
+        (
+            Ok(refused(
+                "operator_presence_unavailable",
+                json!({"reason":"timeout"}),
+            )),
+            "timeout",
+        ),
+        (Err("timeout"), "timeout"),
+        (Err("provider_error"), "provider_error"),
+        (
+            Ok(json!({"op":"operator.confirm","outcome":"not-confirmed"})),
+            "provider_error",
+        ),
+    ] {
+        assert_remove_refusal(
+            Some(reply),
+            json!({"code":"approval_unavailable","class":"transient","reason":reason}),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn operator_remove_daemon_protocol_refusals_are_store_errors() {
+    for code in ["operator_summary_invalid", "operator_request_not_permitted"] {
+        let error = credentials_core::agent_secret::SecretError::StoreError.body();
+        assert_eq!(error["error"]["code"], "store_error");
+        assert_eq!(error["error"]["class"], "transient");
+        assert_remove_refusal(Some(Ok(refused(code, Value::Null))), error["error"].clone()).await;
+    }
+}
+
+#[tokio::test]
+async fn operator_remove_without_daemon_is_refused() {
+    assert_remove_refusal(
+        None,
+        json!({"code":"approval_unavailable","class":"transient","reason":"unsupported_platform"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn operator_remove_missing_id_keeps_not_found_without_prompting() {
+    let rig = Rig::new(vec![]);
+    let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    rig.bind_desktop().await;
+    assert_refusal(
+        rig.request(OP_OPERATOR_OP, remove("apikey:missing")).await,
+        "not_found",
+        "permanent",
+        "The requested item was not found.",
+    );
+    assert!(stand.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn operator_remove_protected_keys_keep_their_refusals_without_prompting() {
+    use credentials_core::federation::VAULT_TRANSFER_ID;
+
+    let rig = Rig::new(vec![]);
+    rig.store
+        .create(
+            VAULT_TRANSFER_ID,
+            &VaultRecord::new_static(CredentialKind::KemKey, "fixture", b"inert".to_vec(), None),
+        )
+        .unwrap();
+    let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    rig.bind_desktop().await;
+    let audit = rig.store.audit_tip().unwrap();
+    for (id, code, message) in [
+        (
+            VAULT_TRANSFER_ID,
+            "transfer_key_protected",
+            "This operation is not permitted on the transfer key.",
+        ),
+        (
+            "kem:vault-transfer:missing",
+            "transfer_key_protected",
+            "This operation is not permitted on the transfer key.",
+        ),
+        (
+            "signing:policy-root:missing",
+            "policy_root_protected",
+            "The policy root cannot be changed by this operation.",
+        ),
+    ] {
+        assert_refusal(
+            rig.request(OP_OPERATOR_OP, remove(id)).await,
+            code,
+            "permanent",
+            message,
+        );
+    }
+    assert!(stand.requests.lock().unwrap().is_empty());
+    assert!(rig.store.meta(VAULT_TRANSFER_ID).is_ok());
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+}
+
+#[tokio::test]
+async fn operator_remove_confirmation_does_not_gate_grant_revoke() {
+    let rig = Rig::new(vec![]);
+    seed_removal(&rig);
+    let stand = StandIn::attach(
+        &rig.admin,
+        Ok(refused("operator_declined", json!({"reason":"person"}))),
+        None,
+    );
+    rig.bind_desktop().await;
+    let reply = rig.request(OP_OPERATOR_OP, json!({
+        "op":"admin.grant_revoke_v2","v":2,"principal_kind":"reserved","principal_id":"fixture",
+        "selector_kind":"exact","selector":ID,"operation":"read",
+    })).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert!(serde_json::from_slice::<Value>(&reply.body).unwrap()["result"]["error"].is_null());
+    assert!(store_rows(&rig, false)["read_grants"].is_empty());
+    assert!(stand.requests.lock().unwrap().is_empty());
+}
+
 pub(super) fn reserved(module_id: &str) -> Principal {
     Principal::Reserved {
         module_id: module_id.into(),
@@ -623,6 +868,7 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
 
     let operator = fixture.copy_fixture("operator");
     let admin = fixture.copy_fixture("admin");
+    StandIn::attach(&operator.admin, Ok(confirmed()), None);
     operator.bind_desktop().await;
     admin.bind(EPOCH, Principal::Direct, None, None).await;
     let initial_audit = fixture.store.read_audit(None).unwrap();
@@ -802,6 +1048,7 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
 async fn operator_op_stamp_never_waives_admin_proof_and_audits_its_own_actor() {
     let operator = Rig::new(vec![]);
     let admin = Rig::new(vec![]);
+    StandIn::attach(&operator.admin, Ok(confirmed()), None);
     for rig in [&operator, &admin] {
         rig.put_key();
         rig.bind_desktop().await;
@@ -840,6 +1087,7 @@ async fn operator_op_stamp_never_waives_admin_proof_and_audits_its_own_actor() {
 #[tokio::test]
 async fn operator_op_accepts_params_at_the_size_cap_but_not_one_byte_over() {
     let rig = Rig::new(vec![]);
+    StandIn::attach(&rig.admin, Ok(confirmed()), None);
     rig.put_key();
     rig.bind_desktop().await;
     let tip = rig.store.audit_tip().unwrap();
@@ -877,6 +1125,7 @@ async fn operator_op_allow_list_and_typed_failures_precede_writes() {
 
 async fn check_operator_failures(mut capture: impl FnMut(&'static str, &Frame)) {
     let rig = Rig::new(vec![]);
+    StandIn::attach(&rig.admin, Ok(confirmed()), None);
     rig.put_key();
     rig.bind_desktop().await;
     let root = admin_surface::apply_unlocked(
@@ -1023,7 +1272,10 @@ async fn operator_op_rebind_while_waiting_for_the_id_lock_writes_nothing() {
     tokio::join!(
         async {
             let mutation = serve_operator(
-                RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
+                RouteRequest::decode(frame(
+                    OP_OPERATOR_OP,
+                    json!({"op":"admin.logout","v":1,"id":ID}),
+                )),
                 &writer,
                 &rig.admin,
                 &rig.store,
@@ -1071,7 +1323,10 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
         let bind = rig.admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
         let (writer, mut replies) = mpsc::channel(1);
         let mutation = serve_operator(
-            RouteRequest::decode(frame(OP_OPERATOR_OP, remove(ID))),
+            RouteRequest::decode(frame(
+                OP_OPERATOR_OP,
+                json!({"op":"admin.logout","v":1,"id":ID}),
+            )),
             &writer,
             &rig.admin,
             &rig.store,
@@ -1097,9 +1352,12 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
             replies.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        assert!(matches!(rig.store.meta(ID), Err(StoreOpError::NotFound)));
+        assert!(matches!(rig.store.get(ID), Err(StoreOpError::NeedsReauth)));
         let audit = rig.store.read_audit(None).unwrap();
-        let row = audit.iter().find(|row| row.op == "remove").unwrap();
+        let row = audit
+            .iter()
+            .find(|row| row.op == "invalidate" && row.credential_id.as_deref() == Some(ID))
+            .unwrap();
         assert_eq!(row.actor, "operator_app:alfonso-desktop");
     });
 }
@@ -1150,6 +1408,13 @@ async fn assert_remove_serializes_behind_refresh() {
         release: tokio::sync::Barrier::new(2),
     });
     let rig = Rig::new(vec![adapter.clone()]);
+    let prompt = Arc::new(tokio::sync::Notify::new());
+    let prompted = Arc::clone(&prompt);
+    StandIn::attach(
+        &rig.admin,
+        Ok(confirmed()),
+        Some(Box::new(move || prompted.notify_one())),
+    );
     let id = "oauth:operator-fixture";
     rig.store
         .create(id, &oauth_record(adapter.name(), Some(0)))
@@ -1175,7 +1440,7 @@ async fn assert_remove_serializes_behind_refresh() {
     tokio::select! {
         biased;
         _ = &mut mutation => panic!("the op completed before the refresh released its lock"),
-        _ = ready(()) => {},
+        _ = prompt.notified() => {},
     }
     // Drain the single blocking worker while the refresh still holds the id lock.
     // A remove submitted without waiting for the lock would run before this marker.

@@ -123,6 +123,8 @@ async fn operator_op_extends_historical_audit_and_cli_shows_both_actors() {
         ));
         let vault_id = credentials_core::vault_id_for(&vault.data_dir()).unwrap();
         let admin = AdminSurface::new(engine, mac_key, vault_id, key_id);
+        use claustrum_module_probe::operator_confirmation::{confirmed, StandIn};
+        StandIn::attach(&admin, Ok(confirmed()), None);
         admin.record_desktop_bind_for_test(CHANNEL, EPOCH);
         let bind = admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
         let epochs = RouteEpochMap::new([(CHANNEL, EPOCH)].into());

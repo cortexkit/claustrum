@@ -7184,6 +7184,28 @@ existing audit chain and the actor `operator_app:alfonso-desktop`. An epoch
 change before the store-worker hand-off prevents a write. After the hand-off
 the mutation can commit, but no reply is delivered to the new epoch.
 
+On this route, `admin.remove` permanently removes a stored sign-in only after
+the computer's check (such as Touch ID, Windows Hello, or a password). Missing
+or protected ids keep their normal refusals without prompting. For an existing,
+removable id, the vault asks the daemon on the request's channel and epoch with
+`kind: "operation"` and `operation: "admin.remove"`. It shows:
+`Delete the sign-in <credential id> from this computer. This can't be undone.` If the id cannot fit
+in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
+“Delete a stored sign-in from this computer. This can't be undone.”
+
+| Refusal | Class | Reason |
+|---|---|---|
+| `approval_declined` | `permanent` | `person`, `backoff` (with `retry_after_ms` when applicable), `route_closed`, `caller_cancelled`, or `module_closed` |
+| `approval_unavailable` | `transient` | `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, or `provider_error` |
+
+The refusal is under `Response.result.error`. An unavailable client gives
+`unsupported_platform`; transport or unexpected replies give `provider_error`
+(or `timeout` on deadline). A daemon rejection of the vault's own request as
+`operator_summary_invalid` or `operator_request_not_permitted` gives a transient
+`store_error`. A confirmation refusal leaves the sign-in, its handles, and its
+grants unchanged. There is no setting for this check, and it does not apply to
+`ck auth remove` or authenticated `admin.op` requests.
+
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
 long-lived token with a current end-date row. The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
@@ -7869,6 +7891,15 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 
 Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
 are on master and CI is green. The tag is immutable once created.
+
+The additive `crates/credentials-module/tests/fixtures/desktop-vault-actions-v2/`
+directory records `admin.remove` replies after confirmation, a person's decline,
+and unavailable operator presence. The v1 corpus is unchanged. To regenerate
+the v2 file and its checksum:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_vault_removal_samples_are_producer_generated_and_pinned
+```
 
 ## 22. Desktop key creation (`gateway.create`, `apikey.create`)
 

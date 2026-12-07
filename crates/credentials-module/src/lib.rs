@@ -27,6 +27,9 @@ pub mod manifest_identity;
 pub mod manifest_propose;
 #[cfg(not(test))]
 pub mod operator_admission;
+#[cfg(all(not(test), feature = "test-support"))]
+#[path = "../tests/support/operator_confirmation.rs"]
+pub mod operator_confirmation;
 mod plan_warnings;
 pub mod secret_phone;
 pub mod secret_use;

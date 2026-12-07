@@ -4,7 +4,9 @@ use std::path::Path;
 use serde_json::Map;
 
 use super::*;
-use crate::operator_op_tests::desktop_samples::{capture_operator, sample};
+use crate::operator_op_tests::desktop_samples::{
+    capture_operator, capture_operator_remove, sample,
+};
 
 const KEY: &str = "fixture-private-api-key";
 const CODE: &str = "fixture-private-oauth-code";
@@ -480,15 +482,32 @@ async fn desktop_vault_actions_samples_are_producer_generated_and_pinned() {
         );
     }
     let keys = serde_json::to_string_pretty(&super::key_samples::capture().await).unwrap() + "\n";
-    pin_samples(&[
-        ("desktop-vault-actions.json", bytes.as_bytes()),
-        ("desktop-key-create.json", keys.as_bytes()),
-    ]);
+    pin_samples(
+        "desktop-vault-actions-v1",
+        &[
+            ("desktop-vault-actions.json", bytes.as_bytes()),
+            ("desktop-key-create.json", keys.as_bytes()),
+        ],
+    );
 }
 
-fn pin_samples(files: &[(&str, &[u8])]) {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desktop-vault-actions-v1");
+#[tokio::test]
+async fn desktop_vault_removal_samples_are_producer_generated_and_pinned() {
+    let corpus = json!({
+        "v":"ck-desktop-vault-actions-samples/v2",
+        "operator.op":{"admin.remove":capture_operator_remove().await},
+    });
+    let bytes = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
+    pin_samples(
+        "desktop-vault-actions-v2",
+        &[("desktop-vault-removal.json", bytes.as_bytes())],
+    );
+}
+
+fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(version);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     if emit {
         fs::create_dir_all(&directory).unwrap();

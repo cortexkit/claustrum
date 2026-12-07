@@ -97,7 +97,7 @@ impl std::fmt::Debug for AdminApplyError {
     }
 }
 
-fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
+pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
     if !op.has_valid_schema_version() {
         return Err(AdminApplyError::UnsupportedSchemaVersion {
             version: op.schema_version(),
@@ -401,6 +401,15 @@ impl AdminSurface {
         &self,
     ) -> Option<&dyn crate::desktop_confirm::OperatorConfirmation> {
         self.desktop_confirmation.get().map(Arc::as_ref)
+    }
+
+    pub(crate) async fn preflight_operator_remove(&self, id: &str) -> Result<(), StoreOpError> {
+        let store = Arc::clone(self.engine.store());
+        let id = id.to_owned();
+        // The confirmation wait must not hold the engine's credential lock.
+        tokio::task::spawn_blocking(move || store.preflight_remove(&id))
+            .await
+            .unwrap_or_else(|_| Err(StoreOpError::Store("remove preflight task failed".into())))
     }
 
     #[allow(dead_code)] // The daemon binary owns the GitHub picker and clone routes.

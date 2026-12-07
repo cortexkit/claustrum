@@ -59,6 +59,9 @@ mod manifest_propose;
 mod module_secret;
 mod operator_admission;
 #[cfg(test)]
+#[path = "../tests/support/operator_confirmation.rs"]
+mod operator_confirmation;
+#[cfg(test)]
 #[path = "../tests/support/operator_op.rs"]
 mod operator_op_tests;
 mod org_learner;
@@ -4474,6 +4477,31 @@ mod tests {
                 "bind-no-project/v1",
                 "caller-attestation/v1"
             ]
+        );
+    }
+
+    #[test]
+    fn the_manifest_leaves_operator_remove_out_of_confirm_operations() {
+        fn declares_remove(value: &serde_json::Value, in_confirm_operations: bool) -> bool {
+            match value {
+                serde_json::Value::Object(entries) => entries.iter().any(|(key, value)| {
+                    (in_confirm_operations && key == "admin.remove")
+                        || declares_remove(
+                            value,
+                            in_confirm_operations || key == "confirm_operations",
+                        )
+                }),
+                serde_json::Value::Array(values) => values
+                    .iter()
+                    .any(|value| declares_remove(value, in_confirm_operations)),
+                serde_json::Value::String(name) => in_confirm_operations && name == "admin.remove",
+                _ => false,
+            }
+        }
+        let manifest = serde_json::to_value(manifest("claustrum", None)).unwrap();
+        assert!(
+            !declares_remove(&manifest, false),
+            "a declared operation can skip the system prompt"
         );
     }
 

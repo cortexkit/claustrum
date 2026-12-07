@@ -1936,6 +1936,30 @@ impl EncryptedStore {
         })
     }
 
+    /// Check whether removal can proceed before asking the operator to confirm.
+    /// This reads only existence and protection state, and does not replace the
+    /// checks in `remove_audited` after the operator answers.
+    pub fn preflight_remove(&self, credential_id: &str) -> Result<(), StoreOpError> {
+        check_github_app_companion_id(credential_id)?;
+        self.check_vault_transfer_key_writable(credential_id)?;
+        self.store
+            .with_read(|conn| {
+                if super::gh_manifests::policy_root_mutation_protected(conn, credential_id)? {
+                    return Ok(Err(StoreOpError::PolicyRootProtected));
+                }
+                if conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1)",
+                    [credential_id],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    Ok(Ok(()))
+                } else {
+                    Ok(Err(StoreOpError::NotFound))
+                }
+            })
+            .map_err(StoreOpError::from)?
+    }
+
     /// PERMANENTLY remove a credential: delete the row, its refresh intent, and its
     /// handle rows, appending a `Remove` audit entry — all in ONE fenced transaction.
     /// The audit chain keeps the credential's full history (append-only; removal is

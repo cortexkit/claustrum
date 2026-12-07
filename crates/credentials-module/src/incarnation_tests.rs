@@ -44,6 +44,27 @@ fn assert_not_found(answer: read_surface::GetOutcome) {
 }
 
 #[tokio::test]
+async fn token_key_fields_are_not_an_ordinary_handle_or_scoped_payload() {
+    let (surface, _admin, store) = scoped_rig(188);
+    let id = "tokenkey:appstoreconnect";
+    store.store_token_key_audited(id, b"inert field set".to_vec(), &[], &["connector".into()], false, "test").unwrap();
+    store.create_read_grant_audited("reserved", "entorhinal", SelectorKind::Category,
+        "connector", GrantOperation::Read, AuditCtx::admin(AuditOp::GrantCreate)).unwrap();
+
+    let handle = read_surface::GetParams {
+        handle: handle_for(&store, id), min_ttl_ms: None, force_refresh: false,
+    };
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(reserved("entorhinal")));
+    let params = serde_json::from_value(json!({"credential_id": id})).unwrap();
+    for answer in [surface.get(77, &handle).await, surface.get_scoped(&caller, &params).await] {
+        let read_surface::GetOutcome::Err { error } = answer else {
+            panic!("a read returned the stored field set");
+        };
+        assert_eq!(error.code, read_surface::ReadError::KindNotGettable);
+    }
+}
+
+#[tokio::test]
 async fn open_resolution_does_not_hold_another_connections_refusal_counter() {
     use std::future::{poll_fn, Future};
     use std::task::Poll;

@@ -85,6 +85,7 @@ pub(super) fn refuse_incoming_agent_ssh(record: &VaultRecord) -> Result<(), Stor
 }
 
 fn check_overwrite_input(credential_id: &str, record: &VaultRecord) -> Result<(), StoreOpError> {
+    refuse_token_key_deposit(credential_id, record.kind)?;
     check_github_app_companion_id(credential_id)?;
     refuse_incoming_agent_ssh(record)?;
     refuse_short_term_bedrock_key(record)
@@ -415,6 +416,7 @@ impl EncryptedStore {
         mut categories: Vec<String>,
         actor: &str,
     ) -> Result<(), StoreOpError> {
+        refuse_token_key_deposit(credential_id, record.kind)?;
         if categories.is_empty()
             || !categories
                 .iter()
@@ -503,6 +505,7 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<VaultRecord, StoreOpError> {
+        refuse_token_key_deposit(credential_id, record.kind)?;
         refuse_incoming_agent_ssh(record)?;
         validate_deposit_credential_id(credential_id)?;
         refuse_short_term_bedrock_key(record)?;
@@ -598,7 +601,19 @@ impl EncryptedStore {
             Ok(record) => record,
             Err(error) => return Ok(Err(error)),
         };
-        let blob = match self.seal_record(credential_id, &record) {
+        self.insert_prepared_record_in_tx(tx, credential_id, &record, now, categories)
+            .map(|result| result.map(|()| record.identity))
+    }
+
+    pub(super) fn insert_prepared_record_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        record: &VaultRecord,
+        now: i64,
+        categories: Option<&[String]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let blob = match self.seal_record(credential_id, record) {
             Ok(blob) => blob,
             Err(error) => return Ok(Err(error)),
         };
@@ -642,7 +657,7 @@ impl EncryptedStore {
             // constrains a type no reachable writer goes through. Three visible copies
             // under three contracts beat one helper hiding which contract it is serving.
             if n > 0 {
-                write_token_end_tx(tx, credential_id, &record)?;
+                write_token_end_tx(tx, credential_id, record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -666,7 +681,7 @@ impl EncryptedStore {
         if changed == 0 {
             return Ok(Err(StoreOpError::AlreadyExists));
         }
-        Ok(Ok(record.identity))
+        Ok(Ok(()))
     }
 
     /// Replace or clear the complete SSH enrollment in the same transaction that

@@ -194,6 +194,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::NotSigningKey
         | E::ConditionHomeOwned
         | E::KindMismatch { .. }
+        | E::TokenKeyWriteReserved
         | E::InvalidCredentialId
         | E::InvalidCategoryName
         | E::InvalidServiceName { .. }

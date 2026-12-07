@@ -2178,6 +2178,7 @@ fn apply_inner(
             mode,
             ..
         } => {
+            crate::store::refuse_token_key_deposit(&id, record.kind)?;
             crate::store::validate_deposit_credential_id(&id)?;
             let ctx = AuditCtx::route_admin(audit_op.to_audit_op(), actor);
             match mode {
@@ -2213,6 +2214,7 @@ fn apply_inner(
             clear_identity,
             ..
         } => {
+            crate::store::refuse_token_key_deposit(&id, record.kind)?;
             crate::store::validate_deposit_credential_id(&id)?;
             *deposit_identity = Some(store.overwrite_audited_with_identity(
                 &id,

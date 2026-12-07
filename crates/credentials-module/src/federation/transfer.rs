@@ -126,6 +126,8 @@ pub enum Ineligible {
     SigningKey,
     /// An HPKE key the vault exercises and never serves.
     KemKey,
+    /// A provider key whose fields never leave the vault.
+    TokenKey,
     /// A cookie with an expiry, which the store would refuse to seal at accept.
     CookieExpiry,
     /// The vault's own transfer key.
@@ -142,6 +144,7 @@ impl Ineligible {
             Self::Oauth => "oauth",
             Self::SigningKey => "signing_key",
             Self::KemKey => "kem_key",
+            Self::TokenKey => "token_key",
             Self::CookieExpiry => "cookie_expiry",
             Self::TransferKey => "transfer_key",
             Self::RemoteRecord => "remote_record",
@@ -172,6 +175,7 @@ pub fn transfer_eligibility(
         CredentialKind::Oauth => return Err(Ineligible::Oauth),
         CredentialKind::SigningKey => return Err(Ineligible::SigningKey),
         CredentialKind::KemKey => return Err(Ineligible::KemKey),
+        CredentialKind::TokenKey => return Err(Ineligible::TokenKey),
     }
     if has_oauth || has_refresh_adapter {
         return Err(Ineligible::Oauth);
@@ -288,9 +292,6 @@ impl std::fmt::Debug for ValidBody {
 /// this version, the eligibility allowlist, a valid id equal to the aad's, a valid
 /// identity, plan tier, categories and provider ids, and a non-empty payload.
 fn validate_body(body: TransferBody, aad: &TransferAad) -> Result<ValidBody, &'static str> {
-    if body.version != TRANSFER_BODY_VERSION {
-        return Err("version");
-    }
     transfer_eligibility(body.kind, false, false, body.expires_at_ms)
         .map_err(Ineligible::reason)?;
     if body.credential_id != aad.credential_id {
@@ -446,6 +447,10 @@ impl TransferRefusal {
 
     fn body_invalid() -> Self {
         Self::new("transfer_body_invalid", "permanent")
+    }
+
+    fn is_body_refusal(&self) -> bool {
+        matches!(self.code, "transfer_body_invalid" | "kind_mismatch")
     }
 
     fn expired() -> Self {
@@ -721,6 +726,11 @@ fn open_transfer(
     if body.credential_id != aad.credential_id {
         return Err(TransferRefusal::seal_invalid());
     }
+    if body.version != TRANSFER_BODY_VERSION {
+        return Err(TransferRefusal::body_invalid());
+    }
+    credentials_core::store::refuse_token_key_deposit(&body.credential_id, body.kind)
+        .map_err(TransferRefusal::kind_mismatch)?;
     let size = plaintext.len();
     let valid = validate_body(body, &aad).map_err(|_| TransferRefusal::body_invalid())?;
     Ok((aad, valid, size))
@@ -849,12 +859,10 @@ async fn deliver_inner(
     // check, which belongs to the open step; anything that did not open stops here.
     let (aad, valid) = match opened {
         Ok((aad, valid, size)) => (aad, Ok((valid, size))),
-        Err(refusal) if refusal.code == TransferRefusal::body_invalid().code => {
-            match parse_transfer_aad(&sealed.aad) {
-                Some(aad) => (aad, Err(refusal)),
-                None => return Err(refusal.into()),
-            }
-        }
+        Err(refusal) if refusal.is_body_refusal() => match parse_transfer_aad(&sealed.aad) {
+            Some(aad) => (aad, Err(refusal)),
+            None => return Err(refusal.into()),
+        },
         Err(refusal) => return Err(refusal.into()),
     };
     if let Some(existing) = store
@@ -956,6 +964,7 @@ impl DeliveryReply {
                     | "transfer_conflict"
                     | "transfer_too_large"
                     | "transfer_body_invalid"
+                    | "kind_mismatch"
                     | "federation_setup_invalid"
                     | "not_found"
             ),
@@ -1614,7 +1623,7 @@ impl Transfers {
         ) {
             Ok((aad, valid, _)) => (aad, valid),
             Err(refusal) => {
-                let reason = if refusal.code == TransferRefusal::body_invalid().code {
+                let reason = if refusal.is_body_refusal() {
                     REJECT_BODY_INVALID
                 } else {
                     REJECT_REMOTE_SEAL_INVALID
@@ -1650,7 +1659,8 @@ impl Transfers {
                 StoreOpError::GitHubAppCompanionProtected => {
                     TransferRefusal::new("github_app_companion_protected", "permanent")
                 }
-                error @ StoreOpError::KindMismatch { .. } => TransferRefusal::kind_mismatch(error),
+                error @ (StoreOpError::KindMismatch { .. }
+                | StoreOpError::TokenKeyWriteReserved) => TransferRefusal::kind_mismatch(error),
                 StoreOpError::Encode(message)
                     if message.starts_with("transfer_replace_refused") =>
                 {
@@ -1792,6 +1802,87 @@ mod tests {
         assert_eq!(
             transfer_eligibility(CredentialKind::ApiKey, false, false, Some(1)),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn token_key_transfer_ingestion_rejects_kind_and_reserved_ids() {
+        use credentials_core::kem;
+
+        let sender_pem = Secret::new(kem::generate_key().unwrap());
+        let (sender_public, _) = kem::public_half(sender_pem.expose()).unwrap();
+        let receiver_pem = Secret::new(kem::generate_key().unwrap());
+        let (receiver_public, key_id) = kem::public_half(receiver_pem.expose()).unwrap();
+        let receiver = OwnKey {
+            self_id: format!("fed-computer:{}", "b".repeat(32)),
+            pem: receiver_pem,
+            key_id,
+        };
+        let sender = format!("fed-computer:{}", "a".repeat(32));
+
+        for (credential_id, kind, expected) in [
+            ("apikey:fixture", CredentialKind::ApiKey, None),
+            (
+                "apikey:fixture",
+                CredentialKind::TokenKey,
+                Some("kind_mismatch"),
+            ),
+            (
+                "tokenkey:appstoreconnect",
+                CredentialKind::ApiKey,
+                Some("kind_mismatch"),
+            ),
+        ] {
+            let aad = serde_json::to_vec(&TransferAad {
+                transfer_id: "c".repeat(32),
+                credential_id: credential_id.into(),
+                sender: sender.clone(),
+                receiver: receiver.self_id.clone(),
+                recipient_key_id: receiver.key_id.clone(),
+            })
+            .unwrap();
+            let plaintext = serde_json::to_vec(&TransferBody {
+                version: TRANSFER_BODY_VERSION,
+                credential_id: credential_id.into(),
+                kind,
+                payload: "aW5lcnQ=".into(),
+                categories: Vec::new(),
+                identity: WireIdentity::default(),
+                provider_ids: Vec::new(),
+                detected_plan: None,
+                expires_at_ms: None,
+            })
+            .unwrap();
+            let (enc, ciphertext) = kem::seal_auth(
+                sender_pem.expose(),
+                &receiver_public,
+                &plaintext,
+                TRANSFER_INFO,
+                &aad,
+            )
+            .unwrap();
+            let result = open_transfer(
+                &receiver,
+                &sender,
+                &sender_public,
+                &SealedTransfer {
+                    enc,
+                    ciphertext,
+                    aad,
+                },
+                None,
+            );
+            if let Some(code) = expected {
+                let refusal = result.unwrap_err();
+                assert_eq!((refusal.code, refusal.class), (code, "permanent"));
+                assert!(!classify_delivery(&json!({"error": refusal.body()})).keeps_row());
+            } else {
+                assert_eq!(result.unwrap().1.kind, CredentialKind::ApiKey);
+            }
+        }
+        assert_eq!(
+            transfer_eligibility(CredentialKind::TokenKey, false, false, None),
+            Err(Ineligible::TokenKey)
         );
     }
 

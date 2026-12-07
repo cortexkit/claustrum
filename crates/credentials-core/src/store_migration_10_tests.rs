@@ -1042,7 +1042,7 @@ fn migration_60_preserves_existing_grants_and_admits_only_exact_installation_gra
     let before_schema = other_schema(&store);
     let before_columns = columns_of(&store, "read_grants");
 
-    EncryptedStore::migrate(&store).unwrap();
+    migrate_through_for_test(&store, 60).unwrap();
     let schema = store.with_conn(read_schema_version).unwrap();
     assert_eq!(schema, 60);
     assert!(matches!(
@@ -1112,9 +1112,10 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 60);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 62);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
+    assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);
     assert_eq!(after.remove("declared_grant_sets"), Some(vec![]));
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
@@ -1286,9 +1287,10 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 60);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 62);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
+        assert_eq!(after.remove("stored_tokens"), Some(vec![]));
         remove_access_request_additions(&mut after);
         assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
@@ -1460,6 +1462,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
+    assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);
     for table in [
         "agent_policies",
@@ -2446,6 +2449,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
     };
 
     for (table, expected) in [
+        (
+            "stored_tokens",
+            vec![
+                column("credential_id", "TEXT", true, None, true),
+                column("incarnation", "TEXT", true, None, false),
+                column("exp_ms", "INTEGER", true, None, false),
+                column("sealed_token", "BLOB", true, None, false),
+            ],
+        ),
         (
             "credential_token_ends",
             vec![

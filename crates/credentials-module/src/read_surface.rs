@@ -3565,9 +3565,9 @@ impl ReadSurface {
                     return err(ReadError::TtlUnsatisfiable);
                 }
                 let record = refreshed.record;
-                if record.kind.is_vault_held_key() {
-                    // The handle resolved, so this is not an absence verdict. The vault
-                    // exercises held keys itself; their private payloads cannot leave `get`.
+                if !record.kind.payload_gettable() {
+                    // The handle resolved, but it does not authorize exposing key material
+                    // that the vault exercises itself.
                     return err(ReadError::KindNotGettable);
                 }
                 if record.payload.expose().is_empty() {
@@ -4447,9 +4447,9 @@ impl ReadSurface {
                     return err(ReadError::TtlUnsatisfiable);
                 }
                 let record = refreshed.record;
-                if record.kind.is_vault_held_key() {
-                    // The caller's read grant already authorized this record, so this is
-                    // not an absence verdict. Vault-held private keys cannot leave `get`.
+                if !record.kind.payload_gettable() {
+                    // A read grant does not authorize exposing key material that the
+                    // vault exercises itself.
                     return err(ReadError::KindNotGettable);
                 }
                 if record.payload.expose().is_empty() {

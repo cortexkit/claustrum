@@ -2020,9 +2020,10 @@ fn reject_incoming_tx(
     Ok(true)
 }
 
-fn check_transfer_kind(kind: &str) -> Result<(), StoreOpError> {
+fn check_transfer_kind(id: &str, kind: &str) -> Result<(), StoreOpError> {
     // The receive side admits exactly the static kinds a transfer may carry; the column
     // records which one, so nothing else can be written there.
+    super::token_keys::refuse_token_key_deposit_wire(id, kind)?;
     match kind {
         "api_key" | "dsn" | "cookie" | "opaque" => Ok(()),
         _ => Err(StoreOpError::Encode(format!(
@@ -2035,14 +2036,16 @@ fn check_transfer_kind(kind: &str) -> Result<(), StoreOpError> {
 /// material. Kept in step with the module's eligibility predicate, which is the one
 /// that refuses a body; this is the store's own last line.
 fn transferable_record(record: &VaultRecord) -> bool {
-    matches!(
-        record.kind,
+    match record.kind {
         CredentialKind::ApiKey
-            | CredentialKind::Dsn
-            | CredentialKind::Cookie
-            | CredentialKind::Opaque
-    ) && record.oauth.is_none()
-        && record.refresh_adapter.is_none()
+        | CredentialKind::Dsn
+        | CredentialKind::Cookie
+        | CredentialKind::Opaque => record.oauth.is_none() && record.refresh_adapter.is_none(),
+        CredentialKind::Oauth
+        | CredentialKind::SigningKey
+        | CredentialKind::KemKey
+        | CredentialKind::TokenKey => false,
+    }
 }
 
 impl EncryptedStore {
@@ -2359,7 +2362,7 @@ impl EncryptedStore {
             return Err(StoreOpError::InvalidCredentialId);
         }
         validate_deposit_credential_id(&new.credential_id)?;
-        check_transfer_kind(&new.kind)?;
+        check_transfer_kind(&new.credential_id, &new.kind)?;
         if new
             .categories
             .iter()
@@ -2487,6 +2490,7 @@ impl EncryptedStore {
         &self,
         acceptance: &TransferAcceptance,
     ) -> Result<TransferAcceptOutcome, StoreOpError> {
+        refuse_token_key_deposit(&acceptance.credential_id, acceptance.record.kind)?;
         // Signing keys are not transferable today. Reject enrollment metadata
         // independently as defense in depth: it is a receiving vault's decision.
         refuse_incoming_agent_ssh(&acceptance.record)?;

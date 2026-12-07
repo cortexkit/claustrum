@@ -135,7 +135,13 @@ impl EncryptedStore {
                 }
                 CredentialKind::Cookie => "account",
                 CredentialKind::ApiKey if record.refresh_adapter.is_none() => "api_key",
-                _ => continue,
+                CredentialKind::Oauth
+                | CredentialKind::ApiKey
+                | CredentialKind::TokenKey
+                | CredentialKind::Dsn
+                | CredentialKind::Opaque
+                | CredentialKind::SigningKey
+                | CredentialKind::KemKey => continue,
             };
             let state = RecordState::from_str(&row.get::<_, String>(4)?);
             let categories = crate::store::metadata::split_categories(row.get(5)?);

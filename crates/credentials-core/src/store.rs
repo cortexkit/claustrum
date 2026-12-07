@@ -72,6 +72,9 @@ mod grants;
 
 #[path = "store_credentials.rs"]
 mod credentials;
+#[path = "store_token_keys.rs"]
+mod token_keys;
+pub use token_keys::refuse_token_key_deposit;
 
 #[cfg(test)]
 #[path = "store_condition_tests.rs"]
@@ -890,6 +893,8 @@ pub enum StoreOpError {
         credential_id: String,
         stored_kind: CredentialKind,
     },
+    /// Token-key records and ids are reserved for the dedicated key writers.
+    TokenKeyWriteReserved,
     /// A credential id begins with `category:` or contains `|`, bytes reserved for category selectors and audit targets.
     InvalidCredentialId,
     /// A category name does not match `^[a-z][a-z0-9-]{1,31}$`.
@@ -1115,6 +1120,7 @@ impl std::fmt::Display for StoreOpError {
                 "'{credential_id}' holds a {}; remove it first with ck auth remove --id {credential_id} to store a different kind.",
                 stored_kind.as_str()
             ),
+            StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => f.write_str("invalid_category_name"),
             StoreOpError::InvalidServiceName { service } => write!(f, "Provider service {service:?} is invalid; use a non-empty name without colons, whitespace, control characters, '|' or the reserved '-gw-' marker."),
@@ -1249,7 +1255,9 @@ impl StoreOpError {
             StoreOpError::InvalidProviderId { .. } => Some("invalid_provider_id"),
             StoreOpError::InvalidGatewaySettings { .. } => Some("invalid_gateway_settings"),
             StoreOpError::GatewayFixed { .. } => Some("gateway_fixed"),
-            StoreOpError::KindMismatch { .. } => Some("kind_mismatch"),
+            StoreOpError::KindMismatch { .. } | StoreOpError::TokenKeyWriteReserved => {
+                Some("kind_mismatch")
+            }
             StoreOpError::InvalidPrincipal => Some("invalid_principal"),
             StoreOpError::DeclaredGrant { .. } | StoreOpError::SettingsGrant { .. } => {
                 Some("declared_grant")
@@ -2262,6 +2270,7 @@ impl EncryptedStore {
                 store_agent_secrets::rotate_agent_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
+                tx.execute("DELETE FROM stored_tokens", [])?;
 
                 // Re-seal the audit-key secret row under the new key.
                 tx.execute(

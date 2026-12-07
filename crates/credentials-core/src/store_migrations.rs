@@ -1121,6 +1121,25 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          DROP TABLE read_grants; \
          ALTER TABLE read_grants_v60 RENAME TO read_grants;",
     },
+    // Older binaries cannot decode token_key in an encrypted record. Advance the
+    // compatibility marker before a writer can put that kind on disk.
+    Migration {
+        version: 61,
+        statements: "SELECT 1;",
+    },
+    Migration {
+        version: 62,
+        statements: "CREATE TABLE stored_tokens (\
+            credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(credential_id) ON DELETE CASCADE, \
+            incarnation TEXT NOT NULL, \
+            exp_ms INTEGER NOT NULL, \
+            sealed_token BLOB NOT NULL\
+         ); \
+         CREATE TRIGGER stored_tokens_invalidate AFTER UPDATE OF state, incarnation ON credentials \
+         WHEN NEW.state != 'active' OR OLD.incarnation != NEW.incarnation BEGIN \
+             DELETE FROM stored_tokens WHERE credential_id = OLD.credential_id; \
+         END;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -38,6 +38,9 @@ pub enum CredentialKind {
     Oauth,
     /// A static API key (no refresh).
     ApiKey,
+    /// Provider fields the vault uses to mint short-lived tokens instead of serving
+    /// the stored fields themselves.
+    TokenKey,
     /// A database connection string.
     Dsn,
     /// A manually captured session-cookie header. The payload remains opaque, has no
@@ -71,6 +74,7 @@ impl CredentialKind {
         match self {
             Self::Oauth => "oauth",
             Self::ApiKey => "api_key",
+            Self::TokenKey => "token_key",
             Self::Dsn => "dsn",
             Self::Cookie => "cookie",
             Self::Opaque => "opaque",
@@ -82,7 +86,23 @@ impl CredentialKind {
     /// The vault exercises these keys itself; ordinary reads never serve their
     /// private payloads, even to a caller holding a get-capable handle.
     pub fn is_vault_held_key(self) -> bool {
-        matches!(self, Self::SigningKey | Self::KemKey)
+        match self {
+            Self::SigningKey | Self::KemKey => true,
+            Self::Oauth
+            | Self::ApiKey
+            | Self::TokenKey
+            | Self::Dsn
+            | Self::Cookie
+            | Self::Opaque => false,
+        }
+    }
+
+    /// Whether a read may return the stored payload rather than exercise the key.
+    pub fn payload_gettable(self) -> bool {
+        match self {
+            Self::SigningKey | Self::KemKey | Self::TokenKey => false,
+            Self::Oauth | Self::ApiKey | Self::Dsn | Self::Cookie | Self::Opaque => true,
+        }
     }
 }
 
@@ -861,6 +881,7 @@ mod tests {
     fn held_key_kinds_are_never_ordinary_payloads() {
         for kind in [CredentialKind::SigningKey, CredentialKind::KemKey] {
             assert!(kind.is_vault_held_key());
+            assert!(!kind.payload_gettable());
         }
         for kind in [
             CredentialKind::Oauth,
@@ -870,11 +891,25 @@ mod tests {
             CredentialKind::Opaque,
         ] {
             assert!(!kind.is_vault_held_key());
+            assert!(kind.payload_gettable());
         }
         assert_eq!(
             serde_json::to_string(&CredentialKind::KemKey).unwrap(),
             "\"kem_key\""
         );
+    }
+
+    #[test]
+    fn token_key_kind_is_not_a_held_key_or_an_ordinary_payload() {
+        let kind = CredentialKind::TokenKey;
+        assert_eq!(kind.as_str(), "token_key");
+        assert_eq!(serde_json::to_string(&kind).unwrap(), "\"token_key\"");
+        assert_eq!(
+            serde_json::from_str::<CredentialKind>("\"token_key\"").unwrap(),
+            kind
+        );
+        assert!(!kind.is_vault_held_key());
+        assert!(!kind.payload_gettable());
     }
 
     #[test]

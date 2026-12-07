@@ -59,7 +59,7 @@ impl ListAuthMethod {
 /// | `Oauth` | `antigravity` | `antigravity` |
 /// | `Oauth` | `anthropic`, `google`, `xai`, `kimi`, `meta`, `cursor`, `github-copilot`, `hosted-mcp` | `oauth` |
 /// | `Oauth` | `github_app`, `devin`, `digitalocean`, `snowflake`, `None`, any other | omitted |
-/// | `Dsn`, `Cookie`, `Opaque`, `SigningKey`, `KemKey` | anything | omitted |
+/// | `Dsn`, `Cookie`, `Opaque`, `SigningKey`, `KemKey`, `TokenKey` | anything | omitted |
 pub fn list_auth_method(
     kind: CredentialKind,
     refresh_adapter: Option<&str>,
@@ -82,6 +82,8 @@ pub fn list_auth_method(
             // omitted rather than guessed.
             _ => None,
         },
+        // A provider-minted token has no legacy list auth method.
+        CredentialKind::TokenKey => None,
         CredentialKind::Dsn
         | CredentialKind::Cookie
         | CredentialKind::Opaque
@@ -109,9 +111,10 @@ mod tests {
     use super::*;
     use crate::refresh_adapters::{devin, digitalocean, github_app, snowflake};
 
-    const ALL_KINDS: [CredentialKind; 7] = [
+    const ALL_KINDS: [CredentialKind; 8] = [
         CredentialKind::Oauth,
         CredentialKind::ApiKey,
+        CredentialKind::TokenKey,
         CredentialKind::Dsn,
         CredentialKind::Cookie,
         CredentialKind::Opaque,
@@ -160,7 +163,8 @@ mod tests {
                     | CredentialKind::Cookie
                     | CredentialKind::Opaque
                     | CredentialKind::SigningKey
-                    | CredentialKind::KemKey => None,
+                    | CredentialKind::KemKey
+                    | CredentialKind::TokenKey => None,
                 }
             };
             let mut adapters: Vec<Option<&str>> =

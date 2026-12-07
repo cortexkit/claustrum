@@ -1,11 +1,11 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
 use super::{
-    commit_admin, descriptor, has_flag, open_for_admin, open_sqlite, parse_credential_id, required,
-    resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp, AdminOpBody,
-    AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, MasterKey, MasterKeyError,
-    StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1,
-    ADMIN_OP_SCHEMA_V2,
+    commit_admin, descriptor, has_flag, open_admin_store, open_sqlite, parse_credential_id,
+    required, resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp,
+    AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, MasterKey,
+    MasterKeyError, StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
@@ -284,7 +284,8 @@ pub(crate) fn pem_wrap_private_key(pkcs8: &[u8]) -> String {
 }
 
 pub(super) fn cmd_rotate_master_key(global: &GlobalArgs) -> Result<(), CliError> {
-    let mut store = open_for_admin(global, false)?;
+    // Rotation heals recovery itself before deciding whether it may change either key slot.
+    let mut store = open_admin_store(global, false, None)?;
     let new_key = MasterKey::generate().map_err(|_| CliError::Io("csprng".to_string()))?;
     let new_key_id = new_key.key_id();
     let outcome = store.rotate_master_key_offline(

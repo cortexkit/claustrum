@@ -20,6 +20,22 @@ pub(super) fn load_or_create_audit_key(
     store: &SqliteStore,
     key: &MasterKey,
 ) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    load_audit_key(store, key, true)
+}
+
+/// Open the existing audit key without ever provisioning a new one.
+pub(super) fn load_existing_audit_key(
+    store: &SqliteStore,
+    key: &MasterKey,
+) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    load_audit_key(store, key, false)
+}
+
+fn load_audit_key(
+    store: &SqliteStore,
+    key: &MasterKey,
+    allow_create: bool,
+) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
     let binding = RecordBinding {
         credential_id: AUDIT_KEY_SECRET_NAME,
         record_version: AUDIT_KEY_RECORD_VERSION,
@@ -50,6 +66,10 @@ pub(super) fn load_or_create_audit_key(
             .try_into()
             .map_err(|_| StoreOpError::CorruptVault("audit key is not 32 bytes".to_string()))?;
         return Ok(Zeroizing::new(bytes));
+    }
+
+    if !allow_create {
+        return Err(StoreOpError::NotFound);
     }
 
     // No audit-key row. Only a brand-new (empty) vault may create one.

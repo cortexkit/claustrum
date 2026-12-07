@@ -16,8 +16,10 @@ mod vectors_test;
 mod words;
 mod wrap_file;
 
-use crate::secret::Secret;
+use crate::{audit::AuditOp, secret::Secret, store::EncryptedStore, usable, MasterKey};
 use chacha20poly1305::{aead::AeadInPlace, KeyInit, Tag, XChaCha20Poly1305};
+use claustrum_model::key::KeyId;
+use std::{fs, io, path::Path};
 use zeroize::Zeroizing;
 
 pub use derive::{derive_engram_key, derive_wrap_key, recovery_key_id};
@@ -53,6 +55,91 @@ pub fn generate_recovery_key() -> Result<RecoveryKey, getrandom::Error> {
     let mut bytes = Zeroizing::new([0; ENTROPY_BYTES]);
     getrandom::getrandom(bytes.as_mut_slice())?;
     Ok(Secret::new(*bytes))
+}
+
+pub(crate) fn repair_pending_change(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    master_key: &MasterKey,
+) -> io::Result<()> {
+    let conn = usable::open_store_read_only(&data_dir.join("store.db"))
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    match read_recovery_key(&conn, master_key) {
+        Ok(Some(confirmed)) => write_wrap_file(data_dir, &confirmed, master_key)?,
+        Ok(None) | Err(RecoveryRowError::Unreadable) => (),
+        Err(error) => return Err(io::Error::other(error)),
+    }
+    // If repair is interrupted before this commit, the confirmed words must already open the wrap.
+    store
+        .discard_pending_recovery_key()
+        .map_err(io::Error::other)
+}
+
+/// Remove obsolete named wraps after a replacement commits. Leave unrelated files alone.
+pub fn prune_other_wraps(data_dir: &Path, keep: KeyId) -> io::Result<()> {
+    let mut result = Ok(());
+    for entry in fs::read_dir(data_dir.join("recovery"))? {
+        let removed = entry.and_then(|entry| {
+            if wrap_file_key_id(&entry.file_name()).is_some_and(|id| id != keep) {
+                fs::remove_file(entry.path())?;
+            }
+            Ok(())
+        });
+        result = result.and(removed);
+    }
+    result
+}
+
+/// Render the recovery portion of status from plaintext only, without key access or a lease.
+pub fn status_lines(data_dir: &Path) -> io::Result<Vec<String>> {
+    let conn = usable::open_store_read_only(&data_dir.join("store.db"))
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let read = conn.unchecked_transaction().map_err(io::Error::other)?;
+    let confirmed = has_recovery_key(&read).map_err(io::Error::other)?;
+    let pending = has_pending_recovery_key(&read).map_err(io::Error::other)?;
+    let mut lines = Vec::new();
+    if confirmed {
+        let id: String = read
+            .query_row(
+                "SELECT payload_hash FROM audit_log WHERE op IN (?1, ?2, ?3) \
+                 ORDER BY seq DESC LIMIT 1",
+                [
+                    AuditOp::RecoveryKeyCreated.as_str(),
+                    AuditOp::RecoveryKeyReplaced.as_str(),
+                    AuditOp::RecoveryKeyImported.as_str(),
+                ],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid recovery key id",
+            ));
+        }
+        lines.push(format!("recovery key id {id}"));
+    } else {
+        lines.push("no recovery key kept: run ck auth recovery-key create".into());
+    }
+    if pending {
+        lines.push("recovery key change unfinished: it completes or is discarded when the vault next opens; \
+                    if this persists, stop the vault module and run ck auth recovery-key create --replace --discard-pending".into());
+    }
+    if confirmed {
+        let key_id = usable::read_db_key_id_read_only(&read);
+        match key_id.map(|id| read_wrap_file(data_dir, id)) {
+            Some(Ok(WrapRead::Present(file))) if Some(file.header_id()) == key_id => (),
+            Some(Err(_)) => lines.push(
+                "recovery wrap unreadable for the current master key: check permissions on recovery/".into(),
+            ),
+            _ => lines.push("recovery wrap missing for the current master key".into()),
+        }
+    }
+    Ok(lines)
 }
 
 fn seal_secret(

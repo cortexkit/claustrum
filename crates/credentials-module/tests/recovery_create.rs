@@ -1,0 +1,711 @@
+#![cfg(unix)]
+
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
+#[path = "support/terminal_cli.rs"]
+mod terminal_cli;
+
+use cortexkit_store::{
+    acquire_store_lease, open_sqlite, Isolation, StorageBackend, StorageDescriptor,
+};
+use cortexkit_test_support::{ckdev_binary, dev_command};
+use credentials_core::{
+    audit::{AlarmReason, AuditEntry, AuditOp},
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    recovery::{self, RecoveryChange, RecoveryChangeActor, RecoveryKey, WrapRead},
+    resolver::{self, KeySource, ResolverConfig},
+    secret::Secret,
+    store::{self, EncryptedStore},
+    test_support::TestTempDir,
+    usable::open_store_read_only,
+    MasterKey,
+};
+use rusqlite::{config::DbConfig, Connection};
+use std::{
+    fs, io,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const CREATE: &[&str] = &["recovery-key", "create"];
+const REPLACE: &[&str] = &["recovery-key", "create", "--replace"];
+const DISCARD: &[&str] = &["recovery-key", "create", "--replace", "--discard-pending"];
+
+struct Vault {
+    root: TestTempDir,
+    data: PathBuf,
+    key: PathBuf,
+}
+
+impl Vault {
+    fn new(label: &str) -> Self {
+        let root = TestTempDir::new(format!("recovery-create-{label}-{}", std::process::id()));
+        let path = root.canonicalize().unwrap();
+        Self {
+            root,
+            data: path.join("vault"),
+            key: path.join("master.key"),
+        }
+    }
+
+    fn initialized(label: &str) -> Self {
+        let vault = Self::new(label);
+        vault.bootstrap();
+        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let key = vault.master();
+        EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+        drop(EncryptedStore::open(sqlite, key).unwrap());
+        vault
+    }
+
+    fn bootstrap(&self) {
+        assert!(
+            self.output(&["bootstrap"]).status.success(),
+            "fixture bootstrap failed"
+        );
+    }
+
+    fn command_at(&self, args: &[&str], key_path: &Path) -> Command {
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        command
+            .args(args)
+            .arg("--data-dir")
+            .arg(&self.data)
+            .arg("--key-path")
+            .arg(key_path);
+        command
+    }
+
+    fn output(&self, args: &[&str]) -> Output {
+        self.command_at(args, &self.key).output().unwrap()
+    }
+
+    fn terminal(&self, args: &[&str]) -> (Option<i32>, Secret<String>) {
+        let (status, screen) = terminal_cli::run(self.command_at(args, &self.key), &[]);
+        (status.code(), Secret::new(screen))
+    }
+
+    fn terminal_with_redirect(
+        &self,
+        redirect: &str,
+    ) -> (Option<i32>, Secret<String>, Secret<String>) {
+        let child = self.command_at(CREATE, &self.key);
+        let capture = self.root.join("capture");
+        let mut shell = Command::new("sh");
+        for (name, value) in child.get_envs() {
+            if let Some(value) = value {
+                shell.env(name, value);
+            } else {
+                shell.env_remove(name);
+            }
+        }
+        isolated_cli::assert_isolated(&shell);
+        shell
+            .args(["-c", redirect, "recovery-test"])
+            .arg(&capture)
+            .arg(child.get_program())
+            .args(child.get_args());
+        let (status, screen) = terminal_cli::run(shell, &[]);
+        (
+            status.code(),
+            Secret::new(screen),
+            Secret::new(fs::read_to_string(capture).unwrap()),
+        )
+    }
+
+    fn descriptor(&self) -> StorageDescriptor {
+        StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: self.data.join("store.db").to_str().unwrap().into(),
+            },
+        }
+    }
+
+    fn master(&self) -> MasterKey {
+        resolver::resolve(
+            &ResolverConfig {
+                data_dir: self.data.clone(),
+                source: KeySource::OperatorPath {
+                    path: self.key.clone(),
+                },
+            },
+            None,
+        )
+        .unwrap()
+    }
+
+    fn store(&self) -> EncryptedStore {
+        EncryptedStore::open_for_recovery(open_sqlite(&self.descriptor()).unwrap(), self.master())
+            .unwrap()
+    }
+
+    fn connection(&self) -> Connection {
+        Connection::open(self.data.join("store.db")).unwrap()
+    }
+
+    fn read_only(&self) -> Connection {
+        open_store_read_only(&self.data.join("store.db")).unwrap()
+    }
+
+    fn status(&self) -> String {
+        let output = self.output(&["status"]);
+        assert!(output.status.success(), "status failed");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn wrap_path(&self) -> PathBuf {
+        self.data.join("recovery").join(format!(
+            "master-key.{}.wrapped",
+            self.master().key_id().to_hex()
+        ))
+    }
+
+    fn assert_keeps(&self, key: &RecoveryKey, id: &str) {
+        let conn = self.read_only();
+        assert!(!recovery::has_pending_recovery_key(&conn).unwrap());
+        let stored = recovery::read_recovery_key(&conn, &self.master())
+            .unwrap()
+            .unwrap();
+        assert!(
+            stored.expose() == key.expose(),
+            "confirmed row does not match the shown words"
+        );
+        assert!(self
+            .status()
+            .lines()
+            .any(|line| line == format!("recovery key id {id}")));
+        assert!(self.wrap_opens(key));
+    }
+
+    fn wrap_opens(&self, key: &RecoveryKey) -> bool {
+        let master = self.master();
+        match recovery::read_wrap_file(&self.data, master.key_id()).unwrap() {
+            WrapRead::Present(file) => file
+                .open(key)
+                .is_ok_and(|opened| opened.as_bytes() == master.as_bytes()),
+            _ => false,
+        }
+    }
+}
+
+fn assert_refusal(out: Output, exit: i32, code: &str) -> String {
+    assert_eq!(out.status.code(), Some(exit));
+    assert!(out.stdout.is_empty(), "refusal emitted stdout");
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.lines().any(|line| line == format!("refused: {code}")));
+    text
+}
+
+fn read_if_present(path: &Path) -> Option<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("could not snapshot file: {error}"),
+    }
+}
+
+fn recovery_output(
+    screen: &Secret<String>,
+    repair_message: Option<&str>,
+    replace: bool,
+) -> (RecoveryKey, String) {
+    let screen = screen.expose();
+    let mut lines = screen.lines();
+    if let Some(message) = repair_message {
+        assert!(
+            lines.next() == Some(message),
+            "expected the recovery heal diagnostic first"
+        );
+    }
+    assert!(
+        lines.next()
+            == Some("If done does not appear, keep these words only if ck auth status shows")
+    );
+    assert!(lines.next() == Some("their id after the vault next opens."));
+    let (key, id) = shown_key(&mut lines);
+    if replace {
+        assert!(
+            lines.next()
+                == Some("Previous words and exported files still open backups taken before")
+        );
+        assert!(
+            lines.next()
+                == Some("replacement. A restore using those older wraps can bring them back.")
+        );
+        assert!(
+            lines.next()
+                == Some("An older Engram copy still uses the previous key until resealed.")
+        );
+    }
+    assert!(lines
+        .next()
+        .is_some_and(|line| line == format!("done {id}")));
+    assert!(lines.next().is_none(), "unexpected extra terminal output");
+    (key, id)
+}
+
+fn shown_key<'a>(lines: &mut impl Iterator<Item = &'a str>) -> (RecoveryKey, String) {
+    let words_line = lines.next().expect("missing recovery words");
+    assert!(
+        words_line.split(' ').count() == 24
+            && words_line
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b' ')
+    );
+    let key = recovery::read_words(|line| {
+        line.push_str(words_line);
+        Ok(words_line.len())
+    })
+    .expect("the words must decode");
+    let id = recovery::recovery_key_id(&key);
+    assert!(lines
+        .next()
+        .is_some_and(|line| line == format!("recovery key id {id}")));
+    (key, id)
+}
+
+#[test]
+fn recovery_create_orders_usage_path_store_and_lease_checks() {
+    let vault = Vault::new("order");
+    let usage = vault.output(&["recovery-key", "create", "--discard-pending"]);
+    assert_eq!(usage.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&usage.stderr).contains("--discard-pending requires --replace"));
+    let unexpected = vault.output(&["recovery-key", "create", "unexpected-input-canary"]);
+    assert_eq!(unexpected.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&unexpected.stderr).contains("unexpected-input-canary"));
+    assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+    assert!(!vault.data.exists());
+    assert!(!vault.key.exists());
+
+    let recovery_dir = vault.data.join("recovery");
+    fs::create_dir_all(&recovery_dir).unwrap();
+    let link = vault.root.join("outside-link");
+    symlink(recovery_dir, &link).unwrap();
+    let key = link.join("key-file");
+    let output = vault.command_at(CREATE, &key).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(!key.exists());
+    assert!(!vault.data.join("store.db").exists());
+
+    fs::create_dir(vault.data.join("store.db")).unwrap();
+    assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+    assert_eq!(fs::read_dir(&vault.data).unwrap().count(), 2);
+    assert!(!vault.key.exists());
+    fs::remove_dir(vault.data.join("store.db")).unwrap();
+
+    // Even a broken key-source record is not consulted until the writer lease is won.
+    let vault = Vault::initialized("lease");
+    let _lease = acquire_store_lease(&vault.descriptor()).unwrap();
+    fs::write(vault.data.join("key-source"), b"malformed fixture").unwrap();
+    let output = vault.output(CREATE);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("this verb has no route path"));
+    assert!(!stderr.contains("malformed fixture"));
+}
+
+#[test]
+fn recovery_create_refuses_a_store_needing_migration_without_provisioning() {
+    let vault = Vault::new("bootstrap-only");
+    vault.bootstrap();
+    let before = vault.persisted_bytes();
+    let message = assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+    assert!(message.contains("start the vault once"));
+    assert!(vault.persisted_bytes() == before);
+    assert!(!vault.data.join("recovery").exists());
+}
+
+#[test]
+fn recovery_create_never_claims_an_unowned_or_foreign_sqlite_file() {
+    for (label, foreign) in [("unowned", false), ("foreign", true)] {
+        let vault = Vault::new(label);
+        fs::create_dir(&vault.data).unwrap();
+        if foreign {
+            let descriptor = StorageDescriptor {
+                module_id: "foreign-module".into(),
+                ..vault.descriptor()
+            };
+            drop(open_sqlite(&descriptor).unwrap());
+        } else {
+            vault
+                .connection()
+                .execute_batch("CREATE TABLE unrelated (value TEXT);")
+                .unwrap();
+        }
+        let before = vault.persisted_bytes();
+        {
+            let _lease = acquire_store_lease(&vault.descriptor()).unwrap();
+            let output = vault.output(CREATE);
+            assert_eq!(output.status.code(), Some(3));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("this verb has no route path"));
+        }
+        assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+        let after = vault.persisted_bytes();
+        assert!(after[0] == before[0] && after[2] == before[2]);
+        // A read-only SQLite connection may create an empty WAL and shared-memory
+        // sidecar. A WAL with only its header cannot contain changes to the store.
+        const WAL_HEADER_BYTES: usize = 32;
+        assert!(after[1]
+            .as_deref()
+            .is_none_or(|wal| wal.len() <= WAL_HEADER_BYTES));
+        assert!(!vault.key.exists());
+    }
+}
+
+impl Vault {
+    fn persisted_bytes(&self) -> [Option<Vec<u8>>; 3] {
+        ["store.db", "store.db-wal", "key-source"]
+            .map(|name| read_if_present(&self.data.join(name)))
+    }
+
+    fn rows(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.read_only()
+            .prepare("SELECT name, key_id, envelope FROM vault_secrets ORDER BY name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn audit(&self) -> Vec<AuditEntry> {
+        store::read_audit_read_only(&self.data.join("store.db"), None).unwrap()
+    }
+}
+
+#[test]
+fn recovery_create_terminal_refusal_preserves_clean_store_wal_and_custody_bytes() {
+    let vault = Vault::initialized("clean-refusal");
+    let before = vault.persisted_bytes();
+    assert!(before[0].is_some() && before[2].is_some());
+    assert_refusal(vault.output(CREATE), 10, "needs_terminal");
+    assert!(vault.persisted_bytes() == before);
+    assert!(!vault.data.join("recovery").exists());
+
+    // Resolving the provisioned current master key must not create the missing key-source file.
+    fs::remove_file(vault.data.join("key-source")).unwrap();
+    let before = vault.persisted_bytes();
+    assert_refusal(vault.output(CREATE), 10, "needs_terminal");
+    assert!(vault.persisted_bytes() == before);
+}
+
+#[test]
+fn recovery_create_requires_stdout_tty_and_limits_words_to_stdout() {
+    let vault = Vault::initialized("stdout-tty");
+    let (exit, screen, out) = vault.terminal_with_redirect(r#"file=$1; shift; exec "$@" >"$file""#);
+    assert_eq!(exit, Some(10));
+    assert!(screen.expose().lines().eq(["refused: needs_terminal"]));
+    assert!(out.expose().is_empty());
+    assert!(!vault.data.join("recovery").exists());
+
+    let (exit, screen, err) =
+        vault.terminal_with_redirect(r#"file=$1; shift; exec "$@" </dev/null 2>"$file""#);
+    assert_eq!(exit, Some(0));
+    assert!(err.expose().lines().eq([
+        "If done does not appear, keep these words only if ck auth status shows",
+        "their id after the vault next opens.",
+    ]));
+    let mut lines = screen.expose().lines();
+    let (key, id) = shown_key(&mut lines);
+    assert!(lines
+        .next()
+        .is_some_and(|line| line == format!("done {id}")));
+    assert!(lines.next().is_none(), "unexpected extra stdout");
+    vault.assert_keeps(&key, &id);
+}
+
+#[test]
+fn recovery_create_refuses_with_hot_wal_without_changing_logical_contents() {
+    let vault = Vault::initialized("hot-wal");
+    {
+        let writer = vault.connection();
+        writer
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        writer.execute(
+            "INSERT INTO vault_secrets (name, key_id, envelope) VALUES ('hot-wal-fixture', ?1, X'01')",
+            [vault.master().key_id().to_hex()],
+        ).unwrap();
+    }
+    assert!(fs::metadata(vault.data.join("store.db-wal")).unwrap().len() > 0);
+    let rows = vault.rows();
+    assert!(rows.iter().any(|(name, _, _)| name == "hot-wal-fixture"));
+    let audit = vault.audit();
+    let source = fs::read(vault.data.join("key-source")).unwrap();
+    assert_refusal(vault.output(CREATE), 10, "needs_terminal");
+    assert!(vault.rows() == rows);
+    assert!(vault.audit() == audit);
+    assert!(fs::read(vault.data.join("key-source")).unwrap() == source);
+    assert!(!vault.data.join("recovery").exists());
+}
+
+#[test]
+fn recovery_create_and_replace_publish_the_shown_key_and_audit_only_public_ids() {
+    let vault = Vault::initialized("create-and-replace");
+    let status = vault.status();
+    assert!(status
+        .lines()
+        .any(|line| line == "no recovery key kept: run ck auth recovery-key create"));
+    assert!(!status.contains("recovery wrap missing"));
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(0));
+    let (old, old_id) = recovery_output(&screen, None, false);
+    vault.assert_keeps(&old, &old_id);
+    let old_wrap = fs::read(vault.wrap_path()).unwrap();
+
+    // Close an ordinary writer to clean up the sidecars left by status's readers.
+    drop(open_sqlite(&vault.descriptor()).unwrap());
+    let prior = vault.persisted_bytes();
+    assert_refusal(vault.output(CREATE), 11, "recovery_key_exists");
+    assert!(vault.persisted_bytes() == prior);
+
+    let obsolete = vault
+        .wrap_path()
+        .with_file_name("master-key.0000000000000000.wrapped");
+    let unrelated = obsolete.with_file_name("notes");
+    fs::write(&obsolete, &old_wrap).unwrap();
+    fs::write(&unrelated, b"unrelated").unwrap();
+    // A replacement must work even when the previous row cannot be opened.
+    vault
+        .connection()
+        .execute(
+            "UPDATE vault_secrets SET envelope = X'00' WHERE name = 'recovery_key'",
+            [],
+        )
+        .unwrap();
+    let (exit, screen) = vault.terminal(REPLACE);
+    assert_eq!(exit, Some(0));
+    let (new, id) = recovery_output(&screen, Some(
+        "recovery maintenance failed: stop the vault module and run ck auth recovery-key create --replace",
+    ), true);
+    assert_ne!(id, old_id);
+    vault.assert_keeps(&new, &id);
+    assert!(!vault.wrap_opens(&old));
+    assert!(!obsolete.exists());
+    assert!(fs::read(unrelated).unwrap() == b"unrelated");
+
+    let audit = vault.audit();
+    assert_eq!(audit.len(), 2);
+    for (row, op, id) in [
+        (&audit[0], AuditOp::RecoveryKeyCreated, old_id),
+        (&audit[1], AuditOp::RecoveryKeyReplaced, id),
+    ] {
+        assert_eq!(row.op, op.as_str());
+        assert_eq!(row.actor, "offline-cli");
+        assert!(row.alarm);
+        assert_eq!(
+            row.alarm_reason.as_deref(),
+            Some(AlarmReason::AdminWrite.as_str())
+        );
+        assert!(row.credential_id.is_none());
+        assert_eq!(row.payload_hash.as_deref(), Some(id.as_str()));
+    }
+    assert!(vault.output(&["verify-audit"]).status.success());
+    fs::remove_file(vault.wrap_path()).unwrap();
+    assert!(vault
+        .status()
+        .lines()
+        .any(|line| line == "recovery wrap missing for the current master key"));
+}
+
+#[derive(Clone, Copy)]
+enum Unfinished {
+    OpenableWithInconclusiveRead,
+    Unopenable,
+}
+
+impl Unfinished {
+    const BOTH: [Self; 2] = [Self::OpenableWithInconclusiveRead, Self::Unopenable];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenableWithInconclusiveRead => "inconclusive",
+            Self::Unopenable => "unopenable",
+        }
+    }
+
+    fn diagnostic(self) -> &'static str {
+        match self {
+            Self::OpenableWithInconclusiveRead => "recovery maintenance failed: fix space or permissions on recovery/ and restart the vault module",
+            Self::Unopenable => "recovery maintenance failed: a recovery key change is unfinished: stop the vault module and run ck auth recovery-key create --replace --discard-pending",
+        }
+    }
+
+    fn arrange(self, vault: &Vault) -> (RecoveryKey, RecoveryKey, PathBuf) {
+        let kept = RecoveryKey::new([0x51; 32]);
+        let pending = RecoveryKey::new([0x52; 32]);
+        let store = vault.store();
+        store
+            .stage_recovery_key(RecoveryChange::Created, &kept)
+            .unwrap();
+        store.publish_recovery_wrap(&vault.data, &kept).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        store
+            .stage_recovery_key(RecoveryChange::Replaced, &pending)
+            .unwrap();
+        store.publish_recovery_wrap(&vault.data, &pending).unwrap();
+        drop(store);
+
+        assert!(vault.wrap_opens(&pending));
+        let current = vault.wrap_path();
+        let obsolete = current.with_file_name("master-key.0000000000000000.wrapped");
+        fs::copy(&current, &obsolete).unwrap();
+        match self {
+            Self::OpenableWithInconclusiveRead => {
+                // The exact name now has a symlink, which the reader treats as an
+                // inconclusive I/O error. Durable replacement can still publish there.
+                fs::remove_file(&current).unwrap();
+                symlink(&obsolete, &current).unwrap();
+                assert!(
+                    recovery::read_pending_recovery_key(&vault.read_only(), &vault.master())
+                        .unwrap()
+                        .is_some()
+                );
+                assert!(recovery::read_wrap_file(&vault.data, vault.master().key_id()).is_err());
+            }
+            Self::Unopenable => {
+                vault.connection().execute("UPDATE vault_secrets SET envelope = X'00' WHERE name = 'recovery_key_pending'", []).unwrap();
+                assert!(
+                    recovery::read_pending_recovery_key(&vault.read_only(), &vault.master())
+                        .is_err()
+                );
+            }
+        }
+        (kept, pending, obsolete)
+    }
+}
+
+#[test]
+fn recovery_create_refuses_unfinished_changes_and_discard_needs_a_terminal_before_writing() {
+    for kind in Unfinished::BOTH {
+        let vault = Vault::initialized(kind.label());
+        let (old, _, obsolete) = kind.arrange(&vault);
+        let rows = vault.rows();
+        let audit = vault.audit();
+        let wrap = vault.wrap_path();
+        let current_bytes = fs::read(&wrap).unwrap();
+        let current_link = fs::read_link(&wrap).ok();
+        let obsolete_bytes = fs::read(&obsolete).unwrap();
+        let status = vault.status();
+        assert!(status.contains(&format!(
+            "recovery key id {}",
+            recovery::recovery_key_id(&old)
+        )));
+        assert!(status.contains("recovery key change unfinished:"));
+        assert!(status.contains("ck auth recovery-key create --replace --discard-pending"));
+        if matches!(kind, Unfinished::OpenableWithInconclusiveRead) {
+            assert!(status.contains("recovery wrap unreadable for the current master key"));
+            assert!(!status.contains("recovery wrap missing"));
+        }
+
+        // Snapshot a cleanly closed store after the earlier read-only inspection.
+        drop(open_sqlite(&vault.descriptor()).unwrap());
+        let prior = vault.persisted_bytes();
+        for args in [CREATE, REPLACE] {
+            let message = assert_refusal(vault.output(args), 26, "recovery_change_unfinished");
+            assert!(message.lines().any(|line| line == "a recovery key change is unfinished: run ck auth recovery-key create --replace --discard-pending"));
+        }
+        assert_refusal(vault.output(DISCARD), 10, "needs_terminal");
+        assert!(vault.persisted_bytes() == prior);
+        assert!(vault.rows() == rows);
+        assert!(vault.audit() == audit);
+        assert!(fs::read(&wrap).unwrap() == current_bytes);
+        assert_eq!(fs::read_link(&wrap).ok(), current_link);
+        assert!(fs::read(&obsolete).unwrap() == obsolete_bytes);
+    }
+}
+
+#[test]
+fn recovery_create_repairs_the_confirmed_wrap_before_pending_delete_and_new_words() {
+    for kind in Unfinished::BOTH {
+        for (verb, row) in [("DELETE", "OLD"), ("INSERT", "NEW")] {
+            let vault = Vault::initialized(&format!("{}-{verb}", kind.label()));
+            let (old, pending, obsolete) = kind.arrange(&vault);
+            let confirmed_and_pending = vault.rows();
+            let audit = vault.audit();
+            vault
+                .connection()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER cut BEFORE {verb} ON vault_secrets \
+                 WHEN {row}.name = 'recovery_key_pending' \
+                 BEGIN SELECT RAISE(ABORT, 'recovery test cut'); END;"
+                ))
+                .unwrap();
+            let (exit, screen) = vault.terminal(DISCARD);
+            assert_eq!(exit, Some(1));
+            let expected = if verb == "DELETE" {
+                "error: could not repair the unfinished recovery key change"
+            } else {
+                "error: could not stage the recovery key change"
+            };
+            // Neither cut has reached the step that writes words or a public id.
+            assert!(screen.expose().lines().eq([kind.diagnostic(), expected]));
+            if verb == "DELETE" {
+                assert!(vault.rows() == confirmed_and_pending);
+            } else {
+                assert!(!recovery::has_pending_recovery_key(&vault.read_only()).unwrap());
+                assert!(vault.rows().into_iter().eq(confirmed_and_pending
+                    .into_iter()
+                    .filter(|(name, _, _)| name != "recovery_key_pending")));
+            }
+            assert!(vault.audit() == audit);
+            assert!(
+                obsolete.exists(),
+                "pruning is after successful confirmation"
+            );
+            assert!(vault.wrap_opens(&old));
+            assert!(!vault.wrap_opens(&pending));
+        }
+
+        let vault = Vault::initialized(&format!("{}-success", kind.label()));
+        let (old, _, obsolete) = kind.arrange(&vault);
+        let (exit, screen) = vault.terminal(DISCARD);
+        assert_eq!(exit, Some(0));
+        let (key, id) = recovery_output(&screen, Some(kind.diagnostic()), true);
+        vault.assert_keeps(&key, &id);
+        assert!(!vault.wrap_opens(&old));
+        assert!(!obsolete.exists());
+        assert_eq!(
+            vault.audit().last().unwrap().op,
+            AuditOp::RecoveryKeyReplaced.as_str()
+        );
+    }
+}
+
+#[test]
+fn recovery_create_and_other_offline_admin_opens_heal_before_refusing_the_command() {
+    for args in [CREATE, &["remove", "--id", "apikey:absent"]] {
+        let vault = Vault::initialized(args[0]);
+        let key = RecoveryKey::new([0x53; 32]);
+        let store = vault.store();
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &key)
+            .unwrap();
+        store.publish_recovery_wrap(&vault.data, &key).unwrap();
+        drop(store);
+
+        let out = vault.output(args);
+        if args == CREATE {
+            assert_refusal(out, 11, "recovery_key_exists");
+        } else {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+        }
+        let id = recovery::recovery_key_id(&key);
+        vault.assert_keeps(&key, &id);
+        let audit = vault.audit();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].op, AuditOp::RecoveryKeyImported.as_str());
+        assert_eq!(audit[0].actor, "offline-cli");
+        assert_eq!(audit[0].payload_hash.as_deref(), Some(id.as_str()));
+    }
+}

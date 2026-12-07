@@ -599,6 +599,17 @@ pub fn resolve_for_db(
     db_key_id: KeyId,
 ) -> Result<MasterKey, MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
+    let key = resolve_for_db_read_only(config, db_key_id)?;
+    source_record::record_migration(config)?;
+    Ok(key)
+}
+
+/// Select the database's matching key without creating a directory or writing `key-source`.
+/// Offline recovery-key commands use this under the writer lease before they can refuse.
+pub fn resolve_for_db_read_only(
+    config: &ResolverConfig,
+    db_key_id: KeyId,
+) -> Result<MasterKey, MasterKeyError> {
     let backend = config.source.backend();
     // A slot-local load error (a corrupt/unparseable `Current`) must NOT abort the search
     // before the OTHER slot is tried — a mid-handover vault whose matching key lives in
@@ -609,10 +620,7 @@ pub fn resolve_for_db(
     let mut any_key = false;
     for slot in [KeySlot::Current, KeySlot::Next] {
         match backend.load_slot(&config.data_dir, slot) {
-            Ok(Some(key)) if key.key_id() == db_key_id => {
-                source_record::record_migration(config)?;
-                return Ok(key);
-            }
+            Ok(Some(key)) if key.key_id() == db_key_id => return Ok(key),
             Ok(Some(_)) => any_key = true,
             Ok(None) => {}
             Err(e) => {
@@ -818,7 +826,7 @@ fn ensure_vault_dir(data_dir: &Path) -> Result<(), MasterKeyError> {
 /// Resolve the file itself when it exists so a file symlink cannot smuggle the key
 /// inside the data dir. For a new key, its parent must already exist because the
 /// operator provisions that directory out-of-band (e.g. `/run/secrets`).
-fn ensure_outside_data_dir(key_path: &Path, data_dir: &Path) -> Result<(), MasterKeyError> {
+pub fn ensure_outside_data_dir(key_path: &Path, data_dir: &Path) -> Result<(), MasterKeyError> {
     let data_canon = match data_dir.canonicalize() {
         Ok(path) => Some(path),
         Err(e)

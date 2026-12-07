@@ -3,7 +3,10 @@ use crate::agent_secret::{self, DEPOSIT_KEY_ID};
 
 #[path = "store_secret_desktop.rs"]
 pub(super) mod desktop;
-pub use desktop::{DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp};
+pub use desktop::{
+    DesktopApproval, DesktopApprovalBatch, DesktopApprovalCheck, DesktopApprovalOp,
+    DesktopBatchCheck, DesktopBatchItem,
+};
 
 #[path = "store_secret_phone.rs"]
 pub(super) mod phone;
@@ -31,6 +34,23 @@ pub use use_secret::{
 mod operator;
 #[allow(unused_imports)]
 pub use operator::*;
+
+fn next_secret_grant_id(tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<String> {
+    let id =
+        agent_secret::request_id(now).map_err(|_| rusqlite_err("grant id generation failed"))?;
+    // Credential permission ids have a `cg_` prefix, outside the ULID alphabet.
+    let collision: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_grants WHERE grant_id=?1 UNION ALL \
+         SELECT 1 FROM secret_flow_grants WHERE grant_id=?1 UNION ALL \
+         SELECT 1 FROM flow_entry_grants WHERE grant_id=?1)",
+        [&id],
+        |r| r.get(0),
+    )?;
+    if collision {
+        return Err(rusqlite_err("grant id collision"));
+    }
+    Ok(id)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretDepositPublicKey {

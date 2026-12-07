@@ -311,7 +311,7 @@ impl EncryptedStore {
         let hash = phone::hex(&payload_hash(bytes));
         if now.abs_diff(envelope.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
             if let Some(reply) = approval_reply(conn, &hash, fingerprint, delete, now)? {
-                return Ok(Ok(DesktopPreview::Reply(reply)));
+                return Ok(Ok(DesktopPreview::Replay(reply)));
             }
         }
         if !delete && has_single_entry_request(conn, &envelope)? {
@@ -580,8 +580,7 @@ impl EncryptedStore {
         let Some(tx) = mode.writer(|| Ok(desktop_use_item(&p, owner)))? else {
             return Ok(true);
         };
-        let id = agent_secret::request_id(now)
-            .map_err(|_| rusqlite_err("grant id generation failed"))?;
+        let id = super::next_secret_grant_id(tx, now)?;
         tx.execute(
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
@@ -703,8 +702,7 @@ impl EncryptedStore {
         if let Some(fp) = key_fp {
             granted["key"] = json!({"credential_id":p.name,"fingerprint":fp});
         }
-        let id = agent_secret::request_id(now)
-            .map_err(|_| rusqlite_err("grant id generation failed"))?;
+        let id = super::next_secret_grant_id(tx, now)?;
         tx.execute(
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
@@ -803,8 +801,7 @@ impl EncryptedStore {
         else {
             return Ok(true);
         };
-        let id = agent_secret::request_id(now)
-            .map_err(|_| rusqlite_err("grant id generation failed"))?;
+        let id = super::next_secret_grant_id(tx, now)?;
         tx.execute(
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],

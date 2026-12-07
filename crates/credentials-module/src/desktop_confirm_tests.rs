@@ -98,6 +98,9 @@ fn snapshot_conn(conn: &rusqlite::Connection) -> Snapshot {
         "secret_pending_requests",
         "secret_grants",
         "secret_flow_grants",
+        "flow_entry_requests",
+        "flow_entry_grants",
+        "flow_connect_bindings",
         "secret_approval_replies",
         "secret_phone_observations",
         "gh_manifest_proposals",
@@ -196,23 +199,27 @@ fn secret_item(rig: &Rig, name: &str, agent: Option<&str>, n: u8, now: i64) -> V
 }
 
 fn flow_item(rig: &Rig, name: &str, flow_id: &str, n: u8) -> Value {
-    let call = SecretFlowApproval {
-        name: name.into(),
-        flow: FlowIdentity {
-            flow_id: flow_id.into(),
-            version: 1,
-            code_hash: "a".repeat(64),
-            install_id: "install-1".into(),
-        },
-        target: api_target(),
-        methods: Some(vec!["GET".into()]),
-    };
+    let call = batch_flow_call(name, flow_id, "install-1", api_target());
     let request = rig
         .store
         .secret_request_flow_approval(&call, || NOW)
         .unwrap()
         .reply;
     pin_request_id(rig, request, n)
+}
+
+fn batch_flow_call(name: &str, flow_id: &str, install_id: &str, target: UseTarget) -> SecretFlowApproval {
+    SecretFlowApproval {
+        name: name.into(),
+        flow: FlowIdentity {
+            flow_id: flow_id.into(),
+            version: 1,
+            code_hash: "a".repeat(64),
+            install_id: install_id.into(),
+        },
+        target,
+        methods: Some(vec!["GET".into()]),
+    }
 }
 
 fn seed_phone(rig: &Rig) {
@@ -272,13 +279,18 @@ fn delete_params(items: &[Value], grant_expires_at: i64) -> Value {
 }
 
 async fn route(rig: &Rig, method: &str, params: Value) -> Frame {
+    let reply = route_frame(rig, method, params).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    reply
+}
+
+async fn route_frame(rig: &Rig, method: &str, params: Value) -> Frame {
     use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
     let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
     let reply = rig
         .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, params)
         .await;
     BROKER_ACTION_TEST_CLOCK_MS.set(old);
-    assert_eq!(reply.header.ty, FrameType::Response);
     reply
 }
 
@@ -959,6 +971,251 @@ fn access_params(rig: &Rig, op: &AdminOpBody, key: &str, id: u8) -> Value {
         "request_id":filing.request_id,"statement_sha256":sc_sha256_hex(&sc_unb64(&filing.statement_b64url)),
         "v":"ck-vault-access-envelope/v1"}),
     )
+}
+
+fn batch_item(kind: &str, mut envelope: Value) -> Value {
+    envelope["kind"] = json!(kind);
+    envelope
+}
+
+fn batch_flow(item: Value) -> Value {
+    batch_item("flow", use_params(&[item], COMPUTER_FP, NOW, "version"))
+}
+
+async fn batch(rig: &Rig, items: &[Value]) -> Frame {
+    route_frame(rig, crate::desktop_confirm::BATCH_OP, json!({"items":items})).await
+}
+
+fn batch_code(frame: &Frame, code: &str) {
+    if code == "invalid_params" {
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], code);
+    } else {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(result(frame)["error"]["code"], code);
+    }
+}
+
+fn batch_sample(name: &str, items: &[Value], reply: &Frame, summary: Option<&str>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("tests/fixtures/connect-flow-v1/batch-{name}.json"));
+    let mut sample = json!({
+        "method":crate::desktop_confirm::BATCH_OP,"params":{"items":items},
+        "frame":if reply.header.ty == FrameType::Response {"Response"} else {"Error"},
+        "body":serde_json::from_slice::<Value>(&reply.body).unwrap(),"summary":summary,
+    });
+    sample.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(&sample).unwrap();
+    bytes.push(b'\n');
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    } else {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn desktop_approval_batch_count_accepts_32_and_refuses_33_and_empty() {
+    let item = json!({"kind":"access", "envelope_b64url":"YQ"});
+    let parse = crate::secret_phone::parse_desktop_approval_batch;
+    for count in [1, 32] {
+        assert_eq!(parse(&json!({"items":vec![item.clone();count]})).unwrap().len(), count);
+    }
+    for count in [0, 33] {
+        assert_eq!(parse(&json!({"items":vec![item.clone();count]})).err(), Some(agent_secret::SecretError::InvalidParams));
+    }
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_confirms_three_and_never_replays() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "first-key", 1);
+    seed_api(&rig, "second-key", 2);
+    let mut first = batch_flow(flow_item(&rig, "first-key", "flow watcher", 1));
+    first["card_ref"] = json!("card-fixture");
+    let items = [
+        first,
+        batch_flow(flow_item(&rig, "second-key", "flow watcher", 2)),
+        batch_item("access", access_params(&rig, &added_access(), "batch-three-mixed-001", 3)),
+    ];
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"status":"approved","applied":3}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary, "Approve 3 vault permissions");
+    assert_eq!(serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap().get("kind"), None);
+    batch_sample("approved", &items, &reply, Some(&summary));
+    let conn = db(&rig);
+    let rows = conn.prepare("SELECT op,actor FROM audit_log WHERE op IN ('secret_grant_create','access_approval') ORDER BY rowid").unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(rows.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(), ["secret_grant_create","secret_grant_create","access_approval"]);
+    assert!(rows.iter().all(|(_, actor)| actor == &format!("desktop_confirmed:{SELF_MEMBER}")));
+    let before = snapshot(&rig);
+    let replay = batch(&rig, &items).await;
+    batch_code(&replay, "already_decided");
+    batch_sample("already-decided", &items, &replay, None);
+    let access_replay = batch(&rig, &items[2..]).await;
+    batch_code(&access_replay, "already_decided");
+    one_summary(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_compares_grammar_before_ordered_single_checks() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, NAME, 1);
+    let access = access_params(&rig, &added_access(), "batch-grammar-order-01", 1);
+    assert_eq!(result(&route(&rig, "access.approve", access.clone()).await)["state"], "approved");
+    stand.requests.lock().unwrap().clear();
+    let decided = batch_item("access", access.clone());
+    let flow = flow_item(&rig, NAME, "same flow", 2);
+    let valid = batch_flow(flow.clone());
+    let agent = secret_item(&rig, NAME, Some(AGENT), 3, NOW);
+    let mut bogus = flow.clone();
+    bogus["statement_sha256"] = json!("f".repeat(64));
+    let invalid_statement = batch_flow(bogus);
+    let mut unknown_key = valid.clone();
+    unknown_key["unknown"] = json!(true);
+    let mut deny_access: Value = serde_json::from_slice(&sc_unb64(access["envelope_b64url"].as_str().unwrap())).unwrap();
+    deny_access["decision"] = json!("deny");
+    let mut deny_flow: Value = serde_json::from_slice(&sc_unb64(valid["envelope_b64url"].as_str().unwrap())).unwrap();
+    deny_flow["decision"] = json!("deny");
+    let malformed = [
+        unknown_key,
+        batch_flow(agent.clone()),
+        batch_item("flow", use_params(std::slice::from_ref(&agent), COMPUTER_FP, NOW, "hour")),
+        batch_item("flow", use_params(&[flow.clone(), agent], COMPUTER_FP, NOW, "version")),
+        batch_item("flow", use_params(std::slice::from_ref(&flow), COMPUTER_FP, NOW, "permanent")),
+        batch_item("flow", params(deny_flow)),
+        batch_item("access", params(deny_access)),
+        batch_item("access", manifest_params(&manifest_proposal(&rig))),
+        valid.clone(),
+    ];
+    let before = snapshot(&rig);
+    for bad in malformed {
+        batch_code(&batch(&rig, &[decided.clone(), valid.clone(), bad]).await, "invalid_params");
+    }
+    let items = [decided.clone(), invalid_statement.clone(), json!({"kind":"access", "envelope_b64url":"not-base64!"})];
+    let invalid = batch(&rig, &items).await;
+    batch_code(&invalid, "invalid_params");
+    batch_sample("invalid-params", &items, &invalid, None);
+    batch_code(&batch(&rig, &[decided.clone(), invalid_statement.clone()]).await, "already_decided");
+    batch_code(&batch(&rig, &[invalid_statement, decided]).await, "approval_invalid");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_off_and_declined_write_nothing() {
+    let (rig, stand) = setup(true, false, confirmed()).await;
+    rig.store.set_secret_dev_desktop_approvals_audited(true, AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)).unwrap();
+    let items = [json!({"bogus":"not parsed"})];
+    let before = snapshot(&rig);
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"not_found","class":"permanent"}}));
+    batch_sample("off", &items, &reply, None);
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+
+    let (rig, stand) = setup(false, true, confirmed()).await;
+    assert_eq!(result(&batch(&rig, &items).await), json!({"error":{"code":"not_found","class":"permanent"}}));
+    no_prompt(&stand);
+
+    let (rig, stand) = setup(true, true, refused("operator_declined", json!({"reason":"person"}))).await;
+    seed_api(&rig, NAME, 1);
+    let long = "a".repeat(255);
+    let items = [batch_flow(flow_item(&rig, NAME, &long, 1))];
+    let before = snapshot(&rig);
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary.chars().count(), 200);
+    assert_eq!(summary, format!("Approve 1 vault permission for {}…", "a".repeat(168)));
+    batch_sample("declined", &items, &reply, Some(&summary));
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_revoked_during_prompt_is_stale_without_writes() {
+    let during: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>> = Arc::default();
+    let (rig, stand) = setup_with_hook(true, true, confirmed(), Some(Box::new({
+        let during = Arc::clone(&during);
+        move || during.get().unwrap()()
+    }))).await;
+    seed_api(&rig, NAME, 1);
+    let call = batch_flow_call(NAME, "one flow", "separate-install", api_target());
+    let other = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
+    let items = [
+        batch_item("access", access_params(&rig, &added_access(), "batch-stale-during-01", 1)),
+        batch_flow(flow_item(&rig, NAME, "another flow", 2)),
+        batch_flow(pin_request_id(&rig, other, 3)),
+    ];
+    let after_revoke = Arc::new(std::sync::OnceLock::new());
+    assert!(during.set(Box::new({
+        let (store, path, after_revoke) = (Arc::clone(&rig.store), rig.db_path.clone(), Arc::clone(&after_revoke));
+        move || {
+            store.revoke_flow_grants("separate-install", Some(1)).unwrap();
+            after_revoke.set(snapshot_conn(&rusqlite::Connection::open(&path).unwrap())).unwrap();
+        }
+    })).is_ok());
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"approval_stale","class":"permanent"}}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary, "Approve 3 vault permissions");
+    batch_sample("stale", &items, &reply, Some(&summary));
+    assert_eq!(&snapshot(&rig), after_revoke.get().unwrap());
+    let conn = db(&rig);
+    assert_eq!(conn.query_row("SELECT state FROM access_requests", [], |r| r.get::<_, String>(0)).unwrap(), "pending");
+    assert_eq!(conn.query_row("SELECT consumed FROM secret_pending_requests", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
+    use credentials_core::{catalog::PROVIDER_CATALOG, record::{CredentialKind, VaultRecord}, store::EntryApprovalSelector};
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.store.set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet)).unwrap();
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let host = row.hosts[0];
+    rig.store.create(row.default_id, &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture entry".to_vec(), None)).unwrap();
+    rig.store.secret_put_audited(&agent_secret::SecretPut {
+        name: NAME.into(), kind: "agent_api_key".into(), host: None, path_prefix: None,
+        location: Some("authorization_bearer".into()), origin: None,
+        rules: Some(json!([{"host":host},{"host":api_host()}])), origins: None, program: None,
+        r#use: None, targets: None,
+        material_b64url: sc_b64(agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture".to_vec()))).expose()),
+    }, "fixture").unwrap();
+    let mut call = batch_flow_call(NAME, "one watcher", "install-one", UseTarget::ApiKey {
+        scheme:"https".into(), host:host.into(), port:443, path:"/apps".into(),
+    });
+    let request = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
+    let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
+    assert_eq!(serde_json::from_slice::<Value>(&statement).unwrap()["v"], "ck-secret-flow-statement/v3");
+    let named = batch_flow(pin_request_id(&rig, request, 1));
+    let selector = EntryApprovalSelector::Credential(row.default_id.into());
+    let entry = |call: &SecretFlowApproval| {
+        let pending = rig.store.request_entry_flow_approval(call, &selector, PROVIDER_CATALOG, || NOW).unwrap();
+        assert_eq!(pending["status"], "approval_required");
+        let statement = sc_unb64(pending["statement_b64url"].as_str().unwrap());
+        batch_flow(json!({"request_id":pending["request_id"],"statement_sha256":sc_sha256_hex(&statement)}))
+    };
+    let first = entry(&call);
+    let UseTarget::ApiKey { path, .. } = &mut call.target else { unreachable!() };
+    *path = "/next".into();
+    let second = entry(&call);
+    assert_ne!(first, second);
+    let before = snapshot(&rig);
+    batch_code(&batch(&rig, &[first.clone(), second]).await, "invalid_params");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+
+    let reply = batch(&rig, &[named, first]).await;
+    assert_eq!(result(&reply), json!({"status":"approved","applied":2}));
+    assert_eq!(one_summary(&stand), "Approve 2 vault permissions for one watcher");
+    let permissions = rig.store.secret_permissions_list(None, NOW).unwrap();
+    assert_eq!(permissions["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(permissions["grants"][1]["subject_label"], format!("OpenAI (API Key) key {}", row.default_id));
+    assert_ne!(permissions["grants"][0]["id"], permissions["grants"][1]["id"]);
 }
 
 #[tokio::test]

@@ -24,6 +24,18 @@ const ACCESS_ENVELOPE_VERSION: &[u8] = b"ck-vault-access-envelope/v1";
 
 type ApprovalResult = rusqlite::Result<Result<Value, SecretError>>;
 
+pub(super) fn parse_desktop_access_envelope(
+    bytes: &[u8],
+    fingerprint: &str,
+) -> Result<BrokerActionEnvelope, SecretError> {
+    BrokerActionEnvelope::parse_for_replay(
+        bytes,
+        fingerprint,
+        ACCESS_ENVELOPE_VERSION,
+        is_lower_hex_32,
+    )
+}
+
 impl ApprovalAuthority<'_> {
     fn access_envelope(
         &self,
@@ -48,12 +60,7 @@ impl ApprovalAuthority<'_> {
                 } else {
                     fingerprint
                 };
-                BrokerActionEnvelope::parse_for_replay(
-                    bytes,
-                    expected,
-                    ACCESS_ENVELOPE_VERSION,
-                    is_lower_hex_32,
-                )
+                parse_desktop_access_envelope(bytes, expected)
             }
         }
     }
@@ -220,7 +227,7 @@ impl EncryptedStore {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
         if identical_resend {
-            return Ok(stored.replay()?.map(DesktopPreview::Reply));
+            return Ok(stored.replay()?.map(DesktopPreview::Replay));
         }
         match stored.state.as_str() {
             "approved" | "failed" | "refused" => return Ok(Err(SecretError::AlreadyDecided)),
@@ -272,24 +279,27 @@ impl EncryptedStore {
             return fail(refusal("statement_changed", "permanent"));
         }
         let Some(tx) = writer else {
-            let summary = match target {
+            let (text, name) = match target {
                 AccessTarget::Enroll {
                     display_name,
                     final_name,
                     grants,
                     ..
-                } => desktop::plugin_summary(
-                    display_name.as_deref().unwrap_or(final_name),
-                    grants.len(),
-                ),
+                } => {
+                    let name = display_name.as_deref().unwrap_or(final_name);
+                    (desktop::plugin_summary(name, grants.len()), name.to_owned())
+                }
                 AccessTarget::Grant {
                     principal_id,
                     selector,
                     operation,
                     ..
-                } => desktop::access_summary(principal_id, operation.as_str(), selector),
+                } => (
+                    desktop::access_summary(principal_id, operation.as_str(), selector),
+                    principal_id.to_owned(),
+                ),
             };
-            return Ok(Ok(DesktopPreview::Summary(summary)));
+            return Ok(Ok(DesktopPreview::AccessSummary { text, name }));
         };
         Ok(self
             .decide_access_request(tx, &decision, &op, &authority.actor(fingerprint, false))?

@@ -1266,6 +1266,7 @@ mod connectors_contract {
                 | "secret.deposit_keys"
                 | "secret.deposit"
                 | "secret.approve"
+                | "secret.approve_batch"
                 | "manifest.approve"
                 | "secret.list"
                 | "secret.delete"

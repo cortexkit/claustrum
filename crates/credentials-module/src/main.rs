@@ -177,6 +177,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("secret.deposit_keys", "Show deposit keys"),
     ("secret.deposit", "Save a secret"),
     ("secret.approve", "Approve a secret request"),
+    (
+        desktop_confirm::BATCH_OP,
+        "Approve a batch of vault permissions",
+    ),
     ("access.approve", "Approve a plugin's access"),
     ("manifest.approve", "Approve bot permissions"),
     ("secret.list", "List secrets"),
@@ -2321,6 +2325,7 @@ fn secret_carrier(
                 | secret_phone::LIST_OP
                 | secret_phone::DELETE_OP
                 | "secret.approve"
+                | desktop_confirm::BATCH_OP
                 | "manifest.approve"
                 | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
@@ -2360,6 +2365,21 @@ async fn dispatch_request(
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
+    if let Some(request) = method.filter(|request| request.method == desktop_confirm::BATCH_OP) {
+        if !matches!(secret_carrier, SecretCarrier::Desktop)
+            || !matches!(caller, federation::RouteCaller::Principal(_))
+        {
+            return send_route_result(writer, header, uniform_not_found()).await;
+        }
+        let answer = desktop_confirm::serve_batch(
+            Arc::clone(surface.store()),
+            admin.desktop_confirmation(),
+            header,
+            &request.params,
+        )
+        .await;
+        return send_phone_answer(writer, header, answer).await;
+    }
     if matches!(secret_carrier, SecretCarrier::Missing) {
         return send_operator_carrier_required(writer, header).await;
     }
@@ -3956,6 +3976,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve".into(), description: Some("Allow an agent or automation to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.approve_batch".into(), description: Some("Approve several vault permissions with one desktop confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the GitHub commands and repositories agents' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
@@ -4647,6 +4668,10 @@ mod tests {
             ("secret.deposit_keys", "Show deposit keys"),
             ("secret.deposit", "Save a secret"),
             ("secret.approve", "Approve a secret request"),
+            (
+                "secret.approve_batch",
+                "Approve a batch of vault permissions",
+            ),
             ("access.approve", "Approve a plugin's access"),
             ("manifest.approve", "Approve bot permissions"),
             ("secret.list", "List secrets"),

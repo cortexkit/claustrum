@@ -3,6 +3,7 @@ use crate::agent_secret::{ApprovalItem, SecretPut, USE_ENVELOPE_TAG};
 use crate::secret::SecretString;
 use crate::store::{
     taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp,
+    DesktopBatchCheck, DesktopBatchItem, GrantOperation, PhoneOperation, SelectorKind,
     TokenKeyWriteMode,
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
@@ -112,6 +113,199 @@ fn approve(store: &EncryptedStore, reply: &Value) {
         .commit_desktop_approval(plan(store, reply), || NOW)
         .unwrap();
     assert_eq!(response["results"][0]["outcome"], "granted");
+}
+
+#[test]
+fn flow_entry_batch_rolls_back_if_an_item_becomes_invalid_after_an_earlier_apply() {
+    let (_root, store) = setup("flow-entry-batch-rollback");
+    let provider_key = "openai";
+    let id = row(provider_key).default_id;
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let selector = EntryApprovalSelector::Credential(id.into());
+    let one = call(provider_key, "/apps");
+    let mut two = call(provider_key, "/apps");
+    two.flow.install_id = "install-two".into();
+    let prepare = || {
+        let items = [&one, &two]
+            .into_iter()
+            .map(|call| DesktopBatchItem::Flow {
+                bytes: envelope(vec![entry_item(&request(&store, call, &selector))])
+                    .canonical_bytes()
+                    .unwrap(),
+                card_ref: None,
+            })
+            .collect();
+        let DesktopBatchCheck::Confirm(plan) =
+            store.check_desktop_approval_batch(items, NOW).unwrap()
+        else {
+            panic!("expected a batch confirmation");
+        };
+        plan
+    };
+    let stale = json!({"error":{"code":"approval_stale","class":"permanent"}});
+
+    let batch = prepare();
+    store
+        .fenced_write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER invalidate_later_entry_request AFTER INSERT ON flow_entry_grants
+         WHEN NEW.flow_install_id = 'install-one' BEGIN
+             UPDATE flow_entry_requests SET replaced = 1 WHERE flow_install_id = 'install-two';
+         END;",
+            )
+        })
+        .unwrap();
+    let audit_before = store.read_audit(None).unwrap().len();
+    assert_eq!(
+        store.commit_desktop_approval_batch(batch, || NOW).unwrap(),
+        stale
+    );
+    assert_eq!(store.read_audit(None).unwrap().len(), audit_before);
+    assert_eq!(
+        store.secret_permissions_list(None, NOW).unwrap(),
+        json!({"grants":[]})
+    );
+    let untouched = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM flow_entry_requests WHERE consumed=0 AND replaced=0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(untouched, 2);
+
+    let batch = prepare();
+    store
+        .overwrite_unconditional_audited(
+            id,
+            &record(CredentialKind::ApiKey, b"changed fixture"),
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+    let audit_before = store.read_audit(None).unwrap().len();
+    assert_eq!(
+        store.commit_desktop_approval_batch(batch, || NOW).unwrap(),
+        stale
+    );
+    assert_eq!(store.read_audit(None).unwrap().len(), audit_before);
+    assert_eq!(
+        store.secret_permissions_list(None, NOW).unwrap(),
+        json!({"grants":[]})
+    );
+}
+
+#[test]
+fn flow_entry_grant_rows_follow_credential_permissions_and_are_revocable() {
+    let (_root, store) = setup("flow-entry-visibility-and-revocation");
+    let key = "openai";
+    let pending = call(key, "/apps");
+    put_agent_secret(&store, &pending);
+    let id = row(key).default_id;
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "example-plugin",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    approve(
+        &store,
+        &request(&store, &pending, &provider(key, Some("unbound"))),
+    );
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let mut bound = call(key, "/apps");
+    bound.flow.install_id = "install-bound".into();
+    let selector = EntryApprovalSelector::Credential(id.into());
+    approve(&store, &request(&store, &bound, &selector));
+    let mut another_target = call(key, "/next");
+    another_target.flow = bound.flow.clone();
+    let still_pending = request(&store, &another_target, &selector);
+    let bound_grant = "00000000000000000000000001";
+    let pending_grant = "00000000000000000000000002";
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE flow_entry_grants SET grant_id=?1 WHERE credential_id IS NULL",
+                [pending_grant],
+            )?;
+            tx.execute(
+                "UPDATE flow_entry_grants SET grant_id=?1 WHERE credential_id IS NOT NULL",
+                [bound_grant],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let list = store.secret_permissions_list(None, NOW).unwrap();
+    let rows = list["grants"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0]["id"].as_str().unwrap().starts_with("cg_"));
+    assert_eq!(rows[1]["id"], bound_grant);
+    assert_eq!(
+        rows[1]["subject_label"],
+        format!("OpenAI (API Key) key {id}")
+    );
+    assert_eq!(rows[2]["id"], pending_grant);
+    assert_eq!(
+        rows[2]["subject_label"],
+        "OpenAI (API Key) key connected on this card"
+    );
+
+    let phone = |op| {
+        store
+            .secret_phone_operation(FP, Some("fixture-pairing"), NOW, &op, || true, || NOW)
+            .unwrap()
+    };
+    phone(PhoneOperation::Register {
+        deposit_pub: crate::kem::public_half(&crate::kem::generate_key().unwrap())
+            .unwrap()
+            .0,
+        approval_pub: p256::ecdsa::SigningKey::from_slice(&[42; 32])
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec(),
+    });
+    let secrets = phone(PhoneOperation::List);
+    assert_eq!(secrets["secrets"][0]["name"], pending.name);
+    assert_eq!(secrets["secrets"][0]["grants"], json!([]));
+    assert_eq!(
+        phone(PhoneOperation::Revoke {
+            grant_id: pending_grant.into()
+        }),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(
+        store
+            .revoke_flow_grants(&bound.flow.install_id, Some(bound.flow.version))
+            .unwrap(),
+        1
+    );
+    let exists: bool = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM flow_entry_requests WHERE request_id=?1)",
+                [still_pending["request_id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(!exists);
+    assert_eq!(
+        store.secret_permissions_list(None, NOW).unwrap()["grants"],
+        json!([rows[0]])
+    );
 }
 
 fn refusal(store: &EncryptedStore, reply: &Value) -> Value {

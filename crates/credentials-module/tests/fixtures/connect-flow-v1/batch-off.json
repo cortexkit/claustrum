@@ -1,0 +1,20 @@
+{
+  "body": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    }
+  },
+  "frame": "Response",
+  "method": "secret.approve_batch",
+  "params": {
+    "items": [
+      {
+        "bogus": "not parsed"
+      }
+    ]
+  },
+  "summary": null
+}

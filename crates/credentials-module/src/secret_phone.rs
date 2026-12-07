@@ -119,6 +119,41 @@ pub(crate) fn parse_desktop_confirmation(
     Ok((envelope, card_ref(params)?.map(str::to_owned)))
 }
 
+// THRESHOLD: maximum number of permissions admitted by one desktop batch.
+const MAX_DESKTOP_APPROVAL_BATCH_ITEMS: usize = 32;
+
+pub(crate) fn parse_desktop_approval_batch(
+    params: &Value,
+) -> Result<Vec<credentials_core::store::DesktopBatchItem>, SecretError> {
+    use credentials_core::store::DesktopBatchItem;
+    keys(params, &["items"], &[])?;
+    let items = params["items"]
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?;
+    if items.is_empty() || items.len() > MAX_DESKTOP_APPROVAL_BATCH_ITEMS {
+        return Err(SecretError::InvalidParams);
+    }
+    items
+        .iter()
+        .map(|item| match text(item, "kind")? {
+            "flow" => {
+                keys(item, &["kind", "envelope_b64url"], &["card_ref"])?;
+                Ok(DesktopBatchItem::Flow {
+                    bytes: base64(text(item, "envelope_b64url")?)?,
+                    card_ref: card_ref(item)?.map(str::to_owned),
+                })
+            }
+            "access" => {
+                keys(item, &["kind", "envelope_b64url"], &[])?;
+                Ok(DesktopBatchItem::Access {
+                    bytes: base64(text(item, "envelope_b64url")?)?,
+                })
+            }
+            _ => Err(SecretError::InvalidParams),
+        })
+        .collect()
+}
+
 fn answer_for_method(method: &str, result: Result<Value, SecretError>) -> PhoneAnswer {
     answer(result.map_err(|error| match (method, error) {
         (OP_APPROVE_ACTION, SecretError::InvalidParams) => SecretError::InvalidParams,

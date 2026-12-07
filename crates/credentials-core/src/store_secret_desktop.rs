@@ -5,6 +5,10 @@ use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVEL
 use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::{json, Value};
 
+#[path = "store_secret_batch.rs"]
+mod batch;
+pub use batch::{DesktopApprovalBatch, DesktopBatchCheck, DesktopBatchItem};
+
 pub const DEV_DESKTOP_FINGERPRINT: &str = "00000000000000000000000000000000";
 
 pub(in crate::store) enum ApprovalAuthority<'a> {
@@ -146,14 +150,16 @@ impl DesktopApproval {
 
 pub(in crate::store) enum DesktopPreview {
     Reply(Value),
+    Replay(Value),
     Summary(String),
+    AccessSummary { text: String, name: String },
 }
 
 impl DesktopPreview {
     pub(in crate::store) fn into_reply(self) -> Result<Value, SecretError> {
         match self {
-            Self::Reply(reply) => Ok(reply),
-            Self::Summary(_) => Err(SecretError::StoreError),
+            Self::Reply(reply) | Self::Replay(reply) => Ok(reply),
+            Self::Summary(_) | Self::AccessSummary { .. } => Err(SecretError::StoreError),
         }
     }
 }
@@ -404,8 +410,11 @@ impl EncryptedStore {
                 Ok(self
                     .desktop_preview(&read, op, &computer, &bytes, now)?
                     .map(|preview| match preview {
-                        DesktopPreview::Reply(reply) => DesktopApprovalCheck::Reply(reply),
-                        DesktopPreview::Summary(summary) => {
+                        DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply) => {
+                            DesktopApprovalCheck::Reply(reply)
+                        }
+                        DesktopPreview::Summary(summary)
+                        | DesktopPreview::AccessSummary { text: summary, .. } => {
                             DesktopApprovalCheck::Confirm(DesktopApproval {
                                 op,
                                 bytes,
@@ -436,37 +445,19 @@ impl EncryptedStore {
                 }
                 let now = clock();
                 match self.desktop_preview(tx, plan.op, &computer, &plan.bytes, now)? {
-                    Ok(DesktopPreview::Summary(summary)) if summary == plan.summary => {}
-                    Ok(DesktopPreview::Reply(reply)) => return Ok(Err(Ok(reply))),
-                    Ok(DesktopPreview::Summary(_)) => {
+                    Ok(
+                        DesktopPreview::Summary(summary)
+                        | DesktopPreview::AccessSummary { text: summary, .. },
+                    ) if summary == plan.summary => {}
+                    Ok(DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply)) => {
+                        return Ok(Err(Ok(reply)))
+                    }
+                    Ok(DesktopPreview::Summary(_) | DesktopPreview::AccessSummary { .. }) => {
                         return Ok(Err(Err(SecretError::ApprovalInvalid)))
                     }
                     Err(error) => return Ok(Err(Err(error))),
                 }
-                let Ok(fingerprint) = desktop_fingerprint(&computer) else {
-                    return Ok(Err(Err(SecretError::SecretSetupIncomplete)));
-                };
-                let authority = ApprovalAuthority::DesktopConfirmed {
-                    computer: &computer,
-                };
-                let reply = match plan.op {
-                    DesktopApprovalOp::Secret | DesktopApprovalOp::Delete => self
-                        .secret_approval_tx(
-                            tx,
-                            fingerprint,
-                            authority,
-                            &plan.bytes,
-                            plan.card_ref.as_deref(),
-                            matches!(plan.op, DesktopApprovalOp::Delete),
-                            now,
-                        )?,
-                    DesktopApprovalOp::Manifest => {
-                        self.gh_manifest_approval_tx(tx, fingerprint, authority, &plan.bytes, now)?
-                    }
-                    DesktopApprovalOp::Access => {
-                        self.access_approval_tx(tx, fingerprint, authority, &plan.bytes, now)?
-                    }
-                };
+                let reply = self.desktop_apply(tx, &plan, now)?;
                 // Some phone refusals save a reply or end the card. A refused desktop
                 // answer must leave the pending card and every grant as they were.
                 Ok(match reply {
@@ -478,6 +469,38 @@ impl EncryptedStore {
         match result {
             Ok(reply) => Ok(reply),
             Err(reply) => reply,
+        }
+    }
+
+    fn desktop_apply(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        plan: &DesktopApproval,
+        now: i64,
+    ) -> rusqlite::Result<Result<Value, SecretError>> {
+        let fingerprint = match desktop_fingerprint(&plan.computer) {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => return Ok(Err(error)),
+        };
+        let authority = ApprovalAuthority::DesktopConfirmed {
+            computer: &plan.computer,
+        };
+        match plan.op {
+            DesktopApprovalOp::Secret | DesktopApprovalOp::Delete => self.secret_approval_tx(
+                tx,
+                fingerprint,
+                authority,
+                &plan.bytes,
+                plan.card_ref.as_deref(),
+                matches!(plan.op, DesktopApprovalOp::Delete),
+                now,
+            ),
+            DesktopApprovalOp::Manifest => {
+                self.gh_manifest_approval_tx(tx, fingerprint, authority, &plan.bytes, now)
+            }
+            DesktopApprovalOp::Access => {
+                self.access_approval_tx(tx, fingerprint, authority, &plan.bytes, now)
+            }
         }
     }
 

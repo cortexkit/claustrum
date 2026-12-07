@@ -417,19 +417,7 @@ impl CheckedEntryApproval<'_> {
         card_ref: Option<&str>,
         now: i64,
     ) -> rusqlite::Result<()> {
-        let id = agent_secret::request_id(now)
-            .map_err(|_| rusqlite_err("grant id generation failed"))?;
-        // Credential permission ids start with `cg_`; the ids generated above have no underscore.
-        let collision: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM secret_grants WHERE grant_id=?1 UNION ALL \
-             SELECT 1 FROM secret_flow_grants WHERE grant_id=?1 UNION ALL \
-             SELECT 1 FROM flow_entry_grants WHERE grant_id=?1)",
-            [&id],
-            |r| r.get(0),
-        )?;
-        if collision {
-            return Err(rusqlite_err("grant id collision"));
-        }
+        let id = super::next_secret_grant_id(tx, now)?;
         let request = &self.request;
         let version = sql_i64(request.flow.version)?;
         let methods = serde_json::to_string(&request.methods)

@@ -8210,8 +8210,9 @@ current value writes nothing.
 With the switch on, the vault admits a desktop answer only on the trusted desktop
 route (§ 20), captured when the frame arrives.
 Only `secret.approve`, `manifest.approve`, `access.approve` and the `secret.delete`
-commit can use this path. Use the same canonical envelope and fields as the phone,
-except omit `signature_b64url`: params are exactly `{envelope_b64url}`, with an
+commit can submit a single envelope on this path. Use the same canonical envelope
+and fields as the phone, except omit `signature_b64url`: params are exactly
+`{envelope_b64url}`, with an
 optional `card_ref` only on `secret.approve`. A desktop on a vault whose agent
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
 any prompt. `device_fingerprint` is the 32 hex characters in the vault's own
@@ -8235,14 +8236,14 @@ neither `kind` nor `operation`. The vault holds no SQLite transaction open while
 the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
 allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
-waiting gets the normal refusal, with no writes. An exact envelope resend within
+waiting gets the normal refusal, with no writes. An exact single-envelope resend within
 the 120 s issue-time window returns the stored reply without another prompt.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored
 requests, never from a caller's label. Long names are shortened with `…` while
-preserving the fixed wording. For a batch, list names in envelope order without
-duplicates. The prompts are:
+preserving the fixed wording. For a single envelope with several secret-use or
+delete items, list names in envelope order without duplicates. The prompts are:
 
 | Card | Sentence |
 | --- | --- |
@@ -8266,6 +8267,44 @@ are tied to the audit row that names the approval authority through the envelope
 hash. The audit actor is `desktop_confirmed:fed-computer:<32 hex>`, distinct
 from both the phone and development actors. Logs omit the summary, names and
 envelope.
+
+### `secret.approve_batch`
+
+A trusted desktop route with `secret.desktop_confirm` on may submit
+`{"items":[…]}` containing 1–32 items. Each is
+`{"kind":"flow","envelope_b64url":"…","card_ref":"…"}` (the `card_ref` is optional)
+or `{"kind":"access","envelope_b64url":"…"}`. No other keys are accepted. With the
+switch off or on any other route, including phone and development routes, this
+operation gives uniform `not_found` before parameter validation.
+
+Each flow item has one canonical approval envelope with `decision:"allow"`,
+`duration:"version"`, `grant_expires_at_ms:0`, and exactly one `ApprovalItem` for
+a flow request (agent-secret v1–v3, `cred`, or `connect`). Each access item has one
+canonical `access.approve` allow envelope. Agent-scope and manifest envelopes
+are not accepted. The vault checks the grammar and duplicates for the entire
+batch first, returning transport `invalid_params` on a fault. A duplicate is the
+same request ID, the same flow identity and agent-secret name, or the same flow
+identity and provider for `cred`/`connect` items. Agent-secret and entry grants
+do not conflict with each other.
+
+Next, the vault performs the normal single-approval checks in input order,
+returning the first refusal (such as `approval_invalid`, `already_decided`,
+`expired`, `grant_conflict` or `credential_replaced`) without writing or showing
+a prompt. A batch never answers with a stored approval reply.
+
+There is one `operator.confirm` with no `kind`. When all items have the same
+signed name, the summary is `Approve 1 vault permission for <name>` or
+`Approve <N> vault permissions for <name>`. Otherwise it is
+`Approve <N> vault permissions`. The name is the signed `flow.flow_id` or the
+plugin name displayed for single access approval. The same 200-scalar limit and
+shortening rules apply. `approval_declined` and `approval_unavailable` have the
+same meanings as for single approvals.
+
+On confirmation, the vault rechecks and applies the items in one write transaction.
+If an item is no longer valid, `approval_stale` (permanent) rolls back the entire
+batch: no grants, request consumption, decisions (including `failed`), or audit
+rows are added. Otherwise all items apply with their normal audit rows and the
+reply is `{"status":"approved","applied":N}`.
 
 Recorded handler replies in
 `crates/credentials-module/tests/vectors/desktop-confirm-v1/` use the

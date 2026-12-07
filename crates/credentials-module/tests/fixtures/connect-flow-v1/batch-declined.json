@@ -1,0 +1,22 @@
+{
+  "body": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "approval_declined",
+        "reason": "person"
+      }
+    }
+  },
+  "frame": "Response",
+  "method": "secret.approve_batch",
+  "params": {
+    "items": [
+      {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6InZlcnNpb24iLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiYWYzMWY5MjllNWI5ZjhlZjkwNGM4NzY4YjBlNDVmZTZiMmY1ODRiNDgwMjkyOGI1ZTQ0OGQ4Y2I1ODFjNDZhZSJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
+        "kind": "flow"
+      }
+    ]
+  },
+  "summary": "Approve 1 vault permission for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"
+}

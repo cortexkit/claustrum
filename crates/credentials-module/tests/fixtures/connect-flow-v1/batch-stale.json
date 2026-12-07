@@ -1,0 +1,29 @@
+{
+  "body": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "approval_stale"
+      }
+    }
+  },
+  "frame": "Response",
+  "method": "secret.approve_batch",
+  "params": {
+    "items": [
+      {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6IjJhODNlZTAzYzU1ODMxM2ZiNDU0NzEwMWUyMjY5ODlmMDI5YTMyZmI4OTAxNzAyOGEyYzM3MDlmYmViYWRmY2YiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "kind": "access"
+      },
+      {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6InZlcnNpb24iLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDIiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiYTkzMGM4ZjdiNmFiMjZjNmZjMmQ4OTI2NGU3NWQ3ZjE0ZjgyMzVhZTdhZWJiMWRiNzVlOTg4ZmRmMjhkYzA3NSJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
+        "kind": "flow"
+      },
+      {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6InZlcnNpb24iLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDMiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiNTIxMjU3MjRlMTBkMWM5ZDA3MGFjMGJjYzMyYzE0ZmM2M2ViYzY4Yjc4MWIxZDhlZDQ3ODgxZDcyY2VkZGFkOSJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
+        "kind": "flow"
+      }
+    ]
+  },
+  "summary": "Approve 3 vault permissions"
+}

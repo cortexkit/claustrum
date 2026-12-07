@@ -848,11 +848,13 @@ async fn secret_flow_ops_dispatch_only_for_basal_and_revoke_params_are_closed() 
     let basal = RouteCaller::Principal(crate::federation::ingress::ScopedCaller::hand_only(Some(
         reserved("basal"),
     )));
-    for method in [
-        "secret.use",
-        "secret.request_flow_approval",
-        "secret.revoke_flow_grants",
-    ] {
+    let (kind, bytes) = sc_dispatch(&surface, &admin, basal.clone(), "secret.use", json!({})).await;
+    assert_eq!(kind, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        wrap_result(json!({"error":{"code":"invalid_request","class":"permanent"}}))
+    );
+    for method in ["secret.request_flow_approval", "secret.revoke_flow_grants"] {
         let (kind, bytes) = sc_dispatch(&surface, &admin, basal.clone(), method, json!({})).await;
         assert_eq!(kind, FrameType::Error);
         assert_eq!(
@@ -930,11 +932,13 @@ async fn secret_flow_install_errors_and_closed_shapes_do_not_create_pending_rows
         request.as_object_mut().unwrap().remove(key);
         assert_eq!(sf_request(&flow, &request), invalid);
     }
-    // Name-less flow calls are uniformly refused rather than entering the Basic
-    // sign-in selector or revealing which flow fields are required.
+    // An admitted flow use needs one selector; it never enters the Basic sign-in selector.
     let mut nameless = sf_run(false);
     nameless.as_object_mut().unwrap().remove("name");
-    assert_eq!(flow.use_secret("basal", &nameless), credentials_core::agent_secret::SecretError::NotFound.body());
+    assert_eq!(
+        flow.use_secret("basal", &nameless),
+        json!({"error":{"code":"invalid_request","class":"permanent"}})
+    );
     for key in ["stamp", "target", "method"] {
         let mut request = sf_run(false);
         request.as_object_mut().unwrap().remove(key);

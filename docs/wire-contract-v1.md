@@ -3973,13 +3973,15 @@ replace or conflict with one another.
 #### `secret.use` from a flow run
 
 Basal's `secret.use` accepts either `{name, stamp, target, method?}` for an agent secret or
-`{provider, stamp, target, method}` for a credential entry. Both or neither selector is a
-permanent `invalid_request` result. An explicit `coverage`, or `connect_ref` on a provider
-call, is `invalid_params`. A method belongs only to an API-shaped target. The
-stamp is the flow-run `ScopeStamp` relayed exactly as subc delivered it, and the four
-`flow_*` attributes are read from `stamp.attributes`; they are never taken from the vault's
-own route binding. A request whose stamp carries no `flow_id`, or whose four attributes are
-not all present, is the uniform `not_found` and records the `flow_identity` refusal detail.
+`{provider, stamp, target, method}` for a credential entry. After admission, an object
+with both selectors or neither (including `{}`) returns a permanent `invalid_request`
+result before other parameters are parsed. An explicit `coverage`, or `connect_ref` on a
+provider call, is `invalid_params`. A method is required for an HTTP target and forbidden
+for a site-login target. The stamp is the flow-run `ScopeStamp` relayed exactly as subc
+delivered it. The four `flow_*` attributes come from `stamp.attributes`, not from the
+vault's own route binding. A request whose stamp carries no `flow_id`, or whose four
+attributes are not all present, returns the uniform `not_found` and records the
+`flow_identity` refusal detail.
 
 <!-- golden:use.request.flow.api_key -->
 ```json
@@ -4039,8 +4041,9 @@ so a request signed within its pending lifetime cannot recreate a revoked grant.
 When the secret home is another member, the local vault commits removal of its entry grants
 and requests first, then forwards the agent-secret revocation. A successful reply sums the
 local and home grant counts. If forwarding fails, the reply is the forwarded refusal and the
-local deletion stays committed. A retry counts only grants it actually removes. A forwarded
-revocation never removes entry grants or requests on the home.
+local deletion stays committed. A retry counts only grants it actually removes. Malformed
+parameters delete nothing locally and are forwarded for the home to validate, as before.
+A forwarded revocation never removes entry grants or requests on the home.
 
 <!-- golden:revoke_flow_grants.request -->
 ```json

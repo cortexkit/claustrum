@@ -1953,11 +1953,8 @@ impl RemoteReader {
                 .await
                 {
                     Ok(Ok(count)) => count as u64,
-                    Ok(Err(crate::secret_use::UseAnswer::InvalidParams)) => {
-                        return SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
-                    }
-                    Ok(Err(crate::secret_use::UseAnswer::Reply(reply))) => {
-                        return SecretRoute::Answer(SecretForwardAnswer::Reply(reply))
+                    Ok(Err(error)) => {
+                        return SecretRoute::Answer(SecretForwardAnswer::Reply(error.body()))
                     }
                     Err(_) => {
                         return SecretRoute::Answer(SecretForwardAnswer::Reply(

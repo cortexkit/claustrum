@@ -429,11 +429,13 @@ pub fn serve_revoke(
 pub(crate) fn revoke_only_local_entries(
     store: &EncryptedStore,
     params: &Value,
-) -> Result<usize, UseAnswer> {
-    let parsed = parse_revoke(store, params)?;
-    store
-        .revoke_local_entry_flow_grants(&parsed.flow_install_id, parsed.flow_version)
-        .map_err(|error| UseAnswer::Reply(error.body()))
+) -> Result<usize, SecretError> {
+    // A malformed call cannot remove entries. Leave its validation and refusal
+    // diagnostics to the home, as for a forwarded agent-secret revoke.
+    let Ok(parsed) = checked_revoke_params(params) else {
+        return Ok(0);
+    };
+    store.revoke_local_entry_flow_grants(&parsed.flow_install_id, parsed.flow_version)
 }
 
 /// `secret.revoke_flow_grants` forwarded by `asking_member`, a paired computer whose
@@ -466,10 +468,12 @@ fn revoked(result: Result<usize, SecretError>) -> UseAnswer {
 }
 
 fn parse_revoke(store: &EncryptedStore, params: &Value) -> Result<RevokeParams, UseAnswer> {
-    let parsed: RevokeParams = match serde_json::from_value(params.clone()) {
-        Ok(p) => p,
-        Err(_) => return Err(invalid(store, ValidationError::InvalidParams)),
-    };
+    checked_revoke_params(params).map_err(|error| invalid(store, error))
+}
+
+fn checked_revoke_params(params: &Value) -> Result<RevokeParams, ValidationError> {
+    let parsed: RevokeParams =
+        serde_json::from_value(params.clone()).map_err(|_| ValidationError::InvalidParams)?;
     if !(1..=256).contains(&parsed.flow_install_id.len())
         || !parsed
             .flow_install_id
@@ -487,7 +491,7 @@ fn parse_revoke(store: &EncryptedStore, params: &Value) -> Result<RevokeParams, 
                 .any(|key| !matches!(key.as_str(), "flow_install_id" | "flow_version"))
         })
     {
-        return Err(invalid(store, ValidationError::InvalidParams));
+        return Err(ValidationError::InvalidParams);
     }
     Ok(parsed)
 }

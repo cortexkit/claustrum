@@ -40,6 +40,26 @@ fn reply(status: u16, body: Value) -> Result<HttpResponse, RefreshError> {
         body: serde_json::to_vec(&body).unwrap(),
     })
 }
+fn account_deletion_samples() -> Value {
+    serde_json::from_str(include_str!(
+        "../tests/fixtures/account-deletion-v1/account.json"
+    ))
+    .unwrap()
+}
+// A recorded account-deletion reply, fed to the decoder byte for byte.
+fn recorded_refusal(name: &str) -> Result<HttpResponse, RefreshError> {
+    let case = account_deletion_samples()["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap()
+        .clone();
+    Ok(HttpResponse {
+        status: u16::try_from(case["reply"]["status"].as_u64().unwrap()).unwrap(),
+        body: case["reply"]["body"].as_str().unwrap().as_bytes().to_vec(),
+    })
+}
 fn exchange() -> Vec<Result<HttpResponse, RefreshError>> {
     vec![reply(200, challenge()), reply(200, success())]
 }
@@ -743,10 +763,12 @@ async fn account_token_failed_flight_is_shared_and_audited_once() {
 #[tokio::test]
 async fn account_token_deleted_stops_dialing_all_audiences_until_identity_changes() {
     let other_audience = "cortexkit-account";
+    // The challenge refusal is the recorded `machine-token-challenge-account-deleted`
+    // reply, byte for byte; the deleted-account shape used to be written by hand here.
     let rig = Rig::new(
         exchange_for_audience(other_audience)
             .into_iter()
-            .chain([reply(403, json!({"error":"account_deleted"}))])
+            .chain([recorded_refusal("machine-token-challenge-account-deleted")])
             .chain(exchange())
             .collect(),
     );
@@ -805,6 +827,64 @@ async fn account_token_deleted_stops_dialing_all_audiences_until_identity_change
     rig.store.create(VAULT_KEY, &key).unwrap();
     rig.call().await.unwrap();
     assert_eq!(rig.http.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn account_token_deleted_recorded_replies_are_flat_forbidden() {
+    // Both recorded refusals have a flat error body, and both refuse with 403.
+    for name in [
+        "machine-token-challenge-account-deleted",
+        "machine-token-account-deleted",
+    ] {
+        let case = account_deletion_samples()["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap()
+            .clone();
+        assert_eq!(case["reply"]["status"], 403, "{name}");
+        assert_eq!(
+            case["reply"]["body"].as_str().unwrap(),
+            r#"{"error":"account_deleted"}"#,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn account_token_deleted_token_stage_replay_remembers_deletion() {
+    // The token refusal is the recorded `machine-token-account-deleted` reply,
+    // byte for byte, decoded by the same refusal mapping as the challenge stage.
+    let rig = Rig::new(vec![
+        reply(200, challenge()),
+        recorded_refusal("machine-token-account-deleted"),
+    ]);
+    let refusal = error(rig.call().await);
+    assert_eq!(refusal.code, "account_deleted");
+    assert_eq!(refusal.class, ErrorClass::AuthRequired);
+    assert_eq!(refusal.retry_after_ms, None);
+    assert_eq!(rig.http.requests().len(), 2, "no retry after the 403");
+    let again = error(rig.call().await);
+    assert_eq!(
+        (again.code, again.class),
+        ("account_deleted", ErrorClass::AuthRequired)
+    );
+    assert_eq!(
+        rig.http.requests().len(),
+        2,
+        "a remembered deletion never dials again"
+    );
+    let events = rig.store.recent_auth_events(64).unwrap();
+    let observations: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == "scoped_read_refusal"
+                && event.detail.as_deref() == Some("account_deleted")
+        })
+        .collect();
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].provider_status, Some(403));
 }
 
 #[tokio::test]
@@ -1231,6 +1311,10 @@ fn account_token_vendored_fixture_checksums() {
         (
             include_bytes!("../tests/fixtures/account-machine/machine-key-contract.md").as_slice(),
             "1e7fc59c7546db464dc4b60d042f42d4ed129b37a30003377860c8e8fe3e4de8",
+        ),
+        (
+            include_bytes!("../tests/fixtures/account-deletion-v1/account.json").as_slice(),
+            "30fdb48bbcb91f52439990e7788865392b69bc58f11d2d3a1617a02ea3639d08",
         ),
     ] {
         assert_eq!(

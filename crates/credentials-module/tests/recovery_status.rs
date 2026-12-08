@@ -87,8 +87,9 @@ fn status_uses_the_latest_change_audit_id_without_custody_or_heal() {
         .store
         .publish_recovery_wrap(&vault.dir, &pending)
         .unwrap();
-    // Opening the paired pending row and wrap would allow heal to confirm it,
-    // but status only reports the pending flag and the last committed id.
+    // A pending row with a matching wrap would be confirmed the next time the
+    // vault opens the store (the startup repair), but status never opens
+    // either: it reports only the pending flag and the last committed id.
     let seq: i64 = conn
         .query_row("SELECT MAX(seq) FROM audit_log", [], |row| row.get(0))
         .unwrap();

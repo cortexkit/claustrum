@@ -146,7 +146,8 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
-`recovery.derived_key` uses the same refusal shape (§ 19a).
+`recovery.derived_key` and both passkey recovery operations use the same
+classified refusal shape (§ 19a and § 19b).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
 `invalid_params`/`permanent` (§ 20 and § 21). Desktop carrier refusals use the
@@ -7508,15 +7509,126 @@ when verified peers report different ids, otherwise `false`). `ck auth status
 are `null` and `false`. See the
 [signed record and CLI samples](../crates/credentials-module/tests/fixtures/recovery-key-fleet-v1/).
 
+## 19b. Passkey recovery files (`recovery.passkey_prepare`, `recovery.passkey_seal`)
+
+Both operations are `Mutate`, with no grant selector. Prepare allocates a
+request and can evict an older one, so it is not a retryable query. Seal makes
+an encrypted recovery file and records an audit row.
+
+**Admission and frames.** Both operations require the daemon's
+`operator_app: alfonso-desktop` stamp (§ 20) on a `Direct` bind with no Callosum
+identity, scope or federated scope. Phone, unstamped, scoped and federated routes
+receive the classless `operator_carrier_required` route `Error` from § 20,
+before parameter decoding or request lookup, with no request created or
+consumed. With a captured bind, the request must still match its channel and
+live epoch and must not carry `enrollment_token` (even `null`); otherwise the
+result is the uniform `not_found`. The vault drops a reply if its route's epoch
+has retired by delivery time.
+
+Send a route `Request` body with `method` and `params`. Both success and
+classified refusals are `Response` bodies wrapped in `result`; refusals carry
+`result.error.{code, class}` with no file or id fields. Confirmation refusals
+can carry the extra fields described below. All `_b64url` fields are canonical,
+unpadded RFC 4648 § 5 base64url. `request_id` and `recovery_key_id` are each 32
+lowercase hex characters.
+
+**Prepare.** Send `{"method":"recovery.passkey_prepare","params":{}}`. Only
+an empty object is valid. The vault checks, in order, for a pending recovery
+change, a confirmed recovery key, and whether that key opens. On success,
+`result` contains:
+
+| Field | Value |
+|---|---|
+| `request_id` | Random id for this prepare. |
+| `rp_id` | `recovery.cortexkit.io`. |
+| `prf_input_b64url` | 32 random bytes (43 characters encoded). |
+| `recovery_key_id` | The confirmed recovery key id shown by `ck auth status`. |
+| `expires_at_ms` | Prepare's Unix wall-clock time in milliseconds plus 600,000, for display only. |
+
+The vault writes no row. It keeps at most four open requests in memory, and a
+fifth prepare evicts the oldest. Each expires after 600,000 ms on the daemon's
+monotonic clock; a restart forgets them all. A request is not bound to the route
+that prepared it. Any admitted desktop route may seal it by id.
+
+**Passkey step.** The app creates or selects a recovery credential for
+`recovery.cortexkit.io` and passes the decoded `prf_input_b64url` bytes unchanged
+as the WebAuthn PRF extension's `eval.first`. The 32 bytes from `results.first`
+are the secret to send in `prf_output_b64url`. To open a saved file, the app uses
+the credential id and PRF input from its header with that same RP and mapping;
+the file does not record the RP. The vault never receives or checks a WebAuthn
+response, challenge or signature. It cannot distinguish authentic `results.first`
+from caller-chosen bytes. A file alone does not open the recovery key; anyone
+holding both the file and its PRF output can open it.
+
+**Seal.** Send `recovery.passkey_seal` with exactly `request_id`,
+`credential_id_b64url` (1 to 1,023 opaque bytes decoded), and
+`prf_output_b64url` (32 bytes decoded) in `params`. After admission:
+
+1. Validate the entire parameter object; missing, extra or non-string fields
+   and invalid lengths or encodings refuse without touching the request.
+2. Look up and remove the open request as one operation. Unknown, stale,
+   evicted and consumed ids all get `request_unknown`. Only one seal can claim
+   an id, and it stops counting toward the cap immediately.
+3. Check pending and confirmed rows as in prepare, then require the confirmed
+   key id to match the one saved at prepare.
+4. On the still-live sealing route, ask the supervisor on channel 0 for
+   `operator.confirm`, with `summary` exactly `Make a recovery file that your
+   passkey opens` (one line), that route's `route_channel` and `route_epoch`, and
+   no `kind` or `operation`. Only `{"op":"operator.confirm","outcome":"confirmed"}`
+   allows the seal to proceed. The person answers the daemon's prompt; the
+   calling route cannot answer it. The check authorizes the seal, not the
+   origin of the PRF output.
+5. Recheck the recovery rows and key id. Hand off seal-and-append only if the
+   epoch is still live. If it retired before hand-off there is no audit row or
+   reply; if it retires after hand-off the audit row can commit but the reply is
+   dropped. The request remains consumed in either case.
+6. Seal with a fresh random nonce and commit `recovery_key_passkey_exported`
+   before building the reply. Its actor is `operator_app:alfonso-desktop`, its
+   `payload_hash` is the recovery key id, it has no credential id, and its alarm
+   is `AdminWrite`. It records sealing, not delivery or saving.
+
+On success, `result` contains `file_b64url` (the complete binary file),
+`file_name`, and `recovery_key_id`. The suggested name is
+`cortexkit-recovery-<first 8 hex of recovery_key_id>-<first 8 hex of SHA-256(credential id)>.ckrec`.
+The vault does not save the file; the app saves the returned bytes where the
+person chooses. The file consists of the `ck-recovery-passkey/v1\n` tag, a
+big-endian two-byte credential id length, the credential id, the 32-byte PRF
+input, the 16 raw recovery key id bytes, a 24-byte nonce, and 48 bytes of sealed
+recovery key. See the [passkey file vectors](../crates/credentials-core/tests/vectors/recovery-passkey-v1/)
+for the byte layout and wrap-key derivation.
+
+| Code | Class | Meaning |
+|---|---|---|
+| `not_found` | `permanent` | The captured bind did not admit the request. |
+| `invalid_params` | `permanent` | The closed parameter object or one of its values was invalid. |
+| `request_unknown` | `permanent` | Seal did not find an open request with that id. |
+| `recovery_change_unfinished` | `transient` | A pending recovery row exists, even if there is no confirmed key. |
+| `no_recovery_key` | `permanent` | No confirmed recovery key is kept. |
+| `recovery_key_unreadable` | `permanent` | The confirmed recovery key did not open. |
+| `recovery_key_changed` | `permanent` | The confirmed id no longer matches the request's id. |
+| `approval_declined` | `permanent` | The daemon declined confirmation; `reason` explains why (for example, `person` or `backoff`). A `backoff` can include `retry_after_ms`. |
+| `approval_unavailable` | `transient` | Confirmation was unavailable; includes a `reason` (for example, `no_presence` or `timeout`). |
+| `store_error` | `transient` | A store read, random draw, seal or audit append failed, or the supervisor rejected the vault's confirmation request as invalid or not permitted. |
+
+For seal, once lookup begins, **prepare again and repeat the passkey step**
+after a refusal. Retrying an otherwise valid seal on the same id gets
+`request_unknown`, including after decline or a transient error. `transient`
+only means a later run of the whole flow may succeed; it never promises the
+original seal can be retried. Admission and `invalid_params` leave any open
+request untouched.
+
+Pinned frame bodies: [recovery-passkey-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-v1/).
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop
 operations require `operator_app: alfonso-desktop`, stamped by the daemon after
 verifying the app's code signature. The caller cannot supply the stamp in params.
-This applies to `operator.op`, `operator.request`, `operator.request_status`, all
-`login.*` methods, `enrollment.list`, connectors, desktop Secrets page methods,
-and desktop approvals (with or without device-key signatures). Where a method
-also serves a phone or `reserved:cingulate`, that route's rules still apply.
+This applies to `operator.op`, `operator.request`, `operator.request_status`,
+both passkey recovery methods, all `login.*` methods, `enrollment.list`,
+connectors, desktop Secrets page methods, and desktop approvals (with or without
+device-key signatures). Where a method also serves a phone or
+`reserved:cingulate`, that route's rules still apply.
 
 A caller without a required carrier receives a route `Error` with no `class`:
 

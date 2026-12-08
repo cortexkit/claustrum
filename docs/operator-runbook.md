@@ -1839,12 +1839,13 @@ The recovery key is a random secret shown as 24 words. Once you create it, the v
 keeps it sealed under the master key and writes an encrypted copy of the master key to
 `recovery/master-key.<master-key-id>.wrapped` for backup. No plaintext master key is
 included, so the backup alone cannot open the vault. Keep the words on paper or in a
-password manager, or keep a password-protected export with the password stored separately.
+password manager, keep a password-protected export with the password stored separately,
+or make a passkey file through the Alfonso desktop app.
 
-**Stop the `claustrum` vault module in the supervisor before running `ck auth recover`
-or any `ck auth recovery-key` subcommand (`create`, `export`, `import`).** Keep it stopped
-until the command finishes. These commands require an existing `store.db` and the
-offline writer lease. If the running vault holds the lease, the command exits 3.
+**When running `ck auth recover` or a `ck auth recovery-key` subcommand (`create`,
+`export`, `import`) yourself, stop the `claustrum` vault module in the supervisor first.**
+Keep it stopped until the command finishes. These commands require an existing `store.db`
+and the offline writer lease. If the running vault holds the lease, the command exits 3.
 While the module is stopped, agents that read their model logins from this vault
 can't run, so start it again as soon as the command finishes. An agent must never
 stop the vault in one step and plan to start it in a later one: once the vault is
@@ -1871,9 +1872,17 @@ and confirm `done` as for `create`.
 
 `export` writes a new file outside the vault data directory, in an existing parent
 directory. It won't overwrite a file. Enter a strong passphrase of at least 12 characters
-twice at the hidden prompt. `export`, `import` and `recover` need a terminal on stdin;
-enter words or passwords only at the hidden prompts, never on a command line or in an
-environment variable.
+twice at the hidden prompt. `export` needs a terminal on stdin, as do `import` and
+`recover` when you enter words or a password. Enter words or passwords only at the hidden
+prompts, never on a command line or in an environment variable. For a passkey file, the
+desktop app passes `--recovery-file` and `--passkey-secret-stdin` to `import` or `recover`
+and supplies stdin itself; no terminal is needed.
+
+Make a passkey file in the Alfonso desktop app on a computer where the daemon marks
+the app as a trusted local caller. Where the daemon does not mark the app (Linux
+today), use a password-protected export as your file copy. To use a passkey file, you
+need the recovery passkey on a device with the Alfonso app. The desktop app stops the
+vault module before running `recover` or `import` and starts it again afterwards.
 
 To use the same recovery key on a second computer, start its provisioned vault and
 read `fleet_recovery_key_id` from `ck auth status --json` there. If no peers have reported,
@@ -1886,6 +1895,7 @@ ck auth recovery-key import --data-dir "$DATA_DIR" --expect-id "$RECOVERY_KEY_ID
 ```
 
 Enter the words, or add `--recovery-file "$RECOVERY_FILE"` and enter its password.
+For a passkey file, use the Alfonso desktop app to import instead.
 `--expect-id` is required: if the input's id does not match, import refuses without
 installing it. Use `--replace` only if you intend to change a recovery key already kept
 by the second vault. Successful import prints `imported <32 hex>`, or `unchanged <32 hex>`
@@ -1899,7 +1909,7 @@ settings; concurrent refreshes can revoke the login on both copies.
 
 Restore the vault folder, including both `store.db` and `recovery/`, with the module
 stopped. If this computer still has the matching master key in its recorded OS store or
-operator key file, it can open the restored store directly. Otherwise use one of the two
+operator key file, it can open the restored store directly. Otherwise use one of these
 recovery paths:
 
 1. **With the 24 words:** run `ck auth recover --data-dir "$DATA_DIR"` and enter them
@@ -1907,6 +1917,8 @@ recovery paths:
 2. **With a password-protected export:** run
    `ck auth recover --data-dir "$DATA_DIR" --recovery-file "$RECOVERY_FILE"` and enter
    the export password at the hidden prompt.
+3. **With a passkey file:** use the Alfonso desktop app to recover the restored vault
+   with the file and your recovery passkey.
 
 `recover` uses the destination computer's native key store by default, ignoring the
 restored `key-source`. For file custody, add `--key-path <file>` outside the vault data
@@ -1950,6 +1962,12 @@ words back: `recover` adopts them if they open that wrap.
 `recover` reports the adopted id and warns if the restored store records that those words
 were replaced earlier. If they may be exposed, replace them again before taking the next
 backup.
+
+If you use a passkey file, make a new one through the Alfonso desktop app after
+`create --replace` completes. A file is stale if the recovery key id the app reads
+from its header differs from the full 32-hex id shown by `ck auth status`. The file
+name is only a hint. A stale file still opens backups taken before the replacement,
+but not a complete backup taken after it.
 
 ### Verify the restored vault
 
@@ -1998,11 +2016,11 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 
 | Exit status | Refusal code | Meaning |
 |------------:|--------------|---------|
-| 10 | `needs_terminal` | The command needs a terminal on stdout for `create`, or on stdin for `export`, `import` and `recover`. |
+| 10 | `needs_terminal` | `create` needs a terminal on stdout. `export` needs a terminal on stdin, as do `import` and `recover` when you enter words or a password. |
 | 11 | `recovery_key_exists` | The vault already keeps a recovery key; no replacement was requested. |
 | 12 | `no_recovery_key` | The vault has no confirmed recovery key to export. |
-| 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, or the export failed to open with the password. |
-| 14 | `recovery_file_invalid` | The password-protected export is missing, unreadable or has an invalid format. |
+| 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, the passkey input is invalid, or the recovery file didn't open with the password or passkey. |
+| 14 | `recovery_file_invalid` | The recovery file is missing, unreadable or has an invalid format. |
 | 15 | `recovery_key_mismatch` | The imported key id does not match `--expect-id`. |
 | 16 | `recovery_wrap_missing` | The wrap for this database's master key is missing or has the wrong length or format tag. |
 | 17 | `recovery_wrap_stale` | The opened wrap does not match the database's master key id. |
@@ -2017,6 +2035,8 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 26 | `recovery_change_unfinished` | An unresolved recovery key change remains; follow the `--discard-pending` repair above. |
 | 27 | `export_write_failed` | The export could not be written durably; an export audit row may already exist. |
 | 28 | `recovery_wrap_unreadable` | The wrap could not be read; check access to `recovery/` and retry. |
+| 29 | `passkey_secret_required` | A passkey file was supplied without `--passkey-secret-stdin`. Use the Alfonso desktop app to open the file. |
+| 30 | `passkey_secret_unexpected` | `--passkey-secret-stdin` was supplied with a password-protected export. Omit the flag and use the hidden password prompt. |
 
 ---
 

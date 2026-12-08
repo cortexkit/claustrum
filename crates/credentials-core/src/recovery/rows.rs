@@ -1,7 +1,7 @@
 //! Name-bound storage for kept and in-flight recovery keys.
 
 use super::{recovery_key_id, RecoveryKey, ENTROPY_BYTES};
-use crate::audit::{AuditCtx, AuditEntry, AuditOp, AuditRecord};
+use crate::audit::{AlarmReason, AuditCtx, AuditEntry, AuditOp, AuditRecord};
 use crate::envelope::{self, RecordBinding};
 use crate::store::{append_audit_tx, StoreOpError};
 use crate::MasterKey;
@@ -58,6 +58,11 @@ pub enum RecoveryChangeActor {
 /// The writer computes the public identifier; callers cannot supply an arbitrary payload.
 pub enum RecoveryAudit<'a> {
     Exported(&'a RecoveryKey),
+    /// A passkey file was sealed but has not yet been returned to the caller.
+    PasskeyExported {
+        key: &'a RecoveryKey,
+        actor: &'a str,
+    },
     Used,
     DerivedKeyServed(&'a RecoveryKey),
 }
@@ -170,6 +175,19 @@ fn read_secret(
         .transpose()
 }
 
+/// Replace the confirmed row's envelope without sealing it, so tests can model row damage.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn overwrite_confirmed_recovery_envelope_for_test(
+    conn: &Connection,
+    envelope: &[u8],
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE vault_secrets SET envelope = ?1 WHERE name = ?2",
+        params![envelope, RECOVERY_KEY_ROW],
+    )
+}
+
 fn binding(name: &str) -> RecordBinding<'_> {
     RecordBinding {
         credential_id: name,
@@ -277,6 +295,14 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                 AuditCtx::admin(AuditOp::RecoveryKeyExported),
                 recovery_key_id(key),
             ),
+            RecoveryAudit::PasskeyExported { key, actor } => (
+                AuditCtx {
+                    op: AuditOp::RecoveryKeyPasskeyExported,
+                    actor,
+                    alarm: Some(AlarmReason::AdminWrite),
+                },
+                recovery_key_id(key),
+            ),
             RecoveryAudit::Used => (
                 AuditCtx::admin(AuditOp::RecoveryUsed),
                 self.master_key.key_id().to_hex(),
@@ -328,6 +354,7 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recovery::status_lines;
     use crate::store::{verify_audit_chain_read_only, EncryptedStore, AUDIT_KEY_SECRET_NAME};
     use crate::test_support::TestTempDir;
     use crate::usable::{open_store_read_only, read_db_key_id_read_only};
@@ -523,6 +550,35 @@ mod tests {
     }
 
     #[test]
+    fn failed_passkey_export_append_rolls_back_the_insert() {
+        let fixture = Fixture::new("passkey-audit-failure");
+        let sqlite = fixture.open_sqlite();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        // A SQLite FAIL after the insert leaves the row in the transaction until rollback.
+        sqlite
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER reject_passkey_audit AFTER INSERT ON audit_log \
+                     WHEN NEW.op = 'recovery_key_passkey_exported' \
+                     BEGIN SELECT RAISE(FAIL, 'passkey audit rejected'); END;",
+                )
+            })
+            .unwrap();
+        let store = EncryptedStore::open(sqlite, Fixture::master_key()).unwrap();
+        let key = RecoveryKey::new([0x45; 32]);
+        let audit_before = store.read_audit(None).unwrap();
+
+        let result = store.append_recovery_audit(RecoveryAudit::PasskeyExported {
+            key: &key,
+            actor: "operator_app:alfonso-desktop",
+        });
+
+        assert!(matches!(result, Err(RecoveryRowError::Store(error))
+            if error.to_string().contains("passkey audit rejected")));
+        assert!(store.read_audit(None).unwrap() == audit_before);
+    }
+
+    #[test]
     fn caller_commits_or_rolls_back_adoption_pending_deletion_and_recovery_audit_together() {
         let fixture = Fixture::new("composition");
         let store = fixture.open_store();
@@ -593,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_audit_accepts_all_six_recovery_ops_with_only_public_ids() {
+    fn verify_audit_accepts_recovery_ops_with_only_public_ids() {
         let fixture = Fixture::new("audit");
         let store = fixture.open_store();
         let first = RecoveryKey::new([0x16; 32]);
@@ -607,6 +663,12 @@ mod tests {
             .unwrap();
         store
             .append_recovery_audit(RecoveryAudit::Exported(&first))
+            .unwrap();
+        store
+            .append_recovery_audit(RecoveryAudit::PasskeyExported {
+                key: &first,
+                actor: "operator_app:test-actor",
+            })
             .unwrap();
         store
             .stage_recovery_key(RecoveryChange::Replaced, &second)
@@ -641,6 +703,12 @@ mod tests {
                 "recovery_key_exported",
                 &first_id,
                 "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_passkey_exported",
+                &first_id,
+                "operator_app:test-actor",
                 Some("admin_write"),
             ),
             (
@@ -680,6 +748,42 @@ mod tests {
         assert_eq!(
             verify_audit_chain_read_only(&fixture.path, &fixture.key).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn status_ignores_a_newer_passkey_export_id() {
+        let fixture = Fixture::new("status-passkey-audit");
+        let data_dir = fixture.path.parent().unwrap();
+        let store = fixture.open_store();
+        let kept = RecoveryKey::new([0x56; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &kept)
+            .unwrap();
+        store.publish_recovery_wrap(data_dir, &kept).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+
+        // A different export id makes a lookup that includes exports report the wrong key.
+        let different = RecoveryKey::new([0x67; 32]);
+        let kept_id = recovery_key_id(&kept);
+        let export_id = recovery_key_id(&different);
+        assert_ne!(kept_id, export_id);
+        store
+            .append_recovery_audit(RecoveryAudit::PasskeyExported {
+                key: &different,
+                actor: "operator_app:alfonso-desktop",
+            })
+            .unwrap();
+        let audit = store.read_audit(None).unwrap();
+        let last = audit.last().unwrap();
+        assert_eq!(last.op, "recovery_key_passkey_exported");
+        assert!(last.payload_hash.as_deref() == Some(export_id.as_str()));
+
+        assert_eq!(
+            status_lines(data_dir).unwrap(),
+            [format!("recovery key id {kept_id}")]
         );
     }
 }

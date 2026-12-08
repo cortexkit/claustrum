@@ -1830,6 +1830,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",
+        "recovery_passkey_route.rs",
         "operator_admission.rs",
         "access_request.rs",
         "access_cingulate.rs", // Talks to the consent service, not the vault transfer sender.

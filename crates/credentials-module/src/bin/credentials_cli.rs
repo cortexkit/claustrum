@@ -796,6 +796,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
+        "recover" => &["--passkey-secret-stdin"],
         _ => &[],
     };
     (value_flags, bool_flags)
@@ -1060,6 +1061,7 @@ fn scan_verb_args(
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
+            "recover" => recovery_cli::guard_input_flags(&options)?,
             _ => (),
         }
     }
@@ -1142,7 +1144,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-         recover             restore a vault using its recovery key (offline)\n\
+         recover             restore a vault from recovery words or a file (offline)\n\
          recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\

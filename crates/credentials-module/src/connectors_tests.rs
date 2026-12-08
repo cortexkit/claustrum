@@ -1324,6 +1324,7 @@ mod connectors_contract {
                 // Owner-only: a module reaches its own space by its attested identity,
                 // and no grant selector can reach another module's.
                 name if crate::module_secret::is_op(name) => None,
+                crate::recovery_route::DERIVED_KEY => None,
                 name => panic!("unclassified operation: {name}"),
             };
             if let Some(classification) = classification {

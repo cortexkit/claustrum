@@ -148,6 +148,8 @@ mod login_wire;
 mod provider_login;
 #[path = "cli_support/put_prompt.rs"]
 mod put_prompt;
+#[path = "cli_support/recovery_cli.rs"]
+mod recovery_cli;
 #[path = "cli_support/route_client.rs"]
 mod route_client;
 
@@ -164,11 +166,13 @@ use credentials_core::credential_id::{default_refresh_adapter, parse_credential_
 use credentials_core::http::ensure_tls_provider;
 use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
+use credentials_core::recovery::RecoveryRotationError;
 use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
 };
 use login_shared::{store_op, DepositError, ReservedDefaultProviderId};
+use recovery_cli::RecoveryRefusal;
 use ring::rand::SystemRandom;
 use ring::signature::Ed25519KeyPair;
 
@@ -186,7 +190,11 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            if matches!(e, CliError::Recovery { .. }) {
+                eprintln!("{e}");
+            } else {
+                eprintln!("error: {e}");
+            }
             // RESTATE A USAGE REFUSAL AFTER THE HELP PAGE, because the help page is
             // longer than the refusal and buries it.
             //
@@ -243,6 +251,10 @@ enum CliError {
     },
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
+    Recovery {
+        code: RecoveryRefusal,
+        detail: Option<&'static str>,
+    },
     Store(StoreOpError),
     StoreOpen(StoreError),
     Io(String),
@@ -283,6 +295,7 @@ impl CliError {
             // treat it as a clean failure and blindly retry a possibly-committed op.
             CliError::RouteIndeterminate(_) => ExitCode::from(5),
             CliError::NothingRevoked(_) => ExitCode::from(6),
+            CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
             _ => ExitCode::FAILURE,
         }
     }
@@ -320,6 +333,13 @@ impl std::fmt::Display for CliError {
                  verify --key-path points to an existing operator key file"
             ),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
+            CliError::Recovery { code, detail } => {
+                write!(f, "refused: {}", code.name())?;
+                if let Some(detail) = detail {
+                    write!(f, "\n{detail}")?;
+                }
+                Ok(())
+            }
             CliError::Store(StoreOpError::ConditionHomeOwned) => {
                 f.write_str("condition_home_owned/permanent")
             }
@@ -345,6 +365,45 @@ impl std::fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+impl From<RecoveryRotationError> for CliError {
+    fn from(error: RecoveryRotationError) -> Self {
+        match error {
+            RecoveryRotationError::KeyUnreadable { pending } => Self::Recovery {
+                code: RecoveryRefusal::RecoveryKeyUnreadable,
+                detail: Some(if pending {
+                    recovery_cli::UNFINISHED_REPAIR
+                } else {
+                    "the kept recovery key is unreadable: run ck auth recovery-key create --replace"
+                }),
+            },
+            RecoveryRotationError::Custody(error) => Self::MasterKey(error),
+            RecoveryRotationError::Store(error) => Self::Store(error),
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rotation_recovery_refusal_names_the_repair_and_exits_19() {
+    for (pending, repair) in [
+        (false, "ck auth recovery-key create --replace"),
+        (
+            true,
+            "ck auth recovery-key create --replace --discard-pending",
+        ),
+    ] {
+        let error = CliError::from(RecoveryRotationError::KeyUnreadable { pending });
+        assert_eq!(error.exit_code(), ExitCode::from(19));
+        let message = error.to_string();
+        assert_eq!(
+            message.lines().next(),
+            Some("refused: recovery_key_unreadable")
+        );
+        assert_eq!(message.split_once(": run ").unwrap().1, repair);
+    }
+}
 
 struct GlobalArgs {
     data_dir: PathBuf,
@@ -435,6 +494,12 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
 
+    if command == "recovery-key" {
+        return recovery_cli::cmd_recovery_key(&args, &globals, &options);
+    }
+    if command == "recover" {
+        return recovery_cli::cmd_recover(&globals, &options);
+    }
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
@@ -523,6 +588,7 @@ type FlagSpec = (&'static [&'static str], &'static [&'static str]);
 
 fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
+        "recovery-key" => return recovery_cli::flag_spec(subcommand),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -624,6 +690,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         ],
         "audit" => &["--limit"],
         "events" => &["--limit"],
+        "recover" => &["--recovery-file"],
         "transfer" => &["--self", "--id", "--to", "--resume", "--from"],
         "remote" => &["--id", "--home"],
         "member" => &["--member", "--operation", "--id", "--category"],
@@ -884,7 +951,10 @@ fn scan_verb_args(
                 _ => false,
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
-                if command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child {
+                // Report unknown options by name, but never echo misplaced recovery words.
+                if (matches!(command.as_str(), "recovery-key" | "recover") && !arg.starts_with('-'))
+                    || (command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child)
+                {
                     return Err(CliError::Usage(format!(
                         "unexpected argument at position {}; see `ck auth {path} --help`",
                         args.len() - depth + 1
@@ -910,6 +980,7 @@ fn scan_verb_args(
             "policy" => cli_support::policy_cli::guard_args(&args)?,
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "secret" => cli_support::secret_cli::guard_args(&args)?,
+            "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             _ => (),
         }
     }
@@ -991,7 +1062,9 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          federation          member setup and config-file sharing status\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
-       rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
+        rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
+         recover             restore a vault using its recovery key (offline)\n\
+         recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
      GLOBAL FLAGS\n\
@@ -1011,7 +1084,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      directory targets THAT vault and stays offline unless a connection file is\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
-     (daemon must be stopped). rotate-master-key and bootstrap are always offline.";
+      (daemon must be stopped). rotate-master-key, recover, recovery-key and bootstrap\n\
+      are always offline.";
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
 /// This is where the long-form semantics live — login listener fallback,
@@ -1021,6 +1095,16 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
 fn help_verb(verb: &str) -> String {
     if let Some(page) = help_pages::subcommand_help(verb) {
         return page;
+    }
+    if matches!(
+        verb,
+        "recover"
+            | "recovery-key"
+            | "recovery-key create"
+            | "recovery-key export"
+            | "recovery-key import"
+    ) {
+        return recovery_cli::help_text(verb).into();
     }
     if verb == "github" {
         return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination agent (move)\n  --agent <agent>     agent whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
@@ -2306,6 +2390,7 @@ fn commit_admin_with_key(
 /// through the running daemon, so `--subc` is a real remedy; `rotate-master-key` has no
 /// admin op and can only run offline, so the same advice sends an operator through a
 /// door that is not there -- during a key compromise, when they can least afford it.
+#[cfg(test)]
 fn open_for_admin(
     global: &GlobalArgs,
     route_path_exists: bool,
@@ -2314,6 +2399,16 @@ fn open_for_admin(
 }
 
 fn open_for_admin_with_key(
+    global: &GlobalArgs,
+    route_path_exists: bool,
+    preflighted_key: Option<MasterKey>,
+) -> Result<EncryptedStore, CliError> {
+    let store = open_admin_store(global, route_path_exists, preflighted_key)?;
+    recovery_cli::heal(&global.data_dir, &store);
+    Ok(store)
+}
+
+fn open_admin_store(
     global: &GlobalArgs,
     route_path_exists: bool,
     preflighted_key: Option<MasterKey>,
@@ -2573,19 +2668,23 @@ fn created_id_is_already_reachable(global: &GlobalArgs, id: &str) -> bool {
 
 // ---- arg parsing helpers -------------------------------------------------
 
-fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
+fn resolve_data_dir(options: &ParsedOptions) -> (PathBuf, bool) {
     // ZERO-FLAG default: on a standard install every flag below is derivable, so a
     // top-level command (`ck auth login --provider xai --replace`, `ck auth status`)
     // works with no path arguments at all. Flags are OVERRIDES for non-standard
     // installs, never requirements.
-    let (data_dir, data_dir_explicit) = match options.optional("--data-dir") {
+    match options.optional("--data-dir") {
         Some(dir) => (PathBuf::from(dir), true),
         // The daemon's storage path is fixed by convention to
         // <data_home>/cortexkit/<module_id> (subc daemon_config); module_id is a
         // known constant, and data_home follows the same platform default subc
         // uses. So the default IS the directory the supervised vault serves.
         None => (default_data_home().join("cortexkit").join(MODULE_ID), false),
-    };
+    }
+}
+
+fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
+    let (data_dir, data_dir_explicit) = resolve_data_dir(options);
     let key_path = options.optional("--key-path").map(PathBuf::from);
     let key_source =
         resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
@@ -2687,7 +2786,11 @@ fn resolve_data_home_from(
 /// in four. Unlike the connection-file rung above, there is no second authority here
 /// that would make the duplication correct.
 fn store_path(global: &GlobalArgs) -> PathBuf {
-    global.data_dir.join("store.db")
+    store_path_in(&global.data_dir)
+}
+
+fn store_path_in(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("store.db")
 }
 
 fn discover_subc_connection_file() -> Option<PathBuf> {
@@ -3199,7 +3302,11 @@ fn decode_hash(hex: &str) -> Result<[u8; 32], CliError> {
 }
 
 fn descriptor(global: &GlobalArgs) -> StorageDescriptor {
-    let path = global.data_dir.join("store.db");
+    descriptor_for(&global.data_dir)
+}
+
+fn descriptor_for(data_dir: &std::path::Path) -> StorageDescriptor {
+    let path = store_path_in(data_dir);
     StorageDescriptor {
         module_id: MODULE_ID.to_string(),
         storage_namespace: STORAGE_NAMESPACE.to_string(),

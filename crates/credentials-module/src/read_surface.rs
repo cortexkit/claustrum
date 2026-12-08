@@ -2278,6 +2278,8 @@ pub struct ReadSurface {
     // tokio one) because every critical section here is a trivial clone/swap with
     // no await held across the lock.
     health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubHealthStatus>)>,
+    // Recovery maintenance runs before serving; its advice survives health refreshes.
+    recovery_health_details: [Option<&'static str>; 2],
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -2938,6 +2940,7 @@ impl ReadSurface {
             open_refusals: std::sync::Mutex::new(HashMap::new()),
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new((initial, None)),
+            recovery_health_details: [None; 2],
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
@@ -2966,6 +2969,18 @@ impl ReadSurface {
             names,
         ));
         self
+    }
+
+    pub(crate) fn with_recovery_health_details(
+        mut self,
+        details: [Option<&'static str>; 2],
+    ) -> Self {
+        self.recovery_health_details = details;
+        self
+    }
+
+    pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = &'static str> {
+        self.recovery_health_details.into_iter().flatten()
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.
@@ -5528,10 +5543,10 @@ mod error_class_tests {
         // A code table may list invalid_params (the agent-secrets table does, to show
         // its full refusal set), but only as a transport Error. A row presenting it as
         // an in-result code with a class would tell consumers to branch on it there.
-        // The exceptions are the module-secret table and the desktop sections
-        // (`operator.op`, `login.*` and desktop key creation): those operations really
-        // do answer invalid_params in the result, and their tables are pinned against
-        // the live code by their own sample tests.
+        // The exceptions are the module-secret table, Engram's recovery-copy key and
+        // the desktop sections (`operator.op`, `login.*` and desktop key creation):
+        // those operations really do answer invalid_params in the result, and their
+        // tables are pinned against the live code by their own sample tests.
         let section = |start: &str| {
             doc.split(start)
                 .nth(1)
@@ -5540,6 +5555,7 @@ mod error_class_tests {
         };
         let in_result_tables = [
             section("### Module-secret refusals"),
+            section("## 19a. Engram's recovery-copy key"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
             section("## 22. Desktop key creation"),

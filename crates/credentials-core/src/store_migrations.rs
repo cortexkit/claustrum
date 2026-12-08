@@ -1792,13 +1792,17 @@ impl EncryptedStore {
             store.migrate(SCHEMA_NAMESPACE, &after_selector)?;
         }
 
-        store
-            .with_conn(|conn| {
-                conn.pragma_update(None, "synchronous", "FULL")?;
-                // On macOS, fsync alone need not flush the drive's write cache.
-                conn.pragma_update(None, "fullfsync", "ON")?;
-                conn.pragma_update(None, "checkpoint_fullfsync", "ON")
-            })
-            .map_err(|error| StoreError::Backend(error.to_string()))
+        configure_durability(store)
     }
+}
+
+pub(super) fn configure_durability(store: &SqliteStore) -> Result<(), StoreError> {
+    store
+        .with_conn(|conn| {
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            // On macOS, fsync alone need not flush the drive's write cache.
+            conn.pragma_update(None, "fullfsync", "ON")?;
+            conn.pragma_update(None, "checkpoint_fullfsync", "ON")
+        })
+        .map_err(|error| StoreError::Backend(error.to_string()))
 }

@@ -1,0 +1,685 @@
+//! Name-bound storage for kept and in-flight recovery keys.
+
+use super::{recovery_key_id, RecoveryKey, ENTROPY_BYTES};
+use crate::audit::{AuditCtx, AuditEntry, AuditOp, AuditRecord};
+use crate::envelope::{self, RecordBinding};
+use crate::store::{append_audit_tx, StoreOpError};
+use crate::MasterKey;
+use cortexkit_store::StoreError;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use std::fmt;
+use zeroize::Zeroizing;
+
+pub(super) const RECOVERY_KEY_ROW: &str = "recovery_key";
+const RECOVERY_KEY_PENDING_ROW: &str = "recovery_key_pending";
+
+/// A pending change's on-disk op byte, preserved across interrupted changes.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryChange {
+    Created = 1,
+    Replaced = 2,
+    Imported = 3,
+}
+
+impl RecoveryChange {
+    fn from_byte(byte: u8) -> Result<Self, RecoveryRowError> {
+        match byte {
+            1 => Ok(Self::Created),
+            2 => Ok(Self::Replaced),
+            3 => Ok(Self::Imported),
+            _ => Err(RecoveryRowError::Unreadable),
+        }
+    }
+
+    fn audit_op(self) -> AuditOp {
+        match self {
+            Self::Created => AuditOp::RecoveryKeyCreated,
+            Self::Replaced => AuditOp::RecoveryKeyReplaced,
+            Self::Imported => AuditOp::RecoveryKeyImported,
+        }
+    }
+}
+
+/// The sealed pending row after opening and checking its op byte and length.
+pub struct PendingRecoveryKey {
+    pub change: RecoveryChange,
+    pub key: RecoveryKey,
+}
+
+/// Whether a kept-key change was made during an offline command or daemon heal.
+#[derive(Clone, Copy)]
+pub enum RecoveryChangeActor {
+    OfflineCli,
+    Vault,
+}
+
+/// Audit events that do not themselves keep a new recovery key.
+/// The writer computes the public identifier; callers cannot supply an arbitrary payload.
+pub enum RecoveryAudit<'a> {
+    Exported(&'a RecoveryKey),
+    Used,
+    DerivedKeyServed(&'a RecoveryKey),
+}
+
+#[derive(Debug)]
+pub enum RecoveryRowError {
+    Unreadable,
+    MissingPending,
+    Seal,
+    Store(StoreOpError),
+}
+
+impl fmt::Display for RecoveryRowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable => f.write_str("recovery key row is unreadable"),
+            Self::MissingPending => f.write_str("no pending recovery key change"),
+            Self::Seal => f.write_str("cannot seal recovery key row"),
+            Self::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RecoveryRowError {}
+
+impl From<StoreOpError> for RecoveryRowError {
+    fn from(error: StoreOpError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<rusqlite::Error> for RecoveryRowError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(StoreError::Backend(error.to_string()).into())
+    }
+}
+
+/// Check for a kept key without opening it, as status and create/replace preflight do.
+pub fn has_recovery_key(conn: &Connection) -> Result<bool, RecoveryRowError> {
+    row_exists(conn, RECOVERY_KEY_ROW)
+}
+
+/// Check for unfinished work without opening the row, including when its envelope is damaged.
+/// Release and change preflights check this before looking for a kept key.
+pub fn has_pending_recovery_key(conn: &Connection) -> Result<bool, RecoveryRowError> {
+    row_exists(conn, RECOVERY_KEY_PENDING_ROW)
+}
+
+fn row_exists(conn: &Connection, name: &str) -> Result<bool, RecoveryRowError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vault_secrets WHERE name = ?1)",
+        [name],
+        |r| r.get(0),
+    )?)
+}
+
+/// Open the kept key for recovery preflight, heal, export or rotation.
+/// An absent row is not an unreadable row. This works on a read-only connection.
+pub fn read_recovery_key(
+    conn: &Connection,
+    master_key: &MasterKey,
+) -> Result<Option<RecoveryKey>, RecoveryRowError> {
+    read_secret(conn, master_key, RECOVERY_KEY_ROW)?
+        .map(|plain| {
+            let bytes = plain
+                .as_slice()
+                .try_into()
+                .map_err(|_| RecoveryRowError::Unreadable)?;
+            Ok(RecoveryKey::new(bytes))
+        })
+        .transpose()
+}
+
+/// Open the pending change for heal or read-only recovery preflight, preserving its op byte.
+/// A present but malformed row is an error, not an absent change.
+pub fn read_pending_recovery_key(
+    conn: &Connection,
+    master_key: &MasterKey,
+) -> Result<Option<PendingRecoveryKey>, RecoveryRowError> {
+    read_secret(conn, master_key, RECOVERY_KEY_PENDING_ROW)?
+        .map(|plain| {
+            let (op, bytes) = plain.split_first().ok_or(RecoveryRowError::Unreadable)?;
+            let change = RecoveryChange::from_byte(*op)?;
+            let bytes = bytes.try_into().map_err(|_| RecoveryRowError::Unreadable)?;
+            Ok(PendingRecoveryKey {
+                change,
+                key: RecoveryKey::new(bytes),
+            })
+        })
+        .transpose()
+}
+
+fn read_secret(
+    conn: &Connection,
+    master_key: &MasterKey,
+    name: &str,
+) -> Result<Option<Zeroizing<Vec<u8>>>, RecoveryRowError> {
+    let sealed: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT envelope FROM vault_secrets WHERE name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    sealed
+        .map(|blob| {
+            envelope::open(master_key, &blob, &binding(name))
+                .map_err(|_| RecoveryRowError::Unreadable)
+        })
+        .transpose()
+}
+
+fn binding(name: &str) -> RecordBinding<'_> {
+    RecordBinding {
+        credential_id: name,
+        record_version: 0,
+    }
+}
+
+pub(super) fn write_secret_tx(
+    tx: &Transaction<'_>,
+    master_key: &MasterKey,
+    name: &str,
+    plaintext: &[u8],
+) -> Result<(), RecoveryRowError> {
+    let sealed = envelope::seal(master_key, plaintext, &binding(name))
+        .map_err(|_| RecoveryRowError::Seal)?;
+    tx.execute(
+        "INSERT INTO vault_secrets (name, key_id, envelope) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(name) DO UPDATE SET key_id = excluded.key_id, envelope = excluded.envelope",
+        params![name, master_key.key_id().to_hex(), sealed],
+    )?;
+    Ok(())
+}
+
+/// Recovery writes within an existing fenced transaction. Dropping this view does not commit it.
+pub struct RecoveryTransaction<'tx, 'conn> {
+    tx: &'tx Transaction<'conn>,
+    master_key: &'tx MasterKey,
+    audit_key: &'tx [u8; 32],
+}
+
+impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
+    pub(crate) fn new(
+        tx: &'tx Transaction<'conn>,
+        master_key: &'tx MasterKey,
+        audit_key: &'tx [u8; 32],
+    ) -> Self {
+        Self {
+            tx,
+            master_key,
+            audit_key,
+        }
+    }
+
+    /// Stage a create, replace or import before publishing its master-key wrap.
+    pub fn stage_pending(
+        &self,
+        change: RecoveryChange,
+        key: &RecoveryKey,
+    ) -> Result<(), RecoveryRowError> {
+        let mut plain = Zeroizing::new([0; 1 + ENTROPY_BYTES]);
+        plain[0] = change as u8;
+        plain[1..].copy_from_slice(key.expose());
+        write_secret_tx(
+            self.tx,
+            self.master_key,
+            RECOVERY_KEY_PENDING_ROW,
+            plain.as_slice(),
+        )
+    }
+
+    /// Finish create, replace, import or heal after the wrap is known to open under the pending key.
+    /// Read the op from the sealed row, not from caller input.
+    pub fn confirm_pending(&self, actor: RecoveryChangeActor) -> Result<(), RecoveryRowError> {
+        let pending = read_pending_recovery_key(self.tx, self.master_key)?
+            .ok_or(RecoveryRowError::MissingPending)?;
+        write_secret_tx(
+            self.tx,
+            self.master_key,
+            RECOVERY_KEY_ROW,
+            pending.key.expose(),
+        )?;
+        self.discard_pending()?;
+        self.audit_kept_key(pending.change, actor, &pending.key)?;
+        Ok(())
+    }
+
+    /// Delete pending state during heal, explicit repair, or recovery. Never open it first:
+    /// recovery can resolve even a damaged pending row after opening the folder's wrap.
+    pub fn discard_pending(&self) -> Result<(), RecoveryRowError> {
+        self.tx.execute(
+            "DELETE FROM vault_secrets WHERE name = ?1",
+            [RECOVERY_KEY_PENDING_ROW],
+        )?;
+        Ok(())
+    }
+
+    /// Adopt the key that opened a restored wrap and audit the adoption. The recovery caller
+    /// can append `RecoveryAudit::Used` and discard pending state in the same transaction.
+    pub fn keep_key(
+        &self,
+        change: RecoveryChange,
+        actor: RecoveryChangeActor,
+        key: &RecoveryKey,
+    ) -> Result<(), RecoveryRowError> {
+        write_secret_tx(self.tx, self.master_key, RECOVERY_KEY_ROW, key.expose())?;
+        self.audit_kept_key(change, actor, key)?;
+        Ok(())
+    }
+
+    /// Record an export before publication, a recovery attempt before changing custody, or a
+    /// derived-key release before responding. No path or key bytes become audit fields.
+    pub fn append_audit(&self, event: RecoveryAudit<'_>) -> Result<AuditEntry, RecoveryRowError> {
+        let (ctx, id) = match event {
+            RecoveryAudit::Exported(key) => (
+                AuditCtx::admin(AuditOp::RecoveryKeyExported),
+                recovery_key_id(key),
+            ),
+            RecoveryAudit::Used => (
+                AuditCtx::admin(AuditOp::RecoveryUsed),
+                self.master_key.key_id().to_hex(),
+            ),
+            RecoveryAudit::DerivedKeyServed(key) => (
+                AuditCtx {
+                    op: AuditOp::RecoveryDerivedKeyServed,
+                    actor: "reserved:engram",
+                    alarm: None,
+                },
+                recovery_key_id(key),
+            ),
+        };
+        self.append_record(ctx, id)
+    }
+
+    fn audit_kept_key(
+        &self,
+        change: RecoveryChange,
+        actor: RecoveryChangeActor,
+        key: &RecoveryKey,
+    ) -> Result<AuditEntry, RecoveryRowError> {
+        let admin = AuditCtx::admin(change.audit_op());
+        let ctx = match actor {
+            RecoveryChangeActor::OfflineCli => admin,
+            RecoveryChangeActor::Vault => AuditCtx {
+                actor: "vault",
+                ..admin
+            },
+        };
+        self.append_record(ctx, recovery_key_id(key))
+    }
+
+    fn append_record(&self, ctx: AuditCtx<'_>, id: String) -> Result<AuditEntry, RecoveryRowError> {
+        Ok(append_audit_tx(
+            self.tx,
+            self.audit_key,
+            &AuditRecord {
+                op: ctx.op,
+                credential_id: None,
+                payload_hash: Some(id),
+                actor: ctx.actor.into(),
+                alarm: ctx.alarm,
+            },
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{verify_audit_chain_read_only, EncryptedStore, AUDIT_KEY_SECRET_NAME};
+    use crate::test_support::TestTempDir;
+    use crate::usable::{open_store_read_only, read_db_key_id_read_only};
+    use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+    use std::path::PathBuf;
+
+    struct Fixture {
+        _root: TestTempDir,
+        path: PathBuf,
+        key: MasterKey,
+    }
+
+    impl Fixture {
+        fn master_key() -> MasterKey {
+            MasterKey::from_bytes([0x51; 32])
+        }
+
+        fn new(test: &str) -> Self {
+            let root = TestTempDir::new(format!("ck-recovery-rows-{test}-{}", std::process::id()));
+            let path = root.canonicalize().unwrap().join("store.db");
+            Self {
+                _root: root,
+                path,
+                key: Self::master_key(),
+            }
+        }
+
+        fn open_sqlite(&self) -> SqliteStore {
+            open_sqlite(&StorageDescriptor {
+                module_id: crate::contract::MODULE_ID.into(),
+                storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+                isolation: Isolation::Module,
+                backend: StorageBackend::Sqlite {
+                    path: self.path.to_string_lossy().into_owned(),
+                },
+            })
+            .unwrap()
+        }
+
+        fn open_store(&self) -> EncryptedStore {
+            let store = self.open_sqlite();
+            EncryptedStore::migrate(&store).unwrap();
+            EncryptedStore::open(store, Self::master_key()).unwrap()
+        }
+
+        fn read_only(&self) -> Connection {
+            open_store_read_only(&self.path).unwrap()
+        }
+    }
+
+    fn sealed_row(conn: &Connection, name: &str) -> (String, Vec<u8>) {
+        conn.query_row(
+            "SELECT key_id, envelope FROM vault_secrets WHERE name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn confirm_reseals_the_exact_pending_key_under_its_new_binding() {
+        let fixture = Fixture::new("confirm");
+        let store = fixture.open_store();
+        let conn = fixture.read_only();
+        let key = RecoveryKey::new([0xa3; 32]);
+        let pending_binding = RecordBinding {
+            credential_id: RECOVERY_KEY_PENDING_ROW,
+            record_version: 0,
+        };
+        let kept_binding = RecordBinding {
+            credential_id: RECOVERY_KEY_ROW,
+            record_version: 0,
+        };
+        assert!(read_recovery_key(&conn, &fixture.key).unwrap().is_none());
+        assert!(read_pending_recovery_key(&conn, &fixture.key)
+            .unwrap()
+            .is_none());
+
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &key)
+            .unwrap();
+        let (master_id, pending) = sealed_row(&conn, RECOVERY_KEY_PENDING_ROW);
+        assert_eq!(master_id, fixture.key.key_id().to_hex());
+        let plaintext = envelope::open(&fixture.key, &pending, &pending_binding).unwrap();
+        assert_eq!(plaintext.len(), 33);
+        assert_eq!(plaintext[0], 3);
+        assert!(&plaintext[1..] == key.expose());
+        assert!(envelope::open(&fixture.key, &pending, &kept_binding).is_err());
+        assert!(!has_recovery_key(&conn).unwrap());
+
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        assert!(!has_pending_recovery_key(&conn).unwrap());
+        let (master_id, kept) = sealed_row(&conn, RECOVERY_KEY_ROW);
+        assert_eq!(master_id, fixture.key.key_id().to_hex());
+        let plaintext = envelope::open(&fixture.key, &kept, &kept_binding).unwrap();
+        assert!(plaintext.as_slice() == key.expose());
+        assert!(envelope::open(&fixture.key, &kept, &pending_binding).is_err());
+        let audit = store.read_audit(Some(1)).unwrap();
+        assert_eq!(audit[0].op, "recovery_key_imported");
+    }
+
+    #[test]
+    fn key_id_readers_select_only_the_audit_anchor_when_both_recovery_rows_exist() {
+        let fixture = Fixture::new("anchor");
+        let store = fixture.open_store();
+        let key = RecoveryKey::new([0xa3; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Created, &key)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        store
+            .stage_recovery_key(RecoveryChange::Replaced, &key)
+            .unwrap();
+        drop(store);
+
+        let store = fixture.open_sqlite();
+        let conn = fixture.read_only();
+        // Distinct fingerprints ensure that either recovery row gives the wrong answer.
+        store
+            .with_conn_fenced(|tx| {
+                for (name, id) in [
+                    (RECOVERY_KEY_ROW, "0101010101010101"),
+                    (RECOVERY_KEY_PENDING_ROW, "0202020202020202"),
+                ] {
+                    assert_eq!(
+                        tx.execute(
+                            "UPDATE vault_secrets SET key_id = ?1 WHERE name = ?2",
+                            params![id, name]
+                        )?,
+                        1
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            EncryptedStore::read_db_key_id(&store).unwrap(),
+            Some(fixture.key.key_id())
+        );
+        assert_eq!(read_db_key_id_read_only(&conn), Some(fixture.key.key_id()));
+        store
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "DELETE FROM vault_secrets WHERE name = ?1",
+                    [AUDIT_KEY_SECRET_NAME],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(has_recovery_key(&conn).unwrap());
+        assert!(has_pending_recovery_key(&conn).unwrap());
+        assert_eq!(EncryptedStore::read_db_key_id(&store).unwrap(), None);
+        assert_eq!(read_db_key_id_read_only(&conn), None);
+    }
+
+    #[test]
+    fn confirmation_rolls_back_both_rows_if_audit_append_fails() {
+        let fixture = Fixture::new("audit-failure");
+        let sqlite = fixture.open_sqlite();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        sqlite.with_conn_fenced(|tx| tx.execute_batch(
+            "CREATE TRIGGER reject_replace_audit BEFORE INSERT ON audit_log \
+             WHEN NEW.op = 'recovery_key_replaced' BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
+        )).unwrap();
+        let store = EncryptedStore::open(sqlite, Fixture::master_key()).unwrap();
+        let conn = fixture.read_only();
+        let old_key = RecoveryKey::new([2; 32]);
+        let new_key = RecoveryKey::new([3; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Created, &old_key)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        store
+            .stage_recovery_key(RecoveryChange::Replaced, &new_key)
+            .unwrap();
+        let kept_before = sealed_row(&conn, RECOVERY_KEY_ROW);
+        let pending_before = sealed_row(&conn, RECOVERY_KEY_PENDING_ROW);
+        let audit_before = store.read_audit(None).unwrap();
+
+        assert!(matches!(
+            store.confirm_recovery_key(RecoveryChangeActor::OfflineCli),
+            Err(RecoveryRowError::Store(_))
+        ));
+        assert!(sealed_row(&conn, RECOVERY_KEY_ROW) == kept_before);
+        assert!(sealed_row(&conn, RECOVERY_KEY_PENDING_ROW) == pending_before);
+        assert!(store.read_audit(None).unwrap() == audit_before);
+    }
+
+    #[test]
+    fn caller_commits_or_rolls_back_adoption_pending_deletion_and_recovery_audit_together() {
+        let fixture = Fixture::new("composition");
+        let store = fixture.open_store();
+        let conn = fixture.read_only();
+        let key = RecoveryKey::new([0xab; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &key)
+            .unwrap();
+        let pending = sealed_row(&conn, RECOVERY_KEY_PENDING_ROW);
+        let audit_before = store.read_audit(None).unwrap();
+
+        let adopt = |tx: &RecoveryTransaction<'_, '_>| {
+            tx.append_audit(RecoveryAudit::Used)?;
+            tx.discard_pending()?;
+            tx.keep_key(
+                RecoveryChange::Imported,
+                RecoveryChangeActor::OfflineCli,
+                &key,
+            )
+        };
+        let refused = store.with_recovery_transaction(|tx| {
+            adopt(tx)?;
+            tx.confirm_pending(RecoveryChangeActor::Vault)
+        });
+        assert!(matches!(refused, Err(RecoveryRowError::MissingPending)));
+        assert!(!has_recovery_key(&conn).unwrap());
+        assert!(sealed_row(&conn, RECOVERY_KEY_PENDING_ROW) == pending);
+        assert!(store.read_audit(None).unwrap() == audit_before);
+
+        store.with_recovery_transaction(adopt).unwrap();
+        assert!(!has_pending_recovery_key(&conn).unwrap());
+        assert!(
+            read_recovery_key(&conn, &fixture.key)
+                .unwrap()
+                .unwrap()
+                .expose()
+                == key.expose()
+        );
+        let audit = store.read_audit(Some(2)).unwrap();
+        assert_eq!(
+            audit.iter().map(|row| row.op.as_str()).collect::<Vec<_>>(),
+            ["recovery_used", "recovery_key_imported"]
+        );
+    }
+
+    #[test]
+    fn malformed_pending_rows_remain_present_but_do_not_open() {
+        let fixture = Fixture::new("malformed");
+        let sqlite = fixture.open_sqlite();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        let conn = fixture.read_only();
+        for plain in [&[3; 32][..], &[0; 33], &[3; 34]] {
+            sqlite
+                .with_conn_fenced(|tx| {
+                    write_secret_tx(tx, &fixture.key, RECOVERY_KEY_PENDING_ROW, plain).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            assert!(has_pending_recovery_key(&conn).unwrap());
+            assert!(matches!(
+                read_pending_recovery_key(&conn, &fixture.key),
+                Err(RecoveryRowError::Unreadable)
+            ));
+        }
+        let store = EncryptedStore::open(sqlite, Fixture::master_key()).unwrap();
+        store.discard_pending_recovery_key().unwrap();
+        assert!(!has_pending_recovery_key(&conn).unwrap());
+    }
+
+    #[test]
+    fn verify_audit_accepts_all_six_recovery_ops_with_only_public_ids() {
+        let fixture = Fixture::new("audit");
+        let store = fixture.open_store();
+        let first = RecoveryKey::new([0x16; 32]);
+        let second = RecoveryKey::new([0x23; 32]);
+        let imported = RecoveryKey::new([0x34; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Created, &first)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        store
+            .append_recovery_audit(RecoveryAudit::Exported(&first))
+            .unwrap();
+        store
+            .stage_recovery_key(RecoveryChange::Replaced, &second)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::Vault)
+            .unwrap();
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &imported)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        store.append_recovery_audit(RecoveryAudit::Used).unwrap();
+        store
+            .append_recovery_audit(RecoveryAudit::DerivedKeyServed(&imported))
+            .unwrap();
+
+        let rows = store.read_audit(None).unwrap();
+        let first_id = recovery_key_id(&first);
+        let second_id = recovery_key_id(&second);
+        let imported_id = recovery_key_id(&imported);
+        let master_id = fixture.key.key_id().to_hex();
+        let expected = [
+            (
+                "recovery_key_created",
+                &first_id,
+                "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_exported",
+                &first_id,
+                "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_replaced",
+                &second_id,
+                "vault",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_imported",
+                &imported_id,
+                "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_used",
+                &master_id,
+                "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_derived_key_served",
+                &imported_id,
+                "reserved:engram",
+                None,
+            ),
+        ];
+        assert_eq!(rows.len(), expected.len());
+        for (row, (op, id, actor, alarm)) in rows.iter().zip(expected) {
+            assert!(row.op == op);
+            assert!(row.credential_id.is_none());
+            assert!(row.payload_hash.as_deref() == Some(id.as_str()));
+            assert!(row.actor == actor);
+            assert_eq!(row.alarm, alarm.is_some());
+            assert!(row.alarm_reason.as_deref() == alarm);
+        }
+        assert_eq!(
+            verify_audit_chain_read_only(&fixture.path, &fixture.key).unwrap(),
+            None
+        );
+    }
+}

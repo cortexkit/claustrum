@@ -60,6 +60,8 @@ use crate::key::{KeyId, MasterKey};
 use crate::oauth::{is_custody_tombstone, CUSTODY_TOMBSTONE_PREFIX};
 pub use crate::record::RecordState;
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
+use crate::recovery::{self, RecoveryHealError, RecoveryRotationError, RecoveryRotationReport};
+use crate::resolver::ResolverConfig;
 
 #[path = "store_migrations.rs"]
 mod migrations;
@@ -118,7 +120,10 @@ pub use detected_plan::LongLivedPlanProbe;
 #[cfg(test)]
 use audit_store::row_to_audit;
 pub(crate) use audit_store::{append_audit_tx, append_auth_event_tx};
-use audit_store::{append_secret_auth_event_tx, load_or_create_audit_key, trim_auth_events_tx};
+use audit_store::{
+    append_secret_auth_event_tx, load_existing_audit_key, load_or_create_audit_key,
+    trim_auth_events_tx,
+};
 pub use audit_store::{
     auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_read_only,
     verify_audit_chain_read_only,
@@ -1985,12 +1990,42 @@ impl EncryptedStore {
     /// (regenerating would silently make every existing audit entry unverifiable).
     /// The store must have had [`EncryptedStore::migrate`] applied first.
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
-        let key_id = key.key_id();
         let audit_key = load_or_create_audit_key(&store, &key)?;
+        let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.sweep_pending_enrollments_on_open(now_ms())?;
+        Ok(encrypted)
+    }
+
+    /// Validate an offline recovery-key command's store before reading the configured key source.
+    pub fn recovery_store_key_id(store: &SqliteStore) -> Result<KeyId, StoreOpError> {
+        let schema = store.with_conn(read_schema_version)?;
+        if schema != newest_migration_version() {
+            return Err(StoreOpError::Store(
+                "recovery requires the current schema".into(),
+            ));
+        }
+        Self::read_db_key_id(store)?.ok_or(StoreOpError::NotFound)
+    }
+
+    /// Open an already-keyed, current-schema vault for an offline recovery-key command.
+    /// No migrations, key provisioning or enrollment sweeping happen here.
+    pub fn open_for_recovery(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
+        if Self::recovery_store_key_id(&store)? != key.key_id() {
+            return Err(StoreOpError::CorruptVault(
+                "recovery store key mismatch".into(),
+            ));
+        }
+        let audit_key = load_existing_audit_key(&store, &key)?;
+        migrations::configure_durability(&store)?;
+        Ok(Self::from_open_store(store, key, audit_key))
+    }
+
+    fn from_open_store(store: SqliteStore, key: MasterKey, audit_key: Zeroizing<[u8; 32]>) -> Self {
+        let key_id = key.key_id();
         let gates = store
             .with_conn(store_agent_secrets::mapping_gates_from_conn)
             .ok();
-        let encrypted = EncryptedStore {
+        EncryptedStore {
             store,
             writes: tokio::sync::watch::channel(()).0,
             #[cfg(feature = "test-support")]
@@ -2007,9 +2042,64 @@ impl EncryptedStore {
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             deposit_cookie_audit_fault: AtomicBool::new(false),
-        };
-        encrypted.sweep_pending_enrollments_on_open(now_ms())?;
-        Ok(encrypted)
+        }
+    }
+
+    /// Reconcile recovery state using the same master key that opened this store.
+    pub fn heal_recovery(
+        &self,
+        data_dir: &std::path::Path,
+        actor: recovery::RecoveryChangeActor,
+    ) -> Result<(), RecoveryHealError> {
+        recovery::heal_recovery(data_dir, self, &self.key, actor)
+    }
+
+    /// Compare all bytes of the confirmed recovery key without exposing it or the master key.
+    /// An absent row returns false; a row that cannot be opened returns an error.
+    pub fn confirmed_recovery_key_matches(
+        &self,
+        key: &recovery::RecoveryKey,
+    ) -> Result<bool, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| {
+                Ok(recovery::confirmed_recovery_key_matches(
+                    conn, &self.key, key,
+                ))
+            })
+            .map_err(StoreOpError::from)?
+    }
+
+    /// Check for an unfinished change without opening the pending envelope.
+    pub fn has_pending_recovery_key(&self) -> Result<bool, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| Ok(recovery::has_pending_recovery_key(conn)))
+            .map_err(StoreOpError::from)?
+    }
+
+    /// Read the confirmed recovery key using the master key that opened this store.
+    pub fn read_confirmed_recovery_key(
+        &self,
+    ) -> Result<Option<recovery::RecoveryKey>, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| Ok(recovery::read_recovery_key(conn, &self.key)))
+            .map_err(StoreOpError::from)?
+    }
+
+    /// Durably publish this store's master-key wrap for a staged recovery change.
+    pub fn publish_recovery_wrap(
+        &self,
+        data_dir: &std::path::Path,
+        key: &recovery::RecoveryKey,
+    ) -> std::io::Result<()> {
+        recovery::write_wrap_file(data_dir, key, &self.key)
+    }
+
+    /// Re-establish the confirmed wrap (if possible) before deleting the unfinished change.
+    pub fn repair_pending_recovery_change(
+        &self,
+        data_dir: &std::path::Path,
+    ) -> std::io::Result<()> {
+        recovery::repair_pending_change(data_dir, self, &self.key)
     }
 
     /// Whether a fenced write has ever been rejected on this store instance because
@@ -2208,7 +2298,24 @@ impl EncryptedStore {
             .newly_quarantined)
     }
 
-    /// Rotate the key and report new quarantines separately from already-corrupt rows.
+    /// Rotate an offline vault, using the key that opened this store for recovery preflight.
+    /// The caller must pass the `ResolverConfig` for this store's data directory.
+    pub fn rotate_master_key_offline(
+        &mut self,
+        config: &ResolverConfig,
+        new_key: MasterKey,
+        on_heal_error: impl FnOnce(RecoveryHealError),
+        after_stage: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        let recovery_key =
+            recovery::prepare_rotation(&config.data_dir, self, &self.key, on_heal_error)?;
+        recovery::rotate_prepared(config, self, new_key, recovery_key, after_stage)
+    }
+
+    /// Commit the database portion of rotation and report new quarantines separately from
+    /// already-corrupt rows. Use [`Self::rotate_master_key_offline`] for the full handover.
+    /// It publishes the file containing the encrypted new master key before committing
+    /// if the vault has a recovery key.
     pub fn rotate_master_key_with_report(
         &mut self,
         new_key: MasterKey,
@@ -2284,6 +2391,8 @@ impl EncryptedStore {
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
+                recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
+                    .map_err(|error| rusqlite_err(&error.to_string()))?;
 
                 // Re-seal the audit-key secret row under the new key.
                 tx.execute(

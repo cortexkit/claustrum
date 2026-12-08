@@ -123,6 +123,18 @@ pub enum AuditOp {
     Invalidate,
     /// A master-key rotation (rewrap).
     RotateMasterKey,
+    /// The vault kept its first recovery key.
+    RecoveryKeyCreated,
+    /// The vault changed its kept recovery key.
+    RecoveryKeyReplaced,
+    /// A sealed recovery key was released for publication.
+    RecoveryKeyExported,
+    /// The vault kept a recovery key imported by the operator.
+    RecoveryKeyImported,
+    /// The operator authenticated a wrapped master key for recovery.
+    RecoveryUsed,
+    /// The vault served Engram's derived recovery key.
+    RecoveryDerivedKeyServed,
     /// A vault-owned refresh that committed new tokens.
     RefreshCommit,
     /// A provider JWT made from a token key; no credential version changes.
@@ -334,6 +346,12 @@ impl AuditOp {
             AuditOp::SetIdentity => "set_identity",
             AuditOp::Invalidate => "invalidate",
             AuditOp::RotateMasterKey => "rotate_master_key",
+            AuditOp::RecoveryKeyCreated => "recovery_key_created",
+            AuditOp::RecoveryKeyReplaced => "recovery_key_replaced",
+            AuditOp::RecoveryKeyExported => "recovery_key_exported",
+            AuditOp::RecoveryKeyImported => "recovery_key_imported",
+            AuditOp::RecoveryUsed => "recovery_used",
+            AuditOp::RecoveryDerivedKeyServed => "recovery_derived_key_served",
             AuditOp::RefreshCommit => "refresh_commit",
             AuditOp::TokenKeyMint => "token_key_mint",
             AuditOp::FlowGrantBind => "flow_grant_bind",
@@ -1122,6 +1140,12 @@ mod vocabulary_documentation_tests {
                 AuditOp::SetIdentity => AuditOp::SetIdentity.as_str(),
                 AuditOp::Invalidate => AuditOp::Invalidate.as_str(),
                 AuditOp::RotateMasterKey => AuditOp::RotateMasterKey.as_str(),
+                AuditOp::RecoveryKeyCreated => AuditOp::RecoveryKeyCreated.as_str(),
+                AuditOp::RecoveryKeyReplaced => AuditOp::RecoveryKeyReplaced.as_str(),
+                AuditOp::RecoveryKeyExported => AuditOp::RecoveryKeyExported.as_str(),
+                AuditOp::RecoveryKeyImported => AuditOp::RecoveryKeyImported.as_str(),
+                AuditOp::RecoveryUsed => AuditOp::RecoveryUsed.as_str(),
+                AuditOp::RecoveryDerivedKeyServed => AuditOp::RecoveryDerivedKeyServed.as_str(),
                 AuditOp::RefreshCommit => AuditOp::RefreshCommit.as_str(),
                 AuditOp::TokenKeyMint => AuditOp::TokenKeyMint.as_str(),
                 AuditOp::FlowGrantBind => AuditOp::FlowGrantBind.as_str(),

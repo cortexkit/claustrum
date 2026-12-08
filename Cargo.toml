@@ -42,7 +42,7 @@ subc-config = "0.1.23"
 # Same release family as subc-protocol, which subc-client-rs pins it alongside.
 subc-control = "0.47.2"
 
-cortexkit-store = "0.5.1"
+cortexkit-store = "0.5.6"
 # 0.1.4: `durable_replace`, the crash-durable replace every temp-then-rename publish
 # in this workspace goes through (MoveFileExW write-through on Windows).
 cortexkit-lease = "0.1.4"
@@ -105,6 +105,7 @@ url = "2"
 # future high-volume reuse of this primitive could approach). CSPRNG for keys and
 # nonces; zeroize scrubs the master key material.
 chacha20poly1305 = "0.10"
+argon2 = { version = "0.5", default-features = false, features = ["zeroize"] }
 getrandom = "0.2"
 zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 sha2 = "0.10"

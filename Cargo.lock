@@ -68,6 +68,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "argon2"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.2.17",
+ "zeroize",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -307,6 +319,15 @@ name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -623,9 +644,9 @@ checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
 name = "cortexkit-store"
-version = "0.5.1"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b3ea8ef8ce1294c2aaf1cdf01a9ef6b962a9cd1323e6f421513a63fd8855705"
+checksum = "320254a751d6a0496fcc1c8b8756e372a3a8747094de801f606dad53486402ff"
 dependencies = [
  "cortexkit-lease",
  "cortexkit-store-types",
@@ -678,6 +699,7 @@ name = "credentials-core"
 version = "0.4.0"
 dependencies = [
  "aft-secret-rules",
+ "argon2",
  "async-trait",
  "base64",
  "chacha20poly1305",
@@ -690,6 +712,7 @@ dependencies = [
  "cortexkit-store-types",
  "cortexkit-test-support",
  "getrandom 0.2.17",
+ "hkdf",
  "hmac",
  "hpke",
  "keyring",

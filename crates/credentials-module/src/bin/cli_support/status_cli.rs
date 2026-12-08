@@ -411,6 +411,10 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value) {
 pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     let inventory = parse_inventory(&result)?;
+    // Both status paths use the same local plaintext snapshot. Nothing recovery-related
+    // is added to the live admin reply or read from the configured key source.
+    let recovery_lines = credentials_core::recovery::status_lines(&global.data_dir)
+        .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
 
     let status = result["status"].as_str().unwrap_or("unknown");
     let total = result["credentials_total"].as_u64().unwrap_or(0);
@@ -422,6 +426,9 @@ pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
     let open_intents = result["open_intents"].as_u64().unwrap_or(0);
     if open_intents > 0 {
         println!("open refresh intents: {open_intents}");
+    }
+    for line in recovery_lines {
+        println!("{line}");
     }
     println!();
     print_inventory(&inventory, &result);

@@ -71,6 +71,7 @@ mod plan_warnings;
 mod plugin_reads;
 mod policy_token;
 mod read_surface;
+mod recovery_route;
 mod secret_phone;
 mod secret_use;
 #[cfg(test)]
@@ -86,6 +87,7 @@ use credentials_core::audit::AuthEventKind;
 use credentials_core::engine::RefreshEngine;
 use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, EnrollmentRefusal};
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
+use credentials_core::recovery::{has_recovery_key, RecoveryChangeActor};
 use credentials_core::refresh_adapters::registered_refresh_adapters;
 use credentials_core::resolver::{self, ResolverConfig};
 use credentials_core::store::EncryptedStore;
@@ -253,6 +255,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("module_secret.get", "Read a module secret"),
     ("module_secret.delete", "Delete a module secret"),
     ("module_secret.list", "List module secrets"),
+    ("recovery.derived_key", "Get Engram's recovery-copy key"),
     ("auth.enroll_propose", "Ask to connect a plugin"),
     ("auth.enroll_poll", "Check a plugin connection"),
     ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -1125,6 +1128,13 @@ const ENGRAM_CATALOG_JSON: &str = r#"{
       "writer_interaction": "none"
     },
     {
+      "entry_id": "claustrum/recovery",
+      "class": "portable",
+      "mechanism": "filetree",
+      "path": "recovery",
+      "writer_interaction": "none"
+    },
+    {
       "entry_id": "claustrum/key-source",
       "class": "device-local",
       "mechanism": "filetree",
@@ -1292,6 +1302,24 @@ async fn build_surface(
 
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
+    let data_dir = &resolver_config.data_dir;
+    let heal_detail = store
+        .heal_recovery(data_dir, RecoveryChangeActor::Vault)
+        .err()
+        .map(|error| {
+            let detail = error.health_detail();
+            tracing::warn!(target: "claustrum.recovery", "{detail}");
+            detail
+        });
+    let no_recovery_key =
+        credentials_core::usable::open_store_read_only(&data_dir.join("store.db"))
+            .ok()
+            .and_then(|conn| has_recovery_key(&conn).ok())
+            == Some(false);
+    let recovery_health_details = [
+        heal_detail,
+        no_recovery_key.then_some("no recovery key kept: run ck auth recovery-key create"),
+    ];
     store
         .ensure_secret_deposit_key()
         .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
@@ -1362,7 +1390,8 @@ async fn build_surface(
     .with_login_data_dir(resolver_config.data_dir);
     Ok((
         ReadSurface::new(engine, FetchLimiter::new(Caps::default()))
-            .with_refresh_adapter_names(adapter_names),
+            .with_refresh_adapter_names(adapter_names)
+            .with_recovery_health_details(recovery_health_details),
         admin,
         login_sharing,
         (org_learner, plan_reader),
@@ -2193,10 +2222,20 @@ fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
     };
     let mut report = health_report(&health, hub_detail.as_deref());
     if let ModuleControlResponse::HealthCheck {
+        detail,
         metrics: Some(metrics),
         ..
     } = &mut report
     {
+        for suffix in surface.recovery_health_details() {
+            match detail {
+                Some(detail) => {
+                    detail.push_str("; ");
+                    detail.push_str(suffix);
+                }
+                None => *detail = Some(suffix.to_string()),
+            }
+        }
         let metrics = metrics.as_object_mut().expect("health metrics object");
         metrics.extend(
             surface
@@ -2436,6 +2475,10 @@ async fn dispatch_request(
         if module_secret::admit(&caller, &request.params).is_none() {
             return send_route_result(writer, header, uniform_not_found()).await;
         }
+    }
+    if let Some(request) = method.filter(|r| r.method == recovery_route::DERIVED_KEY) {
+        return recovery_route::serve(writer, header, surface.store(), &caller, &request.params)
+            .await;
     }
     if let Some(request) = method.as_ref().filter(|r| manifest::is_op(&r.method)) {
         if !matches!(&caller, federation::RouteCaller::Principal(principal) if manifest::admitted(&request.method, principal.as_ref()))
@@ -4072,6 +4115,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "module_secret.get".into(), description: Some("Return a saved secret to a CortexKit module that owns it.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "module_secret.delete".into(), description: Some("Delete a secret belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
                 description: Some("Start a plugin's request to use this vault.".to_string()),
@@ -4794,6 +4838,7 @@ mod tests {
             ("module_secret.get", "Read a module secret"),
             ("module_secret.delete", "Delete a module secret"),
             ("module_secret.list", "List module secrets"),
+            ("recovery.derived_key", "Get Engram's recovery-copy key"),
             ("auth.enroll_propose", "Ask to connect a plugin"),
             ("auth.enroll_poll", "Check a plugin connection"),
             ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -22597,6 +22642,8 @@ mod tests {
     ///             once per bind, never the phone-identifying route label or fingerprint
     ///   warn!     engram-catalog.json could not be written: fixed text and the io error
     ///             KIND only (never its message, which can carry a path)
+    ///   warn!     recovery maintenance failed: fixed operator advice for the failure class,
+    ///             never a key, file path or underlying error
     ///   warn!     permanent account exchange failure: fixed text only, never the JWT,
     ///             challenge, upstream body or signer material
     ///   info!     admitted development desktop approval (including `policy.approve_action`):
@@ -22754,7 +22801,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 44, 0),
+            (3, 3, 1, 45, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -23050,6 +23097,20 @@ mod engram_catalog_tests {
                 "{retained}/ is kept in the data dir and must be backed up"
             );
         }
+        let recovery = entries
+            .iter()
+            .find(|entry| entry["entry_id"] == "claustrum/recovery")
+            .expect("the recovery wraps must be captured");
+        assert_eq!(
+            *recovery,
+            serde_json::json!({
+                "entry_id": "claustrum/recovery",
+                "class": "portable",
+                "mechanism": "filetree",
+                "path": "recovery",
+                "writer_interaction": "none"
+            })
+        );
     }
 
     /// The first start writes `engram-catalog.json` at mode 0600 (owner-only); a second

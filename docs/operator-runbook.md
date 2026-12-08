@@ -12,7 +12,7 @@ There are two programs:
   built from the `credentials-module` crate, and its module id is `claustrum`.
 - **`ck-auth`**, the operator CLI, invoked as `ck auth <verb>`. It is the only write
   surface an operator uses. Most verbs commit through the **running** daemon with no
-  downtime; two are offline-only (see [the single-writer rule](#the-single-writer-rule)).
+  downtime; some are offline-only (see [the single-writer rule](#the-single-writer-rule)).
   `ck auth help <verb>` prints each verb's flags and semantics.
 
 ## Locations, flags and environment
@@ -77,18 +77,19 @@ not given.
 When the daemon is **not** running, the CLI takes the lease itself and writes directly.
 Same operations, same audit chain, same master-key requirement.
 
-**Offline-only verbs.** Two commands always require the daemon stopped, because they
+**Offline-only verbs.** These commands always require the daemon stopped, because they
 operate on the store as a whole:
 
 | verb | why it is offline-only |
 |------|------------------------|
 | `bootstrap` | creates the vault; there is no daemon yet |
 | `rotate-master-key` | re-wraps every record and the sealed audit key in one transaction |
+| `recovery-key create`, `recovery-key export`, `recovery-key import`, `recover` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
 
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable.
 
-Exit codes:
+General exit codes (recovery-specific codes are in [section 10](#recovery-exit-statuses)):
 
 | code | meaning | what to do |
 |-----:|---------|------------|
@@ -1712,28 +1713,134 @@ The store is enrolled with engram, the fleet's backup module, and captured whole
 online backup over a `mode=ro` connection, so committed WAL frames are included. The daemon
 writes the backup descriptor, `<data_dir>/engram-catalog.json`, at every start from the
 constant `ENGRAM_CATALOG_JSON` in `crates/credentials-module/src/main.rs`; it covers
-`store.db`, `signed-payloads/` and `signed-envelopes/`. A new directory kept in the data
-directory needs an entry there, or it is not backed up and nothing warns.
+`store.db`, `signed-payloads/`, `signed-envelopes/` and `recovery/`. A new directory kept
+in the data directory needs an entry there, or it is not backed up and nothing warns.
 
-**Restoring needs TWO things, and one is not in the backup:**
+### Keep a recovery key
 
-```
-restored store.db          from the backup generation
-+ the matching master key   from the recorded OS store, or the recorded operator key file
-= a vault that opens
-```
+The recovery key is a random secret shown as 24 words. Once you create it, the vault
+keeps it sealed under the master key and writes an encrypted copy of the master key to
+`recovery/master-key.<master-key-id>.wrapped` for backup. No plaintext master key is
+included, so the backup alone cannot open the vault. Keep the words on paper or in a
+password manager, or keep a password-protected export with the password stored separately.
 
-The backup holds the audit key sealed under the master key, never the master key itself. That
-is deliberate: a backup that carried the key would be enough to decrypt every credential. So
-a machine restoring this vault must carry the key across separately.
+**Stop the `claustrum` vault module in the supervisor before running `ck auth recover`
+or any `ck auth recovery-key` subcommand (`create`, `export`, `import`).** Keep it stopped
+until the command finishes. These commands require an existing `store.db` and the
+offline writer lease. If the running vault holds the lease, the command exits 3.
+While the module is stopped, agents that read their model logins from this vault
+can't run, so start it again as soon as the command finishes. An agent must never
+stop the vault in one step and plan to start it in a later one: once the vault is
+down, the agent may have no model left to run the start.
 
-**Restore one without the other and the failure does not say "missing key".** The store opens,
-the migrations apply, and unsealing the audit key fails, which surfaces as an open error on an
-intact file. Before concluding anything about the data, compare what the store wants with what
-this machine can resolve:
+Set `DATA_DIR` to the vault directory and `RECOVERY_FILE` to the path for the export:
 
 ```sh
-sqlite3 "file:$DATA_DIR/store.db?mode=ro" "SELECT key_id FROM vault_secrets LIMIT 1;"
+ck auth recovery-key create --data-dir "$DATA_DIR"
+ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"
+```
+
+Run `create` at a terminal with stdout unredirected. It prints the words once, then
+`recovery key id <32 hex>` and, on completion, `done <32 hex>` with the same id. Keep
+the non-secret id with the words. **If `done` does not appear**, let the vault open again
+and check `ck auth status` after that open. Keep the newly printed words only if status
+shows their id; don't discard the previously kept words before checking.
+
+If status still reports an unfinished recovery change after the vault opens, stop the
+module again and run `ck auth recovery-key create --replace --discard-pending` against
+that vault. The command discards the unfinished change, restoring the wrap for the
+previously confirmed key if it can, then starts a new replacement. Save the new words
+and confirm `done` as for `create`.
+
+`export` writes a new file outside the vault data directory, in an existing parent
+directory. It won't overwrite a file. Enter a strong passphrase of at least 12 characters
+twice at the hidden prompt. `export`, `import` and `recover` need a terminal on stdin;
+enter words or passwords only at the hidden prompts, never on a command line or in an
+environment variable.
+
+To use the same recovery key on a second computer, copy the 32-hex recovery key id from
+`ck auth status` on the first vault. With the second vault already provisioned and its
+module stopped, run:
+
+```sh
+ck auth recovery-key import --data-dir "$DATA_DIR" --expect-id "$RECOVERY_KEY_ID"
+```
+
+Enter the words, or add `--recovery-file "$RECOVERY_FILE"` and enter its password.
+`--expect-id` is required: if the input's id does not match, import refuses without
+installing it. Use `--replace` only if you intend to change a recovery key already kept
+by the second vault. Successful import prints `imported <32 hex>`, or `unchanged <32 hex>`
+if the key is already kept and you specified `--replace`.
+
+### Restore the vault
+
+**Never run a restored copy alongside the live home vault.** The matching master key makes
+the backup a complete credential copy, including rotating refresh tokens and federation
+settings; concurrent refreshes can revoke the login on both copies.
+
+Restore the vault folder, including both `store.db` and `recovery/`, with the module
+stopped. If this computer still has the matching master key in its recorded OS store or
+operator key file, it can open the restored store directly. Otherwise use one of the two
+recovery paths:
+
+1. **With the 24 words:** run `ck auth recover --data-dir "$DATA_DIR"` and enter them
+   at the hidden prompt.
+2. **With a password-protected export:** run
+   `ck auth recover --data-dir "$DATA_DIR" --recovery-file "$RECOVERY_FILE"` and enter
+   the export password at the hidden prompt.
+
+`recover` uses the destination computer's native key store by default, ignoring the
+restored `key-source`. For file custody, add `--key-path <file>` outside the vault data
+directory. `recover` records the new source in `key-source`; remove or update any
+conflicting daemon override (see [section 2](#2-bootstrap-the-master-key)). **Never share
+a `--key-path` between data directories.** Each vault's writer lease protects only its
+own directory, not a key file shared with another vault.
+
+`recover` refuses to overwrite a different key in either the Current or Next slot. A
+key left in Next by an aborted master-key rotation blocks recovery even when Current
+holds the right key. If the vault still opens with its matching key, keep the module
+stopped and complete a `ck auth rotate-master-key` on that vault to clear Next, then
+take a fresh backup. Don't delete either slot to force recovery. If the destination
+holds another vault's key, choose unused custody for the restored vault instead.
+Success prints `recovered <master key id>` or `already_recovered <master key id>`;
+these ids name the master key, not the recovery key.
+
+### Backup timing and recovery-key replacement
+
+**Take a fresh backup after completing a master-key rotation, recovery-key replacement
+or recovery-key import.** Engram can capture `store.db` and `recovery/` at different
+times. A backup with the database from after a rotation and `recovery/` from before it
+can lack the wrap for the database's master key; the words cannot open that backup on
+their own. Rotation does not change the words.
+
+When a backup straddles a create, replace or import, `recover` accepts whichever words
+open the wrap for the database's master key and adopts them as the vault's kept recovery
+key if they differ from the database's confirmed key. Those words then protect future
+copies too. In contrast, if you restore in place and open with the existing master key
+without running `recover`, the vault can rewrite the wrap from the restored database's
+confirmed key. After that open, compare the recovery key id in `ck auth status` with
+the id saved alongside your kept words. If they differ, stop the module and run
+`ck auth recovery-key create --replace`, save the new words and take a fresh backup.
+
+`create --replace` changes the words, not the master key. After `done`, the old words
+and old exports no longer open the live folder or a complete backup taken after the
+change. They still open earlier backups. They also open Engram's recovery copy until
+Engram encrypts it again with a key derived from the new words. A mixed restore with
+`store.db` from after the replacement and `recovery/` from before it can bring the old
+words back: `recover` adopts them if they open that wrap.
+`recover` reports the adopted id and warns if the restored store records that those words
+were replaced earlier. If they may be exposed, replace them again before taking the next
+backup.
+
+### Verify the restored vault
+
+If the store can't open with the key this machine has, an open error need not mean the
+database is damaged. Compare the master key id the database wants with what this machine
+can resolve:
+
+```sh
+sqlite3 "file:$DATA_DIR/store.db?mode=ro" \
+  "SELECT key_id FROM vault_secrets WHERE name = '__vault_audit_key__';"
 ck_key_verify --data-dir "$DATA_DIR"     # feature-gated tool, takes no lease
 ```
 
@@ -1742,7 +1849,8 @@ ck_key_verify --data-dir "$DATA_DIR"     # feature-gated tool, takes no lease
 absent or scoped to a different canonical data directory, or the operator file holds the
 wrong key.
 
-After a restore, verify:
+Once the matching master key is available to the restored vault, start the module and
+verify:
 
 ```sh
 ck auth verify-audit       # intact
@@ -1756,10 +1864,6 @@ table), its open refresh intents, and older key versions. Revoke the handles tha
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
 
-**Never run a restored copy alongside the live home vault.** The matching master key makes
-the backup a complete credential copy, including rotating refresh tokens and federation
-settings; concurrent refreshes can revoke the login on both copies.
-
 **Other backup tools reach this data too.** On macOS, Time Machine includes
 `~/.local/share/cortexkit/claustrum` unless excluded, and a Time Machine restore of the data
 directory is the same whole-store restore. Handle files and enrollment tokens that consumers
@@ -1767,6 +1871,33 @@ write under `~/.config` or `~/.local/state` are also copied into every snapshot 
 mode, and those copies outlive a revoke (the live vault still refuses them, until a store
 restore brings the old handle back). Check with `tmutil isexcluded <dir>`: the question is not
 whether one backup entry covers a path, but whether any backup tool reaches it.
+
+### Recovery exit statuses
+
+These refusals print `refused: <code>` to stderr. General exit statuses still apply,
+including 3 for a held writer lease and 4 for a rejected `--key-path`.
+
+| Exit status | Refusal code | Meaning |
+|------------:|--------------|---------|
+| 10 | `needs_terminal` | The command needs a terminal on stdout for `create`, or on stdin for `export`, `import` and `recover`. |
+| 11 | `recovery_key_exists` | The vault already keeps a recovery key; no replacement was requested. |
+| 12 | `no_recovery_key` | The vault has no confirmed recovery key to export. |
+| 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, or the export failed to open with the password. |
+| 14 | `recovery_file_invalid` | The password-protected export is missing, unreadable or has an invalid format. |
+| 15 | `recovery_key_mismatch` | The imported key id does not match `--expect-id`. |
+| 16 | `recovery_wrap_missing` | The wrap for this database's master key is missing or has the wrong length or format tag. |
+| 17 | `recovery_wrap_stale` | The opened wrap does not match the database's master key id. |
+| 18 | `recovery_store_unreadable` | The vault database is missing or unusable, or its sealed audit key could not be opened. |
+| 19 | `recovery_key_unreadable` | The kept recovery key cannot be opened, or recovery maintenance blocks master-key rotation. Run the repair command printed with the refusal: `ck auth recovery-key create --replace`, or `--replace --discard-pending` for an unfinished change, with the module stopped. |
+| 20 | `key_store_occupied` | Current or Next holds a different master key. |
+| 21 | `key_store_unavailable` | The destination key store could not be accessed; unlock it or fix access, then retry. |
+| 22 | `export_destination_exists` | The export destination already exists. |
+| 23 | `export_destination_in_vault` | The export destination resolves inside the vault data directory. |
+| 24 | `export_destination_invalid` | The export destination's parent directory could not be resolved. |
+| 25 | `password_rejected` | The export passwords don't match or the password is shorter than 12 characters. |
+| 26 | `recovery_change_unfinished` | An unresolved recovery key change remains; follow the `--discard-pending` repair above. |
+| 27 | `export_write_failed` | The export could not be written durably; an export audit row may already exist. |
+| 28 | `recovery_wrap_unreadable` | The wrap could not be read; check access to `recovery/` and retry. |
 
 ---
 

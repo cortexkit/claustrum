@@ -1914,6 +1914,25 @@ fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
         "extractor found only {} verbs; a broken scan would pass this vacuously",
         verbs.len()
     );
+    // Offline recovery dispatches before normal global resolution can inspect the key source.
+    let before_custody = src
+        .split_once("fn run_args(")
+        .unwrap()
+        .1
+        .split_once("let global = resolve_globals(&globals)?;")
+        .unwrap()
+        .0;
+    let offline_verbs: Vec<_> = before_custody
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("if command == \""))
+        .filter_map(|rest| rest.split_once('"').map(|(verb, _)| verb))
+        .filter(|verb| *verb != "help")
+        .collect();
+    assert!(
+        offline_verbs.contains(&"recovery-key"),
+        "missing pre-custody dispatch scan"
+    );
+    verbs.extend(offline_verbs.into_iter().map(str::to_string));
 
     let rendered = cli().arg("help").output().expect("top-level help");
     let table = String::from_utf8_lossy(&rendered.stdout).to_string();
@@ -1933,6 +1952,22 @@ fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
 }
 
 fn accepted_help_flags(verb: &str) -> Vec<String> {
+    if let Some(subcommand) = verb.strip_prefix("recovery-key ") {
+        let source = include_str!("../src/bin/cli_support/recovery_cli.rs");
+        let table = source.split_once("fn flag_spec(").unwrap().1;
+        let arm = table
+            .lines()
+            .find(|line| {
+                line.trim_start()
+                    .starts_with(&format!("\"{subcommand}\" =>"))
+            })
+            .expect("the recovery flag table contains the help subcommand");
+        return arm
+            .split('"')
+            .filter(|token| token.starts_with("--"))
+            .map(str::to_string)
+            .collect();
+    }
     if verb == "ssh-key" {
         return include_str!("../src/bin/credentials_cli.rs")
             .split_once("fn parse_ssh_key_op(")
@@ -6719,9 +6754,11 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        49,
-        "the rendered verb-table scan must include public-key"
+        51,
+        "the rendered verb-table scan must include every verb"
     );
+    assert!(verbs.contains(&"public-key"));
+    assert!(verbs.contains(&"recover"));
     assert!(accepted_help_flags("login").contains(&"--no-browser".to_string()));
     assert!(accepted_help_flags("revoke-handle").contains(&"--hash".to_string()));
     let mut violations = Vec::new();
@@ -6766,8 +6803,12 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
             violations.push(format!("top-level: line {} exceeds 80 columns", i + 1));
         }
     }
-    for verb in verbs {
-        let output = cli().args(["help", verb]).output().expect("verb help");
+    for verb in verbs.into_iter().chain(["recovery-key create"]) {
+        let output = cli()
+            .arg("help")
+            .args(verb.split_whitespace())
+            .output()
+            .expect("verb help");
         assert!(output.status.success(), "help {verb} failed");
         let page = String::from_utf8(output.stdout).expect("UTF-8 help");
         let lines: Vec<&str> = page.lines().collect();

@@ -327,7 +327,7 @@ fn gateway_list_and_status_below_migration_keep_output_and_schema_unchanged() {
         (vec!["list"], expected_list.to_string()),
         (
             vec!["status"],
-            format!("vault: ok (1/1 serving)\n\n{expected_list}\nread grants: none\n"),
+            format!("vault: ok (1/1 serving)\nno recovery key kept: run ck auth recovery-key create\n\n{expected_list}\nread grants: none\n"),
         ),
     ] {
         let out = run(&vault, None, &args);

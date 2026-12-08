@@ -1,0 +1,94 @@
+//! Attested release of Engram's recovery-copy key.
+
+use std::sync::Arc;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use credentials_core::{
+    recovery::{derive_engram_key, recovery_key_id, RecoveryAudit, RecoveryRowError},
+    secret::Secret,
+    store::EncryptedStore,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subc_protocol::{EnvelopeHeader, Frame};
+use tokio::sync::mpsc;
+
+use crate::{
+    blocking_task, federation::RouteCaller, module_secret, send_route_result, uniform_not_found,
+    wrap_result, ModuleError,
+};
+
+pub const DERIVED_KEY: &str = "recovery.derived_key";
+const PURPOSE: &str = "engram/recovery-copy/v1";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Params<'a> {
+    purpose: &'a str,
+}
+
+enum Refusal {
+    InvalidParams,
+    Unfinished,
+    NoRecoveryKey,
+    Unreadable,
+    Store,
+}
+
+impl Refusal {
+    fn body(self) -> Value {
+        let (code, class) = match self {
+            Self::InvalidParams => ("invalid_params", "permanent"),
+            Self::Unfinished => ("recovery_change_unfinished", "transient"),
+            Self::NoRecoveryKey => ("no_recovery_key", "permanent"),
+            Self::Unreadable => ("recovery_key_unreadable", "permanent"),
+            Self::Store => ("store_error", "transient"),
+        };
+        json!({"error": {"code": code, "class": class}})
+    }
+}
+
+pub async fn serve(
+    writer: &mpsc::Sender<Frame>,
+    header: EnvelopeHeader,
+    store: &Arc<EncryptedStore>,
+    caller: &RouteCaller,
+    params: &Value,
+) -> Result<(), ModuleError> {
+    if !module_secret::admit(caller, params).is_some_and(|owner| owner.as_str() == "engram") {
+        return send_route_result(writer, header, uniform_not_found()).await;
+    }
+    if !params.is_object()
+        || !Params::deserialize(params).is_ok_and(|params| params.purpose == PURPOSE)
+    {
+        return send_route_result(writer, header, wrap_result(Refusal::InvalidParams.body())).await;
+    }
+
+    let store = Arc::clone(store);
+    let body = blocking_task(move || release(&store).unwrap_or_else(Refusal::body)).await?;
+    send_route_result(writer, header, wrap_result(body)).await
+}
+
+fn release(store: &EncryptedStore) -> Result<Value, Refusal> {
+    if store
+        .has_pending_recovery_key()
+        .map_err(|_| Refusal::Store)?
+    {
+        return Err(Refusal::Unfinished);
+    }
+    let key = store
+        .read_confirmed_recovery_key()
+        .map_err(|error| match error {
+            RecoveryRowError::Unreadable => Refusal::Unreadable,
+            _ => Refusal::Store,
+        })?
+        .ok_or(Refusal::NoRecoveryKey)?;
+
+    // The audit row must commit before any key material is put into a reply.
+    store
+        .append_recovery_audit(RecoveryAudit::DerivedKeyServed(&key))
+        .map_err(|_| Refusal::Store)?;
+    let derived = derive_engram_key(&key);
+    let encoded = Secret::new(URL_SAFE_NO_PAD.encode(derived.expose()));
+    Ok(json!({"key_b64url": encoded, "recovery_key_id": recovery_key_id(&key)}))
+}

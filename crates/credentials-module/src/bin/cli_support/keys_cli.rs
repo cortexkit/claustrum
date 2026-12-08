@@ -1,11 +1,11 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
 use super::{
-    commit_admin, descriptor, has_flag, open_for_admin, open_sqlite, parse_credential_id, required,
-    resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp, AdminOpBody,
-    AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, MasterKey, MasterKeyError,
-    StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1,
-    ADMIN_OP_SCHEMA_V2,
+    commit_admin, descriptor, has_flag, open_admin_store, open_sqlite, parse_credential_id,
+    required, resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp,
+    AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, MasterKey,
+    MasterKeyError, StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
@@ -284,44 +284,25 @@ pub(crate) fn pem_wrap_private_key(pkcs8: &[u8]) -> String {
 }
 
 pub(super) fn cmd_rotate_master_key(global: &GlobalArgs) -> Result<(), CliError> {
-    // Crash-safe two-slot handover. The key store holds two slots (current/next);
-    // the database's plaintext key_id is the authority for which key it is sealed
-    // under. Order — brick-free at every crash point:
-    //   0. HEAL any prior crashed-mid-rotation state (a `next` the database is already
-    //      sealed under, from a rotation that crashed before promotion): promote it to
-    //      `current` and clear `next`, so staging below cannot overwrite a key the
-    //      database depends on. Without this, a second rotation staging into `next`
-    //      followed by a crash before its own rewrap would leave the database matching
-    //      NEITHER slot — the scheme's one bricking window.
-    //   1. open under the current key (proves possession + takes the lease),
-    //   2. STAGE the new key into `next` (current still opens the vault),
-    //   3. DB rewrap under the new key in ONE atomic fenced txn (now the db's key_id
-    //      matches `next`),
-    //   4. PROMOTE `next` to `current` and clear `next` (hygiene; off the brick-path).
-    // A crash after (2) resolves via current (db still old); after (3) via next (db
-    // now new); after (4) via current. No state matches neither slot.
-    let mut store = open_for_admin(global, false)?;
+    // Rotation heals recovery itself before deciding whether it may change either key slot.
+    let mut store = open_admin_store(global, false, None)?;
     let new_key = MasterKey::generate().map_err(|_| CliError::Io("csprng".to_string()))?;
     let new_key_id = new_key.key_id();
-    let config = resolver_config(global);
-
-    // Heal before staging: `store.key_id()` is the fingerprint the database is sealed
-    // under (open_for_admin resolved the matching slot and opened under it), so a pending
-    // un-promoted `next` from a crashed prior rotation is promoted to `current` and
-    // `next` freed before we stage the new key into it.
-    resolver::heal_pending_rotation(&config, store.key_id()).map_err(CliError::MasterKey)?;
-
-    resolver::stage_next(&config, &new_key).map_err(CliError::MasterKey)?;
-    #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
-    credentials_core::test_support::windows_runtime_pause("rotation-staged")
-        .map_err(|e| CliError::Io(e.to_string()))?;
-    let report = store
-        .rotate_master_key_with_report(new_key)
-        .map_err(CliError::Store)?;
-    // Promote copies `next` to `current` and clears `next` within the key store, so
-    // it needs no key handle (the new key was consumed by the rewrap above).
-    resolver::promote_next(&config).map_err(CliError::MasterKey)?;
+    let outcome = store.rotate_master_key_offline(
+        &resolver_config(global),
+        new_key,
+        |error| eprintln!("{error}"),
+        || {
+            #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
+            credentials_core::test_support::windows_runtime_pause("rotation-staged")?;
+            Ok(())
+        },
+    )?;
     println!("rotated master key to key_id {}", new_key_id.to_hex());
+    if outcome.wrap_cleanup_failed {
+        eprintln!("warning: could not remove all obsolete wraps from recovery/");
+    }
+    let report = outcome.rotation;
     if !report.newly_quarantined.is_empty() {
         eprintln!(
             "warning: {} record(s) could not be re-wrapped and were quarantined as corrupt \

@@ -1,0 +1,1238 @@
+//! Offline recovery-key commands and their shared preflight.
+
+use super::{
+    descriptor_for, resolve_data_dir, resolver, store_path_in, CliError, EncryptedStore, FlagSpec,
+    MasterKeyError, ParsedOptions, ResolverConfig, StoreError,
+};
+use cortexkit_store::{acquire_store_lease, open_sqlite};
+use credentials_core::{
+    recovery::{
+        self,
+        recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight},
+    },
+    resolver::{RecoveryCustody, RecoveryCustodyError},
+    secret::Secret,
+    usable::open_store_read_only,
+};
+use recovery::{
+    ExportFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
+};
+use std::{
+    fs::{self, File},
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+};
+
+pub(super) const UNFINISHED_REPAIR: &str = "a recovery key change is unfinished: run \
+    ck auth recovery-key create --replace --discard-pending";
+const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
+
+/// Stable CLI statuses, independent of the order in which commands use them.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(super) enum RecoveryRefusal {
+    NeedsTerminal = 10,
+    RecoveryKeyExists = 11,
+    NoRecoveryKey = 12,
+    RecoveryInputInvalid = 13,
+    RecoveryFileInvalid = 14,
+    RecoveryKeyMismatch = 15,
+    RecoveryWrapMissing = 16,
+    RecoveryWrapStale = 17,
+    RecoveryStoreUnreadable = 18,
+    RecoveryKeyUnreadable = 19,
+    KeyStoreOccupied = 20,
+    KeyStoreUnavailable = 21,
+    ExportDestinationExists = 22,
+    ExportDestinationInVault = 23,
+    ExportDestinationInvalid = 24,
+    PasswordRejected = 25,
+    RecoveryChangeUnfinished = 26,
+    ExportWriteFailed = 27,
+    RecoveryWrapUnreadable = 28,
+}
+
+impl RecoveryRefusal {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::NeedsTerminal => "needs_terminal",
+            Self::RecoveryKeyExists => "recovery_key_exists",
+            Self::NoRecoveryKey => "no_recovery_key",
+            Self::RecoveryInputInvalid => "recovery_input_invalid",
+            Self::RecoveryFileInvalid => "recovery_file_invalid",
+            Self::RecoveryKeyMismatch => "recovery_key_mismatch",
+            Self::RecoveryWrapMissing => "recovery_wrap_missing",
+            Self::RecoveryWrapStale => "recovery_wrap_stale",
+            Self::RecoveryStoreUnreadable => "recovery_store_unreadable",
+            Self::RecoveryKeyUnreadable => "recovery_key_unreadable",
+            Self::KeyStoreOccupied => "key_store_occupied",
+            Self::KeyStoreUnavailable => "key_store_unavailable",
+            Self::ExportDestinationExists => "export_destination_exists",
+            Self::ExportDestinationInVault => "export_destination_in_vault",
+            Self::ExportDestinationInvalid => "export_destination_invalid",
+            Self::PasswordRejected => "password_rejected",
+            Self::RecoveryChangeUnfinished => "recovery_change_unfinished",
+            Self::ExportWriteFailed => "export_write_failed",
+            Self::RecoveryWrapUnreadable => "recovery_wrap_unreadable",
+        }
+    }
+}
+
+impl From<RecoveryRefusal> for CliError {
+    fn from(code: RecoveryRefusal) -> Self {
+        Self::Recovery {
+            code,
+            detail: match code {
+                RecoveryRefusal::RecoveryChangeUnfinished => Some(UNFINISHED_REPAIR),
+                _ => None,
+            },
+        }
+    }
+}
+
+pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
+    match subcommand {
+        "create" => (&[], &["--replace", "--discard-pending"]),
+        "export" => (&["--to"], &[]),
+        "import" => (&["--expect-id", "--recovery-file"], &["--replace"]),
+        _ => (&[], &[]),
+    }
+}
+
+pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(), CliError> {
+    match args.first().map(String::as_str) {
+        Some("create")
+            if options.has_flag("--discard-pending") && !options.has_flag("--replace") =>
+        {
+            Err(CliError::Usage(
+                "--discard-pending requires --replace".into(),
+            ))
+        }
+        Some("create" | "export" | "import") => Ok(()),
+        _ => Err(CliError::Usage(
+            "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
+        )),
+    }
+}
+
+pub(super) fn cmd_recovery_key(
+    args: &[String],
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    match args.first().map(String::as_str) {
+        Some("create") => cmd_create(globals, options),
+        Some("export") => cmd_export(globals, options),
+        Some("import") => cmd_import(globals, options),
+        _ => unreachable!("recovery-key arguments were validated by the parser"),
+    }
+}
+
+pub(super) fn help_text(verb: &str) -> &'static str {
+    match verb {
+        "recover" => {
+            "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\n\
+            \x20 --recovery-file <file> use a password-protected file instead of words\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. Point --data-dir at the\n\
+            restored vault. Use --key-path for a key file instead of the OS key store.\n\n\
+            A terminal on stdin is required. Enter the words or file password at a\n\
+            hidden prompt.\n\n\
+            On Windows, keep stderr on the console if you redirect stdout."
+        }
+        "recovery-key create" => {
+            "ck auth recovery-key create [flags]\n\n\
+            \x20 --replace          replace the kept recovery key\n\
+            \x20 --discard-pending  repair an unfinished change (requires --replace)\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. A vault and a terminal\n\
+            on stdout are required. The terminal shows the 24 words once.\n\
+            Previous words still open vault backups taken before replacement."
+        }
+        "recovery-key export" => {
+            "ck auth recovery-key export --to <path>\n\n\
+            \x20 --to <path>  new file outside the vault data directory\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. A terminal on stdin is\n\
+            required. Enter a password of at least 12 characters twice, without echo.\n\n\
+            On Windows, keep stderr on the console if you redirect stdout."
+        }
+        "recovery-key import" => {
+            "ck auth recovery-key import --expect-id <32 hex> [flags]\n\n\
+            \x20 --expect-id <32 hex>   key id from ck auth status on the first vault\n\
+            \x20 --recovery-file <file> use a password-protected file instead of words\n\
+            \x20 --replace              allow replacing the kept recovery key\n\n\
+            NOTES\n\
+            Stop the vault module before running this command. A vault and a terminal\n\
+            on stdin are required. Words or the file password are entered without echo.\n\n\
+            On Windows, keep stderr on the console if you redirect stdout."
+        }
+        _ => {
+            "ck auth recovery-key <subcommand>\n\n\
+            SUBCOMMANDS\n\
+            \x20 create   create or replace a recovery key\n\
+            \x20 export   write a password-protected recovery key file\n\
+            \x20 import   use the recovery key from another vault"
+        }
+    }
+}
+
+pub(super) fn cmd_recover(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    let (verified, custody) = preflight_recover(
+        globals,
+        options,
+        prompt_recovery_input,
+        resolver::preflight_recovery_custody,
+    )?;
+    complete_recover(
+        verified,
+        custody,
+        RecoveryCustody::install_current,
+        io::stdout(),
+    )
+}
+
+fn complete_recover(
+    verified: AuthenticatedRecovery,
+    custody: RecoveryCustody,
+    install_current: impl FnOnce(
+        &RecoveryCustody,
+        &super::MasterKey,
+    ) -> Result<(), RecoveryCustodyError>,
+    mut stdout: impl Write,
+) -> Result<(), CliError> {
+    let master_id = verified.key_id().to_hex();
+    if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
+        custody
+            .replace_source_record()
+            .map_err(CliError::MasterKey)?;
+        drop(verified);
+        return writeln!(stdout, "already_recovered {master_id}").map_err(output_failed);
+    }
+
+    let (store, master_key, adoption) = verified.commit().map_err(recover_error)?;
+    if let Some(adoption) = adoption {
+        eprintln!("recovery key id {} is now kept by this vault", adoption.id);
+        if adoption.replaced_earlier {
+            eprintln!(
+                "these words were replaced earlier; they now protect future copies too; \
+                run ck auth recovery-key create --replace if they may be exposed"
+            );
+        }
+    }
+    install_current(&custody, &master_key).map_err(custody_error)?;
+    custody
+        .replace_source_record()
+        .map_err(CliError::MasterKey)?;
+    drop(store);
+    writeln!(stdout, "recovered {master_id}").map_err(output_failed)
+}
+
+fn preflight_recover(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+    prompt: impl FnOnce(Option<ExportFile>) -> Result<RecoveryKey, CliError>,
+    inspect_custody: impl FnOnce(
+        &Path,
+        Option<&Path>,
+        credentials_core::KeyId,
+    ) -> Result<RecoveryCustody, RecoveryCustodyError>,
+) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
+    let data_dir = std::path::absolute(globals.required("--data-dir")?)
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    if let Some(path) = key_path.as_deref() {
+        check_key_path(&data_dir, path)?;
+    }
+    require_existing_store(&data_dir)?;
+    let preflight = RecoveryPreflight::open(&descriptor_for(&data_dir)).map_err(recover_error)?;
+    let file = options
+        .optional("--recovery-file")
+        .map(|path| recovery::read_export_file(Path::new(&path)))
+        .transpose()
+        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
+
+    let key = prompt(file)?;
+    let verified = preflight.authenticate(key).map_err(recover_error)?;
+    let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.key_id())
+        .map_err(custody_error)?;
+    Ok((verified, custody))
+}
+
+fn custody_error(error: RecoveryCustodyError) -> CliError {
+    match error {
+        RecoveryCustodyError::Unavailable => RecoveryRefusal::KeyStoreUnavailable,
+        RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied,
+    }
+    .into()
+}
+
+fn recover_error(error: PreflightError) -> CliError {
+    match error {
+        PreflightError::DaemonRunning => {
+            return CliError::DaemonRunning {
+                route_path_exists: false,
+            }
+        }
+        PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
+        PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
+        PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
+        PreflightError::InputInvalid => RecoveryRefusal::RecoveryInputInvalid,
+        PreflightError::WrapStale => RecoveryRefusal::RecoveryWrapStale,
+    }
+    .into()
+}
+
+/// Check that the store exists for create, export, import and recover. Call after
+/// path containment but before taking a lease or selecting a key source.
+/// This check never opens SQLite.
+pub(super) fn require_existing_store(data_dir: &Path) -> Result<(), CliError> {
+    if !store_path_in(data_dir).is_file() {
+        return Err(RecoveryRefusal::RecoveryStoreUnreadable.into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_key_path(data_dir: &Path, path: &Path) -> Result<(), CliError> {
+    if path.as_os_str().is_empty() {
+        return Err(CliError::MasterKey(MasterKeyError::KeyPathInvalid(
+            "key path must not be empty".into(),
+        )));
+    }
+    let path = std::path::absolute(path)
+        .map_err(|error| CliError::MasterKey(MasterKeyError::Io(error)))?;
+    resolver::ensure_outside_data_dir(&path, data_dir).map_err(CliError::MasterKey)
+}
+
+/// Take the lease and open the keyed store for create, import and export. Recover
+/// instead needs a lease without a write-open, since it has no master key yet.
+pub(super) fn open_offline(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+) -> Result<EncryptedStore, CliError> {
+    require_existing_store(data_dir)?;
+    let descriptor = descriptor_for(data_dir);
+    // The writer auto-claims ownerless files. Probe the owner read-only first so
+    // an unrelated SQLite file is never claimed. Still take the lease before
+    // reporting the probe failure, so an active writer takes precedence.
+    let owned = open_store_read_only(&store_path_in(data_dir)).is_ok_and(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cortexkit_owner WHERE id = 1 \
+             AND module_id = ?1 AND storage_namespace = ?2)",
+            [&descriptor.module_id, &descriptor.storage_namespace],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+    });
+    if !owned {
+        let _lease = acquire_store_lease(&descriptor).map_err(offline_open_error)?;
+        return Err(RecoveryRefusal::RecoveryStoreUnreadable.into());
+    }
+    // Closing the shared SQLite writer may checkpoint the existing write-ahead
+    // log, moving committed pages without changing their logical contents.
+    let sqlite = open_sqlite(&descriptor).map_err(offline_open_error)?;
+    let db_key =
+        EncryptedStore::recovery_store_key_id(&sqlite).map_err(|_| CliError::Recovery {
+            code: RecoveryRefusal::RecoveryStoreUnreadable,
+            detail: Some(
+                "if the store needs migration, start the vault once, then stop it and retry",
+            ),
+        })?;
+    let source = resolver::key_source(data_dir, key_path)
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let config = ResolverConfig {
+        data_dir: data_dir.into(),
+        source,
+    };
+    let key = resolver::resolve_for_db_read_only(&config, db_key).map_err(CliError::MasterKey)?;
+    let store = EncryptedStore::open_for_recovery(sqlite, key)
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    heal(data_dir, &store);
+    Ok(store)
+}
+
+fn offline_open_error(error: StoreError) -> CliError {
+    match error {
+        StoreError::Lease(_) => CliError::DaemonRunning {
+            route_path_exists: false,
+        },
+        _ => RecoveryRefusal::RecoveryStoreUnreadable.into(),
+    }
+}
+
+pub(super) fn heal(data_dir: &Path, store: &EncryptedStore) {
+    if let Err(error) = store.heal_recovery(data_dir, RecoveryChangeActor::OfflineCli) {
+        eprintln!("{error}");
+    }
+}
+
+fn open_change_store(globals: &ParsedOptions) -> Result<(PathBuf, EncryptedStore), CliError> {
+    let (data_dir, _) = resolve_data_dir(globals);
+    let store = open_with_key_path(&data_dir, globals)?;
+    Ok((data_dir, store))
+}
+
+fn open_with_key_path(
+    data_dir: &Path,
+    globals: &ParsedOptions,
+) -> Result<EncryptedStore, CliError> {
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    for path in key_path.iter().chain(env_path.iter()) {
+        check_key_path(data_dir, path)?;
+    }
+    open_offline(data_dir, key_path.as_deref())
+}
+
+fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    let (data_dir, store) = open_change_store(globals)?;
+    let replace = options.has_flag("--replace");
+    let change = preflight_change(&data_dir, replace, options.has_flag("--discard-pending"))?;
+
+    let stdout = io::stdout();
+    if !stdout.is_terminal() {
+        return Err(RecoveryRefusal::NeedsTerminal.into());
+    }
+    complete_create(
+        &data_dir,
+        &store,
+        change,
+        replace,
+        &mut stdout.lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    let expected_id = options.required("--expect-id")?;
+    if expected_id.len() != 32 || !expected_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CliError::Usage(
+            "--expect-id must be 32 hex characters".into(),
+        ));
+    }
+
+    let (data_dir, store) = open_change_store(globals)?;
+    let replace = options.has_flag("--replace");
+    let change = preflight_change(&data_dir, replace, false)?;
+    let file = options
+        .optional("--recovery-file")
+        .map(|path| recovery::read_export_file(Path::new(&path)))
+        .transpose()
+        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
+
+    let key = prompt_recovery_input(file)?;
+    let id = recovery::recovery_key_id(&key);
+    if !id.eq_ignore_ascii_case(&expected_id) {
+        return Err(RecoveryRefusal::RecoveryKeyMismatch.into());
+    }
+
+    if change.confirmed {
+        match store.confirmed_recovery_key_matches(&key) {
+            Ok(true) => return write_import_receipt("unchanged", &id),
+            Ok(false) | Err(RecoveryRowError::Unreadable) => (),
+            Err(_) => return Err(RecoveryRefusal::RecoveryStoreUnreadable.into()),
+        }
+    }
+
+    stage_change(&store, RecoveryChange::Imported, &key)?;
+    publish_change(&data_dir, &store, &key)?;
+    if replace {
+        finish_replacement(&data_dir, &store, &mut io::stderr().lock())?;
+    }
+    write_import_receipt("imported", &id)
+}
+
+fn cmd_export(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    let (data_dir, _) = resolve_data_dir(globals);
+    let path = export_destination(&data_dir, Path::new(&options.required("--to")?))?;
+    let store = open_with_key_path(&data_dir, globals)?;
+    let key = preflight_export(&data_dir, &store, &path)?;
+    let password = prompt_export_password()?;
+    finalize_export(&store, &key, &password, &path, |_| Ok(()))?;
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "exported {}", recovery::recovery_key_id(&key))
+        .and_then(|()| stdout.flush())
+        .map_err(output_failed)
+}
+
+fn export_destination(data_dir: &Path, path: &Path) -> Result<PathBuf, CliError> {
+    let invalid = RecoveryRefusal::ExportDestinationInvalid;
+    let path = std::path::absolute(path).map_err(|_| invalid)?;
+    let parent = path.parent().ok_or(invalid)?;
+    let parent = parent.canonicalize().map_err(|_| invalid)?;
+    if !parent.is_dir() {
+        return Err(invalid.into());
+    }
+    // Use the canonical parent for the write as well as preflight. Retargeting the
+    // original symlink while the password is entered must not redirect the export.
+    let path = match path.file_name() {
+        Some(name) => parent.join(name),
+        None => path.canonicalize().map_err(|_| invalid)?,
+    };
+    let outside = |path| {
+        resolver::ensure_outside_data_dir(path, data_dir).map_err(|error| match error {
+            MasterKeyError::KeyPathUnderDataDir { .. } => RecoveryRefusal::ExportDestinationInVault,
+            _ => invalid,
+        })
+    };
+    outside(&path)?;
+    // An existing symlink pointing out of the vault could disappear before create-new.
+    // Its parent must also be outside, since that is where the new name would be made.
+    if parent.parent().is_some() {
+        outside(&parent)?;
+    }
+    Ok(path)
+}
+
+fn preflight_export(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    path: &Path,
+) -> Result<RecoveryKey, CliError> {
+    let unreadable = RecoveryRefusal::RecoveryStoreUnreadable;
+    let conn = open_store_read_only(&store_path_in(data_dir)).map_err(|_| unreadable)?;
+    if recovery::has_pending_recovery_key(&conn).map_err(|_| unreadable)? {
+        return Err(RecoveryRefusal::RecoveryChangeUnfinished.into());
+    }
+    if !recovery::has_recovery_key(&conn).map_err(|_| unreadable)? {
+        return Err(RecoveryRefusal::NoRecoveryKey.into());
+    }
+    match path.symlink_metadata() {
+        Ok(_) => return Err(RecoveryRefusal::ExportDestinationExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err(RecoveryRefusal::ExportWriteFailed.into()),
+    }
+    store
+        .read_confirmed_recovery_key()
+        .map_err(|error| match error {
+            RecoveryRowError::Unreadable => RecoveryRefusal::RecoveryKeyUnreadable,
+            _ => unreadable,
+        })?
+        .ok_or_else(|| RecoveryRefusal::NoRecoveryKey.into())
+}
+
+fn finalize_export(
+    store: &EncryptedStore,
+    key: &RecoveryKey,
+    password: &Secret<String>,
+    path: &Path,
+    before: impl FnMut(ExportPhase) -> io::Result<()>,
+) -> Result<(), CliError> {
+    let sealed = recovery::seal_export_file(key, password)
+        .map_err(|_| CliError::Io("could not seal the recovery key export".into()))?;
+    store
+        .append_recovery_audit(RecoveryAudit::Exported(key))
+        .map_err(|_| CliError::Io("could not audit the recovery key export".into()))?;
+    publish_export(path, &sealed, before)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportPhase {
+    Create,
+    Write,
+    SyncFile,
+    #[cfg(unix)]
+    SyncParent,
+}
+
+fn publish_export(
+    path: &Path,
+    sealed: &[u8],
+    mut before: impl FnMut(ExportPhase) -> io::Result<()>,
+) -> Result<(), CliError> {
+    let write_failed = RecoveryRefusal::ExportWriteFailed;
+    let mut file = before(ExportPhase::Create)
+        .and_then(|()| create_private_export(path))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => RecoveryRefusal::ExportDestinationExists,
+            _ => write_failed,
+        })?;
+
+    let written = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        before(ExportPhase::Write)?;
+        file.write_all(sealed)?;
+        before(ExportPhase::SyncFile)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            before(ExportPhase::SyncParent)?;
+            sync_export_parent(path)?;
+        }
+        Ok::<(), io::Error>(())
+    })();
+    drop(file);
+    if written.is_err() {
+        // Never unlink on a failed create-new: the existing name is not ours.
+        let _ = fs::remove_file(path);
+        return Err(write_failed.into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_export(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn create_private_export(path: &Path) -> io::Result<File> {
+    subc_os::windows_acl::create_private_file(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_private_export(_path: &Path) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "private file creation unavailable",
+    ))
+}
+
+#[cfg(unix)]
+fn sync_export_parent(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    File::open(parent)?.sync_all()
+}
+
+fn write_import_receipt(outcome: &str, id: &str) -> Result<(), CliError> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{outcome} {id}")
+        .and_then(|()| stdout.flush())
+        .map_err(output_failed)
+}
+
+fn prompt_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
+    let invalid = RecoveryRefusal::RecoveryInputInvalid;
+    let mut hidden = HiddenRecoveryInput::begin(invalid)?;
+    match file {
+        Some(file) => {
+            let password = hidden.password("Recovery file password (hidden)", invalid)?;
+            file.open(&password).map_err(|_| invalid.into())
+        }
+        None => recovery::read_words(|line| hidden.read_line("Recovery words (hidden)", line))
+            .map_err(|_| invalid.into()),
+    }
+}
+
+fn prompt_export_password() -> Result<Secret<String>, CliError> {
+    let rejected = RecoveryRefusal::PasswordRejected;
+    let mut hidden = HiddenRecoveryInput::begin(rejected)?;
+    let password = hidden.password("Recovery export password (hidden)", rejected)?;
+    let confirmation = hidden.password("Confirm recovery export password (hidden)", rejected)?;
+    if password.expose().chars().count() < MIN_EXPORT_PASSWORD_SCALARS
+        || password.expose() != confirmation.expose()
+    {
+        return Err(rejected.into());
+    }
+    Ok(password)
+}
+
+struct HiddenRecoveryInput {
+    #[cfg(unix)]
+    stdin: io::StdinLock<'static>,
+    #[cfg(unix)]
+    _echo: super::browser_login::HiddenPaste,
+    #[cfg(not(unix))]
+    term: console::Term,
+}
+
+impl HiddenRecoveryInput {
+    fn begin(unreadable: RecoveryRefusal) -> Result<Self, CliError> {
+        let stdin = io::stdin();
+        if !stdin.is_terminal() {
+            return Err(RecoveryRefusal::NeedsTerminal.into());
+        }
+        #[cfg(unix)]
+        {
+            let _echo = super::browser_login::HiddenPaste::begin().map_err(|_| unreadable)?;
+            Ok(Self {
+                stdin: stdin.lock(),
+                _echo,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = unreadable;
+            let err = console::Term::stderr();
+            let out = console::Term::stdout();
+            let term = if err.is_term() {
+                err
+            } else if out.is_term() {
+                out
+            } else {
+                return Err(RecoveryRefusal::NeedsTerminal.into());
+            };
+            Ok(Self { term })
+        }
+    }
+
+    fn read_line(&mut self, prompt: &str, line: &mut String) -> io::Result<usize> {
+        let mut stderr = io::stderr().lock();
+        write!(stderr, "{prompt}: ")?;
+        stderr.flush()?;
+        #[cfg(unix)]
+        let bytes = io::BufRead::read_line(&mut self.stdin, line)?;
+        #[cfg(not(unix))]
+        let bytes = {
+            *line = self.term.read_secure_line()?;
+            // The console reader strips the line ending; an empty line is not EOF.
+            line.len() + 1
+        };
+        writeln!(stderr)?;
+        Ok(bytes)
+    }
+
+    fn password(
+        &mut self,
+        prompt: &str,
+        unreadable: RecoveryRefusal,
+    ) -> Result<Secret<String>, CliError> {
+        let mut password = Secret::new(String::new()).into_inner();
+        if self
+            .read_line(prompt, &mut password)
+            .map_err(|_| unreadable)?
+            == 0
+        {
+            return Err(unreadable.into());
+        }
+        if password.ends_with('\n') {
+            password.pop();
+            if password.ends_with('\r') {
+                password.pop();
+            }
+        }
+        Ok(Secret::new(std::mem::take(&mut *password)))
+    }
+}
+
+struct ChangePreflight {
+    confirmed: bool,
+    repair_pending: bool,
+}
+
+fn preflight_change(
+    data_dir: &Path,
+    replace: bool,
+    discard: bool,
+) -> Result<ChangePreflight, CliError> {
+    let conn = open_store_read_only(&store_path_in(data_dir))
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let pending = recovery::has_pending_recovery_key(&conn)
+        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    if pending && !discard {
+        return Err(RecoveryRefusal::RecoveryChangeUnfinished.into());
+    }
+    // Existence suffices to refuse a change without --replace, even for a damaged row.
+    let confirmed =
+        recovery::has_recovery_key(&conn).map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    if confirmed && !replace {
+        return Err(RecoveryRefusal::RecoveryKeyExists.into());
+    }
+    Ok(ChangePreflight {
+        confirmed,
+        repair_pending: pending,
+    })
+}
+
+fn complete_create(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    change: ChangePreflight,
+    replace: bool,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    if change.repair_pending {
+        store
+            .repair_pending_recovery_change(data_dir)
+            .map_err(|_| {
+                CliError::Io("could not repair the unfinished recovery key change".into())
+            })?;
+    }
+    let key = recovery::generate_recovery_key()
+        .map_err(|_| CliError::Io("could not generate a recovery key".into()))?;
+    let id = recovery::recovery_key_id(&key);
+    let op = if change.confirmed {
+        RecoveryChange::Replaced
+    } else {
+        RecoveryChange::Created
+    };
+    stage_change(store, op, &key)?;
+
+    // Flush the only copy of the words shown to the operator before publishing the wrap.
+    writeln!(
+        stderr,
+        "If done does not appear, keep these words only if ck auth status shows\n\
+                      their id after the vault next opens."
+    )
+    .map_err(output_failed)?;
+    {
+        let words = recovery::encode_words(&key);
+        writeln!(stdout, "{}", words.expose()).map_err(output_failed)?;
+    }
+    writeln!(stdout, "recovery key id {id}").map_err(output_failed)?;
+    stdout.flush().map_err(output_failed)?;
+
+    publish_change(data_dir, store, &key)?;
+    if replace {
+        finish_replacement(data_dir, store, stderr)?;
+    }
+    writeln!(stdout, "done {id}")
+        .and_then(|()| stdout.flush())
+        .map_err(output_failed)
+}
+
+fn stage_change(
+    store: &EncryptedStore,
+    op: RecoveryChange,
+    key: &RecoveryKey,
+) -> Result<(), CliError> {
+    store
+        .stage_recovery_key(op, key)
+        .map_err(|_| CliError::Io("could not stage the recovery key change".into()))
+}
+
+fn publish_change(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    key: &RecoveryKey,
+) -> Result<(), CliError> {
+    store
+        .publish_recovery_wrap(data_dir, key)
+        .map_err(|_| CliError::Io("could not publish the master key wrap".into()))?;
+    store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .map_err(|_| CliError::Io("could not confirm the recovery key change".into()))
+}
+
+fn finish_replacement(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    if recovery::prune_other_wraps(data_dir, store.key_id()).is_err() {
+        writeln!(
+            stderr,
+            "warning: could not remove all obsolete wraps from recovery/"
+        )
+        .map_err(output_failed)?;
+    }
+    writeln!(
+        stderr,
+        "Previous words and exported files still open backups taken before\n\
+                       replacement. A restore using those older wraps can bring them back.\n\
+                       An older Engram copy still uses the previous key until resealed."
+    )
+    .map_err(output_failed)
+}
+
+fn output_failed(_: io::Error) -> CliError {
+    CliError::Io("could not write recovery key output".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CliError, MasterKeyError, RecoveryRefusal::*};
+    use std::process::ExitCode;
+
+    #[test]
+    fn recover_preflight_does_not_consult_custody_before_hidden_input() {
+        use super::{
+            descriptor_for, fs, preflight_recover, recovery, EncryptedStore, ParsedOptions,
+        };
+        use cortexkit_store::open_sqlite;
+        use credentials_core::{recovery::WrapFileFault, test_support::TestTempDir, MasterKey};
+
+        let root = TestTempDir::new(format!("recover-cli-input-order-{}", std::process::id()));
+        let data_dir = root.canonicalize().unwrap().join("vault");
+        let descriptor = descriptor_for(&data_dir);
+        let sqlite = open_sqlite(&descriptor).unwrap();
+        let master = MasterKey::from_bytes([0x61; 32]);
+        EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+        let store = EncryptedStore::open(sqlite, master).unwrap();
+        let key = recovery::RecoveryKey::new([0x43; 32]);
+        store.publish_recovery_wrap(&data_dir, &key).unwrap();
+        drop(store);
+
+        let mut globals = ParsedOptions::default();
+        globals
+            .values
+            .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
+        let mut options = ParsedOptions::default();
+        let no_slot_reads = |_: &std::path::Path, _: Option<&std::path::Path>, _| {
+            panic!("recover inspected custody before authenticating the wrap and audit key")
+        };
+
+        let fault = recovery::inject_wrap_file_fault(&data_dir, WrapFileFault::Read);
+        let outcome = preflight_recover(
+            &globals,
+            &options,
+            |_| panic!("an inconclusive wrap read must not prompt"),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: RecoveryWrapUnreadable,
+                ..
+            })
+        ));
+        drop(fault);
+
+        let export = root.join("malformed-export");
+        fs::write(&export, b"not an export file").unwrap();
+        options
+            .values
+            .insert("--recovery-file".into(), export.to_str().unwrap().into());
+        let outcome = preflight_recover(
+            &globals,
+            &options,
+            |_| panic!("a malformed export file must not prompt or derive a key"),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: RecoveryFileInvalid,
+                ..
+            })
+        ));
+
+        let outcome = preflight_recover(
+            &globals,
+            &ParsedOptions::default(),
+            |_| Err(NeedsTerminal.into()),
+            no_slot_reads,
+        );
+        assert!(matches!(
+            outcome,
+            Err(CliError::Recovery {
+                code: NeedsTerminal,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn recover_refuses_wrong_current_readback_before_key_source_or_stdout() {
+        use super::{
+            complete_recover, descriptor_for, fs, preflight_recover, recovery, resolver,
+            EncryptedStore, ParsedOptions,
+        };
+        use cortexkit_store::open_sqlite;
+        use credentials_core::{
+            resolver::{KeySlot, MasterKeyStore},
+            test_support::TestTempDir,
+            KeyId, MasterKey,
+        };
+        use std::{cell::RefCell, path::Path};
+
+        struct WrongReadback {
+            expected: KeyId,
+            calls: RefCell<Vec<&'static str>>,
+        }
+
+        impl MasterKeyStore for WrongReadback {
+            fn store_slot(
+                &self,
+                _: &Path,
+                slot: KeySlot,
+                key: &MasterKey,
+            ) -> Result<(), MasterKeyError> {
+                assert_eq!(slot, KeySlot::Current);
+                assert_eq!(key.key_id(), self.expected);
+                self.calls.borrow_mut().push("store");
+                Ok(())
+            }
+
+            fn load_slot(
+                &self,
+                _: &Path,
+                slot: KeySlot,
+            ) -> Result<Option<MasterKey>, MasterKeyError> {
+                assert_eq!(slot, KeySlot::Current);
+                let mut calls = self.calls.borrow_mut();
+                assert_eq!(*calls, ["store"], "read-back must follow the store");
+                calls.push("read");
+                Ok(Some(MasterKey::from_bytes([0x62; 32])))
+            }
+
+            fn clear_slot(&self, _: &Path, _: KeySlot) -> Result<(), MasterKeyError> {
+                panic!("recover must not clear custody slots")
+            }
+        }
+
+        let root = TestTempDir::new(format!("recover-cli-wrong-readback-{}", std::process::id()));
+        let root = root.canonicalize().unwrap();
+        let data_dir = root.join("vault");
+        let sqlite = open_sqlite(&descriptor_for(&data_dir)).unwrap();
+        let master = MasterKey::from_bytes([0x61; 32]);
+        let expected = master.key_id();
+        EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+        let store = EncryptedStore::open(sqlite, master).unwrap();
+        let key = recovery::RecoveryKey::new([0x43; 32]);
+        store.publish_recovery_wrap(&data_dir, &key).unwrap();
+        drop(store);
+
+        let record = data_dir.join("key-source");
+        let original = b"version:1\nfile:/nonexistent/old\n";
+        fs::write(&record, original).unwrap();
+        let mut globals = ParsedOptions::default();
+        globals
+            .values
+            .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
+        globals.values.insert(
+            "--key-path".into(),
+            root.join("master.key").to_str().unwrap().into(),
+        );
+        let (verified, custody) = preflight_recover(
+            &globals,
+            &ParsedOptions::default(),
+            |_| Ok(key),
+            resolver::preflight_recovery_custody,
+        )
+        .unwrap();
+        assert!(!custody.current_matches);
+
+        let backend = WrongReadback {
+            expected,
+            calls: RefCell::new(Vec::new()),
+        };
+        let mut stdout = Vec::new();
+        let outcome = complete_recover(
+            verified,
+            custody,
+            |custody, key| custody.install_current_for_test(key, &backend),
+            &mut stdout,
+        );
+        assert_eq!(*backend.calls.borrow(), ["store", "read"]);
+        let error = outcome.expect_err("a different Current key must refuse key_store_unavailable");
+        assert_eq!(error.exit_code(), ExitCode::from(21));
+        assert_eq!(error.to_string(), "refused: key_store_unavailable");
+        assert_eq!(
+            fs::read(record).unwrap(),
+            original,
+            "recover replaced key-source after failed read-back"
+        );
+        assert!(
+            stdout.is_empty(),
+            "recover reported success after failed read-back"
+        );
+    }
+
+    #[cfg(unix)]
+    mod export_publication {
+        use super::super::{
+            finalize_export, fs, io, CliError, EncryptedStore, ExportPhase, RecoveryKey,
+            RecoveryRefusal, Secret,
+        };
+        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+        use credentials_core::{
+            audit::AuditOp,
+            contract::{MODULE_ID, STORAGE_NAMESPACE},
+            recovery::recovery_key_id,
+            store::read_audit_read_only,
+            test_support::TestTempDir,
+            MasterKey,
+        };
+        use std::path::PathBuf;
+
+        struct ExportFixture {
+            store: EncryptedStore,
+            db: PathBuf,
+            folder: PathBuf,
+            _root: TestTempDir,
+        }
+
+        impl ExportFixture {
+            fn new(label: &str) -> Self {
+                let root = TestTempDir::new(format!(
+                    "recovery-export-publication-{label}-{}",
+                    std::process::id()
+                ));
+                let db = root.join("store.db");
+                let folder = root.join("publication");
+                fs::create_dir(&folder).unwrap();
+                let sqlite = open_sqlite(&StorageDescriptor {
+                    module_id: MODULE_ID.into(),
+                    storage_namespace: STORAGE_NAMESPACE.into(),
+                    isolation: Isolation::Module,
+                    backend: StorageBackend::Sqlite {
+                        path: db.to_str().unwrap().into(),
+                    },
+                })
+                .unwrap();
+                let key = MasterKey::from_bytes([0x61; 32]);
+                EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+                let store = EncryptedStore::open(sqlite, key).unwrap();
+                Self {
+                    store,
+                    db,
+                    folder,
+                    _root: root,
+                }
+            }
+
+            fn assert_audit(&self, key: &RecoveryKey, count: usize) {
+                let rows = read_audit_read_only(&self.db, None).unwrap();
+                assert_eq!(rows.len(), count);
+                let id = recovery_key_id(key);
+                for row in rows {
+                    assert_eq!(row.op, AuditOp::RecoveryKeyExported.as_str());
+                    assert_eq!(row.payload_hash.as_deref(), Some(id.as_str()));
+                }
+            }
+        }
+
+        #[test]
+        fn recovery_export_write_and_sync_failures_remove_only_the_created_file_and_keep_audit() {
+            let fixture = ExportFixture::new("write-sync");
+            let dest = fixture.folder.join("export");
+            let other = fixture.folder.join("other");
+            fs::write(&other, b"unrelated").unwrap();
+            let key = RecoveryKey::new([0x62; 32]);
+            let password = Secret::new("test-only passphrase".into());
+            for (index, fault) in [
+                ExportPhase::Write,
+                ExportPhase::SyncFile,
+                ExportPhase::SyncParent,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut reached = false;
+                let result = finalize_export(&fixture.store, &key, &password, &dest, |phase| {
+                    if phase != fault {
+                        return Ok(());
+                    }
+                    reached = true;
+                    let size = fs::metadata(&dest).unwrap().len();
+                    assert_eq!(size, if fault == ExportPhase::Write { 0 } else { 123 });
+                    fixture.assert_audit(&key, index + 1);
+                    Err(io::Error::other("injected publication failure"))
+                });
+                assert!(reached);
+                assert!(matches!(
+                    result,
+                    Err(CliError::Recovery {
+                        code: RecoveryRefusal::ExportWriteFailed,
+                        ..
+                    })
+                ));
+                assert!(!dest.exists());
+                assert_eq!(fs::read_dir(&fixture.folder).unwrap().count(), 1);
+                assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+                fixture.assert_audit(&key, index + 1);
+            }
+        }
+
+        #[test]
+        fn recovery_export_create_collision_leaves_the_winner_untouched_and_keeps_audit() {
+            let fixture = ExportFixture::new("create-collision");
+            let dest = fixture.folder.join("export");
+            let key = RecoveryKey::new([0x62; 32]);
+            let password = Secret::new("test-only passphrase".into());
+            assert!(!dest.exists());
+            let result = finalize_export(&fixture.store, &key, &password, &dest, |phase| {
+                assert!(phase == ExportPhase::Create);
+                fixture.assert_audit(&key, 1);
+                fs::write(&dest, b"another process's bytes")
+            });
+            assert!(matches!(
+                result,
+                Err(CliError::Recovery {
+                    code: RecoveryRefusal::ExportDestinationExists,
+                    ..
+                })
+            ));
+            assert_eq!(fs::read(&dest).unwrap(), b"another process's bytes");
+            assert_eq!(fs::read_dir(&fixture.folder).unwrap().count(), 1);
+            fixture.assert_audit(&key, 1);
+        }
+
+        #[test]
+        fn recovery_export_other_create_failure_keeps_audit() {
+            let fixture = ExportFixture::new("create-failure");
+            let dest = fixture.folder.join("export");
+            let key = RecoveryKey::new([0x62; 32]);
+            let password = Secret::new("test-only passphrase".into());
+            let result = finalize_export(&fixture.store, &key, &password, &dest, |phase| {
+                assert!(phase == ExportPhase::Create);
+                fs::remove_dir(&fixture.folder)
+            });
+            assert!(matches!(
+                result,
+                Err(CliError::Recovery {
+                    code: RecoveryRefusal::ExportWriteFailed,
+                    ..
+                })
+            ));
+            assert!(!dest.exists());
+            fixture.assert_audit(&key, 1);
+        }
+    }
+
+    #[test]
+    fn recovery_refusal_table_has_fixed_distinct_codes_and_statuses() {
+        let prior_codes = [
+            (CliError::Usage(String::new()), 1),
+            (
+                CliError::DaemonRunning {
+                    route_path_exists: false,
+                },
+                3,
+            ),
+            (CliError::MasterKey(MasterKeyError::NotBootstrapped), 4),
+            (CliError::RouteIndeterminate(String::new()), 5),
+            (CliError::NothingRevoked(String::new()), 6),
+        ];
+        let mut statuses = std::collections::BTreeSet::from([0]);
+        let mut codes = std::collections::BTreeSet::new();
+        for (error, exit) in prior_codes {
+            assert!(statuses.insert(exit));
+            assert_eq!(error.exit_code(), ExitCode::from(exit));
+        }
+        for (refusal, code, exit) in [
+            (NeedsTerminal, "needs_terminal", 10),
+            (RecoveryKeyExists, "recovery_key_exists", 11),
+            (NoRecoveryKey, "no_recovery_key", 12),
+            (RecoveryInputInvalid, "recovery_input_invalid", 13),
+            (RecoveryFileInvalid, "recovery_file_invalid", 14),
+            (RecoveryKeyMismatch, "recovery_key_mismatch", 15),
+            (RecoveryWrapMissing, "recovery_wrap_missing", 16),
+            (RecoveryWrapStale, "recovery_wrap_stale", 17),
+            (RecoveryStoreUnreadable, "recovery_store_unreadable", 18),
+            (RecoveryKeyUnreadable, "recovery_key_unreadable", 19),
+            (KeyStoreOccupied, "key_store_occupied", 20),
+            (KeyStoreUnavailable, "key_store_unavailable", 21),
+            (ExportDestinationExists, "export_destination_exists", 22),
+            (ExportDestinationInVault, "export_destination_in_vault", 23),
+            (ExportDestinationInvalid, "export_destination_invalid", 24),
+            (PasswordRejected, "password_rejected", 25),
+            (RecoveryChangeUnfinished, "recovery_change_unfinished", 26),
+            (ExportWriteFailed, "export_write_failed", 27),
+            (RecoveryWrapUnreadable, "recovery_wrap_unreadable", 28),
+        ] {
+            assert!(statuses.insert(refusal as u8));
+            assert!(codes.insert(refusal.name()));
+            let error = CliError::from(refusal);
+            assert_eq!(error.exit_code(), ExitCode::from(exit));
+            assert_eq!(
+                error.to_string().lines().next().unwrap(),
+                format!("refused: {code}")
+            );
+        }
+    }
+}

@@ -373,6 +373,8 @@ fi
 #                              in-process, never against the artifact
 #  13  import_picker.rs        scripted prompts and injected commits; release builds
 #                              never compile them, even with import-prompt-seam on
+#   1  token_key_create.rs     its test module (media choice on desktop key creation);
+#                              runs in-process, never against the artifact
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
 #                              credentials_cli.rs; never compiled into this macOS build
 #
@@ -386,7 +388,7 @@ fi
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the
 # seam -- rather than discovering the narrowing at some later deploy.
-KNOWN_DEBUG_SEAMS=50
+KNOWN_DEBUG_SEAMS=51
 seams="$(grep -rcE 'cfg\(.*debug_assertions' crates/*/src --include='*.rs' 2>/dev/null \
   | awk -F: '{n += $2} END {print n + 0}')"
 if [ "$seams" -ne "$KNOWN_DEBUG_SEAMS" ]; then

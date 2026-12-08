@@ -165,6 +165,7 @@ fn setup_with_rules(
             approver: "operator".into(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     ready(&rig, SELF, 41, &digest);
@@ -1079,6 +1080,7 @@ fn sign_rollout(rig: &Rig, manifest_version: i64, policy: &AgentPolicy) {
             approver: "operator".into(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
 }
@@ -1121,6 +1123,7 @@ fn commit_rollout_binding(rig: &Rig, change: GitHubBindingChange) -> (i64, Strin
             change: change.clone(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     let result = apply(
@@ -1131,6 +1134,7 @@ fn commit_rollout_binding(rig: &Rig, change: GitHubBindingChange) -> (i64, Strin
             base: serde_json::from_value(preview["base"].clone()).unwrap(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     (

@@ -17,6 +17,8 @@
 
 pub mod admin_auth;
 pub mod admin_ops;
+pub use store::admin_approval;
+pub use store::admin_widening;
 pub mod agent_policy;
 pub use claustrum_model::agent_secret;
 pub use claustrum_providers::apns;
@@ -59,6 +61,7 @@ pub mod recovery;
 pub use claustrum_providers::refresh_adapters;
 pub mod resolver;
 pub use claustrum_model::secret;
+pub mod settings;
 pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

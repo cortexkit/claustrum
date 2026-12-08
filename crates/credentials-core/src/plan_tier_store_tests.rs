@@ -19,27 +19,75 @@ fn plan_since_is_cleared_on_tier_change_and_repeats_are_unaudited() {
         plan_tier: tier.map(str::to_owned),
         since_ms: since_ms.map(serde_json::Value::from),
     };
-    apply(&store, op(Some("plus"), Some(1)), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("plus"), Some(1)),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(store.meta(ID).unwrap().plan_tier_since_ms, Some(1));
     let observed = store.meta(ID).unwrap().plan_tier_observed_at_ms;
     let audit = plan_audit(&store);
-    apply(&store, op(Some("plus"), Some(1)), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("plus"), Some(1)),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(plan_audit(&store), audit);
-    apply(&store, op(Some("plus"), Some(2)), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("plus"), Some(2)),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(store.meta(ID).unwrap().plan_tier_observed_at_ms, observed);
     assert_eq!(plan_audit(&store).len(), audit.len() + 1);
     assert_eq!(store.meta(ID).unwrap().plan_tier_since_ms, Some(2));
-    apply(&store, op(Some("pro_200"), None), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("pro_200"), None),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(
         store.meta(ID).unwrap().plan_tier_since_ms,
         None,
         "a changed tier must not inherit the previous tier's effective start"
     );
-    apply(&store, op(Some("pro_200"), Some(3)), "operator").unwrap();
-    apply(&store, op(Some("pro_200"), None), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("pro_200"), Some(3)),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    apply(
+        &store,
+        op(Some("pro_200"), None),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(store.meta(ID).unwrap().plan_tier_since_ms, None);
-    apply(&store, op(Some("plus"), Some(4)), "operator").unwrap();
-    apply(&store, op(None, None), "operator").unwrap();
+    apply(
+        &store,
+        op(Some("plus"), Some(4)),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    apply(
+        &store,
+        op(None, None),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(store.meta(ID).unwrap().plan_tier_since_ms, None);
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 }
@@ -67,7 +115,12 @@ fn plan_since_admin_refuses_wrong_types_ranges_future_and_clear_with_date() {
         })).unwrap();
         assert!(
             matches!(
-                apply(&store, op, "operator"),
+                apply(
+                    &store,
+                    op,
+                    "operator",
+                    crate::admin_approval::ApprovalContext::Exempt
+                ),
                 Err(StoreOpError::InvalidPlanTier)
             ),
             "{since_ms}"
@@ -80,7 +133,12 @@ fn plan_since_admin_refuses_wrong_types_ranges_future_and_clear_with_date() {
             value["plan_tier"] = tier;
         }
         assert!(matches!(
-            apply(&store, serde_json::from_value(value).unwrap(), "operator"),
+            apply(
+                &store,
+                serde_json::from_value(value).unwrap(),
+                "operator",
+                crate::admin_approval::ApprovalContext::Exempt
+            ),
             Err(StoreOpError::InvalidPlanTier)
         ));
     }
@@ -389,7 +447,13 @@ fn set_plan_validates_syntax_refuses_unknown_and_audits_only_old_to_new_transiti
         since_ms: None,
     };
     assert_eq!(
-        apply(&store, op(ID, Some("pro_200")), "operator").unwrap(),
+        apply(
+            &store,
+            op(ID, Some("pro_200")),
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         serde_json::json!({"plan_tier":"pro_200"})
     );
     for tier in [
@@ -405,7 +469,12 @@ fn set_plan_validates_syntax_refuses_unknown_and_audits_only_old_to_new_transiti
     ] {
         assert!(
             matches!(
-                apply(&store, op(ID, Some(tier)), "operator"),
+                apply(
+                    &store,
+                    op(ID, Some(tier)),
+                    "operator",
+                    crate::admin_approval::ApprovalContext::Exempt
+                ),
                 Err(StoreOpError::InvalidPlanTier)
             ),
             "{tier:?}"
@@ -413,17 +482,46 @@ fn set_plan_validates_syntax_refuses_unknown_and_audits_only_old_to_new_transiti
     }
     for tier in [None, Some("max_20x")] {
         assert!(matches!(
-            apply(&store, op("missing", tier), "operator"),
+            apply(
+                &store,
+                op("missing", tier),
+                "operator",
+                crate::admin_approval::ApprovalContext::Exempt
+            ),
             Err(StoreOpError::NotFound)
         ));
     }
-    apply(&store, op(ID, Some("pro_200")), "operator").unwrap();
-    apply(&store, op(ID, Some("unrecognised_tier")), "operator").unwrap();
+    apply(
+        &store,
+        op(ID, Some("pro_200")),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    apply(
+        &store,
+        op(ID, Some("unrecognised_tier")),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(
-        apply(&store, op(ID, None), "operator").unwrap(),
+        apply(
+            &store,
+            op(ID, None),
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         serde_json::json!({"plan_tier":null})
     );
-    apply(&store, op(ID, None), "operator").unwrap();
+    apply(
+        &store,
+        op(ID, None),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(
         plan_audit(&store)
             .iter()
@@ -604,7 +702,13 @@ fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
                     audit_op: AdminAuditOp::Put,
                 }
             };
-            apply(&store, op, "operator").unwrap();
+            apply(
+                &store,
+                op,
+                "operator",
+                crate::admin_approval::ApprovalContext::Exempt,
+            )
+            .unwrap();
             // Only the legacy import keeps the stored account_id when the incoming record
             // has none, so after step 1 it stays "new" and the tier is never cleared again.
             let effective = store.get(&id).unwrap();

@@ -2,6 +2,12 @@
 
 use super::github_app_store::managed_github_app_companion;
 use super::*;
+use crate::settings::MediaKeysForNewKeys;
+
+enum CreateCategories<'a> {
+    Defaults(Option<bool>),
+    Explicit(&'a [String]),
+}
 use crate::record::account_ids_match;
 use crate::refresh_adapters::anthropic::ADAPTER_NAME as ANTHROPIC_ADAPTER;
 
@@ -350,7 +356,22 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        self.create_audited_with_identity(credential_id, record, ctx)
+        self.create_audited_approved(
+            credential_id,
+            record,
+            ctx,
+            super::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub fn create_audited_approved(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
+        self.create_audited_with_identity(credential_id, record, ctx, None, approval)
             .map(|_| ())
     }
 
@@ -359,52 +380,64 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
-    ) -> Result<RecordIdentity, StoreOpError> {
+        media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(RecordIdentity, bool), StoreOpError> {
         self.create_with_category_selection_audited(
             credential_id,
             record,
             ctx,
-            None,
+            CreateCategories::Defaults(media),
+            approval,
             |_, identity| Ok(Ok(identity)),
         )
     }
 
-    /// Create a new record with its registered category and provider-id defaults,
-    /// returning the incarnation from the same transaction as the deposit.
+    /// Create a new record with its registered category and provider-id defaults.
+    /// Return the incarnation that identifies this deposit and whether it dropped media.
     pub fn create_with_registered_defaults_audited(
         &self,
         credential_id: &str,
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
-    ) -> Result<String, StoreOpError> {
-        self.create_with_category_selection_audited(credential_id, record, ctx, None, |tx, _| {
-            let registered = registered_providers::from_conn(tx)?;
-            if let Some(provider) =
-                registered_providers::RegisteredProvider::for_id(&registered, credential_id)
-            {
-                let ids = &provider.provider_ids;
-                if !ids.is_empty() {
-                    if let Err(error) = crate::provider_ids::check_provider_ids(ids) {
-                        return Ok(Err(error));
-                    }
-                    if let Err(error) = self.set_providers_in_tx(
-                        tx,
-                        credential_id,
-                        SetProvidersMode::Add,
-                        ids,
-                        AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor),
-                    )? {
-                        return Ok(Err(error));
+        media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(String, bool), StoreOpError> {
+        self.create_with_category_selection_audited(
+            credential_id,
+            record,
+            ctx,
+            CreateCategories::Defaults(media),
+            approval,
+            |tx, _| {
+                let registered = registered_providers::from_conn(tx)?;
+                if let Some(provider) =
+                    registered_providers::RegisteredProvider::for_id(&registered, credential_id)
+                {
+                    let ids = &provider.provider_ids;
+                    if !ids.is_empty() {
+                        if let Err(error) = crate::provider_ids::check_provider_ids(ids) {
+                            return Ok(Err(error));
+                        }
+                        if let Err(error) = self.set_providers_in_tx(
+                            tx,
+                            credential_id,
+                            SetProvidersMode::Add,
+                            ids,
+                            AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor),
+                        )? {
+                            return Ok(Err(error));
+                        }
                     }
                 }
-            }
-            let incarnation = tx.query_row(
-                "SELECT incarnation FROM credentials WHERE credential_id = ?1",
-                [credential_id],
-                |row| row.get(0),
-            )?;
-            Ok(Ok(incarnation))
-        })
+                let incarnation = tx.query_row(
+                    "SELECT incarnation FROM credentials WHERE credential_id = ?1",
+                    [credential_id],
+                    |row| row.get(0),
+                )?;
+                Ok(Ok(incarnation))
+            },
+        )
     }
 
     /// Deposit a static credential with an explicit category set instead of defaults.
@@ -415,6 +448,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         mut categories: Vec<String>,
         actor: &str,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
         refuse_token_key_deposit(credential_id, record.kind)?;
         if categories.is_empty()
@@ -442,9 +476,11 @@ impl EncryptedStore {
             credential_id,
             record,
             AuditCtx::route_admin(AuditOp::Put, actor),
-            Some(&categories),
+            CreateCategories::Explicit(&categories),
+            approval,
             |_, _| Ok(Ok(())),
         )
+        .map(|((), _)| ())
     }
 
     fn create_with_category_selection_audited<T>(
@@ -452,17 +488,18 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
-        categories: Option<&[String]>,
+        categories: CreateCategories<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
         finish: impl FnOnce(
             &rusqlite::Transaction<'_>,
             RecordIdentity,
         ) -> rusqlite::Result<Result<T, StoreOpError>>,
-    ) -> Result<T, StoreOpError> {
+    ) -> Result<(T, bool), StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         // A retry as create must not bypass the write check for the vault's
         // active transfer key.
         self.check_vault_transfer_key_writable(credential_id)?;
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -474,7 +511,9 @@ impl EncryptedStore {
                 now_ms(),
                 categories,
             )? {
-                Ok(identity) => finish(tx, identity),
+                Ok((identity, media_dropped)) => {
+                    finish(tx, identity).map(|result| result.map(|value| (value, media_dropped)))
+                }
                 Err(error) => Ok(Err(error)),
             }
         })
@@ -537,12 +576,21 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         now: i64,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.create_with_category_selection_in_tx(tx, credential_id, record, ctx, now, None)
-            .map(|result| result.map(|_| ()))
+        self.create_with_category_selection_in_tx(
+            tx,
+            credential_id,
+            record,
+            ctx,
+            now,
+            CreateCategories::Defaults(None),
+        )
+        .map(|result| result.map(|_| ()))
     }
 
     /// Create a static key for a daemon login session, binding in the same write.
-    /// This create-only path is not available through an admin operation.
+    /// Return its identity and whether media was dropped. This create-only path
+    /// is not available through an admin operation.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_login_key_with_connect_ref(
         &self,
         catalog: crate::catalog::ProviderCatalog<'_>,
@@ -550,22 +598,24 @@ impl EncryptedStore {
         record: &VaultRecord,
         reference: &str,
         actor: &str,
-    ) -> Result<RecordIdentity, StoreOpError> {
+        media: Option<bool>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(RecordIdentity, bool), StoreOpError> {
         check_github_app_companion_id(id)?;
-        self.fenced_write_or_refuse(|tx| {
-            let identity = match self.create_with_category_selection_in_tx(
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            let created = match self.create_with_category_selection_in_tx(
                 tx,
                 id,
                 record,
                 AuditCtx::route_admin(AuditOp::Put, actor),
                 now_ms(),
-                None,
+                CreateCategories::Defaults(media),
             )? {
-                Ok(identity) => identity,
+                Ok(created) => created,
                 Err(error) => return Ok(Err(error)),
             };
             self.bind_created_flow_entry_in_tx(tx, catalog, id, reference, actor)?;
-            Ok(Ok(identity))
+            Ok(Ok(created))
         })
     }
 
@@ -576,10 +626,19 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         now: i64,
-        categories: Option<&[String]>,
-    ) -> rusqlite::Result<Result<RecordIdentity, StoreOpError>> {
+        categories: CreateCategories<'_>,
+    ) -> rusqlite::Result<Result<(RecordIdentity, bool), StoreOpError>> {
+        let mut defaults;
+        let (groups, media_dropped) = match categories {
+            CreateCategories::Defaults(media) => {
+                defaults = registered_providers::category_defaults(tx, credential_id)?;
+                let dropped = MediaKeysForNewKeys::filter_defaults(tx, &mut defaults, media)?;
+                (defaults.as_slice(), dropped)
+            }
+            CreateCategories::Explicit(groups) => (groups, false),
+        };
         let identity =
-            match self.insert_new_record_in_tx(tx, credential_id, record, now, categories)? {
+            match self.insert_new_record_in_tx(tx, credential_id, record, now, Some(groups))? {
                 Ok(identity) => identity,
                 Err(error) => return Ok(Err(error)),
             };
@@ -598,7 +657,7 @@ impl EncryptedStore {
                 alarm: ctx.alarm,
             },
         )?;
-        if let Some(categories) = categories {
+        if let CreateCategories::Explicit(categories) = categories {
             append_audit_tx(
                 tx,
                 &self.audit_key,
@@ -614,7 +673,7 @@ impl EncryptedStore {
                 },
             )?;
         }
-        Ok(Ok(identity))
+        Ok(Ok((identity, media_dropped)))
     }
 
     pub(super) fn insert_new_record_in_tx(
@@ -720,6 +779,21 @@ impl EncryptedStore {
         enrollment: Option<crate::record::AgentSsh>,
         actor: &str,
     ) -> Result<Option<crate::record::AgentSsh>, StoreOpError> {
+        self.set_agent_ssh_audited_approved(
+            id,
+            enrollment,
+            actor,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_agent_ssh_audited_approved(
+        &self,
+        id: &str,
+        enrollment: Option<crate::record::AgentSsh>,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<Option<crate::record::AgentSsh>, StoreOpError> {
         if enrollment.is_some() {
             crate::agent_secret::validate_ssh_card_key_id(id)
                 .map_err(|_| StoreOpError::InvalidAgentSsh)?;
@@ -734,7 +808,7 @@ impl EncryptedStore {
             .map(crate::record::AgentSsh::canonicalized)
             .transpose()
             .map_err(|_| StoreOpError::InvalidAgentSsh)?;
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             if enrollment.is_some() && !store_agent_secrets::local_programs_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
@@ -802,6 +876,23 @@ impl EncryptedStore {
         expected_payload_hash: &[u8; 32],
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.overwrite_cas_audited_approved(
+            credential_id,
+            record,
+            expected_payload_hash,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn overwrite_cas_audited_approved(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        expected_payload_hash: &[u8; 32],
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         validate_deposit_credential_id(credential_id)?;
         // A CAS replace at the current version is still a replace: the transfer key's
@@ -834,7 +925,7 @@ impl EncryptedStore {
         // The version in the WHERE makes the UPDATE itself a compare-and-set on the
         // version we read, so a concurrent writer that already bumped it leaves zero
         // rows changed (no error-string matching). Zero changed => CasMismatch.
-        let changed = self.fenced_write_or_refuse(|tx| {
+        let changed = self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -939,8 +1030,14 @@ impl EncryptedStore {
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        self.overwrite_audited_with_identity(credential_id, record, preserve_existing_identity, ctx)
-            .map(|_| ())
+        self.overwrite_audited_with_identity(
+            credential_id,
+            record,
+            preserve_existing_identity,
+            ctx,
+            super::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn overwrite_audited_with_identity(
@@ -949,6 +1046,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<RecordIdentity, StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
@@ -976,7 +1074,7 @@ impl EncryptedStore {
         // removed. A CasMismatch here would mean the row vanished mid-txn (a
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
-        let (outcome, identity) = self.fenced_write_or_refuse(|tx| {
+        let (outcome, identity) = self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2292,6 +2390,19 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.reactivate_audited_approved(
+            credential_id,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn reactivate_audited_approved(
+        &self,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         // Reactivation is the one state op that would put the transfer key back into
         // service, so it is refused by the fence even when the key is already `Active`
         // and the transition would change nothing: the answer to "reactivate the transfer
@@ -2303,7 +2414,7 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             if credential_id.starts_with("tokenkey:") {
                 let row: Option<(i64, Vec<u8>)> = tx.query_row(
                     "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",

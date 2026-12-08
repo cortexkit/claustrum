@@ -51,6 +51,27 @@ fn valid_op() -> AdminOpBody {
 }
 
 #[test]
+fn media_setting_does_not_change_gateway_creation() {
+    let (_root, store) = rig("gateway-media-choice", 204);
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let reply = apply(
+        &store,
+        valid_op(),
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    assert_eq!(reply, serde_json::json!({"stored":true}));
+    assert_eq!(store.categories(ID).unwrap(), ["llm-gateway"]);
+    assert_eq!(
+        store.gateway_settings(ID).unwrap().unwrap().settings,
+        settings()
+    );
+}
+
+#[test]
 fn gateway_create_refuses_incoming_agent_ssh_without_writing() {
     let (_root, store) = rig("gateway-ssh", 204);
     let before = state(&store);
@@ -66,6 +87,7 @@ fn gateway_create_refuses_incoming_agent_ssh_without_writing() {
         &store,
         op(ID, record, settings(), vec![PROVIDER.into()]),
         "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap_err();
     assert_eq!(error.wire_code(), Some("invalid_params"));
@@ -106,7 +128,13 @@ fn state(store: &EncryptedStore) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
 
 fn assert_refused(store: &EncryptedStore, op: AdminOpBody, rule: GatewaySettingsRule) {
     let before = state(store);
-    let error = apply(store, op, "operator:test").unwrap_err();
+    let error = apply(
+        store,
+        op,
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap_err();
     assert_eq!(error.wire_code(), Some("invalid_gateway_settings"));
     assert!(
         error.to_string().contains(&format!("rule={rule}")),
@@ -176,7 +204,8 @@ fn gateway_create_commits_version_one_fixed_metadata_generation_intent_and_two_a
         apply(
             &store,
             op(ID, record, settings(), vec![PROVIDER.into()]),
-            "operator:test"
+            "operator:test",
+            crate::admin_approval::ApprovalContext::Exempt
         )
         .unwrap(),
         serde_json::json!({"stored":true})
@@ -318,12 +347,23 @@ fn gateway_create_conflicts_with_plain_and_gateway_records_without_changing_any_
                 .create_audited(ID, &api_record(), AuditCtx::admin(AuditOp::Put))
                 .unwrap();
         } else {
-            apply(&store, valid_op(), "operator:test").unwrap();
+            apply(
+                &store,
+                valid_op(),
+                "operator:test",
+                crate::admin_approval::ApprovalContext::Exempt,
+            )
+            .unwrap();
         }
         store.open_intent(ID, 1, "retained-intent").unwrap();
         let before = state(&store);
         assert!(matches!(
-            apply(&store, valid_op(), "operator:test"),
+            apply(
+                &store,
+                valid_op(),
+                "operator:test",
+                crate::admin_approval::ApprovalContext::Exempt
+            ),
             Err(StoreOpError::AlreadyExists)
         ));
         assert_eq!(state(&store), before);
@@ -340,7 +380,8 @@ fn gateway_create_keeps_deposit_identity_and_sealing_checks() {
             apply(
                 &store,
                 op(ID, record, settings(), vec![PROVIDER.into()]),
-                "operator:test"
+                "operator:test",
+                crate::admin_approval::ApprovalContext::Exempt
             ),
             Err(StoreOpError::Encode(_))
         ));
@@ -352,7 +393,8 @@ fn gateway_create_keeps_deposit_identity_and_sealing_checks() {
     assert!(apply(
         &store,
         op(ID, record, settings(), vec![PROVIDER.into()]),
-        "operator:test"
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt
     )
     .is_err());
     assert_eq!(state(&store), before);
@@ -371,7 +413,13 @@ fn gateway_create_second_audit_failure_rolls_back_record_metadata_generation_and
         })
         .unwrap();
     let before = state(&store);
-    assert!(apply(&store, valid_op(), "operator:test").is_err());
+    assert!(apply(
+        &store,
+        valid_op(),
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt
+    )
+    .is_err());
     assert_eq!(state(&store), before);
     assert!(state(&store)[..5].iter().all(Vec::is_empty));
 }
@@ -380,7 +428,13 @@ fn gateway_create_second_audit_failure_rolls_back_record_metadata_generation_and
 fn gateway_create_remove_cleans_settings_even_without_foreign_keys_and_reuse_gets_new_incarnation()
 {
     let (_root, store) = rig("gateway-remove", 209);
-    apply(&store, valid_op(), "operator:test").unwrap();
+    apply(
+        &store,
+        valid_op(),
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     let original = store.credential_incarnation(ID).unwrap();
     store
         .with_raw_conn(|conn| conn.execute_batch("PRAGMA foreign_keys = OFF;"))
@@ -406,6 +460,7 @@ fn gateway_create_remove_cleans_settings_even_without_foreign_keys_and_reuse_get
         &store,
         op(ID, api_record(), replacement, vec![PROVIDER.into()]),
         "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     let incarnation = store.credential_incarnation(ID).unwrap();
@@ -460,11 +515,23 @@ fn gateway_migration_adds_only_settings_and_leaves_old_readers_and_rows_unchange
     for (table, before) in before_rows {
         assert_eq!(rows(&store, &table), before, "migration changed {table}");
     }
-    apply(&store, valid_op(), "operator:test").unwrap_err();
+    apply(
+        &store,
+        valid_op(),
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap_err();
     store
         .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
         .unwrap();
-    apply(&store, valid_op(), "operator:test").unwrap();
+    apply(
+        &store,
+        valid_op(),
+        "operator:test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     let before = rows(&store, "credential_gateway_settings");
     let error = store.with_raw_conn(|conn| {
         conn.execute(

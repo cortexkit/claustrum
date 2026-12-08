@@ -144,6 +144,8 @@ mod login_listener;
 #[cfg(test)]
 #[path = "cli_support/login_wire.rs"]
 mod login_wire;
+#[path = "cli_support/media_choice.rs"]
+mod media_choice;
 #[path = "cli_support/provider_login.rs"]
 mod provider_login;
 #[path = "cli_support/put_prompt.rs"]
@@ -190,7 +192,7 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(e, CliError::Recovery { .. }) {
+            if matches!(e, CliError::Recovery { .. } | CliError::Approval(_)) {
                 eprintln!("{e}");
             } else {
                 eprintln!("error: {e}");
@@ -276,9 +278,72 @@ enum CliError {
     /// meant serving. It has its own exit code so a script that revokes the same value
     /// twice on purpose can accept exactly this case.
     NothingRevoked(String),
+    Approval(ApprovalRefusal),
+}
+
+#[derive(Debug)]
+enum ApprovalRefusal {
+    Declined,
+    Unavailable(String),
+    Stale,
+    RequiresVault,
+}
+
+#[cfg(test)]
+#[test]
+fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
+    for (reason, shown) in [
+        ("a".repeat(32), "a".repeat(32)),
+        ("a".repeat(33), "provider_error".into()),
+        (
+            "provider_error\nmore details".into(),
+            "provider_error".into(),
+        ),
+        (String::new(), "provider_error".into()),
+    ] {
+        let error =
+            CliError::route_refused(format!("approval_unavailable/transient: reason={reason}"));
+        assert_eq!(
+            error.to_string(),
+            format!("refused: approval_unavailable ({shown})")
+        );
+        assert_eq!(error.exit_code(), ExitCode::from(8));
+    }
 }
 
 impl CliError {
+    fn route_refused(message: String) -> Self {
+        Self::route_approval_refusal(&message).unwrap_or(Self::RouteRefused(message))
+    }
+
+    fn route_approval_refusal(message: &str) -> Option<Self> {
+        let refusal = match message {
+            "approval_declined/permanent" => ApprovalRefusal::Declined,
+            "approval_stale/transient" => ApprovalRefusal::Stale,
+            "approval_unavailable/transient" => {
+                ApprovalRefusal::Unavailable("provider_error".into())
+            }
+            message => {
+                let reason = message.strip_prefix("approval_unavailable/transient: ")?;
+                let reason = reason.strip_prefix("reason=").filter(|reason| {
+                    (1..=32).contains(&reason.len())
+                        && reason
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                });
+                ApprovalRefusal::Unavailable(reason.unwrap_or("provider_error").into())
+            }
+        };
+        Some(Self::Approval(refusal))
+    }
+
+    fn offline_admin_error(error: StoreOpError) -> Self {
+        match error {
+            StoreOpError::ApprovalRequiresVault => Self::Approval(ApprovalRefusal::RequiresVault),
+            error => Self::Store(error),
+        }
+    }
+
     fn is_already_exists(&self) -> bool {
         match self {
             Self::Store(StoreOpError::AlreadyExists) => true,
@@ -296,6 +361,11 @@ impl CliError {
             CliError::RouteIndeterminate(_) => ExitCode::from(5),
             CliError::NothingRevoked(_) => ExitCode::from(6),
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
+            CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
+            CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
+                ExitCode::from(8)
+            }
+            CliError::Approval(ApprovalRefusal::RequiresVault) => ExitCode::from(9),
             _ => ExitCode::FAILURE,
         }
     }
@@ -360,6 +430,15 @@ impl std::fmt::Display for CliError {
             ),
             CliError::RouteIndeterminate(m) => write!(f, "{m}"),
             CliError::NothingRevoked(m) => write!(f, "{m}"),
+            CliError::Approval(ApprovalRefusal::Declined) => f.write_str("refused: approval_declined"),
+            CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
+                write!(f, "refused: approval_unavailable ({reason})")
+            }
+            CliError::Approval(ApprovalRefusal::Stale) => f.write_str("refused: approval_stale"),
+            CliError::Approval(ApprovalRefusal::RequiresVault) => f.write_str(
+                "refused: approval_requires_vault: this change gives something new access and needs \
+                 this computer's check; start the vault module and run the command again",
+            ),
         }
     }
 }
@@ -1018,7 +1097,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            login               OAuth/device/API-key login; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
-       status              vault health, credential inventory and token end dates\n\
+        status              vault health, safety settings and credential inventory\n\
         list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
        provider            list, set or remove operator provider defaults\n\
@@ -1066,6 +1145,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          recover             restore a vault using its recovery key (offline)\n\
          recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
+     \n\
+     See login, put and import help for when new keys ask about voice and media.\n\
      \n\
      GLOBAL FLAGS\n\
      \x20 --data-dir <dir>   vault location (default: <data_home>/cortexkit/claustrum)\n\
@@ -1308,6 +1389,8 @@ fn help_verb(verb: &str) -> String {
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
              was stored unchecked, and why.\n\
+             At the ask setting, new keys that would join the media group ask first\n\
+             (default No). Without a terminal, skip the group.\n\
              After API-key providers, Company AI gateway enrolls a LiteLLM, Portkey,\n\
              Cloudflare or custom gateway. It asks for settings and a hidden key,\n\
              never replaces, and confirms with default No. It does not check the key.\n\
@@ -1370,8 +1453,9 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
-             Long-lived local logins with a stored end date show when the token ends (UTC).\n\
-             Reads the running daemon when one is up, otherwise the offline store."
+              Long-lived local logins with a stored end date show when the token ends (UTC).\n\
+              Shows the safety settings recorded in the store, not the settings file.\n\
+              Reads the running daemon when one is up, otherwise the offline store."
         }
         "list" => {
             "ck auth list [--json]\n\
@@ -1692,13 +1776,16 @@ fn help_verb(verb: &str) -> String {
               stores the key and names ck auth provider set for future defaults.\n\
               Use ck auth set-category to change one key's groups afterwards.\n\
              \n\
-             --generate-hex needs --id and never prompts or replaces a record. Use it\n\
+             --generate-hex needs --id and never replaces or asks for a value. Use it\n\
              only for api_key or opaque records, without --payload-file, --replace,\n\
              --expected-hash or gateway flags. Cookie and github_app: ids are refused.\n\
              \n\
              --category is create-only; use ck auth set-category for existing records.\n\
              Names match ^[a-z][a-z0-9-]{1,31}$. Do not combine with --replace,\n\
              --expected-hash, gateway flags, cookie ids, or github_app: deposits.\n\
+             At the ask setting, new keys that would join the media group ask first\n\
+             (default No). Without a terminal, skip the group. Naming categories or\n\
+             choosing the media group in this run already answers the question.\n\
              \n\
              Gateway creation needs all three settings flags and exactly one routing\n\
              id, matching the service in apikey:<vendor>-gw-<name>[:<label>].\n\
@@ -1761,7 +1848,9 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              A detectable account mismatch refuses until you pass identity flags to override\n\
-             or clear it."
+             or clear it.\n\
+             When media defaults are set to ask, each new key that would join the\n\
+             group asks once (default No); without a terminal, skip the group."
         }
         "set-identity" => {
             "ck auth set-identity <credential-id> --account-id <id> [--email <email>]\n\
@@ -2073,9 +2162,9 @@ fn commit_login_admin(
 ) -> Result<serde_json::Value, CliError> {
     let explicit = provider_id_flags(args)?;
     let id = match &op {
-        AdminOpBody::Store { id, .. } | AdminOpBody::StoreWithIdentityPolicy { id, .. } => {
-            id.clone()
-        }
+        AdminOpBody::Store { id, .. }
+        | AdminOpBody::StoreWithIdentityPolicy { id, .. }
+        | AdminOpBody::StoreWithMediaChoice { id, .. } => id.clone(),
         _ => return Err(CliError::Usage("login requires a deposit op".into())),
     };
     // A catalog deposit stores its default provider ids when the operator
@@ -2234,7 +2323,13 @@ fn commit_offline_login_deposit(
 ) -> Result<serde_json::Value, CliError> {
     let store = open_for_admin_with_key(global, true, Some(key))?;
     login_shared::commit_deposit(op, id, ids, |op| {
-        credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)
+        credentials_core::admin_ops::apply(
+            &store,
+            op,
+            "offline-cli",
+            credentials_core::admin_approval::ApprovalContext::Offline,
+        )
+        .map_err(CliError::offline_admin_error)
     })
     .map_err(|error| match error {
         DepositError::Store(error) => error,
@@ -2247,7 +2342,7 @@ fn provider_route_result(
 ) -> Result<serde_json::Value, CliError> {
     match outcome {
         admin_client::RouteCommit::Committed(result) => Ok(result),
-        admin_client::RouteCommit::Refused(m) => Err(CliError::RouteRefused(m)),
+        admin_client::RouteCommit::Refused(m) => Err(CliError::route_refused(m)),
         admin_client::RouteCommit::Indeterminate(m) => Err(CliError::RouteIndeterminate(m)),
         admin_client::RouteCommit::LocalFailure(m) | admin_client::RouteCommit::NoLiveModule(m) => {
             Err(CliError::LocalFailure(m))
@@ -2349,7 +2444,7 @@ fn commit_admin_with_key(
             preflighted_key.as_ref(),
         ) {
             admin_client::RouteCommit::Committed(v) => return Ok(v),
-            admin_client::RouteCommit::Refused(m) => return Err(CliError::RouteRefused(m)),
+            admin_client::RouteCommit::Refused(m) => return Err(CliError::route_refused(m)),
             admin_client::RouteCommit::LocalFailure(m) => return Err(CliError::LocalFailure(m)),
             admin_client::RouteCommit::Indeterminate(m) => {
                 return Err(CliError::RouteIndeterminate(m))
@@ -2379,7 +2474,13 @@ fn commit_admin_with_key(
     #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
     credentials_core::test_support::windows_runtime_pause("writer")
         .map_err(|e| CliError::Io(e.to_string()))?;
-    credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)
+    credentials_core::admin_ops::apply(
+        &store,
+        op,
+        "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
+    )
+    .map_err(CliError::offline_admin_error)
 }
 
 /// Open the vault for an admin write: resolve the master key (proof of possession)

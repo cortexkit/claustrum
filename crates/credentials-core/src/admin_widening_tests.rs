@@ -1,0 +1,990 @@
+use super::*;
+use crate::audit::{AuditCtx, AuditOp};
+use crate::store::taxonomy_tests::api_record;
+use crate::store::{parse_declared_grants, SelectorKind, SettingsRefSet};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const KEY: &str = "apikey:openai:work";
+const CUSTOM: &str = "apikey:custom-work:work";
+const MEMBER: &str = "fed-computer:00000000000000000000000000000001";
+
+#[track_caller]
+fn rig() -> (crate::test_support::TestTempDir, EncryptedStore) {
+    let label = format!("admin-widening-{}", std::panic::Location::caller().line());
+    crate::store::taxonomy_tests::rig(&label, 17)
+}
+
+fn op(name: &str, mut fields: Value) -> AdminOpBody {
+    fields["op"] = json!(format!("admin.{name}"));
+    if fields["v"].is_null() {
+        fields["v"] = json!(1);
+    }
+    serde_json::from_value(fields).unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+#[test]
+fn approval_preview_serialization_blanks_all_secret_material() {
+    let payload = b"payload sentinel";
+    let record = crate::VaultRecord::new_oauth(
+        "fixture",
+        "fixture",
+        crate::oauth::OAuthCredential {
+            access_token: "access-sentinel".to_owned().into(),
+            refresh_token: "refresh-sentinel".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: Some("client-sentinel".to_owned().into()),
+            scopes: Vec::new(),
+        },
+        payload.to_vec(),
+    );
+    for (name, more) in [
+        ("store", json!({"mode":{"kind":"create"}})),
+        (
+            "store_with_media_choice",
+            json!({"v":2,"mode":{"kind":"create"},"media":true}),
+        ),
+        (
+            "store_with_categories",
+            json!({"categories":["llm-provider"]}),
+        ),
+        (
+            "store_with_identity_policy",
+            json!({"clear_identity":false}),
+        ),
+        (
+            "gateway_create",
+            json!({"v":2,"base_url":"","auth_header":"","auth_scheme":"",
+            "headers":[{"name":"x-fixture","value":"header-sentinel"}],"provider_ids":[]}),
+        ),
+    ] {
+        let mut fields = json!({"id":KEY,"record":record,"audit_op":"put"});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let original = op(name, fields);
+        let bytes = original.approval_preview().unwrap().to_bytes().unwrap();
+        let decoded: AdminOpBody = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.op_name(), "admin.approval_preview");
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["v"], 2);
+        assert_eq!(wire["body"]["record"]["payload"], json!([]));
+        for field in ["access_token", "refresh_token", "client_secret"] {
+            assert_eq!(wire["body"]["record"]["oauth"][field], "", "{field}");
+        }
+        if name == "gateway_create" {
+            assert_eq!(
+                wire["body"]["headers"],
+                json!([{"name":"x-fixture","value":""}])
+            );
+        }
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("sentinel"));
+        assert!(serde_json::to_value(&original).unwrap()["record"]["payload"] == json!(payload));
+    }
+    for (name, field, original) in [
+        (
+            "secret_put",
+            "material_b64url",
+            json!({"v":2,"kind":"agent_api_key","name":"fixture","material_b64url":"material-sentinel"}),
+        ),
+        (
+            "github_app_create_complete",
+            "code",
+            json!({"agent":"fixture","code":"code-sentinel"}),
+        ),
+    ] {
+        let original = op(name, original);
+        let bytes = original.approval_preview().unwrap().to_bytes().unwrap();
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["body"][field], "");
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("sentinel"));
+        assert!(serde_json::to_value(&original).unwrap()[field]
+            .as_str()
+            .unwrap()
+            .ends_with("-sentinel"));
+    }
+}
+
+#[test]
+fn offline_approval_leaves_existing_validation_and_daemon_refusals_first() {
+    use crate::admin_approval::ApprovalContext;
+    use crate::admin_ops::{apply, FEDERATION_REQUIRES_DAEMON};
+    use crate::store::StoreOpError;
+
+    let (_dir, store) = rig();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    let malformed = op(
+        "secret_put",
+        json!({
+            "v":2,"kind":"agent_api_key","name":"fixture","host":"x.test",
+            "location":"authorization_bearer","material_b64url":"!",
+        }),
+    );
+    let baseline = apply(
+        &store,
+        malformed.clone(),
+        "operator",
+        ApprovalContext::Exempt,
+    )
+    .unwrap_err();
+    let offline = apply(&store, malformed, "offline-cli", ApprovalContext::Offline).unwrap_err();
+    assert_eq!(offline.wire_code(), Some("invalid_credential_id"));
+    assert_eq!(offline.to_string(), baseline.to_string());
+
+    let daemon = op(
+        "github_app_create_complete",
+        json!({"agent":"fixture","code":"fixture"}),
+    );
+    assert!(
+        matches!(apply(&store, daemon, "offline-cli", ApprovalContext::Offline),
+        Err(StoreOpError::Encode(message)) if message.starts_with(FEDERATION_REQUIRES_DAEMON))
+    );
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
+#[test]
+fn every_admin_variant_matches_the_widening_table() {
+    let (_dir, store) = rig();
+    store.create(KEY, &api_record()).unwrap();
+    store
+        .retire_and_revoke_all_audited(KEY, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    store.create(CUSTOM, &api_record()).unwrap();
+    crate::admin_ops::apply(
+        &store,
+        provider_set(&["first"], None, &[]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    let signing_id = "signing:approval-fixture";
+    store
+        .create(
+            signing_id,
+            &crate::VaultRecord::new_static(
+                CredentialKind::SigningKey,
+                "operator",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let rows = [
+        (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
+        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move"),
+        (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
+        (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
+    ];
+    let mut tested = BTreeSet::new();
+    for (class, names) in rows {
+        for name in names.split_whitespace() {
+            let mut fields = json!({
+                "id": KEY, "credential_id": KEY, "member_id": MEMBER, "member": MEMBER,
+                "self_member": MEMBER, "home": MEMBER, "from": MEMBER, "to": "destination",
+                "kind": "api_key", "name": "fixture", "material_b64url": "", "module": "fixture",
+                "grant_id": "fixture", "request_id": "fixture", "final_name": "fixture",
+                "approver": "fixture", "agent": "fixture", "slug": "fixture", "code": "",
+                "envelope": {"key_id": "fixture", "manifest_bytes": "", "signature": ""},
+                "manifest_bytes": "", "manifest_version": 1, "policy_bytes": "", "version": 1, "identities": {},
+                "artifact_sha256": "", "payload_b64": "", "identity": {}, "targets": []
+            });
+            let extra = json!({
+                "transfer_id": "fixture", "replace": false, "enabled": true, "force": true, "media": true,
+                "service": "custom-work", "categories": [], "provider_ids": [], "base_url": "",
+                "auth_header": "", "auth_scheme": "", "headers": [], "clear_identity": false,
+                "record": api_record(), "audit_op": "put", "handle_hash": "fixture", "handle": "",
+                "principal_id": "fixture", "principal_kind": "reserved", "selector_kind": "exact",
+                "selector": KEY, "operation": "read", "credential_prefix": KEY,
+                "change": {"action": "remove", "repo": "fixture/repo"},
+                "base": {"manifest_version": 1, "policy_version": 1}
+            });
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            match name {
+                "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
+                "member_grant" | "member_revoke" => {
+                    fields["operation"] = json!("remote_read");
+                    fields["selector"] = json!({"kind": "exact", "selector": KEY});
+                }
+                "set_category" | "set_providers" => fields["mode"] = json!("add"),
+                "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
+                "secret_home_set" => fields["home"] = json!("self"),
+                _ => {}
+            }
+            let body = op(name, fields);
+            assert_eq!(body.widening_class(), class, "{}", body.op_name());
+            assert_eq!(
+                body.approval_preview().is_none(),
+                class == WideningClass::Never
+            );
+            assert!(tested.insert(body.op_name()), "duplicate {name}");
+            if matches!(class, WideningClass::Always | WideningClass::Conditional) {
+                assert_unapproved_widening_is_refused(&store, body, signing_id);
+            }
+        }
+    }
+    let variants = include_str!("admin_ops.rs")
+        .split_once("pub enum AdminOpBody {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("#[serde(rename = \"")?
+                .strip_suffix("\")]")
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(tested, variants);
+}
+
+fn assert_unapproved_widening_is_refused(
+    store: &EncryptedStore,
+    body: AdminOpBody,
+    signing_id: &str,
+) {
+    use crate::admin_approval::{ApprovalContext, ApprovalGuard};
+    use crate::store::StoreOpError;
+
+    let name = body.op_name();
+    let mut fields = serde_json::to_value(&body).unwrap();
+    fields["v"] = json!(body.required_schema_version());
+    match name {
+        "admin.approval" => {
+            fields["artifact_sha256"] = json!("0".repeat(64));
+            fields["credential_id"] = json!(signing_id);
+        }
+        "admin.agent_policy_sign" => {
+            let policy = crate::agent_policy::AgentPolicy {
+                schema: crate::agent_policy::AGENT_POLICY_SCHEMA_V1.into(),
+                version: 1,
+                issued_at_unix_secs: 42,
+                root_key_id: crate::signing::key_id_for_public(&[0; 32]),
+                rule_sets: Default::default(),
+                bindings: vec![],
+            };
+            fields["policy_bytes"] =
+                json!(String::from_utf8(policy.canonical_bytes().unwrap()).unwrap());
+        }
+        "admin.provider_set" => {
+            fields = serde_json::to_value(provider_set(&["first", "second"], None, &[])).unwrap()
+        }
+        "admin.ssh_key_agent_allow" => {
+            fields["id"] = json!(signing_id);
+            fields["targets"] = json!([{"host":"first"}]);
+        }
+        "admin.github_binding_commit" => {
+            fields["change"] =
+                json!({"action":"move", "repo":"fixture/repo", "to":"agent_0000000000000000"})
+        }
+        "admin.secret_put" => {
+            fields.as_object_mut().unwrap().remove("targets");
+            fields["kind"] = json!("agent_api_key");
+            fields["host"] = json!("x.test");
+            fields["location"] = json!("authorization_bearer");
+            let material = crate::agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+                b"fixture".to_vec(),
+            ));
+            fields["material_b64url"] = json!(base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(crate::agent_secret::deposit_plaintext(&material).expose(),));
+        }
+        "admin.secret_home_set" => fields["home"] = json!(MEMBER),
+        "admin.module_secret_move" => fields["from"] = json!("source"),
+        _ => {}
+    }
+    let body: AdminOpBody =
+        serde_json::from_value(fields).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert!(
+        !store.plan_admin_widening(&body, &[]).effects.is_empty(),
+        "{name} fixture must widen"
+    );
+    let effects = WideningEffects::new();
+    let context = ApprovalContext::Confirmed {
+        effects: &effects,
+        live: &[],
+    };
+    let changes = store.subscribe_writes();
+    let before = store.audit_tip().unwrap();
+    let result = if body.requires_daemon() {
+        store.check_admin_approval(ApprovalGuard::for_op(&body, context))
+    } else {
+        crate::admin_ops::apply(store, body.clone(), "operator", context).map(|_| ())
+    };
+    assert!(
+        matches!(result, Err(StoreOpError::ApprovalStale)),
+        "{name}: {result:?}"
+    );
+    if !body.requires_daemon() {
+        let offline = crate::admin_ops::apply(store, body, "offline-cli", ApprovalContext::Offline);
+        assert!(
+            matches!(offline, Err(StoreOpError::ApprovalRequiresVault)),
+            "{name}: {offline:?}"
+        );
+    }
+    assert_eq!(
+        store.audit_tip().unwrap(),
+        before,
+        "{name} appended audit on refusal"
+    );
+    assert!(
+        !changes.has_changed().unwrap(),
+        "{name} committed a write on refusal"
+    );
+}
+
+#[test]
+fn terminal_setting_read_failure_refuses_even_a_confirmed_widening_write() {
+    use crate::admin_approval::ApprovalContext;
+    use crate::store::StoreOpError;
+    let (_root, store) = rig();
+    let body = op(
+        "grant_create_v2",
+        json!({
+            "v": 2, "principal_kind":"reserved", "principal_id":"fixture",
+            "selector_kind":"exact", "selector":KEY, "operation":"read",
+        }),
+    );
+    let plan = store.plan_admin_widening(&body, &[]);
+    assert!(!plan.effects.is_empty());
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch("ALTER TABLE settings RENAME TO inaccessible_settings")
+        })
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    let grants = store.list_read_grants().unwrap();
+    let result = crate::admin_ops::apply(
+        &store,
+        body,
+        "terminal",
+        ApprovalContext::Confirmed {
+            effects: &plan.effects,
+            live: &[],
+        },
+    );
+    assert!(matches!(result, Err(StoreOpError::Store(_))));
+    assert_eq!(store.list_read_grants().unwrap().len(), grants.len());
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
+fn create(id: &str) -> AdminOpBody {
+    op(
+        "store",
+        json!({"id":id,"record":api_record(),"audit_op":"put","mode":{"kind":"create"}}),
+    )
+}
+
+fn add_group(id: &str) -> AdminOpBody {
+    op(
+        "set_category",
+        json!({"credential_id":id,"mode":"add","categories":["llm-provider"]}),
+    )
+}
+
+fn grant(store: &EncryptedStore, principal: &str, kind: SelectorKind, selector: &str) {
+    store
+        .create_read_grant_audited(
+            "reserved",
+            principal,
+            kind,
+            selector,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+}
+
+fn declared(module: &str, selector: &str) -> DeclaredGrantSet {
+    let (set, diagnostics) = parse_declared_grants(
+        module,
+        &json!({"v":1,"grants":[{"category":selector,"operation":"read"}]}),
+    );
+    assert_eq!(set.grants().len(), 1, "{diagnostics:?}");
+    set
+}
+
+fn reader(principal: &str, id: &str) -> WideningEffect {
+    WideningEffect::Access {
+        principal: Principal::new("reserved", principal),
+        id: id.into(),
+        operation: GrantOperation::Read,
+    }
+}
+
+#[test]
+fn audience_grant_reaches_a_new_account_signer_not_an_older_inactive_candidate() {
+    let (_dir, store) = rig();
+    let key_id = "signing:ck-account-machine:1";
+    let mut record = api_record();
+    record.kind = CredentialKind::SigningKey;
+    let change = op(
+        "store",
+        json!({"id":key_id,"record":record,"audit_op":"put","mode":{"kind":"create"}}),
+    );
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "model-runner",
+            SelectorKind::Audience,
+            "cortexkit-runners",
+            GrantOperation::AccountToken,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    assert_eq!(
+        store.plan_admin_widening(&change, &[]).effects,
+        BTreeSet::from([WideningEffect::Access {
+            principal: Principal::new("reserved", "model-runner"),
+            id: key_id.into(),
+            operation: GrantOperation::AccountToken
+        },])
+    );
+    store
+        .create("signing:ck-account-machine:2", &record)
+        .unwrap();
+    assert!(store.plan_admin_widening(&change, &[]).effects.is_empty());
+}
+
+#[test]
+fn live_handle_reach_keeps_hash_identity_but_shows_only_its_prefix() {
+    let (_dir, store) = rig();
+    let hash = crate::store::handle_hash("inert-handle-fixture");
+    store.create(CUSTOM, &api_record()).unwrap();
+    store
+        .put_handle_hash(&hash, CUSTOM, AuditCtx::admin(AuditOp::MintHandle))
+        .unwrap();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE credentials SET state='retired' WHERE credential_id=?1",
+                [CUSTOM],
+            )
+        })
+        .unwrap();
+    let change = op(
+        "store",
+        json!({"id":CUSTOM,"record":api_record(),"audit_op":"put","mode":{"kind":"replace_unconditional"}}),
+    );
+    let plan = store.plan_admin_widening(&change, &[]);
+    assert!(plan.effects.contains(&WideningEffect::Access {
+        principal: Principal::new("handle", &hash),
+        id: CUSTOM.into(),
+        operation: GrantOperation::Read
+    }));
+    let text = plan.summary.unwrap();
+    assert!(text.contains(&format!("handle:{} read {CUSTOM}", &hash[..8])));
+    assert!(!text.contains(&hash));
+}
+
+#[test]
+fn live_settings_refs_are_read_sources_even_without_inventory_rows() {
+    let (_dir, store) = rig();
+    let refs = SettingsRefSet::new("model-runner", 1, &[CUSTOM.into()]).unwrap();
+    let live = DeclaredGrantSet::empty().with_settings_refs(Some(refs));
+    let change = create(CUSTOM);
+    assert!(store.plan_admin_widening(&change, &[]).effects.is_empty());
+    assert_eq!(
+        store.plan_admin_widening(&change, &[live]).effects,
+        BTreeSet::from([reader("model-runner", CUSTOM)])
+    );
+}
+
+#[test]
+fn widening_uses_groups_after_the_default_media_choice() {
+    let (_dir, store) = rig();
+    grant(
+        &store,
+        "media-user",
+        SelectorKind::Category,
+        "media-provider",
+    );
+    let plain = create(KEY);
+    assert_eq!(
+        store.plan_admin_widening(&plain, &[]).effects,
+        BTreeSet::from([reader("media-user", KEY)])
+    );
+    store
+        .fenced_write(|tx| {
+            super::super::federation_store::write_setting_tx(
+                tx,
+                crate::settings::MEDIA_KEYS_FOR_NEW_KEYS,
+                "ask",
+            )
+        })
+        .unwrap();
+    assert!(store.plan_admin_widening(&plain, &[]).effects.is_empty());
+    let opted_in = op(
+        "store_with_media_choice",
+        json!({"v":2,"id":KEY,"record":api_record(),"audit_op":"put","mode":{"kind":"create"},"media":true}),
+    );
+    assert_eq!(
+        store.plan_admin_widening(&opted_in, &[]).effects,
+        BTreeSet::from([reader("media-user", KEY)])
+    );
+}
+
+#[test]
+fn ssh_allow_strict_subset_is_not_widening() {
+    let (_dir, store) = rig();
+    let id = "signing:ssh-enrollment";
+    let der =
+        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+    );
+    let record = crate::VaultRecord::new_static(
+        CredentialKind::SigningKey,
+        "operator",
+        pem.into_bytes(),
+        None,
+    );
+    store.create(id, &record).unwrap();
+    let target = |host: &str| AgentSshTarget {
+        host: host.into(),
+        user: None,
+        port: None,
+    };
+    let allow = |targets| AdminOpBody::SshKeyAgentAllow {
+        v: 2,
+        id: id.into(),
+        targets,
+    };
+    store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    crate::admin_ops::apply(
+        &store,
+        allow(vec![target("first"), target("second")]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    assert!(store
+        .plan_admin_widening(&allow(vec![target("first")]), &[])
+        .effects
+        .is_empty());
+    assert_eq!(
+        store
+            .plan_admin_widening(&allow(vec![target("first"), target("third")]), &[])
+            .effects,
+        BTreeSet::from([WideningEffect::SshTarget {
+            id: id.into(),
+            user: None,
+            host: "third".into(),
+            port: None
+        },])
+    );
+}
+
+#[test]
+fn exact_and_category_grants_reach_new_records_but_active_replacement_does_not() {
+    let (_dir, store) = rig();
+    grant(
+        &store,
+        "category-user",
+        SelectorKind::Category,
+        "llm-provider",
+    );
+    grant(&store, "exact-user", SelectorKind::Exact, KEY);
+    let create = create(KEY);
+    let plan = store.plan_admin_widening(&create, &[]);
+    assert_eq!(
+        plan.effects,
+        BTreeSet::from([reader("category-user", KEY), reader("exact-user", KEY)])
+    );
+    store.create(KEY, &api_record()).unwrap();
+    let replace = op(
+        "store_with_identity_policy",
+        json!({"id":KEY,"record":api_record(),"audit_op":"put","clear_identity":false}),
+    );
+    assert!(store.plan_admin_widening(&replace, &[]).effects.is_empty());
+    assert!(store.plan_admin_widening(&create, &[]).effects.is_empty());
+    assert!(store
+        .plan_admin_widening(&create_for_unread_group(), &[])
+        .effects
+        .is_empty());
+}
+
+fn create_for_unread_group() -> AdminOpBody {
+    op(
+        "store_with_categories",
+        json!({"id":CUSTOM,"record":api_record(),"categories":["unread"]}),
+    )
+}
+
+#[test]
+fn a_replacement_revives_a_retired_key_even_without_a_reader() {
+    let (_dir, store) = rig();
+    store.create(CUSTOM, &api_record()).unwrap();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE credentials SET state='retired' WHERE credential_id=?1",
+                [CUSTOM],
+            )
+        })
+        .unwrap();
+    let replace = op(
+        "store",
+        json!({"id":CUSTOM,"record":api_record(),"audit_op":"put","mode":{"kind":"replace_unconditional"}}),
+    );
+    assert_eq!(
+        store.plan_admin_widening(&replace, &[]).effects,
+        BTreeSet::from([WideningEffect::Revive(CUSTOM.into())])
+    );
+}
+
+#[test]
+fn offline_settings_ref_inventory_cannot_mask_a_gain_in_declared_inventory() {
+    let (_dir, store) = rig();
+    let module = "model-runner";
+    store.create(CUSTOM, &api_record()).unwrap();
+    store
+        .record_declared_grants_seen(
+            module,
+            Some("digest"),
+            None,
+            None,
+            &declared(module, "llm-provider"),
+            0,
+        )
+        .unwrap();
+    store
+        .record_settings_refs_seen(&SettingsRefSet::new(module, 1, &[CUSTOM.into()]).unwrap())
+        .unwrap();
+    assert_eq!(
+        store.plan_admin_widening(&add_group(CUSTOM), &[]).effects,
+        BTreeSet::from([reader(module, CUSTOM)])
+    );
+}
+
+#[test]
+fn last_seen_rows_cannot_mask_a_live_gain_or_replace_the_live_bind() {
+    let (_dir, store) = rig();
+    let module = "model-runner";
+    store.create(CUSTOM, &api_record()).unwrap();
+    store
+        .record_declared_grants_seen(
+            module,
+            Some("digest"),
+            None,
+            None,
+            &declared(module, "unrelated"),
+            0,
+        )
+        .unwrap();
+    store
+        .record_settings_refs_seen(&SettingsRefSet::new(module, 1, &[CUSTOM.into()]).unwrap())
+        .unwrap();
+    let change = add_group(CUSTOM);
+    assert!(store.plan_admin_widening(&change, &[]).effects.is_empty());
+    assert_eq!(
+        store
+            .plan_admin_widening(&change, &[declared(module, "llm-provider")])
+            .effects,
+        BTreeSet::from([reader(module, CUSTOM)])
+    );
+}
+
+#[test]
+fn incomplete_inventory_does_not_replace_known_reach_or_approve_a_new_reader() {
+    let (_dir, store) = rig();
+    let module = "model-runner";
+    store.create(CUSTOM, &api_record()).unwrap();
+    store
+        .record_declared_grants_seen(
+            module,
+            Some("digest"),
+            None,
+            None,
+            &declared(module, "llm-provider"),
+            1,
+        )
+        .unwrap();
+    let change = add_group(CUSTOM);
+    let planned = store.plan_admin_widening(&change, &[]);
+    let fallback = WideningEffect::Incomplete {
+        op: "admin.set_category",
+        ids: BTreeSet::from([CUSTOM.into()]),
+    };
+    assert_eq!(
+        planned.effects,
+        BTreeSet::from([reader(module, CUSTOM), fallback.clone()])
+    );
+    assert!(planned
+        .summary
+        .unwrap()
+        .ends_with("(access list incomplete)"));
+    grant(
+        &store,
+        "another-reader",
+        SelectorKind::Category,
+        "llm-provider",
+    );
+    let rechecked = store
+        .fenced_write(|tx| Ok(store.admin_widening_effects_in_tx(tx, &change, &[])))
+        .unwrap();
+    assert_eq!(
+        &rechecked - &planned.effects,
+        BTreeSet::from([reader("another-reader", CUSTOM)])
+    );
+    assert!(rechecked.contains(&fallback));
+}
+
+fn provider_set(hosts: &[&str], fusiform: Option<&str>, categories: &[&str]) -> AdminOpBody {
+    op(
+        "provider_set",
+        json!({
+            "v":3,"service":"custom-work","categories":categories,"provider_ids":[],"hosts":hosts,
+            "auth_header":(!hosts.is_empty()).then_some("authorization"),
+            "auth_scheme":(!hosts.is_empty()).then_some("bearer"),"fusiform_provider_id":fusiform
+        }),
+    )
+}
+
+#[test]
+fn provider_descriptor_adds_and_clears_widen_but_removing_a_host_or_changing_defaults_does_not() {
+    let (_dir, store) = rig();
+    let id = crate::fusiform_providers::fusiform_providers()
+        .first()
+        .unwrap()
+        .id
+        .as_str();
+    let original = provider_set(&["first", "second"], Some(id), &["llm-provider"]);
+    crate::admin_ops::apply(
+        &store,
+        original,
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    let add_host = provider_set(&["first", "second", "third"], Some(id), &["llm-provider"]);
+    assert!(store.plan_admin_widening(&add_host, &[]).effects.is_empty());
+    store.create(CUSTOM, &api_record()).unwrap();
+    for (change, fields) in [
+        (add_host, vec!["hosts"]),
+        (
+            provider_set(&["first", "second"], None, &["existing"]),
+            vec!["fusiform_provider_id"],
+        ),
+        (
+            provider_set(&[], Some(id), &["existing"]),
+            vec!["hosts", "auth_header", "auth_scheme"],
+        ),
+        (provider_set(&["first"], Some(id), &["existing"]), vec![]),
+        (
+            provider_set(&["first", "second"], Some(id), &["new-default"]),
+            vec![],
+        ),
+    ] {
+        let expected = fields
+            .into_iter()
+            .map(|field| WideningEffect::Descriptor {
+                service: "custom-work".into(),
+                field,
+            })
+            .collect();
+        let read = store.plan_admin_widening(&change, &[declared("model-runner", "llm-provider")]);
+        assert_eq!(read.effects, expected);
+        let offline = store
+            .fenced_write(|tx| Ok(store.admin_widening_effects_in_tx(tx, &change, &[])))
+            .unwrap();
+        assert_eq!(offline, expected);
+    }
+}
+
+#[test]
+fn provider_remove_only_widens_if_registration_projects_a_descriptor_for_a_stored_key() {
+    let (_dir, store) = rig();
+    let remove = op("provider_remove", json!({"service":"custom-work"}));
+    store.create(CUSTOM, &api_record()).unwrap();
+    assert!(store.plan_admin_widening(&remove, &[]).effects.is_empty());
+    crate::admin_ops::apply(
+        &store,
+        provider_set(&[], None, &["llm-provider"]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    assert!(store.plan_admin_widening(&remove, &[]).effects.is_empty());
+    crate::admin_ops::apply(
+        &store,
+        provider_set(&["first"], None, &["llm-provider"]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    let expected = BTreeSet::from([WideningEffect::DropDescriptor("custom-work".into())]);
+    assert_eq!(store.plan_admin_widening(&remove, &[]).effects, expected);
+    assert_eq!(
+        store
+            .fenced_write(|tx| Ok(store.admin_widening_effects_in_tx(tx, &remove, &[])))
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn federation_switch_names_old_pairing_grants_without_activating_them_during_planning() {
+    let (_dir, store) = rig();
+    store.with_raw_conn(|conn| conn.execute(
+        "INSERT INTO member_grants (member_id, operation, selector_kind, selector, pairing_id, created_at_ms, source) VALUES (?1,'remote_read','exact',?2,'old-pairing',1,'operator')", [MEMBER, KEY],
+    )).unwrap();
+    let on = op("federation_gate_set", json!({"v":2,"enabled":true}));
+    let off = op("federation_gate_set", json!({"v":2,"enabled":false}));
+    let plan = store.plan_admin_widening(&on, &[]);
+    assert_eq!(
+        plan.effects,
+        BTreeSet::from([
+            WideningEffect::Switch {
+                name: "the federation gate",
+                enabled: true
+            },
+            member_grant(
+                MEMBER,
+                &MemberGrantSelector::Exact(KEY.into()),
+                "remote_read",
+                true
+            ),
+        ])
+    );
+    assert!(plan
+        .summary
+        .unwrap()
+        .contains(&format!("may activate member:{MEMBER} {KEY} remote_read")));
+    assert!(store.plan_admin_widening(&off, &[]).effects.is_empty());
+    crate::admin_ops::apply(
+        &store,
+        on.clone(),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    assert!(store.plan_admin_widening(&on, &[]).effects.is_empty());
+    assert_eq!(
+        store.plan_admin_widening(&off, &[]).effects,
+        BTreeSet::from([WideningEffect::Switch {
+            name: "the federation gate",
+            enabled: false
+        },])
+    );
+}
+
+#[test]
+fn secret_put_is_create_only_and_never_uses_material_for_planning() {
+    let (_dir, store) = rig();
+    let put = op(
+        "secret_put",
+        json!({"name":"fixture","kind":"agent_api_key","material_b64url":"sentinel"}),
+    );
+    let plan = store.plan_admin_widening(&put, &[]);
+    assert_eq!(
+        plan.effects,
+        BTreeSet::from([item("Create secret", &["fixture", "agent_api_key"], None)])
+    );
+    assert!(!plan.summary.unwrap().contains("sentinel"));
+    store.with_raw_conn(|conn| conn.execute(
+        "INSERT INTO agent_secrets (name,kind,incarnation,state,host,location,record_version,key_id,envelope,created_at_ms) VALUES ('fixture','agent_api_key','00000000000000000000000000000001','corrupt','first','authorization_bearer',1,'test',x'00',1)", [],
+    )).unwrap();
+    assert!(store.plan_admin_widening(&put, &[]).effects.is_empty());
+}
+
+#[test]
+fn always_widening_effects_do_not_depend_on_the_identity_a_commit_will_generate() {
+    let (_dir, store) = rig();
+    let recover = op("transfer_recover", json!({}));
+    assert_eq!(
+        store.plan_admin_widening(&recover, &[]).effects,
+        BTreeSet::from([item(
+            "Recover and share the transfer key",
+            &[],
+            Some(VAULT_TRANSFER_ID)
+        )])
+    );
+    let create = op(
+        "grant_create_v2",
+        json!({"principal_kind":"reserved","principal_id":"model-runner","selector_kind":"exact","selector":KEY,"operation":"read"}),
+    );
+    assert_eq!(
+        store.plan_admin_widening(&create, &[]).effects,
+        BTreeSet::from([WideningEffect::Grant {
+            principal: Principal::new("reserved", "model-runner"),
+            selector_kind: "exact",
+            selector: KEY.into(),
+            operation: "read",
+            may_activate: false,
+        }])
+    );
+    let mint = op("mint_handle", json!({"id":KEY}));
+    assert_eq!(
+        store.plan_admin_widening(&mint, &[]).effects,
+        BTreeSet::from([item("Mint an access handle for", &[], Some(KEY))])
+    );
+}
+
+#[test]
+fn summary_strips_display_names_and_cuts_49_but_keeps_48_scalars() {
+    let principal = Principal::new("enrolled", "other-agent");
+    let effects = BTreeSet::from([WideningEffect::Access {
+        principal: principal.clone(),
+        id: KEY.into(),
+        operation: GrantOperation::Read,
+    }]);
+    let names = BTreeMap::from([(principal.clone(), "Model\u{2028} Runner\u{fe0f}".into())]);
+    assert_eq!(
+        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        format!("Let Model Runner (enrolled:other-agent) read {KEY}")
+    );
+    let names = BTreeMap::from([(principal.clone(), "é".repeat(48))]);
+    assert_eq!(
+        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        format!("Let {} (enrolled:other-agent) read {KEY}", "é".repeat(48))
+    );
+    let names = BTreeMap::from([(principal, "é".repeat(49))]);
+    assert_eq!(
+        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        format!("Let {}… (enrolled:other-agent) read {KEY}", "é".repeat(47))
+    );
+}
+
+#[test]
+fn summary_counts_omitted_keys_and_falls_back_when_ids_are_unsafe_or_unfittable() {
+    let names = BTreeMap::new();
+    let effects = (0..50)
+        .map(|i| reader("model-runner", &format!("apikey:example:key-{i:02}")))
+        .collect();
+    let text = summary::render(WideningClass::Reach, &effects, &names).unwrap();
+    assert!(text.chars().count() <= 200);
+    assert!(text.contains("Let reserved:model-runner read apikey:example:key-00"));
+    assert!(text.ends_with("and 44 more"), "{text}");
+    for id in ["key\u{2028}unsafe".into(), "x".repeat(201)] {
+        let mut effects = BTreeSet::from([reader("model-runner", &id)]);
+        assert_eq!(
+            summary::render(WideningClass::Reach, &effects, &names).as_deref(),
+            Some("Give 1 program access to 1 key")
+        );
+        effects.insert(WideningEffect::Incomplete {
+            op: "admin.store",
+            ids: BTreeSet::from([id]),
+        });
+        assert_eq!(
+            summary::render(WideningClass::Reach, &effects, &names).as_deref(),
+            Some("Change key access (access list incomplete)")
+        );
+    }
+}

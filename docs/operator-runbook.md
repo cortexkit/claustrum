@@ -808,7 +808,11 @@ ck auth reclassify --from-registry --force           # also replace differing no
 
 `reclassify --force` refuses if it would remove a category an active grant selects on. A
 category set an operator deliberately cleared is refilled by a later `reclassify`, so keep it
-empty by not rerunning reclassify, or clear it again afterward. A transition writes one
+empty by not rerunning reclassify, or clear it again afterward. With
+[`media_keys_for_new_keys: "ask"`](#vault-safety-settings), the ordinary refill leaves
+out `media-provider`. `reclassify --force` overrides that rule in bulk: it can restore
+`media-provider` without asking about each key. With `terminal_widening: "approve"`, a
+forced run that adds reach still needs the computer's check. A transition writes one
 `set_category` audit row; a no-op is silent.
 
 ### Provider ids and subscription tier
@@ -865,6 +869,102 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | anything that can keep a `0600` file | capability handle | `ck auth mint-handle` |
 | a module the supervisor spawns | grant to `reserved:<module>` | `ck auth grant` |
 | a host-launched process with no supervisor identity | enrollment, then grant to `enrolled:<name>` | `ck auth enroll approve`, `ck auth grant` |
+
+### Vault safety settings
+
+| Setting | Default | Stricter value |
+|---|---|---|
+| `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
+| `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs the computer's check. |
+
+Change these user settings through setup or the Safety level picker, or use the
+[daemon's config approval workflow](#keep-this-computers-vault-separate). The vault
+records the values the daemon delivers through its config gate; it never reads these
+two settings directly from `claustrum.jsonc`. A hand edit not approved by the daemon
+does not change them. A refused, invalid or missing delivery does not lower a
+recorded setting. On an older daemon without the gate, setup and the picker cannot
+change either setting; the last recorded values (or the defaults on a fresh install)
+remain in force. If the vault is stopped, offline `ck auth` keeps using its recorded
+values until the vault starts and receives the new ones.
+
+`ck auth status` reports the same `safety:` line live or offline, for example:
+
+```text
+safety: voice and media keys ask; terminal access changes approve
+```
+
+An unreadable or unrecognized value is shown as the stricter value. An unreadable
+setting cannot authorize a guarded write. These settings govern operations through
+the vault and `ck auth`; they do not protect against a process with direct access to
+both the master key and the store file, or prevent someone who can write the store
+file from lowering the recorded values.
+
+#### Let voice and media use a new key
+
+At `"ask"`, `ck auth put` and `ck auth login` ask before reading a qualifying key,
+and `ck auth import` asks once per qualifying new id. The default answer is No.
+Naming groups with `--category` or picking the provider's media default in the same
+run needs no separate question. Without a terminal, including piped input, a new key
+that relies on media defaults is stored without `media-provider` and the CLI tells
+you how to add it later: `ck auth set-category --id <id> --add media-provider`.
+The recorded setting at commit decides; an intervening change can override what
+the CLI saw before prompting. Existing keys, replacements, shared copies and
+gateways keep their groups. In the desktop app the choice applies to new key
+entries advertised with media defaults, not to browser or device logins.
+
+#### Approve changes that widen access
+
+At `"approve"`, `ck auth` prints `waiting for this computer's check: <summary>`
+when its preview says the vault will ask. The preview is advisory; the vault
+checks again at commit and refuses effects that the operator did not confirm.
+The confirmation is the computer's check on the machine where the command runs,
+not an approval card on the phone.
+
+| When an admin operation widens | Operations |
+|---|---|
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets, retiring a manifest machine and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, initializing the policy root, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, importing or signing a manifest, signing an agent policy, pushing a signing approval, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| When a switch changes | Turning on one-tap approvals, multi-host secrets, Basic sign-in, local-program secrets, developer desktop approvals or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
+| When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; committing a GitHub binding change other than removal; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
+| When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
+| When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
+
+Reach means a principal gains a permitted operation on an active or needs-reauth
+credential. This includes access from stored grants, from modules connected now
+through their declared grants and the keys picked in their approved settings, from
+other computers' member grants, and from live access handles. A category assignment can add reach
+to an existing reader, and creating an id can give effect to an exact grant already
+naming it. The declarations and picked keys last seen from modules not connected now
+can also identify gains, but
+cannot cancel a gain from another source. If the vault cannot prove the change is
+narrower, it treats it as widening. Replacing an active key with unchanged groups
+and no new access does not ask.
+
+**Before a service's first key:** saving a registered provider's hosts and auth
+settings does not ask if there is no active or needs-reauth key for that service.
+The first key may not ask either: its create asks only if it adds reach, and a
+desktop create is exempt. Any check for the first key approves the key's reach,
+not the hosts saved earlier.
+
+**Admission and exemptions:** the widening check applies to the authenticated
+`ck auth` route. Desktop logins and key sessions, desktop `apikey.create`,
+`gateway.create` and `key.create`, app operator-bind calls, and other internal vault
+callers are exempt; the media rule still applies. Any check these desktop actions
+already require is unchanged. For `GitHubAppCreateComplete`, the vault makes the
+approval decision once, before the irreversible code exchange. Once admitted, it
+records the App credential even if a raise to `"approve"` or route closure happens
+during the exchange: the vault holds the only copy of the key.
+
+**With the vault stopped:** a widening change at `"approve"` exits 9 and prints:
+
+```text
+refused: approval_requires_vault: this change gives something new access and needs this computer's check; start the vault module and run the command again
+```
+
+Narrowing changes still work offline if the command otherwise supports offline
+operation. The existing refusal for commands that require the daemon comes first.
+Live declines exit 7 (`approval_declined`); an unavailable check (`approval_unavailable`)
+or a stale approval (`approval_stale`) exits 8. The requested change is not written.
 
 ### Capability handles
 
@@ -2241,8 +2341,9 @@ login sharing:
 
 The config home is `XDG_CONFIG_HOME` (normally `~/.config` on Unix); Windows also
 accepts that override and otherwise uses roaming `APPDATA`. If `claustrum.jsonc` is
-missing, or has no `login_sharing` field, login sharing stays on (`true`). Comments and trailing commas are accepted; unknown fields and
-non-boolean values are invalid.
+missing, or has no `login_sharing` field, login sharing stays on (`true`). Comments and
+trailing commas are accepted. Unknown fields and values that do not match a setting's
+schema (for example a non-boolean `login_sharing`) are invalid.
 
 When the subc daemon offers its config gate, the vault declares the schema and user
 file path on each connection. The daemon validates edits against that schema and
@@ -2254,10 +2355,11 @@ and approve it on the desktop. The vault applies the file bytes delivered by the
 gate, not the daemon's computed effective value. If the gate refuses delivery, the
 vault retains its last applied setting rather than reading the file.
 
-Only daemons without the gate get a direct file read and a 2-second poll. Neither
-path needs a vault restart. `ck auth federation sharing status` prints the path and
-local file's resolved value without a daemon or vault key, not the gate's approved
-value.
+Only daemons without the gate get a direct file read and a 2-second poll, and only
+for `login_sharing`. Neither sharing path needs a vault restart. `ck auth federation
+sharing status` prints the path and local file's resolved value without a daemon or
+vault key, not the gate's approved value. Use `ck auth status` for the recorded
+[vault safety settings](#vault-safety-settings).
 
 Off removes all `sharing_switch` member grants and `home_watch` automatic copies in
 one audited transaction with the applied setting. The home publishes an authenticated

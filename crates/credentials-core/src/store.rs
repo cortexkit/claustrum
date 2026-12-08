@@ -69,6 +69,10 @@ mod migrations;
 #[path = "store_enrollment.rs"]
 mod enrollment;
 
+#[path = "admin_approval.rs"]
+pub mod admin_approval;
+#[path = "admin_widening.rs"]
+pub mod admin_widening;
 #[path = "store_grants.rs"]
 mod grants;
 
@@ -880,6 +884,8 @@ pub fn refresh_token_hash(refresh_token: &str) -> String {
 /// A store operation failure. Distinct, typed, fail-closed — never a panic.
 #[derive(Debug)]
 pub enum StoreOpError {
+    ApprovalStale,
+    ApprovalRequiresVault,
     /// A module-secret refusal, shared by operator and module-owned operations.
     ModuleSecret(module_secrets::ModuleSecretError),
     /// SSH enrollment is malformed or was supplied through a generic record write.
@@ -1115,6 +1121,8 @@ impl std::fmt::Display for StoreOpError {
                  flow_grants={flow_grants} pending_requests={pending_requests}; delete the \
                  secrets on this vault before naming another member as the home"
             ),
+            StoreOpError::ApprovalStale => f.write_str("approval_stale"),
+            StoreOpError::ApprovalRequiresVault => f.write_str("approval_requires_vault"),
             StoreOpError::NotFound => f.write_str("credential not found"),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
@@ -1249,6 +1257,8 @@ impl StoreOpError {
     /// Stable refusal code for typed operator refusals.
     pub fn wire_code(&self) -> Option<&'static str> {
         match self {
+            Self::ApprovalStale => Some("approval_stale"),
+            Self::ApprovalRequiresVault => Some("approval_requires_vault"),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh => Some("invalid_params"),
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
@@ -1298,6 +1308,7 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
+            Self::ApprovalStale => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }
@@ -1356,6 +1367,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
     policy_token_memo: policy_token::ParsedPolicyMemo,
@@ -1810,7 +1822,10 @@ mod plan_tier_store_tests;
 
 #[path = "store_federation.rs"]
 mod federation_store;
+#[path = "store_safety_settings.rs"]
+mod safety_settings;
 pub use federation_store::{HubLoginApply, HubLoginApplyMode, LearnSelfMemberOutcome};
+pub use safety_settings::SafetyLowerings;
 
 #[cfg(test)]
 #[path = "store_federation_tests.rs"]
@@ -2028,6 +2043,7 @@ impl EncryptedStore {
         EncryptedStore {
             store,
             writes: tokio::sync::watch::channel(()).0,
+            safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
             fixture_root: std::sync::OnceLock::new(),
             mapping_gates: Mutex::new(gates),

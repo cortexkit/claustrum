@@ -1057,6 +1057,7 @@ async fn gateway_transfer_is_refused_before_lookup_or_sealing() {
             },
             &["anthropic-gw-acme".into()],
             AuditCtx::admin(AuditOp::Put),
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
     let audit = store.audit_tip().unwrap();
@@ -1350,6 +1351,61 @@ async fn hand_sealed_ineligible_and_malformed_bodies_are_refused_at_accept() {
         audit_count(rig.b.store(), AuditOp::TransferReject),
         bodies.len()
     );
+}
+
+#[tokio::test]
+async fn invalid_transfer_is_rejected_even_if_approval_rises_during_its_lookup() {
+    use super::admin::{authenticated_surface, peer_keys_reply, run_on};
+    use claustrum_module_probe::admin_surface::AdminOutcome;
+    use credentials_core::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
+    let rig = Rig::new("transfer-invalid-after-approval-raise").await;
+    let transfer = tid(700);
+    let invalid = &ineligible_bodies()[0];
+    let params = rig.a.hand_seal(&rig.b, &transfer, API_ID, invalid);
+    record_pending_unchecked(
+        rig.b.store(),
+        &rig.a.member,
+        &transfer,
+        API_ID,
+        "api_key",
+        &params,
+    );
+    let admin = authenticated_surface(&rig.b.home_store, &rig.vaults.b, Some(RIG_TRANSFER_BUDGET));
+    let after_lookup = Held::new();
+    rig.vaults.callosum.answer(
+        crate::support::TARGET_MODULE,
+        "callosum.peer_keys_read",
+        Reply::Hold(after_lookup.clone()),
+    );
+    let op = AdminOpBody::TransferAccept {
+        v: ADMIN_OP_SCHEMA_V2,
+        transfer_id: transfer.clone(),
+        from: rig.a.member.clone(),
+        replace: false,
+    };
+    let accept = run_on(&admin, &op);
+    tokio::pin!(accept);
+    after_lookup.arrived_before(&mut accept).await;
+    rig.b
+        .store()
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    after_lookup.release(Reply::Ok(peer_keys_reply(
+        &rig.a.member,
+        &hex(&rig.a.public),
+    )));
+    assert!(
+        matches!(wait_for_signal(accept).await, AdminOutcome::Refused(text) if text == "transfer_body_invalid/permanent")
+    );
+    let row = rig
+        .b
+        .store()
+        .incoming_transfer(&rig.a.member, &transfer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, IncomingTransferState::Rejected);
+    assert_eq!(audit_count(rig.b.store(), AuditOp::TransferReject), 1);
+    assert_eq!(audit_count(rig.b.store(), AuditOp::TransferIn), 0);
 }
 
 /// Record `params` as a pending transfer straight through the store, skipping the

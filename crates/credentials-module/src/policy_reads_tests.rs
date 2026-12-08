@@ -121,6 +121,7 @@ fn manifest_with_bindings(rig: &Rig, version: i64, bindings: Value) -> String {
             approver: "operator".into(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     rig.store.latest_gh_manifest_metadata().unwrap().unwrap().1
@@ -141,6 +142,7 @@ fn policy(rig: &Rig, key_id: &str, version: i64, manifest_version: i64) -> Value
             approver: "operator".into(),
         },
         "test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     json!({"version": version, "manifest_version": manifest_version,

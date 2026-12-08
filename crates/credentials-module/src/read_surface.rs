@@ -1202,6 +1202,7 @@ mod get_scoped_tests {
                 settings,
                 &[provider_id],
                 AuditCtx::admin(AuditOp::Put),
+                credentials_core::admin_approval::ApprovalGuard::EXEMPT,
             )
             .unwrap();
     }
@@ -1834,6 +1835,7 @@ mod get_scoped_tests {
                 &store,
                 serde_json::from_value::<AdminOpBody>(body).unwrap(),
                 "operator",
+                credentials_core::admin_approval::ApprovalContext::Exempt,
             )
         };
         let mut with_descriptor = base.clone();
@@ -5983,6 +5985,7 @@ mod error_class_tests {
         // in its "Codes from the admin write path" note under the table.
         let rule = credentials_core::provider_ids::ProviderIdRule::Charset;
         let store_errors = [
+            StoreOpError::ApprovalStale,
             StoreOpError::InvalidCredentialId,
             StoreOpError::ConditionHomeOwned,
             StoreOpError::KindMismatch {

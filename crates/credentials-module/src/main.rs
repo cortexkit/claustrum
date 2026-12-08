@@ -832,8 +832,12 @@ where
         .iter()
         .any(|cap| cap == subc_protocol::config::CONFIG_GATE_CAPABILITY)
     {
-        let (gate, mut ready, task) =
-            config_gate::Gate::start(login_sharing, config_path, egress.control.clone());
+        let (gate, mut ready, task) = config_gate::Gate::start(
+            login_sharing,
+            Arc::clone(surface.store()),
+            config_path,
+            egress.control.clone(),
+        );
         let guard = AbortOnDrop(task);
         // Keep reading config replies, reviews and probes during startup, but do not
         // expose routes or start federation until the first delivery has settled.
@@ -856,6 +860,7 @@ where
     } else {
         // Older daemons do not deliver configuration: only this branch reads and
         // polls the file. Gate refusals must never fall back to unapproved bytes.
+        tracing::warn!(target: "federation", "daemon does not support config.gate; recorded safety settings retained");
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;
@@ -8066,6 +8071,7 @@ mod tests {
                         enabled,
                     },
                     "offline-cli",
+                    credentials_core::admin_approval::ApprovalContext::Offline,
                 )
                 .unwrap()["changed"],
                 true
@@ -11445,6 +11451,7 @@ mod tests {
                         operation,
                     },
                     "test",
+                    credentials_core::admin_approval::ApprovalContext::Exempt,
                 )
                 .expect("create exact grant");
             }
@@ -11455,6 +11462,7 @@ mod tests {
                 v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1,
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .expect("status");
         let mut grants = status["read_grants"]
@@ -13440,7 +13448,13 @@ mod tests {
         if let AdminOpBody::EnrollApprove { request_id: id, .. } = &mut op {
             *id = request_id;
         }
-        let mut reply = apply(&store, op, "operator").unwrap();
+        let mut reply = apply(
+            &store,
+            op,
+            "operator",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
         assert_eq!(reply["display_name"], "Approved Pi label");
         reply["enrollment_id"] = "enrollment-id".into();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -19123,6 +19137,7 @@ mod tests {
                     v: ADMIN_OP_SCHEMA_V1,
                 },
                 "operator",
+                credentials_core::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap();
             assert_eq!(result["credential_id"], "signing:policy-root:1");
@@ -22660,6 +22675,9 @@ mod tests {
     ///             credential id, fixed error kind or duration and attempt count only
     ///   warn!     login-sharing config: path and resolver-redacted location/reason,
     ///             or fixed apply-failure text; never config bytes or parser messages
+    ///   warn!     daemon lacks the config gate: fixed text only; no setting names or values
+    ///   warn!     config delivery did not complete: fixed refusal code only; never
+    ///             daemon error details, config bytes, or setting names or values
     ///   warn!     organization probe failure: bounded escaped credential id, optional
     ///             status and a fixed reason; never any header, response body or error text
     ///   warn!     skipped declaration: module id and digest from the daemon's bind attestation, fixed reasons and indices; never entry values, grants_json or request fields
@@ -22721,6 +22739,7 @@ mod tests {
         let login_shared = include_str!("login_shared.rs");
         let operator_admission = include_str!("operator_admission.rs");
         let github_installations = include_str!("github_installations.rs");
+        let config_gate = include_str!("config_gate.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -22784,6 +22803,7 @@ mod tests {
             operator_admission,
             include_str!("plugin_reads.rs"),
             github_installations,
+            config_gate,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -22801,7 +22821,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 45, 0),
+            (3, 3, 1, 47, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22819,6 +22839,23 @@ mod tests {
         let shapes = [
             "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
+        assert_eq!(
+            output_site_arguments(config_gate, &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"federation\", %code, \"config gate did not complete delivery\"".into()
+            )]
+        );
+        assert_eq!(
+            output_site_arguments(sources[0], &shapes)
+                .into_iter()
+                .filter(|(_, args)| args.contains("daemon does not support config.gate"))
+                .collect::<Vec<_>>(),
+            vec![(
+                "warn".into(),
+                "target: \"federation\", \"daemon does not support config.gate; recorded safety settings retained\"".into()
+            )]
+        );
         for (source, marker) in [
             (login_daemon, "fn complete_claimed("),
             (login_shared, "fn probe_api_key("),

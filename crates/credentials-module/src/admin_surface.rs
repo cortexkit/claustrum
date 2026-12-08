@@ -26,10 +26,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 #[cfg(test)]
 use credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1;
 use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget};
+use credentials_core::admin_widening::{WideningClass, WideningEffects, WideningPlan};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::engine::RefreshEngine;
 use credentials_core::federation::{
@@ -37,11 +39,14 @@ use credentials_core::federation::{
     VAULT_TRANSFER_ID,
 };
 use credentials_core::key::KeyId;
+use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     parse_declared_grants, DeclaredGrantSet, EncryptedStore, SettingsRefSet, StoreOpError,
 };
+use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
 
+use crate::desktop_confirm::{confirm_admin, AdminConfirmRefusal};
 use crate::operator_admission::{OperatorBind, RouteEpochMap};
 
 #[path = "github_app_admin.rs"]
@@ -104,6 +109,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
             policy_derive: matches!(op, AdminOpBody::AgentPolicyDerive { .. }),
         });
     }
+    op.check_store_mode().map_err(AdminApplyError::Store)?;
     op.check_github_app_companion()
         .map_err(AdminApplyError::Store)
 }
@@ -114,14 +120,16 @@ pub fn apply_unlocked(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
+    approval: ApprovalContext<'_>,
 ) -> Result<serde_json::Value, AdminApplyError> {
-    apply_unlocked_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+    apply_unlocked_with_deposit_identity(store, op, actor, approval).map(|(result, _)| result)
 }
 
 pub(crate) fn apply_unlocked_with_deposit_identity(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
+    approval: ApprovalContext<'_>,
 ) -> Result<
     (
         serde_json::Value,
@@ -130,7 +138,7 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
     AdminApplyError,
 > {
     validate_op(&op)?;
-    credentials_core::admin_ops::apply_with_deposit_identity(store, op, actor)
+    credentials_core::admin_ops::apply_with_deposit_identity(store, op, actor, approval)
         .map_err(AdminApplyError::Store)
 }
 
@@ -200,6 +208,72 @@ struct BindState {
     nonce: Option<Nonce>,
 }
 
+type AdminBinds = Mutex<HashMap<u16, BindState>>;
+
+pub(crate) enum AdminAdmission<'a> {
+    Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
+    Direct(DirectApproval),
+}
+
+pub(crate) struct DirectApproval {
+    channel: u16,
+    epoch: u32,
+    effects: WideningEffects,
+}
+
+fn live_declarations(binds: &HashMap<u16, BindState>) -> Vec<DeclaredGrantSet> {
+    binds
+        .values()
+        .map(|bind| (*bind.declared).clone())
+        .collect()
+}
+
+fn advisory_plan(
+    store: &EncryptedStore,
+    binds: &AdminBinds,
+    op: &AdminOpBody,
+) -> Option<WideningPlan> {
+    if op.widening_class() == WideningClass::Never
+        || store.advisory_safety_settings().terminal_widening != TerminalWidening::Approve
+    {
+        return None;
+    }
+    let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
+    Some(store.plan_admin_widening(op, &live))
+}
+
+fn with_approval<T>(
+    binds: &AdminBinds,
+    effects: Option<&WideningEffects>,
+    apply: impl FnOnce(ApprovalContext<'_>) -> T,
+) -> T {
+    let Some(effects) = effects else {
+        return apply(ApprovalContext::Exempt);
+    };
+    // Keep live grant declarations stable while the transaction compares who can
+    // use each credential before and after the write.
+    let binds = binds.lock().unwrap_or_else(|p| p.into_inner());
+    let live = live_declarations(&binds);
+    apply(ApprovalContext::Confirmed {
+        effects,
+        live: &live,
+    })
+}
+
+struct RecordingApproval<'a> {
+    binds: &'a AdminBinds,
+    effects: Option<&'a WideningEffects>,
+    op: &'a AdminOpBody,
+}
+
+impl RecordingApproval<'_> {
+    fn write<T>(&self, write: impl FnOnce(ApprovalGuard<'_>) -> T) -> T {
+        with_approval(self.binds, self.effects, |context| {
+            write(ApprovalGuard::for_op(self.op, context))
+        })
+    }
+}
+
 /// The module admin surface. Holds the engine (for the store + per-id lock), the
 /// admin MAC key (derived from the master key), and the vault identity — plus the
 /// per-bind registry, a global outstanding-nonce counter, and this vault's federation
@@ -209,7 +283,7 @@ pub struct AdminSurface {
     mac_key: AdminMacKey,
     vault_id: [u8; VAULT_ID_LEN],
     key_id: KeyId,
-    binds: Mutex<HashMap<u16, BindState>>,
+    binds: Arc<AdminBinds>,
     outstanding_nonces: AtomicU64,
     home: crate::federation::HomeVault,
     /// This vault's transfer admin ops (send, resume, accept). They share the home's
@@ -219,6 +293,8 @@ pub struct AdminSurface {
     /// a consumer read does (same adapter set, same reply type). Attached at startup.
     remote: OnceLock<Arc<crate::federation::RemoteReader>>,
     desktop_confirmation: OnceLock<Arc<dyn crate::desktop_confirm::OperatorConfirmation>>,
+    #[cfg(test)]
+    plan_finished: OnceLock<Arc<tokio::sync::Notify>>,
     /// The one budget each federation admin op's outbound calls share. Only tests
     /// shorten it.
     federation_budget: Duration,
@@ -376,6 +452,8 @@ impl AdminSurface {
             transfers: crate::federation::Transfers::new(Arc::clone(engine.store())),
             remote: OnceLock::new(),
             desktop_confirmation: OnceLock::new(),
+            #[cfg(test)]
+            plan_finished: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
             login_data_dir: None,
@@ -383,7 +461,7 @@ impl AdminSurface {
             mac_key,
             vault_id,
             key_id,
-            binds: Mutex::new(HashMap::new()),
+            binds: Arc::default(),
             outstanding_nonces: AtomicU64::new(0),
         }
     }
@@ -932,11 +1010,14 @@ impl AdminSurface {
                 object.remove("op");
                 object.remove("v");
                 let store = Arc::clone(self.engine.store());
-                return match tokio::task::spawn_blocking(move || {
-                    Self::permissions_on(&store, &method, &body, ROUTE_ADMIN_ACTOR)
-                })
-                .await
-                {
+                let Some(worker) = self.while_direct(channel, epoch, || {
+                    tokio::task::spawn_blocking(move || {
+                        Self::permissions_on(&store, &method, &body, ROUTE_ADMIN_ACTOR)
+                    })
+                }) else {
+                    return approval_unavailable("route_closed");
+                };
+                return match worker.await {
                     Ok(Ok(v)) => AdminOutcome::Ok(v),
                     Ok(Err(_)) => AdminOutcome::Refused("invalid permissions params".into()),
                     Err(_) => store_err(StoreOpError::Store("permissions task failed".into())),
@@ -949,16 +1030,92 @@ impl AdminSurface {
             Ok(op) => op,
             Err(e) => return AdminOutcome::Refused(format!("admin op body not decodable: {e}")),
         };
-        self.dispatch(op, ROUTE_ADMIN_ACTOR, None)
+        if let Err(error) = validate_op(&op) {
+            return AdminDispatch::Local(Err(error)).into_admin_outcome();
+        }
+        if let AdminOpBody::ApprovalPreview { body, .. } = op {
+            if matches!(*body, AdminOpBody::ApprovalPreview { .. }) {
+                return refused("invalid_params", "permanent", None);
+            }
+            if let Err(error) = validate_op(&body) {
+                return AdminDispatch::Local(Err(error)).into_admin_outcome();
+            }
+            let store = Arc::clone(self.engine.store());
+            let binds = Arc::clone(&self.binds);
+            return match tokio::task::spawn_blocking(move || {
+                // Material is intentionally blank in a preview. Only the authenticated
+                // commit validates it, before any request for confirmation.
+                advisory_plan(&store, &binds, &body).and_then(|plan| plan.summary)
+            })
             .await
-            .into_admin_outcome()
+            {
+                Ok(Some(summary)) => {
+                    AdminOutcome::Ok(serde_json::json!({"confirm": true, "summary": summary}))
+                }
+                Ok(None) => AdminOutcome::Ok(serde_json::json!({"confirm": false})),
+                Err(_) => store_err(StoreOpError::Store("admin plan task failed".into())),
+            };
+        }
+        let store = Arc::clone(self.engine.store());
+        let binds = Arc::clone(&self.binds);
+        let plan = tokio::task::spawn_blocking(move || {
+            op.validate_before_approval()?;
+            let plan = advisory_plan(&store, &binds, &op);
+            Ok::<_, StoreOpError>((op, plan))
+        })
+        .await;
+        let (op, plan) = match plan {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) => return store_err(error),
+            Err(_) => return store_err(StoreOpError::Store("admin plan task failed".into())),
+        };
+        #[cfg(test)]
+        if let Some(planned) = self.plan_finished.get() {
+            planned.notify_one();
+        }
+        let mut effects = WideningEffects::new();
+        if let Some(plan) = plan.filter(|plan| !plan.effects.is_empty()) {
+            let summary = plan.summary.expect("nonempty effects have a summary");
+            let request = OperatorConfirmRequest::new(summary, channel, epoch);
+            match confirm_admin(self.desktop_confirmation(), request).await {
+                Ok(()) => effects = plan.effects,
+                Err(AdminConfirmRefusal::Declined) => {
+                    return refused("approval_declined", "permanent", None);
+                }
+                Err(AdminConfirmRefusal::Unavailable(reason)) => {
+                    return approval_unavailable(&reason)
+                }
+            }
+        }
+        self.dispatch(
+            op,
+            ROUTE_ADMIN_ACTOR,
+            AdminAdmission::Direct(DirectApproval {
+                channel,
+                epoch,
+                effects,
+            }),
+        )
+        .await
+        .into_admin_outcome()
+    }
+
+    fn while_direct<T>(&self, channel: u16, epoch: u32, start: impl FnOnce() -> T) -> Option<T> {
+        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        if !binds
+            .get(&channel)
+            .is_some_and(|bind| bind.epoch == epoch && matches!(bind.principal, Principal::Direct))
+        {
+            return None;
+        }
+        Some(start())
     }
 
     pub(crate) async fn dispatch(
         &self,
         op: AdminOpBody,
         actor: &'static str,
-        operator_bind: Option<(&OperatorBind, &RouteEpochMap)>,
+        admission: AdminAdmission<'_>,
     ) -> AdminDispatch {
         // Validate even the ops that take the asynchronous daemon path: a version
         // this build does not understand must never reach an outbound call.
@@ -967,6 +1124,58 @@ impl AdminSurface {
         }
         // Ops that await outbound calls never reach the synchronous `apply` path.
         if op.requires_daemon() {
+            let budget = tokio::time::Instant::now() + self.federation_budget;
+            let (op, approval) = match admission {
+                AdminAdmission::Direct(approval) => {
+                    let guard = if let Some(id) = op
+                        .lock_id()
+                        .filter(|_| op.widening_class() != WideningClass::Never)
+                    {
+                        match tokio::time::timeout_at(budget, self.engine.acquire_admin_lock(id))
+                            .await
+                        {
+                            Ok(guard) => Some(guard),
+                            Err(_) => {
+                                return AdminDispatch::Daemon(refused(
+                                    "admin_lock_busy",
+                                    "transient",
+                                    None,
+                                ))
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let store = Arc::clone(self.engine.store());
+                    let binds = Arc::clone(&self.binds);
+                    let DirectApproval {
+                        channel,
+                        epoch,
+                        effects,
+                    } = approval;
+                    let Some(worker) = self.while_direct(channel, epoch, || {
+                        tokio::task::spawn_blocking(move || {
+                            let _guard = guard;
+                            with_approval(&binds, Some(&effects), |context| {
+                                store.check_admin_approval(ApprovalGuard::for_op(&op, context))
+                            })?;
+                            Ok::<_, StoreOpError>((op, effects))
+                        })
+                    }) else {
+                        return AdminDispatch::Daemon(approval_unavailable("route_closed"));
+                    };
+                    match worker.await {
+                        Ok(Ok((op, effects))) => (op, Some(effects)),
+                        Ok(Err(error)) => return AdminDispatch::Daemon(store_err(error)),
+                        Err(_) => {
+                            return AdminDispatch::Daemon(store_err(StoreOpError::Store(
+                                "admin admission task failed".into(),
+                            )))
+                        }
+                    }
+                }
+                AdminAdmission::Exempt(_) => (op, None),
+            };
             return AdminDispatch::Daemon(match op {
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
@@ -974,6 +1183,8 @@ impl AdminSurface {
                 AdminOpBody::GitHubAppCreateComplete {
                     code, agent, slot, ..
                 } => {
+                    // The exchange returns the only copy of the App credential. Once
+                    // admitted, always record it, even if the setting or bind changes.
                     self.github_apps
                         .create_complete(&self.engine, code.into(), &agent, slot.as_deref())
                         .await
@@ -984,7 +1195,10 @@ impl AdminSurface {
                 AdminOpBody::GitHubAppWebhookRotate { slug, .. } => {
                     self.github_apps.webhook_rotate(&self.engine, &slug).await
                 }
-                other => self.dispatch_federation(other).await,
+                other => {
+                    self.dispatch_federation(other, approval.as_ref(), budget)
+                        .await
+                }
             });
         }
         // Apply through the SHARED core applier so the online and offline admin paths
@@ -997,19 +1211,36 @@ impl AdminSurface {
             None => None,
         };
         let store = Arc::clone(self.engine.store());
-        let apply = move || {
-            // The worker owns the admission guard: a dropped reply cannot unlock
-            // the credential before this mutation commits.
-            let _guard = guard;
-            apply_unlocked(&store, op, actor)
+        let binds = Arc::clone(&self.binds);
+        let spawn = move |effects: Option<WideningEffects>| {
+            tokio::task::spawn_blocking(move || {
+                // The worker owns the admission guard: a dropped reply cannot unlock
+                // the credential before this mutation commits.
+                let _guard = guard;
+                with_approval(&binds, effects.as_ref(), |context| {
+                    apply_unlocked(&store, op, actor, context)
+                })
+            })
         };
-        let spawn = || tokio::task::spawn_blocking(apply);
-        let worker = match operator_bind {
-            Some((bind, epochs)) => match bind.while_live(epochs, spawn) {
-                Some(worker) => worker,
-                None => return AdminDispatch::BindChanged,
-            },
-            None => spawn(),
+        let worker = match admission {
+            AdminAdmission::Exempt(Some((bind, epochs))) => {
+                match bind.while_live(epochs, || spawn(None)) {
+                    Some(worker) => worker,
+                    None => return AdminDispatch::BindChanged,
+                }
+            }
+            AdminAdmission::Exempt(None) => spawn(None),
+            AdminAdmission::Direct(DirectApproval {
+                channel,
+                epoch,
+                effects,
+            }) => {
+                let Some(worker) = self.while_direct(channel, epoch, || spawn(Some(effects)))
+                else {
+                    return AdminDispatch::Daemon(approval_unavailable("route_closed"));
+                };
+                worker
+            }
         };
         let result = worker.await.unwrap_or_else(|_| {
             Err(AdminApplyError::Store(StoreOpError::Store(
@@ -1071,12 +1302,20 @@ impl AdminSurface {
     /// synchronous store commit, under the record's admin lock where the op writes a
     /// record, then an outbound post-step (a send's delivery, only after its commit). A
     /// send has all three; a resume only redelivers. Every outbound call of one op
-    /// shares one budget, so the CLI, which waits 15 s for this reply, always gets a
-    /// definite answer.
-    async fn dispatch_federation(&self, op: AdminOpBody) -> AdminOutcome {
-        let budget = tokio::time::Instant::now() + self.federation_budget;
+    /// shares the budget started at admission, including waits for the record lock.
+    async fn dispatch_federation(
+        &self,
+        op: AdminOpBody,
+        effects: Option<&WideningEffects>,
+        budget: tokio::time::Instant,
+    ) -> AdminOutcome {
         let store = self.engine.store();
-        match op {
+        let approval = RecordingApproval {
+            binds: &self.binds,
+            effects,
+            op: &op,
+        };
+        match op.clone() {
             AdminOpBody::FederationSelfSet { member, .. } => {
                 if let Err(refusal) = self.check_self_member(&member, budget).await {
                     return refusal;
@@ -1097,7 +1336,9 @@ impl AdminSurface {
                 }
                 match self
                     .locked(VAULT_TRANSFER_ID, budget, |store| {
-                        init_transfer_key(store, &self_member, ROUTE_ADMIN_ACTOR)
+                        approval.write(|guard| {
+                            init_transfer_key(store, &self_member, ROUTE_ADMIN_ACTOR, guard)
+                        })
                     })
                     .await
                 {
@@ -1147,7 +1388,7 @@ impl AdminSurface {
                 };
                 match self
                     .locked(plan.credential_id(), budget, |_| {
-                        Ok(transfers.accept_commit(&plan))
+                        Ok(approval.write(|guard| transfers.accept_commit_approved(&plan, guard)))
                     })
                     .await
                 {
@@ -1181,8 +1422,13 @@ impl AdminSurface {
                         // home cannot serve tokens or cannot be reached at all.
                         return match self
                             .locked(&credential_id, budget, |store| {
-                                let record = store
-                                    .remote_convert_home_watch_audited(&credential_id, &home)?;
+                                let record = approval.write(|guard| {
+                                    store.remote_convert_home_watch_audited_approved(
+                                        &credential_id,
+                                        &home,
+                                        guard,
+                                    )
+                                })?;
                                 let categories = store.categories(&credential_id)?;
                                 Ok((record, categories))
                             })
@@ -1213,7 +1459,7 @@ impl AdminSurface {
                     .collect();
                 match self
                     .locked(&credential_id, budget, |store| {
-                        store.remote_add_audited(&new)
+                        approval.write(|guard| store.remote_add_audited_approved(&new, guard))
                     })
                     .await
                 {
@@ -1248,8 +1494,15 @@ impl AdminSurface {
                         return refused("callosum_unavailable", "transient", None)
                     }
                 };
-                match store.create_member_grant_audited(&member, operation, &selector, &pairing_id)
-                {
+                match approval.write(|guard| {
+                    store.create_member_grant_audited_approved(
+                        &member,
+                        operation,
+                        &selector,
+                        &pairing_id,
+                        guard,
+                    )
+                }) {
                     Ok(changed) => AdminOutcome::Ok(serde_json::json!({
                         "member": member,
                         "operation": operation.as_str(),
@@ -1269,10 +1522,13 @@ impl AdminSurface {
                     Ok(stored) => stored,
                     Err(refusal) => return refusal,
                 };
-                match store.set_secret_home_audited(
-                    Some(&stored),
-                    AuditCtx::route_admin(AuditOp::SecretHomeSet, ROUTE_ADMIN_ACTOR),
-                ) {
+                match approval.write(|guard| {
+                    store.set_secret_home_audited_approved(
+                        Some(&stored),
+                        AuditCtx::route_admin(AuditOp::SecretHomeSet, ROUTE_ADMIN_ACTOR),
+                        guard,
+                    )
+                }) {
                     Ok(change) => AdminOutcome::Ok(serde_json::json!({
                         "home_member": change.stored,
                         "changed": change.changed,
@@ -1367,11 +1623,14 @@ fn init_transfer_key(
     store: &EncryptedStore,
     self_member: &str,
     actor: &str,
+    approval: ApprovalGuard<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
-    let created = crate::federation::transfer::ensure_transfer_key(store, actor)?;
-    let changed = store.set_federation_self_member_audited(
+    let created =
+        crate::federation::transfer::ensure_transfer_key_approved(store, actor, approval)?;
+    let changed = store.set_federation_self_member_audited_approved(
         self_member,
         AuditCtx::route_admin(AuditOp::FederationSelfSet, actor),
+        approval,
     )?;
     Ok(serde_json::json!({
         "transfer_key": if created { "created" } else { "existing" },
@@ -1413,6 +1672,10 @@ fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome
         Some(member) => AdminOutcome::Refused(format!("{code}/{class}: remedy_member={member}")),
         None => AdminOutcome::Refused(format!("{code}/{class}")),
     }
+}
+
+fn approval_unavailable(reason: &str) -> AdminOutcome {
+    refused("approval_unavailable", "transient", None).with_detail(&format!("reason={reason}"))
 }
 
 impl AdminOutcome {
@@ -1749,6 +2012,322 @@ mod tests {
         (hex(&rig.caller_mac.sign(&parts)), nonce_hex)
     }
 
+    fn raise_terminal_approval(store: &EncryptedStore) {
+        store
+            .record_safety_raises(credentials_core::settings::SafetySettings {
+                terminal_widening: TerminalWidening::Approve,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn grant_exact(store: &EncryptedStore, id: &str) {
+        store
+            .create_read_grant_audited(
+                "reserved",
+                "model-runner",
+                credentials_core::SelectorKind::Exact,
+                id,
+                credentials_core::store::GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+
+    fn approval_refusal(outcome: AdminOutcome) -> String {
+        match outcome {
+            AdminOutcome::Refused(text) => text,
+            AdminOutcome::Ok(_) => panic!("admin operation unexpectedly committed"),
+            AdminOutcome::Challenge { .. } => panic!("unexpected challenge"),
+        }
+    }
+
+    async fn execute_direct(rig: &Rig, op: &AdminOpBody) -> AdminOutcome {
+        let body = op.to_bytes().unwrap();
+        let (tag, _) = challenge_and_sign(rig, 5, std::str::from_utf8(&body).unwrap());
+        rig.admin.execute(5, &body, &tag).await
+    }
+
+    #[tokio::test]
+    async fn approval_preview_of_static_and_oauth_deposits_only_plans() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        let r = rig(209);
+        r.admin.record_bind(5, Principal::Direct);
+        let confirmer = StandIn::attach(&r.admin, Ok(confirmed()), None);
+        let static_id = "apikey:openai:approval-preview";
+        let oauth_id = "opencode:openai:approval-preview";
+        let static_op: AdminOpBody = serde_json::from_str(&store_op_body(static_id)).unwrap();
+        let oauth_op = AdminOpBody::Store {
+            v: 1,
+            id: oauth_id.into(),
+            record: Box::new(openai_record("acct", b"fixture")),
+            audit_op: credentials_core::admin_ops::AdminAuditOp::Put,
+            mode: credentials_core::admin_ops::StoreMode::Create,
+        };
+        grant_exact(&r.store, static_id);
+        grant_exact(&r.store, oauth_id);
+        let before = r.store.audit_tip().unwrap();
+        assert!(matches!(
+            execute_direct(&r, &static_op.approval_preview().unwrap()).await,
+            AdminOutcome::Ok(value) if value == serde_json::json!({"confirm":false})
+        ));
+        raise_terminal_approval(&r.store);
+        for (id, op) in [(static_id, static_op), (oauth_id, oauth_op)] {
+            assert!(matches!(
+                execute_direct(&r, &op.approval_preview().unwrap()).await,
+                AdminOutcome::Ok(value) if value["confirm"] == true
+                    && value["summary"].as_str().is_some_and(|summary| summary.contains(id))
+            ));
+            assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+        }
+        assert!(confirmer.requests.lock().unwrap().is_empty());
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn approval_preview_validates_both_versions_and_refuses_nesting() {
+        let r = rig(210);
+        r.admin.record_bind(5, Principal::Direct);
+        let wrap = |v, body| AdminOpBody::ApprovalPreview {
+            v,
+            body: Box::new(body),
+        };
+        for op in [
+            wrap(1, AdminOpBody::Status { v: 1 }),
+            wrap(2, AdminOpBody::Status { v: 2 }),
+        ] {
+            assert!(approval_refusal(execute_direct(&r, &op).await).contains("schema version"));
+        }
+        let nested = wrap(2, wrap(2, AdminOpBody::Status { v: 1 }));
+        assert_eq!(
+            approval_refusal(execute_direct(&r, &nested).await),
+            "invalid_params/permanent"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_approval_rechecks_raise_and_new_grant_after_negative_plan() {
+        use tokio::sync::Notify;
+        let id = "apikey:openai:approval";
+        for raises_setting in [true, false] {
+            let r = rig(203);
+            r.admin.record_bind(5, Principal::Direct);
+            if raises_setting {
+                grant_exact(&r.store, id);
+            } else {
+                raise_terminal_approval(&r.store);
+            }
+            let lock = r.admin.engine.acquire_admin_lock(id).await;
+            let planned = Arc::new(Notify::new());
+            r.admin.plan_finished.set(Arc::clone(&planned)).unwrap();
+            let body = store_op_body(id);
+            let (tag, _) = challenge_and_sign(&r, 5, &body);
+            let request = r
+                .admin
+                .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag);
+            tokio::pin!(request);
+            tokio::select! {
+                _ = planned.notified() => {}
+                _ = &mut request => panic!("operation completed while the admin lock was held"),
+            }
+            if raises_setting {
+                raise_terminal_approval(&r.store);
+            } else {
+                grant_exact(&r.store, id);
+            }
+            let before = r.store.audit_tip().unwrap();
+            drop(lock);
+            assert_eq!(approval_refusal(request.await), "approval_stale/transient");
+            assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+            assert_eq!(r.store.audit_tip().unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_approval_refuses_route_closed_while_a_confirmed_mint_waits_for_the_lock() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        let r = rig(204);
+        let id = "apikey:openai:approval";
+        r.store
+            .create(id, &openai_record("acct", b"fixture"))
+            .unwrap();
+        raise_terminal_approval(&r.store);
+        r.admin.record_bind(5, Principal::Direct);
+        let lock = r.admin.engine.acquire_admin_lock(id).await;
+        let prompted = Arc::new(tokio::sync::Notify::new());
+        let signal = Arc::clone(&prompted);
+        let confirmer = StandIn::attach(
+            &r.admin,
+            Ok(confirmed()),
+            Some(Box::new(move || signal.notify_one())),
+        );
+        let body = serde_json::json!({"op":"admin.mint_handle","v":1,"id":id}).to_string();
+        let (tag, _) = challenge_and_sign(&r, 5, &body);
+        let request = r
+            .admin
+            .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag);
+        tokio::pin!(request);
+        tokio::select! {
+            _ = prompted.notified() => {}
+            _ = &mut request => panic!("operation completed while the admin lock was held"),
+        }
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 1);
+        r.admin.drop_bind(5);
+        let before = r.store.audit_tip().unwrap();
+        drop(lock);
+        assert_eq!(
+            approval_refusal(request.await),
+            "approval_unavailable/transient: reason=route_closed"
+        );
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+
+        r.admin.record_bind(5, Principal::Direct);
+        let (tag, _) = challenge_and_sign(&r, 5, &body);
+        let outcome = r
+            .admin
+            .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag)
+            .await;
+        let AdminOutcome::Ok(result) = outcome else {
+            panic!("confirmed mint was refused");
+        };
+        assert_eq!(
+            r.store
+                .resolve_handle(result["handle"].as_str().unwrap())
+                .unwrap(),
+            id
+        );
+    }
+
+    #[tokio::test]
+    async fn live_approval_maps_typed_refusals_without_repeating_other_detail() {
+        use crate::operator_confirmation::{refused, StandIn};
+        use serde_json::json;
+        use subc_protocol::error_codes;
+
+        for (reply, expected) in [
+            (
+                None,
+                "approval_unavailable/transient: reason=unsupported_platform",
+            ),
+            (
+                Some(Err("timeout")),
+                "approval_unavailable/transient: reason=timeout",
+            ),
+            (
+                Some(Ok(refused(
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+                    json!({"reason":"app_only"}),
+                ))),
+                "approval_unavailable/transient: reason=app_only",
+            ),
+            (
+                Some(Ok(refused(
+                    error_codes::OPERATOR_DECLINED,
+                    json!({"reason":"private_detail"}),
+                ))),
+                "approval_unavailable/transient: reason=provider_error",
+            ),
+            (
+                Some(Ok(refused(
+                    error_codes::OPERATOR_DECLINED,
+                    json!({"reason":"person"}),
+                ))),
+                "approval_declined/permanent",
+            ),
+            (
+                Some(Ok(refused(
+                    error_codes::OPERATOR_REQUEST_NOT_PERMITTED,
+                    json!({"reason":"private_detail"}),
+                ))),
+                "approval_unavailable/transient: reason=not_permitted",
+            ),
+        ] {
+            let r = rig(205);
+            r.admin.record_bind(5, Principal::Direct);
+            raise_terminal_approval(&r.store);
+            if let Some(reply) = reply {
+                StandIn::attach(&r.admin, reply, None);
+            }
+            let body = json!({"op":"admin.manifest_one_tap_set","v":2,"enabled":true}).to_string();
+            let (tag, _) = challenge_and_sign(&r, 5, &body);
+            let before = r.store.audit_tip().unwrap();
+            assert_eq!(
+                approval_refusal(
+                    r.admin
+                        .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag)
+                        .await
+                ),
+                expected
+            );
+            assert_eq!(r.store.audit_tip().unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_approval_incomplete_access_list_does_not_cover_a_new_known_reader() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        let r = rig(206);
+        let id = "apikey:openai:approval";
+        raise_terminal_approval(&r.store);
+        r.admin.record_bind(5, Principal::Direct);
+        grant_exact(&r.store, id);
+        rusqlite::Connection::open(r._root.join("store.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE declared_grant_sets")
+            .unwrap();
+        let store = Arc::clone(&r.store);
+        let confirmer = StandIn::attach(
+            &r.admin,
+            Ok(confirmed()),
+            Some(Box::new(move || {
+                store
+                    .create_read_grant_audited(
+                        "reserved",
+                        "routing",
+                        credentials_core::SelectorKind::Exact,
+                        id,
+                        credentials_core::store::GrantOperation::Read,
+                        AuditCtx::admin(AuditOp::GrantCreate),
+                    )
+                    .unwrap();
+            })),
+        );
+        let body = store_op_body(id);
+        let (tag, _) = challenge_and_sign(&r, 5, &body);
+        assert_eq!(
+            approval_refusal(
+                r.admin
+                    .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag)
+                    .await
+            ),
+            "approval_stale/transient"
+        );
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 1);
+        assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn live_approval_validates_secret_put_before_requesting_confirmation() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        let r = rig(207);
+        raise_terminal_approval(&r.store);
+        r.admin.record_bind(5, Principal::Direct);
+        let confirmer = StandIn::attach(&r.admin, Ok(confirmed()), None);
+        let body = serde_json::json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key","material_b64url":"!"}).to_string();
+        let (tag, _) = challenge_and_sign(&r, 5, &body);
+        let before = r.store.audit_tip().unwrap();
+        assert_eq!(
+            approval_refusal(
+                r.admin
+                    .execute_as(5, 0, Some(&Principal::Direct), body.as_bytes(), &tag)
+                    .await
+            ),
+            "invalid_credential_id/permanent"
+        );
+        assert!(confirmer.requests.lock().unwrap().is_empty());
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+    }
+
     #[tokio::test]
     async fn policy_root_admin_requires_direct_bind_and_mac_and_uses_v1() {
         let r = rig(228);
@@ -1812,6 +2391,7 @@ mod tests {
             &r.store,
             AdminOpBody::PolicyRootInit { v: 1 },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         r.store
@@ -2276,6 +2856,77 @@ mod tests {
         let meta = r.store.meta(id).unwrap();
         assert_eq!(meta.categories, ["test-category"]);
         assert_eq!(meta.record_version, 1);
+    }
+
+    #[tokio::test]
+    async fn media_admin_refuses_wrong_versions_and_noncreate_modes_before_writing() {
+        use credentials_core::admin_ops::StoreMode;
+        use credentials_core::settings::SafetySettings;
+        let r = rig(13);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .record_safety_raises(SafetySettings::STRICT)
+            .unwrap();
+        let id = "apikey:elevenlabs";
+        let before = r.store.audit_tip().unwrap();
+        for (v, mode, refusal) in [
+            (
+                1,
+                StoreMode::Create,
+                Some("unsupported admin op schema version/variant pairing 1"),
+            ),
+            (
+                3,
+                StoreMode::Create,
+                Some("unsupported admin op schema version/variant pairing 3"),
+            ),
+            (
+                2,
+                StoreMode::ReplaceUnconditional,
+                Some("invalid_params/permanent"),
+            ),
+            (
+                2,
+                StoreMode::ReplaceCas {
+                    expected_hash_hex: "00".repeat(32),
+                },
+                Some("invalid_params/permanent"),
+            ),
+            (2, StoreMode::Create, None),
+        ] {
+            let op = AdminOpBody::StoreWithMediaChoice {
+                v,
+                id: id.into(),
+                record: Box::new(VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "operator",
+                    b"fixture-key".to_vec(),
+                    None,
+                )),
+                audit_op: credentials_core::admin_ops::AdminAuditOp::Put,
+                mode,
+                media: false,
+            };
+            let body = String::from_utf8(op.to_bytes().unwrap()).unwrap();
+            let encoded: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(encoded["op"], "admin.store_with_media_choice");
+            assert_eq!(encoded["v"], v);
+            assert_eq!(encoded["media"], false);
+            let (tag, _) = challenge_and_sign(&r, 5, &body);
+            let outcome = r.admin.execute(5, body.as_bytes(), &tag).await;
+            if let Some(prefix) = refusal {
+                assert!(
+                    matches!(outcome, AdminOutcome::Refused(message) if message.starts_with(prefix))
+                );
+                assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+                assert_eq!(r.store.audit_tip().unwrap(), before);
+            } else {
+                assert!(
+                    matches!(outcome, AdminOutcome::Ok(reply) if reply == serde_json::json!({"stored":true,"media_dropped":true}))
+                );
+                assert!(r.store.meta(id).unwrap().categories.is_empty());
+            }
+        }
     }
 
     #[tokio::test]
@@ -2922,6 +3573,7 @@ mod tests {
             &r.store,
             &format!("fed-computer:{}", "a".repeat(32)),
             "vector",
+            ApprovalGuard::EXEMPT,
         )
         .unwrap();
         let mut cases = Vec::new();
@@ -3275,6 +3927,7 @@ mod tests {
                 v: ADMIN_OP_SCHEMA_V1,
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         let manifest_bytes = serde_json::to_string_pretty(&json!({
@@ -3290,6 +3943,7 @@ mod tests {
                 approver: "tester".into(),
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         let policy_bytes = json!({
@@ -3305,6 +3959,7 @@ mod tests {
                 approver: "tester".into(),
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
 
@@ -3406,6 +4061,7 @@ mod tests {
                 approver: "owner".into(),
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         let sign = |policy_bytes| AdminOpBody::AgentPolicySign {
@@ -3453,8 +4109,10 @@ mod tests {
         ));
         assert_eq!(model_overflow.len(), MAX_POLICY_DOCUMENT_BYTES + 1);
         for refused in [too_large, model_overflow] {
-            assert!(matches!(apply(&offline, sign(refused), "offline-cli"),
-                Err(StoreOpError::Encode(reason)) if reason == "policy_too_large"));
+            assert!(
+                matches!(apply(&offline, sign(refused), "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline),
+                Err(StoreOpError::Encode(reason)) if reason == "policy_too_large")
+            );
         }
         assert_eq!(
             apply(
@@ -3462,14 +4120,21 @@ mod tests {
                 AdminOpBody::AgentPolicyList {
                     v: ADMIN_OP_SCHEMA_V2
                 },
-                "offline-cli"
+                "offline-cli",
+                credentials_core::admin_approval::ApprovalContext::Offline
             )
             .unwrap()["policies"],
             json!([])
         );
         assert_eq!(offline.audit_tip().unwrap(), tip);
         assert_eq!(
-            apply(&offline, op, "offline-cli").unwrap()["envelope"]["policy"],
+            apply(
+                &offline,
+                op,
+                "offline-cli",
+                credentials_core::admin_approval::ApprovalContext::Offline
+            )
+            .unwrap()["envelope"]["policy"],
             text
         );
     }

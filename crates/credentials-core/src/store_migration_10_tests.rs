@@ -932,6 +932,7 @@ fn migration_44_preserves_every_step_43_row_and_leaves_plan_starts_unknown() {
             provider_ids: vec!["anthropic-gw-upgrade".into()],
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     let remote = "oauth:anthropic:upgrade";
@@ -2008,6 +2009,7 @@ fn enrollment_label_admin_op_changes_only_label_and_audits_real_changes() {
                 display_name: value.map(str::to_owned),
             },
             "offline-cli",
+            crate::admin_approval::ApprovalContext::Offline,
         )
         .unwrap()
     };
@@ -2062,6 +2064,7 @@ fn enrollment_label_refusals_and_audit_failure_write_nothing() {
                 display_name: value.map(str::to_owned),
             },
             "route-admin",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
     };
     let before = list_enrollments_read_only(&root.join("store.db")).unwrap();
@@ -3045,6 +3048,7 @@ fn declared_operator_inventory_is_additive_sorted_and_incomplete_on_corruption()
                 v: ADMIN_OP_SCHEMA_V1,
             },
             "test",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap()
     };
@@ -3162,7 +3166,13 @@ fn declared_operator_revoke_refuses_inventory_only_and_revokes_hand_duplicates()
         operation: GrantOperation::Read,
     };
     let tip = store.audit_tip().unwrap();
-    let error = apply(&store, revoke("reserved"), "test").unwrap_err();
+    let error = apply(
+        &store,
+        revoke("reserved"),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap_err();
     assert_eq!(error.wire_code(), Some("declared_grant"));
     assert_eq!(error.wire_class(), Some("permanent"));
     let message = error.to_string();
@@ -3178,16 +3188,33 @@ fn declared_operator_revoke_refuses_inventory_only_and_revokes_hand_duplicates()
     }
     assert_eq!(store.audit_tip().unwrap(), tip);
     assert!(matches!(
-        apply(&store, revoke("enrolled"), "test"),
+        apply(
+            &store,
+            revoke("enrolled"),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        ),
         Err(StoreOpError::NotFound)
     ));
     for _ in 0..2 {
         assert_eq!(
-            apply(&store, create(), "test").unwrap()["declared_covers"],
+            apply(
+                &store,
+                create(),
+                "test",
+                crate::admin_approval::ApprovalContext::Exempt
+            )
+            .unwrap()["declared_covers"],
             true
         );
     }
-    let revoked = apply(&store, revoke("reserved"), "test").unwrap();
+    let revoked = apply(
+        &store,
+        revoke("reserved"),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(
         revoked,
         serde_json::json!({"grant_revoked":true,"declared_still_listed":true})
@@ -3203,15 +3230,31 @@ fn declared_operator_revoke_refuses_inventory_only_and_revokes_hand_duplicates()
         })
         .unwrap();
     assert!(matches!(
-        apply(&store, revoke("reserved"), "test"),
+        apply(
+            &store,
+            revoke("reserved"),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        ),
         Err(StoreOpError::NotFound)
     ));
-    assert!(apply(&store, create(), "test")
-        .unwrap()
-        .get("declared_covers")
-        .is_none());
+    assert!(apply(
+        &store,
+        create(),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt
+    )
+    .unwrap()
+    .get("declared_covers")
+    .is_none());
     assert_eq!(
-        apply(&store, revoke("reserved"), "test").unwrap(),
+        apply(
+            &store,
+            revoke("reserved"),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         serde_json::json!({"grant_revoked":true})
     );
     store
@@ -3219,11 +3262,22 @@ fn declared_operator_revoke_refuses_inventory_only_and_revokes_hand_duplicates()
         .with_conn(|conn| conn.execute("DROP TABLE declared_grant_sets", []))
         .unwrap();
     assert!(matches!(
-        apply(&store, revoke("reserved"), "test"),
+        apply(
+            &store,
+            revoke("reserved"),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        ),
         Err(StoreOpError::NotFound)
     ));
     assert_eq!(
-        apply(&store, create(), "test").unwrap(),
+        apply(
+            &store,
+            create(),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         serde_json::json!({"grant_created": true})
     );
     assert_eq!(store.list_read_grants().unwrap().len(), 1);
@@ -3243,12 +3297,24 @@ fn a_repeated_identical_grant_is_reported_and_changes_nothing_durable() {
         selector: "llm-provider".into(),
         operation: GrantOperation::Read,
     };
-    let first = crate::admin_ops::apply(&store, op(), "test").expect("first grant");
+    let first = crate::admin_ops::apply(
+        &store,
+        op(),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .expect("first grant");
     assert_eq!(first["grant_created"], true);
     let tip = store.audit_tip().expect("tip");
     let generation = store.grants_generation().expect("generation");
 
-    let second = crate::admin_ops::apply(&store, op(), "test").expect("repeat grant");
+    let second = crate::admin_ops::apply(
+        &store,
+        op(),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .expect("repeat grant");
     assert_eq!(second["grant_created"], false);
     assert_eq!(second["already_granted"], true);
     assert_eq!(

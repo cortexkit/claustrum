@@ -545,7 +545,12 @@ fn module_secret_apply_revalidates_every_selector_before_store_access() {
         },
     ] {
         assert!(matches!(
-            apply(&store, op, "operator"),
+            apply(
+                &store,
+                op,
+                "operator",
+                credentials_core::admin_approval::ApprovalContext::Exempt
+            ),
             Err(StoreOpError::ModuleSecret(ModuleSecretError::InvalidParams))
         ));
     }

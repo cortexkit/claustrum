@@ -797,7 +797,7 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
     let open: AdminOpBody = serde_json::from_str(OPEN).unwrap();
     assert!(open.requires_daemon());
     assert!(
-        matches!(apply(&rig.store, open, "offline-cli"), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
+        matches!(apply(&rig.store, open, "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
     );
     let prepare: AdminOpBody = serde_json::from_str(PREPARE).unwrap();
     assert!(!prepare.requires_daemon());
@@ -814,13 +814,13 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
     let create_op: AdminOpBody = serde_json::from_str(&create).unwrap();
     assert!(create_op.requires_daemon());
     assert!(
-        matches!(apply(&rig.store, create_op, "offline-cli"), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
+        matches!(apply(&rig.store, create_op, "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
     );
     for body in [RETRY, ROTATE] {
         let op: AdminOpBody = serde_json::from_str(body).unwrap();
         assert!(op.requires_daemon());
         assert!(
-            matches!(apply(&rig.store, op, "offline-cli"), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
+            matches!(apply(&rig.store, op, "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
         );
     }
     for body in [OPEN, PREPARE, &create, RETRY, ROTATE] {
@@ -1504,6 +1504,61 @@ async fn github_app_confirmed_conversion_is_saved_even_when_the_budget_just_elap
     assert!(rig.store.get("github_app:confirmed-app").is_ok());
 }
 
+#[tokio::test]
+async fn github_app_admission_survives_route_close_or_setting_raise_during_exchange() {
+    use crate::operator_confirmation::{confirmed, StandIn};
+    use credentials_core::settings::{SafetySettings, TerminalWidening};
+
+    for confirm_before_exchange in [false, true] {
+        let resume = Arc::new(Barrier::new(2));
+        let slug = "admitted-app";
+        let rig = Rig::new(
+            vec![Step::Blocked(
+                Arc::clone(&resume),
+                HttpResponse {
+                    status: 201,
+                    body: serde_json::to_vec(&conversion(slug)).unwrap(),
+                },
+            )],
+            false,
+        );
+        let approve = || {
+            rig.store
+                .record_safety_raises(SafetySettings {
+                    terminal_widening: TerminalWidening::Approve,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let confirmer = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+        if confirm_before_exchange {
+            approve();
+        }
+        let mut task = spawn_route(&rig, create_body(CODE, AGENT, None));
+        tokio::select! {
+            _ = rig.http.pending.notified() => {}
+            _ = &mut task => panic!("admin returned before exchanging the code"),
+        }
+        assert_eq!(
+            confirmer.requests.lock().unwrap().len(),
+            usize::from(confirm_before_exchange)
+        );
+        if confirm_before_exchange {
+            rig.admin.drop_bind(1);
+        } else {
+            approve();
+        }
+        resume.wait().await;
+        let (kind, reply) = task.await.unwrap();
+        assert_eq!(kind, FrameType::Response);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).unwrap()["result"],
+            created(slug)
+        );
+        assert!(rig.store.get("github_app:admitted-app").is_ok());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn github_app_create_complete_lock_deadline_returns_busy_without_writing() {
     let response = HttpResponse {
@@ -1624,7 +1679,12 @@ async fn github_app_companion_refuses_operator_ops_before_writes_or_sends() {
         );
         let op = serde_json::from_str::<AdminOpBody>(&body).unwrap();
         assert!(matches!(
-            apply(&rig.store, op, "offline"),
+            apply(
+                &rig.store,
+                op,
+                "offline",
+                credentials_core::admin_approval::ApprovalContext::Offline
+            ),
             Err(StoreOpError::GitHubAppCompanionProtected)
         ));
     }

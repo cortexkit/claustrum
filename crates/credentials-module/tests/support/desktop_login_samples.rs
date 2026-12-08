@@ -8,6 +8,9 @@ use crate::operator_op_tests::desktop_samples::{
     capture_operator, capture_operator_remove, sample,
 };
 
+#[path = "vault_safety_samples.rs"]
+mod vault_safety_samples;
+
 const KEY: &str = "fixture-private-api-key";
 const CODE: &str = "fixture-private-oauth-code";
 const KEY_ID: &str = "apikey:openai";

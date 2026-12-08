@@ -1498,6 +1498,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             id: Some(id.into()),
             replace: Some(false),
             connect_ref: None,
+            media: None,
             device: None,
             account_id,
         }
@@ -1628,6 +1629,193 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         "invalid_params",
         "permanent",
     );
+}
+
+#[tokio::test]
+async fn media_catalog_advertises_only_key_rows_with_media_defaults_at_ask() {
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let automatic = call(&rig, "login.providers", json!({})).await;
+    assert_eq!(automatic, providers());
+    assert!(automatic["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("media_choice").is_none()));
+
+    rig.store
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    let ask = call(&rig, "login.providers", json!({})).await;
+    let before = automatic["providers"].as_array().unwrap();
+    let after = ask["providers"].as_array().unwrap();
+    assert_eq!(before.len(), after.len());
+    for (automatic, ask) in before.iter().zip(after) {
+        assert_eq!(automatic["id"], ask["id"]);
+        let id = ask["id"].as_str().unwrap();
+        let expects_choice = ask["mode"] == "key"
+            && credentials_core::catalog::category_defaults(id)
+                .iter()
+                .any(|group| group == "media-provider");
+        assert_eq!(
+            ask.get("media_choice"),
+            expects_choice.then_some(&Value::Bool(true)),
+            "{id}"
+        );
+    }
+    assert!(after
+        .iter()
+        .any(|row| row["id"] == "apikey:openai" && row["media_choice"] == true));
+}
+
+#[tokio::test]
+async fn media_key_sessions_report_drop_and_honor_yes_with_or_without_connect_ref() {
+    use credentials_core::refresh_adapters::fixture::FixtureTransport;
+    use credentials_core::settings::SafetySettings;
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(FixtureTransport::new(
+            (0..4)
+                .map(|_| {
+                    Ok(HttpResponse {
+                        status: 200,
+                        body: b"{}".to_vec(),
+                    })
+                })
+                .collect(),
+        ))),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    approve_connect(&rig, "openai", "card");
+    for (index, label, reference, media, dropped) in [
+        (41, "plain-absent", None, None, true),
+        (42, "plain-yes", None, Some(true), false),
+        (43, "connect-no", Some("card"), Some(false), true),
+        (44, "connect-yes", Some("another-card"), Some(true), false),
+    ] {
+        let credential_id = format!("apikey:openai:{label}");
+        let mut params = json!({"provider":"openai", "id":credential_id, "replace":false});
+        if let Some(reference) = reference {
+            params["connect_ref"] = json!(reference);
+        }
+        if let Some(media) = media {
+            params["media"] = json!(media);
+        }
+        let started = call(&rig, "login.start", params).await;
+        assert_eq!(started["mode"], "key");
+        let mut watch = watch_waiting(&rig, id(&started), index).await;
+        // Raise the setting after the first session starts, before it deposits.
+        rig.store
+            .record_safety_raises(SafetySettings::STRICT)
+            .unwrap();
+        assert_eq!(
+            call(
+                &rig,
+                "login.complete",
+                json!({"session": id(&started), "key":"fixture-key"})
+            )
+            .await,
+            json!({})
+        );
+        let (notes, categories) = if dropped {
+            (vec!["media_dropped"], vec!["llm-provider"])
+        } else {
+            (vec![], vec!["llm-provider", "media-provider"])
+        };
+        watch_event(
+            &mut watch,
+            index,
+            json!({"event":"done", "id":credential_id, "identity":{}, "notes":notes}),
+        )
+        .await;
+        watch_end(&mut watch, index).await;
+        assert_eq!(
+            rig.store.meta(&credential_id).unwrap().categories,
+            categories
+        );
+    }
+    let pinned: String = rig
+        .db()
+        .query_row("SELECT credential_id FROM flow_entry_grants", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(pinned, "apikey:openai:connect-no");
+}
+
+#[tokio::test]
+async fn media_registered_apikey_create_applies_the_explicit_choice_without_a_catalog_row() {
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    rig.store
+        .set_registered_provider_audited(
+            "fixture-media-service",
+            &["media-provider".into()],
+            &[],
+            AuditCtx::admin(AuditOp::ProviderSet),
+        )
+        .unwrap();
+    rig.store
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    for (label, media, dropped) in [
+        ("absent", None, true),
+        ("no", Some(false), true),
+        ("yes", Some(true), false),
+    ] {
+        let name = format!("fixture-media-service:{label}");
+        let mut params = json!({"name":name,"key":"fixture-key"});
+        if let Some(media) = media {
+            params["media"] = json!(media);
+        }
+        let id = format!("apikey:{name}");
+        let reply = call(&rig, "apikey.create", params).await;
+        let mut expected =
+            json!({"id":id,"incarnation":rig.store.credential_incarnation(&id).unwrap()});
+        if dropped {
+            expected["media_dropped"] = json!(true);
+        }
+        assert_eq!(reply, expected);
+        assert_eq!(
+            rig.store.meta(&id).unwrap().categories,
+            if dropped {
+                vec![]
+            } else {
+                vec!["media-provider"]
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn media_nonboolean_requests_are_refused_without_writing() {
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let before = rig.store.audit_tip().unwrap();
+    for (method, params) in [
+        (
+            "login.start",
+            json!({"provider":"openai","id":"apikey:openai","replace":false}),
+        ),
+        (
+            "apikey.create",
+            json!({"name":"fixture-media-service","key":"fixture-key"}),
+        ),
+        (
+            "key.create",
+            json!({"provider":"appstoreconnect","fields":{}}),
+        ),
+    ] {
+        for value in [Value::Null, json!("yes"), json!(1)] {
+            let mut request = params.clone();
+            request["media"] = value;
+            let result = call(&rig, method, request).await;
+            assert_eq!(result["error"]["code"], "invalid_params", "{method}");
+            assert_eq!(result["error"]["class"], "permanent", "{method}");
+            assert_eq!(rig.store.audit_tip().unwrap(), before);
+        }
+    }
+    assert_no_session(&rig);
 }
 
 #[tokio::test]

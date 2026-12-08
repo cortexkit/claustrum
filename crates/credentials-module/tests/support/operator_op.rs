@@ -342,6 +342,7 @@ fn seed_removal(rig: &Rig) -> String {
             id: ID.into(),
         },
         "fixture",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap()["handle"]
         .as_str()
@@ -672,6 +673,33 @@ fn oauth_record(adapter: &str, expires_at_ms: Option<i64>) -> VaultRecord {
 #[tokio::test]
 async fn operator_op_matches_admin_op_for_every_allowed_body() {
     check_operator_parity(|_, _| {}).await;
+}
+
+#[tokio::test]
+async fn operator_bind_reactivate_at_approve_does_not_require_a_confirmer() {
+    let operator = Rig::new(vec![]);
+    operator.put_key();
+    operator.bind_desktop().await;
+    operator
+        .store
+        .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    operator
+        .store
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    let reply = operator
+        .request(
+            OP_OPERATOR_OP,
+            json!({"op":"admin.reactivate","v":1,"id":ID}),
+        )
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["result"]["state_changed"],
+        true
+    );
+    assert!(operator.store.get(ID).is_ok());
 }
 
 #[tokio::test]
@@ -1132,6 +1160,7 @@ async fn check_operator_failures(mut capture: impl FnMut(&'static str, &Frame)) 
         &rig.store,
         credentials_core::admin_ops::AdminOpBody::PolicyRootInit { v: 1 },
         "fixture",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     let (declared, _) = credentials_core::store::parse_declared_grants(

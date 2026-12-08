@@ -14,12 +14,13 @@ use super::cli_support::import_detect::slice2_contract::{
 use super::cli_support::import_detect::{
     self, classify_inventory_row, DetectedRow, EntrySelection, ImportAction, InventoryTuple,
 };
+use super::media_choice::{MediaChoice, Question};
 use super::{
     attach_import_identity, build_import_record, commit_admin, created_id_is_already_reachable,
-    login_id_is_valid, no_covering_grant_note, resolve_store_key, store_op, CliError, GlobalArgs,
+    login_id_is_valid, no_covering_grant_note, resolve_store_key, CliError, GlobalArgs,
     IdentityFlags,
 };
-use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1};
+use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
 
 const FLAG_FORM: &str = "ck auth import --source <harness> --id <id> --json <file>";
 
@@ -192,7 +193,14 @@ impl CommitSeam for RealCommit<'_> {
     ) -> Result<Value, Self::Error> {
         let op = match action {
             CommitAction::Create => {
-                store_op(final_id, record, AdminAuditOp::Import, StoreMode::Create)
+                let media =
+                    MediaChoice::for_create(self.global, final_id, Question::Import, false)?;
+                let result = commit_admin(
+                    self.global,
+                    media.create_op(final_id, record, AdminAuditOp::Import),
+                )?;
+                media.print_hint(final_id, &result);
+                return Ok(result);
             }
             CommitAction::Replace => AdminOpBody::StoreWithIdentityPolicy {
                 v: ADMIN_OP_SCHEMA_V1,

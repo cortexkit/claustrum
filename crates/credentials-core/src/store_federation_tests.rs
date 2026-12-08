@@ -468,6 +468,7 @@ mod remote_watch {
                     credential_id: input.credential_id.clone(),
                 },
                 ACTOR,
+                crate::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap_err(),
         );
@@ -1589,6 +1590,7 @@ fn put_refuses_an_id_held_by_a_remote_record() {
             StoreMode::Create,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert_refused_as_remote(&store, "apikey:zai", result);
     // `put --replace` on an id with no local row must not create one either.
@@ -1601,6 +1603,7 @@ fn put_refuses_an_id_held_by_a_remote_record() {
             StoreMode::ReplaceUnconditional,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(replaced.is_err(), "{replaced:?}");
     assert_eq!(local_rows(&store, "apikey:zai"), 0);
@@ -1619,6 +1622,7 @@ fn import_refuses_an_id_held_by_a_remote_record() {
             StoreMode::Create,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert_refused_as_remote(&store, "oauth:anthropic", result);
     let replaced = apply(
@@ -1631,6 +1635,7 @@ fn import_refuses_an_id_held_by_a_remote_record() {
             clear_identity: false,
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(replaced.is_err(), "{replaced:?}");
     assert_eq!(local_rows(&store, "oauth:anthropic"), 0);
@@ -1649,6 +1654,7 @@ fn login_refuses_an_id_held_by_a_remote_record() {
             StoreMode::Create,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert_refused_as_remote(&store, "oauth:anthropic", result);
     let replaced = apply(
@@ -1660,6 +1666,7 @@ fn login_refuses_an_id_held_by_a_remote_record() {
             StoreMode::ReplaceUnconditional,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(replaced.is_err(), "{replaced:?}");
     assert_eq!(local_rows(&store, "oauth:anthropic"), 0);
@@ -1744,6 +1751,7 @@ fn mint_signing_key_refuses_an_id_held_by_a_remote_record() {
             StoreMode::Create,
         ),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert_refused_as_remote(&store, "signing:agent-assertion:1", result);
 }
@@ -1759,6 +1767,7 @@ fn mint_kem_key_refuses_an_id_held_by_a_remote_record() {
         &store,
         store_body("kem:push", record, AdminAuditOp::Put, StoreMode::Create),
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert_refused_as_remote(&store, "kem:push", result);
 }
@@ -2555,6 +2564,7 @@ fn gate_and_self_id_are_read_live_and_written_only_through_audited_admin_ops() {
                 enabled,
             },
             ACTOR,
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap()
     };
@@ -2588,6 +2598,7 @@ fn gate_and_self_id_are_read_live_and_written_only_through_audited_admin_ops() {
                 member: member.into(),
             },
             ACTOR,
+            crate::admin_approval::ApprovalContext::Exempt,
         );
         assert!(
             matches!(&refused, Err(StoreOpError::Encode(message))
@@ -3366,6 +3377,27 @@ fn an_accept_that_fails_part_way_writes_nothing() {
 }
 
 #[test]
+fn media_setting_does_not_change_categories_on_an_incoming_copy() {
+    let (_root, store) = rig("federation-accept-media", 234);
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let mut incoming = new_incoming(HOME, TRANSFER_ID, 7);
+    incoming.categories = vec!["media-provider".into(), "ops-secrets".into()];
+    store.insert_incoming_transfer(&incoming).unwrap();
+    let mut accepted = acceptance(TRANSFER_ID, 7, vec![]);
+    accepted.categories = incoming.categories;
+    assert_eq!(
+        store.accept_incoming_transfer_audited(&accepted).unwrap(),
+        crate::federation::TransferAcceptOutcome::Accepted { record_version: 1 }
+    );
+    assert_eq!(
+        store.categories("apikey:openai").unwrap(),
+        ["media-provider", "ops-secrets"]
+    );
+}
+
+#[test]
 fn incoming_transfer_refuses_agent_ssh_without_writing() {
     let (_root, store) = rig("federation-accept-ssh", 234);
     store
@@ -3915,6 +3947,7 @@ fn remote_list_includes_source_and_home_pairing_id_for_each_record() {
             v: ADMIN_OP_SCHEMA_V2,
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(

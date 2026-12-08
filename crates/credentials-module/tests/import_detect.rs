@@ -802,6 +802,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
             clear_identity: false,
         },
         "import-detect-test",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .expect("picker-shaped antigravity replace is an ordinary replace");
     let stored = store

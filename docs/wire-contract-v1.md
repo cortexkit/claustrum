@@ -79,6 +79,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `condition_link_refused` | permanent | a condition report carried a link that its reason does not permit or that failed the link rules |
 | `condition_home_owned` | permanent | the operator tried to clear a condition on a shared copy instead of at its home |
 | `kind_mismatch` | permanent | replacement cannot change a stored credential's kind; no record, handle, or audit change |
+| `approval_stale` | transient | the admin transaction would add effects not covered by the `ck auth` confirmation |
 | `too_many_items` | context_overflow | a batch exceeded the per-request cap |
 | `sign_payload_too_large` | context_overflow | a sign payload or the combined `credential.open` fields exceeded 1 MiB (`MAX_SIGN_PAYLOAD`) |
 | `seal_input_too_large` | context_overflow | a `credential.seal` plaintext over 64 KiB, or info or aad over 1 KiB |
@@ -94,7 +95,7 @@ or an operator replacement must resolve that intent before the credential is ser
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
 `invalid_provider_id`, `invalid_credential_id`, `invalid_principal`, `invalid_plan_tier`,
-`enrollment_name_has_grants`, `hub_audience_reserved`, `condition_home_owned`, and `kind_mismatch` are store-taxonomy
+`enrollment_name_has_grants`, `hub_audience_reserved`, `condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
 refusals (`StoreOpError::wire_code` in `credentials-core/src/store.rs`). A read never
 produces them. Every other code in the table is a `ReadError` the read surface emits;
 `read_error_wire_codes_are_golden_and_match_the_doc_table` in `read_surface.rs` checks
@@ -104,6 +105,26 @@ For `kind_mismatch`, `admin.op` returns the existing `admin_refused` route Error
 message `kind_mismatch/permanent: '<id>' holds a <kind>; remove it first with ck auth remove --id <id> to store a different kind.`
 Older `ck auth` clients display that message without decoding the code. A replace that
 already supported repairing unreadable records still does: there is no readable kind to compare.
+
+Widening-approval refusals on live `admin.op` are `Error` frames with
+`code: "admin_refused"` and the following `message` values, not in-result errors:
+
+| Message | Meaning |
+|---|---|
+| `approval_declined/permanent` | The operator declined or the daemon is temporarily suppressing confirmation prompts. |
+| `approval_unavailable/transient: reason=<reason>` | The check could not complete or the route closed before admission. |
+| `approval_stale/transient` | The commit would add effects not covered by the confirmation. Run the command again for a new check. |
+
+For `approval_unavailable`, a closed or cancelled confirmation can report
+`route_closed`, `caller_cancelled` or `module_closed`. If the daemon cannot
+verify the operator's presence, it can supply a reason of 1–32 characters
+from `[a-z_]` (for example `app_only` when the check is restricted to the app).
+Other defined reasons are `timeout`, `summary_invalid`, `not_permitted` and
+`unsupported_platform` (no confirmer). Invalid reasons, unexpected replies,
+and transport or decode failures report `provider_error`, not daemon detail
+text. None of these refusals writes the requested change. `approval_requires_vault`
+is an offline refusal, not a route error; see the
+[operator runbook](operator-runbook.md#vault-safety-settings).
 
 **On an unknown class:** render a generic degraded state. Do not fall back to the
 nearest known class — each known class carries an actionable remedy, and applying the
@@ -1563,6 +1584,63 @@ New grant targets use
 `grant:<operation>:<principal-kind>:<principal-id>:<selector-kind>|<stored-selector>`.
 The category and grant formats parse by splitting on the first `|`. Historical grant targets without `|`
 remain valid audit-chain strings and are never rewritten.
+
+### `admin.store_with_media_choice`
+
+On the authenticated `admin.op` route, `admin.store_with_media_choice` carries
+an explicit `media` boolean for a create that resolves the provider's default
+groups. The body version is exactly `v: 2`; any other version is refused as an
+unsupported admin-op schema version. Only `mode: {"kind":"create"}` is valid;
+replacement modes are refused as `invalid_params`. A vault that does not know
+the discriminator refuses it; do not retry as `admin.store`, which cannot carry
+the choice.
+
+Example serialized `op_body` (synthetic key bytes):
+
+```json
+{"op":"admin.store_with_media_choice","v":2,"id":"apikey:openai:sample","record":{"schema_version":1,"kind":"api_key","source":"operator","record_version":1,"expires_at_ms":null,"refresh_adapter":null,"oauth":null,"payload":[115,97,109,112,108,101]},"audit_op":"put","mode":{"kind":"create"},"media":false}
+```
+
+Successful `Response` body at `media_keys_for_new_keys: "ask"`:
+
+```json
+{"result":{"stored":true,"media_dropped":true}}
+```
+
+At commit, `"ask"` keeps `media-provider` only for `media: true`; plain
+`admin.store` does not supply a choice. `"automatic"` keeps the defaults
+regardless of the choice. Other groups are unchanged. The result of either
+admin create includes `media_dropped: true` only when the rule actually
+removed the group. It is omitted otherwise. Explicit groups, replacements and
+gateways do not use this rule.
+
+### `admin.approval_preview`
+
+On the same authenticated route, this operation plans the nested `body`
+without applying it or asking for confirmation. Its version is exactly
+`v: 2`; the vault also validates the nested operation's own version and
+parameters. Nesting another preview is refused as `invalid_params`.
+
+Example serialized `op_body`:
+
+```json
+{"op":"admin.approval_preview","v":2,"body":{"op":"admin.secret_multi_host_set","v":2,"enabled":true}}
+```
+
+Successful `Response` body when `terminal_widening` is `"approve"` and the
+switch is off:
+
+```json
+{"result":{"confirm":true,"summary":"Turn on multi-host secrets"}}
+```
+
+`confirm` is true only when the vault would ask for approval; `summary` is
+omitted when `confirm` is false. The answer is advisory: the real operation is
+checked again against the effects it would add at commit. A refused preview
+does not bypass that check. Before sending a preview, `ck auth` uses `[]` for
+a record's byte `payload` and `""` for OAuth token and client-secret strings,
+gateway header values, secret `material_b64url`, and GitHub App completion
+`code`. It retains the metadata needed to plan the operation.
 
 ---
 
@@ -3593,6 +3671,8 @@ the record, provider ids, categories, tombstone and any binding for `connect_ref
 in one fenced transaction. It audits `Put` with actor `fed-phone:<fingerprint>`
 and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
+With media keys set to `ask`, a deposited key isn't added to the voice-and-media
+group; add it in Settings.
 
 #### `connect.describe`
 
@@ -5107,6 +5187,12 @@ Store Connect is the exception to the `login.start` rule and uses
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
+| `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
+
+When `media_choice` is present, offer a voice-and-media choice defaulting to off
+and send the answer as `media` in `login.start` or `key.create`, as appropriate
+for the row. The catalog is advisory: the recorded setting at commit governs
+the create.
 
 | Provider | Default id | Display name | Mode | Device option | Account id |
 |---|---|---|---|---|---|
@@ -7979,7 +8065,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, device?, account_id?, connect_ref?}`. `provider` and `id`
+Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -8022,6 +8108,13 @@ not serve device login is also invalid. Google OAuth and proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
 Google OAuth and is refused, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+`media` is an optional boolean for `key` mode with or without `connect_ref`.
+It is `invalid_params` on a browser or device login, or if present as anything
+other than a boolean (including `null`). For a new key at `"ask"`, only
+`media: true` keeps a default `media-provider` group. At `"automatic"` the
+defaults apply regardless of the choice; a replacement keeps the existing
+groups. The `login.watch` outcome reports an actual drop.
 
 `connect_ref` is a string of 1–128 bytes from `A-Za-z0-9._:-`. A malformed
 reference (including `null`), a reference on a browser or device session, or a
@@ -8109,7 +8202,10 @@ comes from the deposited record. The closed list of notes is ordered as follows:
    it was shorter than 300 days or its deadline did not fit in a signed 64-bit Unix
    millisecond timestamp. The fallback needs a nonempty refresh token; a refused exchange
    produces `failed`, not `done` with a note.
-4. `provider_ids_failed` if adding default provider ids failed after deposit;
+4. `media_dropped` if the vault omitted the default `media-provider` group at
+   key deposit because the recorded setting was `"ask"` and the session did
+   not carry `media: true`.
+5. `provider_ids_failed` if adding default provider ids failed after deposit;
    otherwise `no_provider_ids` if no ids were resolved to add and the deposited
    `llm-provider` record has no ids. A failed metadata read omits that note.
 
@@ -8239,13 +8335,14 @@ with `message: "Enter the API key."` before any store work.
 
 ### `apikey.create`
 
-Send `{name, key}`. `name` is `provider` or `provider:label`, as accepted by
+Send `{name, key, media?}`. `name` is `provider` or `provider:label`, as accepted by
 the `ck auth` API-key naming prompt. The provider and optional label are nonempty
 and do not contain whitespace or control characters; the provider cannot contain
 `|`, and a label cannot contain another `:`. The vault derives `apikey:<name>`.
 
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|
+| `invalid_params` | Malformed request, including `media` present but not a boolean. |
 | `invalid_name` | The name fails the CLI naming rules; `message` carries the CLI's rule text. |
 | `gateway_name` | The provider segment contains `-gw-`; use `gateway.create`. |
 | `catalog_provider` | The provider is a catalog API-key offering, with or without a label. `login_id` names the catalog offering to open instead. |
@@ -8256,6 +8353,13 @@ for that service in the same transaction, including the `set_providers` audit ro
 when ids are applied. An unregistered service has no groups or provider ids.
 Neither case changes the provider's registration.
 
+The result is `{id, incarnation, media_dropped?}`. For a registered service
+whose defaults include `media-provider`, `"ask"` keeps that group only for
+`media: true`, even though the service has no `login.providers` row. Omit
+`media` to decline the group at `"ask"`; at `"automatic"` the defaults are
+unchanged. The result includes `media_dropped: true` only if the vault
+actually dropped the group, and otherwise omits it.
+
 `desktop-key-create.json` in `crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/`
 records both handlers, including the unstamped refusals and a named key's inventory
 row without groups. Regenerate it with the desktop samples command above.
@@ -8264,7 +8368,7 @@ row without groups. Regenerate it with the desktop samples command above.
 
 Like `apikey.create`, this mutation requires a local route with the daemon's
 `operator_app` stamp (§ 20). Send the closed object
-`{provider, label?, fields, connect_ref?, replace?}`. The label is 1–64
+`{provider, label?, fields, connect_ref?, replace?, media?}`. The label is 1–64
 bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
 `A-Za-z0-9._:-`. It cannot be combined with `replace: true`; optional
 members cannot be `null`.
@@ -8276,7 +8380,13 @@ P-256 PEM-encoded private key, not a local file path; the vault signs a test
 input without making a token. The result never echoes input values or decoder
 diagnostics.
 
-The result is `{id, incarnation}`. Creation derives the catalog's default id
+The result is `{id, incarnation, media_dropped?}`. The optional boolean `media`
+follows the same create rule as for `login.start`: at `"ask"` only `true` keeps
+a default `media-provider` group, and at `"automatic"` the default groups are
+unchanged. The result includes `media_dropped: true` only when the group was
+dropped. Replacement keeps the stored groups regardless of `media`.
+
+Creation derives the catalog's default id
 with `:<label>` appended if present and saves the field set, provider ids,
 and categories in one transaction. With `replace: true` the transaction
 requires an existing token key, assigns a new incarnation, and drops its kept
@@ -8291,7 +8401,7 @@ and replacement do not bind. The operation does not mint a token or write a
 
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|
-| `invalid_params` | Malformed request, invalid label or connection reference, or reference combined with replace. |
+| `invalid_params` | Malformed request (including non-boolean `media`), invalid label or connection reference, or reference combined with replace. |
 | `unknown_provider` | The provider is not in the catalog. |
 | `wrong_provider_mode` | The provider does not offer a multi-field key. |
 | `invalid_fields` | A field name is missing or extra. |
@@ -8300,6 +8410,10 @@ and replacement do not bind. The operation does not mint a token or write a
 | `not_found` | The id is absent or not a token key when replacing. |
 
 The desktop samples are in `crates/credentials-module/tests/fixtures/token-key-v1/`.
+
+The [vault safety settings samples](../crates/credentials-module/tests/fixtures/vault-safety-settings-v1/README.md)
+record `login.providers` at both settings and both media choices at `"ask"`
+through `login.watch` and `apikey.create`.
 
 ## Development desktop approvals
 

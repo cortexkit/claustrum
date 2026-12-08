@@ -45,6 +45,7 @@ fn create_with_categories_rolls_back_when_the_category_audit_fails() {
                 categories: vec![category.into()],
             },
             "category-test",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
     };
     let tip = store.audit_tip().unwrap();

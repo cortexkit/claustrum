@@ -303,14 +303,27 @@ fn access_request_filters_shape_before_validation_and_approver_checks() {
             "permanent",
         );
         assert_eq!(
-            apply(&store, op, "terminal").unwrap_err().wire_code(),
+            apply(
+                &store,
+                op,
+                "terminal",
+                crate::admin_approval::ApprovalContext::Exempt
+            )
+            .unwrap_err()
+            .wire_code(),
             Some(code)
         );
     }
     assert_eq!(request_count(&store), 0);
     assert!(store.list_read_grants().unwrap().is_empty());
     assert_eq!(
-        apply(&store, sign, "terminal").unwrap(),
+        apply(
+            &store,
+            sign,
+            "terminal",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         json!({"grant_created":true})
     );
 }
@@ -454,6 +467,7 @@ fn access_request_enroll_refuses_live_name_before_existing_grants() {
                 GrantOperation::Read,
             ),
             "terminal",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
     }
@@ -551,7 +565,13 @@ fn access_request_requires_a_live_enrolled_principal_even_if_the_grant_exists() 
         "permanent",
     );
     assert_eq!(
-        apply(&store, op.clone(), "terminal").unwrap(),
+        apply(
+            &store,
+            op.clone(),
+            "terminal",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         json!({"grant_created":true})
     );
     let tip = store.audit_tip().unwrap();
@@ -603,8 +623,20 @@ fn access_request_already_live_grant_stores_full_no_card_result_before_approver_
     store
         .record_declared_grants_seen("agent", Some("digest"), None, None, &grants, 0)
         .unwrap();
-    apply(&store, already_declared.clone(), "terminal").unwrap();
-    apply(&store, already_plain.clone(), "terminal").unwrap();
+    apply(
+        &store,
+        already_declared.clone(),
+        "terminal",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    apply(
+        &store,
+        already_plain.clone(),
+        "terminal",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     let tip = store.audit_tip().unwrap().unwrap().0;
     let declared_result =
         json!({"grant_created":false,"already_granted":true,"declared_covers":true});

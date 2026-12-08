@@ -648,9 +648,22 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_federation_member_mapping_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_federation_member_mapping_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         let audit_key = self.audit_key.clone();
         let wanted = if enabled { "true" } else { "false" };
-        self.write_mapping_gates(|tx| {
+        self.write_mapping_gates(approval, |tx| {
             // Compared with the stored text, not the effective value: a damaged row
             // reads as off, and asking for off then rewrites it to exactly `false`.
             if read_setting(tx, MEMBER_MAPPING_SETTING)?.as_deref() == Some(wanted) {
@@ -670,7 +683,6 @@ impl EncryptedStore {
             )?;
             Ok(true)
         })
-        .map_err(StoreOpError::from)
     }
 
     /// Set this vault's own member id, auditing the change as `ctx.op` (the admin path
@@ -681,7 +693,20 @@ impl EncryptedStore {
         member: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.write_federation_self_member_audited(member, ctx, true)
+        self.set_federation_self_member_audited_approved(
+            member,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub fn set_federation_self_member_audited_approved(
+        &self,
+        member: &str,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
+        self.write_federation_self_member_audited(member, ctx, true, approval)
             .map(|outcome| outcome == LearnSelfMemberOutcome::Learned)
     }
 
@@ -695,6 +720,7 @@ impl EncryptedStore {
             member,
             AuditCtx::vault(AuditOp::FederationSelfSet),
             false,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
     }
 
@@ -703,10 +729,11 @@ impl EncryptedStore {
         member: &str,
         ctx: AuditCtx<'_>,
         replace: bool,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<LearnSelfMemberOutcome, StoreOpError> {
         check_member_id(member)?;
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             match read_setting(tx, SELF_MEMBER_SETTING)?.as_deref() {
                 Some(current) if current == member => {
                     return Ok(LearnSelfMemberOutcome::AlreadySet)
@@ -728,7 +755,6 @@ impl EncryptedStore {
             )?;
             Ok(LearnSelfMemberOutcome::Learned)
         })
-        .map_err(StoreOpError::from)
     }
 
     /// Fix a remote row's incarnation, which `remote_add_audited` mints at random, so a
@@ -757,6 +783,15 @@ impl EncryptedStore {
     /// Audited `remote_add` with the home member as actor and `payload_hash` over
     /// `{incarnation}`, in the same transaction as the rows.
     pub fn remote_add_audited(&self, new: &NewRemoteRecord) -> Result<RemoteRecord, StoreOpError> {
+        self.remote_add_audited_approved(new, crate::admin_approval::ApprovalGuard::EXEMPT)
+    }
+
+    #[doc(hidden)]
+    pub fn remote_add_audited_approved(
+        &self,
+        new: &NewRemoteRecord,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<RemoteRecord, StoreOpError> {
         validate_remote_watch_row(
             &new.home_member,
             &RemoteWatchRow {
@@ -784,7 +819,7 @@ impl EncryptedStore {
             .map_err(|_| StoreOpError::Encode("home record_version out of range".into()))?;
         let audit_key = self.audit_key.clone();
         let now = now_ms();
-        let inserted = self.fenced_write(|tx| {
+        let inserted = self.fenced_write_approved(approval, |tx| {
             let inserted = tx.execute(
                 "INSERT INTO remote_records \
                  (credential_id, home_member, incarnation, kind, refresh_adapter, detected_plan, \
@@ -855,8 +890,22 @@ impl EncryptedStore {
         credential_id: &str,
         home_member: &str,
     ) -> Result<RemoteRecord, StoreOpError> {
+        self.remote_convert_home_watch_audited_approved(
+            credential_id,
+            home_member,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn remote_convert_home_watch_audited_approved(
+        &self,
+        credential_id: &str,
+        home_member: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<RemoteRecord, StoreOpError> {
         check_member_id(home_member)?;
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             let Some(mut record) = tx
                 .query_row(
                     "SELECT * FROM remote_records WHERE credential_id = ?1",
@@ -1662,6 +1711,24 @@ impl EncryptedStore {
         selector: &MemberGrantSelector,
         pairing_id: &str,
     ) -> Result<bool, StoreOpError> {
+        self.create_member_grant_audited_approved(
+            member_id,
+            operation,
+            selector,
+            pairing_id,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn create_member_grant_audited_approved(
+        &self,
+        member_id: &str,
+        operation: MemberGrantOperation,
+        selector: &MemberGrantSelector,
+        pairing_id: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         check_member_id(member_id)?;
         check_member_grant_shape(operation, selector)?;
         check_pairing_id(pairing_id)?;
@@ -1673,8 +1740,9 @@ impl EncryptedStore {
             created_at_ms: now_ms(),
             source: MemberGrantSource::Operator,
         };
-        self.fenced_write(|tx| create_member_grant_tx(tx, &self.audit_key, &grant))
-            .map_err(StoreOpError::from)
+        self.fenced_write_approved(approval, |tx| {
+            create_member_grant_tx(tx, &self.audit_key, &grant)
+        })
     }
 
     /// Revoke an operator grant. Switch grants must be disabled in Callosum instead.
@@ -2490,6 +2558,18 @@ impl EncryptedStore {
         &self,
         acceptance: &TransferAcceptance,
     ) -> Result<TransferAcceptOutcome, StoreOpError> {
+        self.accept_incoming_transfer_audited_approved(
+            acceptance,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn accept_incoming_transfer_audited_approved(
+        &self,
+        acceptance: &TransferAcceptance,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<TransferAcceptOutcome, StoreOpError> {
         refuse_token_key_deposit(&acceptance.credential_id, acceptance.record.kind)?;
         // Signing keys are not transferable today. Reject enrollment metadata
         // independently as defense in depth: it is a receiving vault's decision.
@@ -2528,7 +2608,7 @@ impl EncryptedStore {
         let key_id_hex = self.key_id.to_hex();
         let audit_key = self.audit_key.clone();
         let now = now_ms();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             let Some(row) = tx
                 .query_row(
                     "SELECT * FROM pending_transfers WHERE sender_member = ?1 AND transfer_id = ?2",
@@ -2694,6 +2774,19 @@ impl EncryptedStore {
         new_key: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<TransferKeyRecovery, StoreOpError> {
+        self.recover_vault_transfer_key_audited_approved(
+            new_key,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn recover_vault_transfer_key_audited_approved(
+        &self,
+        new_key: &VaultRecord,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<TransferKeyRecovery, StoreOpError> {
         let id = crate::federation::VAULT_TRANSFER_ID;
         if new_key.kind != CredentialKind::KemKey || new_key.oauth.is_some() {
             return Err(StoreOpError::Encode(
@@ -2707,7 +2800,7 @@ impl EncryptedStore {
             new_key.payload.expose(),
         ));
         let now = now_ms();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             let Some((current_version, state, existing)) = tx
                 .query_row(
                     "SELECT record_version, state, envelope FROM credentials WHERE credential_id = ?1",
@@ -2849,7 +2942,9 @@ fn vault_sharing_diff<'a>(
     (created, revoked)
 }
 
-fn member_grants_conn(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MemberGrant>> {
+pub(super) fn member_grants_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<MemberGrant>> {
     let version = read_schema_version(conn)?;
     if version < MEMBER_GRANTS_SCHEMA_VERSION {
         return Ok(Vec::new());

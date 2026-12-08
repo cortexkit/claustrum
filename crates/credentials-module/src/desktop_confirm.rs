@@ -18,6 +18,89 @@ pub(crate) enum ConfirmFailure {
 }
 
 pub(crate) const BATCH_OP: &str = "secret.approve_batch";
+pub(crate) use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
+const MAX_CONFIRM_REASON_LEN: usize = 32;
+
+/// A `ck auth` confirmation uses the admin refusal format, not a desktop reply body.
+pub(crate) async fn confirm_admin(
+    daemon: Option<&dyn OperatorConfirmation>,
+    request: OperatorConfirmRequest,
+) -> Result<(), AdminConfirmRefusal> {
+    let Some(daemon) = daemon else {
+        return Err(AdminConfirmRefusal::Unavailable(
+            "unsupported_platform".into(),
+        ));
+    };
+    match daemon.confirm(request).await {
+        Ok(reply) if reply.outcome == "confirmed" => Ok(()),
+        Err(ConfirmFailure::Unavailable("timeout")) => {
+            Err(AdminConfirmRefusal::Unavailable("timeout".into()))
+        }
+        Err(ConfirmFailure::Refused(error)) => Err(admin_confirmation_refusal(error)),
+        _ => Err(AdminConfirmRefusal::Unavailable("provider_error".into())),
+    }
+}
+
+pub(crate) enum AdminConfirmRefusal {
+    Declined,
+    Unavailable(String),
+}
+
+fn admin_confirmation_refusal(error: ErrorBody) -> AdminConfirmRefusal {
+    let reason = error
+        .detail
+        .as_ref()
+        .and_then(|d| d.get("reason"))
+        .and_then(Value::as_str);
+    let unavailable = match (error.code.as_str(), reason) {
+        (error_codes::OPERATOR_DECLINED, Some("person" | "backoff")) => {
+            return AdminConfirmRefusal::Declined;
+        }
+        (
+            error_codes::OPERATOR_DECLINED,
+            Some(reason @ ("route_closed" | "caller_cancelled" | "module_closed")),
+        ) => reason,
+        (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some(reason))
+            if (1..=MAX_CONFIRM_REASON_LEN).contains(&reason.len())
+                && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            reason
+        }
+        (error_codes::OPERATOR_SUMMARY_INVALID, _) => "summary_invalid",
+        (error_codes::OPERATOR_REQUEST_NOT_PERMITTED, _) => "not_permitted",
+        _ => "provider_error",
+    };
+    AdminConfirmRefusal::Unavailable(unavailable.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn admin_presence_reason_accepts_32_ascii_letters_and_refuses_33() {
+    for (reason, allowed) in [
+        ("a".repeat(32), true),
+        ("a".repeat(33), false),
+        (String::new(), false),
+        ("app_only\n".to_owned(), false),
+    ] {
+        let error = serde_json::from_value(json!({
+            "code": error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+            "message": "test refusal",
+            "detail": {"reason":reason},
+        }))
+        .unwrap();
+        let AdminConfirmRefusal::Unavailable(mapped) = admin_confirmation_refusal(error) else {
+            panic!("a presence refusal must be unavailable");
+        };
+        assert_eq!(
+            mapped,
+            if allowed {
+                reason.as_str()
+            } else {
+                "provider_error"
+            }
+        );
+    }
+}
 
 #[async_trait::async_trait]
 pub(crate) trait OperatorConfirmation: Send + Sync {

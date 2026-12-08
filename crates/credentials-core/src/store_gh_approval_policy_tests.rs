@@ -40,7 +40,13 @@ fn initial_policy(public: &[u8]) -> AgentPolicy {
 fn sign_policy(store: &EncryptedStore, policy: &AgentPolicy, manifest: i64) -> String {
     let bytes = String::from_utf8(policy.canonical_bytes().unwrap()).unwrap();
     store
-        .sign_agent_policy_admin(&bytes, manifest, "operator", "test")
+        .sign_agent_policy_admin(
+            &bytes,
+            manifest,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
     bytes
 }
@@ -145,7 +151,12 @@ fn derive_preserves_narrowed_head_rules() {
         .unwrap()
         .replace("\"manifest_version\": 28", "\"manifest_version\": 29");
     store
-        .sign_gh_manifest_admin(&v29, "operator", "test")
+        .sign_gh_manifest_admin(
+            &v29,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
     let bytes = store
         .derive_agent_policy_admin(29, &identities, None)
@@ -171,7 +182,13 @@ fn policy_sign_and_derive_refuse_an_app_binding_across_owners() {
             .derive_agent_policy_admin(28, &identities, None)
             .map(|_| ()),
         store
-            .sign_agent_policy_admin(&bytes, 28, "operator", "test")
+            .sign_agent_policy_admin(
+                &bytes,
+                28,
+                "operator",
+                "test",
+                crate::admin_approval::ApprovalGuard::EXEMPT,
+            )
             .map(|_| ()),
     ] {
         assert!(
@@ -190,7 +207,12 @@ fn github_app_attestation_rejects_the_same_mismatch_on_every_policy_signing_path
         .unwrap()
         .replace("\"manifest_version\": 28", "\"manifest_version\": 29");
     store
-        .sign_gh_manifest_admin(&v29, "operator", "test")
+        .sign_gh_manifest_admin(
+            &v29,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
     let policy = initial_policy(&public);
     let candidate = String::from_utf8(policy.canonical_bytes().unwrap()).unwrap();
@@ -237,7 +259,13 @@ fn github_app_attestation_rejects_the_same_mismatch_on_every_policy_signing_path
             .derive_agent_policy_admin(29, &identities, None)
             .map(|_| ()),
         store
-            .sign_agent_policy_admin(&candidate, 29, "operator", "test")
+            .sign_agent_policy_admin(
+                &candidate,
+                29,
+                "operator",
+                "test",
+                crate::admin_approval::ApprovalGuard::EXEMPT,
+            )
             .map(|_| ()),
     ] {
         assert!(
@@ -255,7 +283,13 @@ fn github_app_attestation_rejects_the_same_mismatch_on_every_policy_signing_path
     let parsed = AgentPolicy::parse_canonical(derived.as_bytes()).unwrap();
     assert_eq!(parsed.bindings, policy.bindings);
     store
-        .sign_agent_policy_admin(&derived, 29, "operator", "test")
+        .sign_agent_policy_admin(
+            &derived,
+            29,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
 
     remove_zulu();
@@ -300,7 +334,12 @@ fn configured_policy_root_signs_ceremony_and_one_tap_with_matching_approvals() {
         .unwrap()
         .replace("\"manifest_version\": 28", "\"manifest_version\": 29");
     store
-        .sign_gh_manifest_admin(&v29, "operator", "test")
+        .sign_gh_manifest_admin(
+            &v29,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
     sign_policy(&store, &initial_policy(&public), 29);
     let p = propose(&store, "Octo/New", NOW);
@@ -404,11 +443,28 @@ fn configured_policy_root_rejects_missing_and_sign_granted_ordinary_keys_in_ever
         let policy_bytes = String::from_utf8(policy.canonical_bytes().unwrap()).unwrap();
         for result in [
             store
-                .sign_gh_manifest_admin(&v29, "operator", "test")
+                .sign_gh_manifest_admin(
+                    &v29,
+                    "operator",
+                    "test",
+                    crate::admin_approval::ApprovalGuard::EXEMPT,
+                )
                 .map(|_| ()),
-            store.import_gh_manifest_admin(&import, "test").map(|_| ()),
             store
-                .sign_agent_policy_admin(&policy_bytes, 28, "operator", "test")
+                .import_gh_manifest_admin(
+                    &import,
+                    "test",
+                    crate::admin_approval::ApprovalGuard::EXEMPT,
+                )
+                .map(|_| ()),
+            store
+                .sign_agent_policy_admin(
+                    &policy_bytes,
+                    28,
+                    "operator",
+                    "test",
+                    crate::admin_approval::ApprovalGuard::EXEMPT,
+                )
                 .map(|_| ()),
             store
                 .derive_agent_policy_admin(28, &BTreeMap::new(), None)
@@ -454,7 +510,12 @@ fn one_tap_policy_preserves_pending_ceremony_rules_in_p3_and_pairs_successive_ap
         .unwrap()
         .replace("\"manifest_version\": 28", "\"manifest_version\": 29");
     store
-        .sign_gh_manifest_admin(&v29, "operator", "test")
+        .sign_gh_manifest_admin(
+            &v29,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
         .unwrap();
     policy.version = 2;
     let rules = policy.rule_sets.get_mut("github").unwrap();

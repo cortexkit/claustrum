@@ -18,6 +18,9 @@
 //! never silently retries or falls back after dispatch; it returns a distinct error
 //! the CLI surfaces as "verify with list/verify-audit before retrying".
 
+use std::time::Duration;
+
+use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::key::{KeyId, MasterKey};
@@ -29,6 +32,11 @@ use subc_transport::write_frame;
 use tokio::net::TcpStream;
 
 use crate::route_client;
+
+// Cover the vault's 10-second admin operation budget and allow for transit and scheduling.
+const APPROVAL_RPC_MARGIN_SECS: u64 = 40;
+const APPROVAL_RPC_MAX_WAIT: Duration =
+    Duration::from_secs(OPERATOR_CONFIRM_DEADLINE.as_secs() + APPROVAL_RPC_MARGIN_SECS);
 
 /// Resolve the master key this client signs the admin plane's MAC (over the exact
 /// operation bytes) with, classifying a failure as LOCAL rather than as the module
@@ -142,9 +150,51 @@ pub fn commit(
         Err(e) => return RouteCommit::LocalFailure(format!("encoding op: {e}")),
     };
 
+    let preview = op.approval_preview();
     run_async(async move {
-        commit_async(conn_path, &vault_id, config, &op_bytes, preflighted_key).await
+        let mut resolved_key = None;
+        if let Some(preview_bytes) = preview.as_ref().and_then(|op| op.to_bytes().ok()) {
+            // Use a separate route so a refused, dropped or partially read preview
+            // cannot interfere with the real operation's challenge or response.
+            let outcome = commit_async(
+                conn_path,
+                &vault_id,
+                config,
+                &preview_bytes,
+                preflighted_key,
+                &mut resolved_key,
+                route_client::RPC_TIMEOUT,
+            )
+            .await;
+            if let Some(summary) = preview_summary(&outcome) {
+                eprintln!("waiting for this computer's check: {summary}");
+            }
+        }
+        let timeout = if preview.is_some() {
+            APPROVAL_RPC_MAX_WAIT
+        } else {
+            route_client::RPC_TIMEOUT
+        };
+        commit_async(
+            conn_path,
+            &vault_id,
+            config,
+            &op_bytes,
+            preflighted_key,
+            &mut resolved_key,
+            timeout,
+        )
+        .await
     })
+}
+
+fn preview_summary(outcome: &RouteCommit) -> Option<&str> {
+    match outcome {
+        RouteCommit::Committed(value) if value["confirm"].as_bool() == Some(true) => {
+            value["summary"].as_str()
+        }
+        _ => None,
+    }
 }
 
 fn run_async<F: std::future::Future<Output = RouteCommit>>(fut: F) -> RouteCommit {
@@ -164,6 +214,8 @@ async fn commit_async(
     config: &ResolverConfig,
     op_bytes: &[u8],
     preflighted_key: Option<&MasterKey>,
+    resolved_key: &mut Option<MasterKey>,
+    timeout: Duration,
 ) -> RouteCommit {
     let mut stream = match route_client::connect(conn_path).await {
         Ok(stream) => stream,
@@ -232,7 +284,13 @@ async fn commit_async(
         // remote even though this client is the one that noticed.
         None => return RouteCommit::Refused("module returned a malformed key_id".into()),
     };
-    let key = match signing_key_for_challenge(config, key_id, preflighted_key) {
+    let key = match signing_key_for_challenge(
+        config,
+        key_id,
+        preflighted_key
+            .filter(|key| key.key_id() == key_id)
+            .or(resolved_key.as_ref()),
+    ) {
         Ok(key) => key,
         Err(refusal) => return refusal,
     };
@@ -243,6 +301,9 @@ async fn commit_async(
         nonce: &nonce,
         op_body: op_bytes,
     });
+    if let SigningKey::Resolved(key) = key {
+        *resolved_key = Some(key);
+    }
 
     // admin.op: send the exact op bytes + tag. After THIS send, a lost response is
     // indeterminate (the op may have committed).
@@ -252,6 +313,7 @@ async fn commit_async(
         route_epoch,
         op_bytes,
         &hex(&tag),
+        timeout,
     )
     .await
 }
@@ -303,11 +365,12 @@ async fn challenge(
 }
 
 async fn admin_op(
-    stream: &mut TcpStream,
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     route_channel: u16,
     route_epoch: u32,
     op_bytes: &[u8],
     tag_hex: &str,
+    timeout: Duration,
 ) -> RouteCommit {
     // The op body rides as a STRING so the exact MAC'd bytes survive the outer
     // envelope verbatim (no JSON re-encoding of the authenticated bytes).
@@ -328,7 +391,15 @@ async fn admin_op(
         // Failed BEFORE the bytes left us: safe to treat as not-dispatched.
         return RouteCommit::NoLiveModule(format!("write admin.op: {e}"));
     }
-    match route_client::read_route_response(stream, route_channel, route_epoch, 101).await {
+    match route_client::read_route_response_with_timeout(
+        stream,
+        route_channel,
+        route_epoch,
+        101,
+        timeout,
+    )
+    .await
+    {
         Ok(resp) if resp.header.ty == FrameType::Error => {
             RouteCommit::Refused(route_client::error_reason(&resp.body))
         }
@@ -368,7 +439,42 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use std::cell::Cell;
 
-    use super::{signing_key_for_challenge_with, MasterKey};
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_rpc_reply_deadline_accepts_before_and_is_indeterminate_after() {
+        for (delay_ms, in_time) in [(329_999, true), (330_001, false)] {
+            let (mut client, mut server) = tokio::io::duplex(512);
+            let peer = async {
+                let request = subc_transport::read_frame(&mut server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let response = subc_protocol::Frame::build(
+                    FrameType::Response,
+                    request.header.flags,
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr,
+                    br#"{"result":{"stored":true}}"#.to_vec(),
+                )
+                .unwrap();
+                write_frame(&mut server, &response).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(
+                admin_op(&mut client, 4, 17, b"{}", "tag", APPROVAL_RPC_MAX_WAIT),
+                peer,
+            );
+            if in_time {
+                assert!(matches!(result, RouteCommit::Committed(value) if value["stored"] == true));
+            } else {
+                assert!(
+                    matches!(result, RouteCommit::Indeterminate(reason) if reason.contains("response timed out"))
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_matching_preflighted_key_does_not_call_the_resolver() {

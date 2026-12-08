@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
 
-use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
+use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V2};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
     api_key_provider, api_key_provider_for_credential, login_provider, AccountIdFormat,
-    ApiKeyProvider, DeviceKind, ExchangeWire, KeyValidation, LoginProvider, API_KEY_PROVIDERS,
-    LOGIN_PROVIDERS, PROVIDER_CATALOG,
+    ApiKeyProvider, CredentialCategory, DeviceKind, ExchangeWire, KeyValidation, LoginProvider,
+    API_KEY_PROVIDERS, LOGIN_PROVIDERS, PROVIDER_CATALOG,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -28,6 +28,7 @@ use credentials_core::oauth_login::{
 use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::HttpTransport;
 use credentials_core::secret::SecretString;
+use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -46,6 +47,7 @@ use crate::{
     route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
     ModuleError, RouteEpochs, RouteRequest,
 };
+use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 
 // THRESHOLD: starting, live and committing work all spend the same vault slots.
 const MAX_ACTIVE_LOGINS: usize = 4;
@@ -196,6 +198,8 @@ struct StartParams {
     replace: Option<bool>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     connect_ref: Option<String>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    media: Option<bool>,
     device: Option<bool>,
     account_id: Option<String>,
 }
@@ -237,12 +241,15 @@ struct GatewayAuthParams {
 struct ApiKeyCreateParams {
     name: String,
     key: SecretString,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    media: Option<bool>,
 }
 
 struct Target {
     id: String,
     replace: bool,
     connect_ref: Option<String>,
+    media: Option<bool>,
     actor: &'static str,
 }
 
@@ -284,7 +291,7 @@ impl StartParams {
             }
             Selection::Key(row, self.account_id)
         } else {
-            if self.connect_ref.is_some() {
+            if self.connect_ref.is_some() || self.media.is_some() {
                 return Err(Refusal::InvalidParams);
             }
             let default = default.ok_or(Refusal::ProviderUnknown)?;
@@ -308,6 +315,7 @@ impl StartParams {
                 id,
                 replace: self.replace.ok_or(Refusal::InvalidParams)?,
                 connect_ref: self.connect_ref,
+                media: self.media,
                 actor,
             },
             selection,
@@ -915,7 +923,9 @@ enum KeySettings {
         provider_id: String,
         settings: GatewaySettings,
     },
-    RegisteredDefaults,
+    RegisteredDefaults {
+        media: Option<bool>,
+    },
 }
 
 struct KeyCreate {
@@ -979,7 +989,9 @@ impl KeyCreate {
         Ok(Self {
             id,
             key: params.key,
-            settings: KeySettings::RegisteredDefaults,
+            settings: KeySettings::RegisteredDefaults {
+                media: params.media,
+            },
         })
     }
 
@@ -991,17 +1003,40 @@ impl KeyCreate {
             None,
         );
         let ctx = AuditCtx::route_admin(AuditOp::Put, actor);
-        let incarnation = match self.settings {
+        let (incarnation, media_dropped) = match self.settings {
             KeySettings::Gateway {
                 provider_id,
                 settings,
-            } => store.gateway_create_audited(&self.id, &record, &settings, &[provider_id], ctx)?,
-            KeySettings::RegisteredDefaults => {
-                store.create_with_registered_defaults_audited(&self.id, &record, ctx)?
-            }
+            } => (
+                store.gateway_create_audited(
+                    &self.id,
+                    &record,
+                    &settings,
+                    &[provider_id],
+                    ctx,
+                    ApprovalGuard::EXEMPT,
+                )?,
+                false,
+            ),
+            KeySettings::RegisteredDefaults { media } => store
+                .create_with_registered_defaults_audited(
+                    &self.id,
+                    &record,
+                    ctx,
+                    media,
+                    ApprovalGuard::EXEMPT,
+                )?,
         };
-        Ok(json!({"id":self.id, "incarnation":incarnation}))
+        Ok(key_created_reply(&self.id, &incarnation, media_dropped))
     }
+}
+
+pub(crate) fn key_created_reply(id: &str, incarnation: &str, media_dropped: bool) -> Value {
+    let mut reply = json!({"id": id, "incarnation": incarnation});
+    if media_dropped {
+        reply["media_dropped"] = json!(true);
+    }
+    reply
 }
 
 fn invalid_key_params() -> Value {
@@ -1100,6 +1135,32 @@ async fn provider_for_record(
 /// browser or device login for a login entry); a provider key both tables share must
 /// not list one table's entry because the other table's resolved.
 pub(crate) fn providers() -> Value {
+    providers_with_media_choice(MediaKeysForNewKeys::Automatic)
+}
+
+pub(crate) async fn providers_for_store(store: Arc<EncryptedStore>) -> Value {
+    let setting = tokio::task::spawn_blocking(move || {
+        store.advisory_safety_settings().media_keys_for_new_keys
+    })
+    .await
+    .unwrap_or(MediaKeysForNewKeys::Ask);
+    providers_with_media_choice(setting)
+}
+
+pub(crate) fn advertise_media_choice(
+    mut row: Value,
+    categories: &[CredentialCategory],
+    setting: MediaKeysForNewKeys,
+) -> Value {
+    if setting == MediaKeysForNewKeys::Ask
+        && categories.contains(&CredentialCategory::MediaProvider)
+    {
+        row["media_choice"] = json!(true);
+    }
+    row
+}
+
+fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     let sessions = LoginSessions::default();
     let probe = |provider: &str, id: &str, account_id: Option<String>| {
         StartParams {
@@ -1107,6 +1168,7 @@ pub(crate) fn providers() -> Value {
             id: Some(id.to_owned()),
             replace: Some(false),
             connect_ref: None,
+            media: None,
             device: None,
             account_id,
         }
@@ -1145,16 +1207,20 @@ pub(crate) fn providers() -> Value {
                 if (row.key, row.default_id) == (entry.key, entry.default_id) => {}
             _ => continue,
         }
-        rows.push(json!({
-            "id": entry.default_id,
-            "provider": entry.key,
-            "display_name": entry.display_name,
-            "mode": "key",
-            "device_option": false,
-            "account_id": if required { "required" } else { "none" },
-        }));
+        rows.push(advertise_media_choice(
+            json!({
+                "id": entry.default_id,
+                "provider": entry.key,
+                "display_name": entry.display_name,
+                "mode": "key",
+                "device_option": false,
+                "account_id": if required { "required" } else { "none" },
+            }),
+            entry.categories,
+            setting,
+        ));
     }
-    rows.extend(token_key_create::provider_rows());
+    rows.extend(token_key_create::provider_rows(setting));
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     json!({
         "providers": rows,
@@ -1741,6 +1807,7 @@ fn commit_locked(
         id,
         replace,
         connect_ref,
+        media,
         actor,
     } = target;
     let PreparedRecord {
@@ -1773,15 +1840,40 @@ fn commit_locked(
     let mut identity = None;
     let result = (|| {
         identity = if let Some(reference) = connect_ref.as_deref() {
-            let sealed_identity = store
-                .create_login_key_with_connect_ref(PROVIDER_CATALOG, &id, &record, reference, actor)
+            let (sealed_identity, media_dropped) = store
+                .create_login_key_with_connect_ref(
+                    PROVIDER_CATALOG,
+                    &id,
+                    &record,
+                    reference,
+                    actor,
+                    media,
+                    ApprovalGuard::EXEMPT,
+                )
                 .map_err(|error| DepositError::Store(AdminApplyError::Store(error)))?;
+            if media_dropped {
+                notes.push("media_dropped");
+            }
             Some(sealed_identity)
         } else {
-            let op = login_shared::store_op(&id, record, audit, mode);
-            apply_unlocked_with_deposit_identity(store, op, actor)
-                .map_err(DepositError::Store)?
-                .1
+            let op = match (media, &mode) {
+                (Some(media), StoreMode::Create) => AdminOpBody::StoreWithMediaChoice {
+                    v: ADMIN_OP_SCHEMA_V2,
+                    id: id.clone(),
+                    record: Box::new(record),
+                    audit_op: audit,
+                    mode,
+                    media,
+                },
+                _ => login_shared::store_op(&id, record, audit, mode),
+            };
+            let (result, sealed_identity) =
+                apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+                    .map_err(DepositError::Store)?;
+            if result["media_dropped"] == true {
+                notes.push("media_dropped");
+            }
+            sealed_identity
         };
         if identity.is_some() {
             #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -1790,7 +1882,8 @@ fn commit_locked(
             }
         }
         login_shared::set_deposit_providers(&id, &ids, |op| {
-            apply_unlocked_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+                .map(|(result, _)| result)
         })
     })();
     match result {

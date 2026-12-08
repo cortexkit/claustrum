@@ -294,6 +294,7 @@ fn store_admin(
             audit_op,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
 }
@@ -325,6 +326,7 @@ fn put_and_import_project_only_the_current_long_lived_envelope() {
                     clear_identity: false,
                 },
                 "operator",
+                crate::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap();
             if record.is_long_lived() {

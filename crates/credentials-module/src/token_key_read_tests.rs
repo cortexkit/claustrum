@@ -34,10 +34,12 @@ fn put(store: &EncryptedStore, replace: bool) -> String {
             field_set(),
             &[],
             &["connector".into()],
-            if replace { TokenKeyWriteMode::Replace } else { TokenKeyWriteMode::Create },
+            if replace { TokenKeyWriteMode::Replace } else { TokenKeyWriteMode::Create { media: None } },
             "fixture",
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap()
+        .0
 }
 
 fn grant(store: &EncryptedStore, principal: &str, operation: GrantOperation) {
@@ -641,7 +643,7 @@ async fn token_key_field_set_never_leaves_a_manifest_read_or_admin_reply() {
         },
     ] {
         let op = body.op_name();
-        match apply(&store, body, "fixture") {
+        match apply(&store, body, "fixture", credentials_core::admin_approval::ApprovalContext::Exempt) {
             Ok(value) => assert_no_field_set(&value, &fields, op),
             Err(error) => assert_no_field_set(&json!(error.to_string()), &fields, op),
         }

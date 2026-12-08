@@ -60,7 +60,13 @@ fn approval_preserves_admin_origin_without_actor_impersonation() {
         .unwrap();
     let hash = "a".repeat(64);
     for origin in ["route-admin/gen-7", "offline-cli"] {
-        let reply = apply(&store, approval("signing:root", &hash), origin).unwrap();
+        let reply = apply(
+            &store,
+            approval("signing:root", &hash),
+            origin,
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
         assert_eq!(reply["approver"], "vault");
         let entries = store.read_audit(None).unwrap();
         let entry = entries.last().unwrap();
@@ -96,7 +102,13 @@ fn approval_rejects_invalid_artifact_hash_without_audit_write() {
         "a".repeat(65),
         "é".repeat(32),
     ] {
-        assert!(apply(&store, approval("signing:root", &hash), "route-admin").is_err());
+        assert!(apply(
+            &store,
+            approval("signing:root", &hash),
+            "route-admin",
+            credentials_core::admin_approval::ApprovalContext::Exempt
+        )
+        .is_err());
         assert_eq!(store.read_audit(None).unwrap().len(), before);
     }
 }
@@ -112,7 +124,13 @@ fn approval_requires_an_existing_signing_key_without_audit_write() {
         .unwrap();
     let before = store.read_audit(None).unwrap().len();
     for id in ["missing", "apikey:root"] {
-        assert!(apply(&store, approval(id, &"a".repeat(64)), "route-admin").is_err());
+        assert!(apply(
+            &store,
+            approval(id, &"a".repeat(64)),
+            "route-admin",
+            credentials_core::admin_approval::ApprovalContext::Exempt
+        )
+        .is_err());
         assert_eq!(store.read_audit(None).unwrap().len(), before);
     }
 }
@@ -123,7 +141,14 @@ fn legacy_prefix_grants_are_refused_with_migration_guidance() {
     let before = store.read_audit(None).unwrap().len();
     for tag in ["admin.grant_create", "admin.grant_revoke"] {
         let op = serde_json::from_value(serde_json::json!({"op":tag,"v":1,"principal_id":"client","credential_prefix":"oauth:","operation":"read"})).unwrap();
-        let error = apply(&store, op, "route-admin").unwrap_err().to_string();
+        let error = apply(
+            &store,
+            op,
+            "route-admin",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("prefix grants were removed")
                 && error.contains("exact")

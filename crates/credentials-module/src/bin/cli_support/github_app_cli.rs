@@ -383,7 +383,11 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
         RouteCommit::Indeterminate(_) => Err(CliError::RouteIndeterminate("The daemon did not confirm the GitHub App operation. Check the vault before repeating it.".into())),
         // Relay and GitHub can return arbitrary text. Only render the daemon's
         // known codes, never raw refusal messages or transport errors.
-        RouteCommit::Refused(message) => Err(CliError::RouteRefused(match code(&message) {
+        RouteCommit::Refused(message) => {
+            if let Some(error) = CliError::route_approval_refusal(&message) {
+                return Err(error);
+            }
+            Err(CliError::RouteRefused(match code(&message) {
             known @ ("agent_invalid" | "github_app_agent_exists" | "policy_unavailable"
                 | "invalid_params" | "not_found" | "github_app_inactive" | "github_app_no_relay"
                 | "relay_slot_limit" | "relay_unavailable" | "relay_unavailable_for_account"
@@ -392,7 +396,8 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
             "github_app_rotation_pending" => "github_app_rotation_pending: Run `rotate-webhook-secret` for this App to resume rotation.".into(),
             "github_app_hook_update_failed" => "github_app_hook_update_failed: If the relay accepted the new secret, deliveries using the old secret stop about 10 minutes after acceptance. Rerun `rotate-webhook-secret` now to resume this rotation.".into(),
             _ => "the GitHub App operation was not admitted".into(),
-        })),
+            }))
+        }
     }
 }
 

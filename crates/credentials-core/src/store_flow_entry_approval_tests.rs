@@ -513,10 +513,12 @@ fn create_release_token_key(store: &EncryptedStore) -> (p256::ecdsa::SigningKey,
             fields,
             &[],
             &[],
-            TokenKeyWriteMode::Create,
+            TokenKeyWriteMode::Create { media: None },
             "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
-        .unwrap();
+        .unwrap()
+        .0;
     (key, incarnation)
 }
 
@@ -946,6 +948,8 @@ fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
             &record(CredentialKind::ApiKey, b"fixture"),
             reference,
             "conn-7",
+            None,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
 }
@@ -1078,8 +1082,10 @@ fn flow_entry_binding_failure_rolls_back_the_token_key_creation_and_grant() {
             TokenKeyWriteMode::Connect {
                 catalog: PROVIDER_CATALOG,
                 reference: "card",
+                media: None,
             },
             "conn-7",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
     };
     assert!(create().is_err());
@@ -1098,7 +1104,7 @@ fn flow_entry_binding_failure_rolls_back_the_token_key_creation_and_grant() {
     store
         .fenced_write(|tx| tx.execute_batch("DROP TRIGGER reject_bind"))
         .unwrap();
-    let incarnation = create().unwrap();
+    let (incarnation, _) = create().unwrap();
     assert_eq!(
         binding(&store, key, "card").unwrap().incarnation,
         incarnation
@@ -1324,10 +1330,12 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
             b"fixture-fields".to_vec(),
             &[],
             &[],
-            TokenKeyWriteMode::Create,
+            TokenKeyWriteMode::Create { media: None },
             "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
-        .unwrap();
+        .unwrap()
+        .0;
     let first = request(&store, &call, &selector);
     let statement: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
@@ -1354,8 +1362,10 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
             &[],
             TokenKeyWriteMode::Replace,
             "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
-        .unwrap();
+        .unwrap()
+        .0;
     assert_ne!(original, next);
     assert_eq!(
         refusal(&store, &old),

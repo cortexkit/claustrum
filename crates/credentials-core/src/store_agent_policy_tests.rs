@@ -129,6 +129,7 @@ fn prepare(store: &EncryptedStore, agent: &str) -> Result<serde_json::Value, Sto
             agent: agent.into(),
         },
         "test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
 }
 

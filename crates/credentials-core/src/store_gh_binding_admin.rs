@@ -59,8 +59,9 @@ impl EncryptedStore {
         change: &GitHubBindingChange,
         base: GitHubBindingBase,
         actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<Value, StoreOpError> {
-        self.manifest_admin_transaction(|tx| {
+        self.manifest_admin_transaction(approval, |tx| {
             let PreparedChange {
                 preview,
                 manifest,

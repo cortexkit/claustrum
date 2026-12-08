@@ -5,7 +5,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use credentials_core::login_sharing::{self, Input};
+use credentials_core::{
+    login_sharing::{self, Input},
+    settings::{self, SafetySettings},
+    EncryptedStore,
+};
 use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 use subc_protocol::{config::*, Frame, FrameType};
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -26,6 +30,7 @@ pub struct Gate {
 impl Gate {
     pub fn start(
         poll: ConfigPoll,
+        store: Arc<EncryptedStore>,
         path: std::path::PathBuf,
         writer: mpsc::Sender<Frame>,
     ) -> (Self, oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
@@ -40,6 +45,7 @@ impl Gate {
             reply: Arc::clone(&gate.reply),
             changed: Arc::clone(&gate.changed),
             poll,
+            store,
             corr: 1,
             report: None,
             has_view: false,
@@ -47,16 +53,16 @@ impl Gate {
         };
         let task = tokio::spawn(async move {
             let declaration =
-                ConfigDeclareRequest::new(login_sharing::schema(), path.to_string_lossy(), vec![]);
+                ConfigDeclareRequest::new(settings::schema(), path.to_string_lossy(), vec![]);
             // A refused declaration still consumes this connection's one declaration.
             match delivery.call(&declaration, CONFIG_DECLARE_OP).await {
-                Ok(_) => delivery.refresh().await,
-                Err(code) => delivery.warn(code),
+                Ok(_) => delivery.refresh(true).await,
+                Err(code) => delivery.warn(&code),
             }
             let _ = ready.send(());
             loop {
                 delivery.changed.notified().await;
-                delivery.refresh().await;
+                delivery.refresh(false).await;
             }
         });
         (gate, initialized, task)
@@ -119,47 +125,53 @@ impl Gate {
 
 /// Review uses the supplied immutable base, not a newly resolved old configuration.
 fn review(request: ConfigReviewRequest) -> ConfigReviewReply {
-    let candidate = user_input(&request.layers);
-    let tuple =
-        match candidate.and_then(|input| login_sharing::review_input(&input).map_err(|_| ())) {
-            Ok(tuple) => tuple,
-            Err(()) => {
-                return ConfigReviewReply::new(
-                    vec![],
-                    vec![ConfigReviewRefusal::new(
-                        "value_invalid",
-                        vec!["/login_sharing".into()],
-                        vec!["invalid value at /login_sharing".into()],
-                    )],
-                )
-            }
-        };
-    let old = request
-        .base
-        .as_ref()
-        .map(|v| v.effective["login_sharing"].clone())
-        .unwrap_or(serde_json::Value::Null);
-    let old_source = request
-        .base
-        .as_ref()
-        .and_then(|v| v.sources.get("/login_sharing"))
-        .copied()
-        .unwrap_or(Layer::Default);
-    let new = tuple.effective["login_sharing"].clone();
-    let new_source = tuple.sources["/login_sharing"];
-    if old == new && old_source == new_source {
-        return ConfigReviewReply::new(vec![], vec![]);
+    let tuple = match user_input(&request.layers)
+        .map_err(|()| "/login_sharing".to_owned())
+        .and_then(|input| settings::review_input(&input).map_err(|refusal| refusal.path))
+    {
+        Ok(tuple) => tuple,
+        Err(path) => {
+            let reason = format!("invalid value at {path}");
+            return ConfigReviewReply::new(
+                vec![],
+                vec![ConfigReviewRefusal::new(
+                    "value_invalid",
+                    vec![path],
+                    vec![reason],
+                )],
+            );
+        }
+    };
+    let mut fields = Vec::new();
+    for member in settings::MEMBERS {
+        let path = format!("/{member}");
+        let old = request
+            .base
+            .as_ref()
+            .map(|view| view.effective[member].clone())
+            .unwrap_or_default();
+        let old_source = request
+            .base
+            .as_ref()
+            .and_then(|view| view.sources.get(&path))
+            .copied()
+            .unwrap_or(Layer::Default);
+        let new = tuple.effective[member].clone();
+        let new_source = tuple.sources[&path];
+        if old != new || old_source != new_source {
+            let mut field = FieldChange::new(
+                credentials_core::MODULE_ID,
+                path,
+                RecordedValue::new(old),
+                RecordedValue::new(new),
+                ApplyKind::Live,
+            );
+            field.old_source = old_source;
+            field.new_source = new_source;
+            fields.push(field);
+        }
     }
-    let mut field = FieldChange::new(
-        credentials_core::MODULE_ID,
-        "/login_sharing",
-        RecordedValue::new(old),
-        RecordedValue::new(new),
-        ApplyKind::Live,
-    );
-    field.old_source = old_source;
-    field.new_source = new_source;
-    ConfigReviewReply::new(vec![field], vec![])
+    ConfigReviewReply::new(fields, vec![])
 }
 
 fn user_input(layers: &[ConfigLayerSnapshot]) -> Result<Input, ()> {
@@ -185,14 +197,15 @@ struct Delivery {
     reply: Arc<Mutex<ReplySlot>>,
     changed: Arc<Notify>,
     poll: ConfigPoll,
+    store: Arc<EncryptedStore>,
     corr: u64,
     report: Option<ConfigAppliedRequest>,
     has_view: bool,
-    warned: HashSet<String>,
+    warned: HashSet<&'static str>,
 }
 
 impl Delivery {
-    fn warn(&mut self, code: String) {
+    fn warn(&mut self, code: &str) {
         warn_once(&mut self.warned, code);
     }
 
@@ -253,13 +266,13 @@ impl Delivery {
                 if code != "anchor_pending" {
                     self.report = None;
                 }
-                self.warn(code);
+                self.warn(&code);
                 false
             }
         }
     }
 
-    async fn apply(&mut self, view: &ConfigView) -> Result<(), Vec<String>> {
+    async fn apply(&mut self, view: &ConfigView, startup: bool) -> Result<(), Vec<String>> {
         if view.project_id.is_some()
             || !matches!(
                 view.status,
@@ -269,17 +282,48 @@ impl Delivery {
             return Err(vec!["invalid config view".into()]);
         }
         let input = user_input(&view.layers).map_err(|_| vec!["invalid config layers".into()])?;
-        match self.poll.apply_input(input).await {
-            Ok(true) => {
-                self.has_view = true;
-                Ok(())
+        let tuple = match settings::review_input(&input) {
+            Ok(tuple) => tuple,
+            Err(refusal) => {
+                // An unreadable startup choice must not leave this computer sharing
+                // logins. Only an initial unstamped view without a delivery attempt
+                // can take this path; a rejected attempt must leave sharing alone.
+                if startup
+                    && view.status == ConfigStatus::Unstamped
+                    && view.attempt.is_none()
+                    && login_sharing::resolve(&input).value().is_none()
+                    && self.poll.apply_input(input).await.is_err()
+                {
+                    return Err(vec!["config apply failed".into()]);
+                }
+                return Err(vec![format!("invalid value at {}", refusal.path)]);
             }
-            Ok(false) => Err(vec!["invalid value at /login_sharing".into()]),
-            Err(_) => Err(vec!["config apply failed".into()]),
+        };
+        let wanted = serde_json::from_value::<SafetySettings>(tuple.effective)
+            .map_err(|_| vec!["invalid config view".into()])?;
+        let store_failure = || vec!["config store write failed".into()];
+        let store = Arc::clone(&self.store);
+        let lowerings = tokio::task::spawn_blocking(move || store.record_safety_raises(wanted))
+            .await
+            .map_err(|_| store_failure())?
+            .map_err(|_| store_failure())?;
+        match self.poll.apply_input(input).await {
+            Ok(true) => {}
+            Ok(false) => return Err(vec!["invalid value at /login_sharing".into()]),
+            Err(_) => return Err(vec!["config apply failed".into()]),
         }
+        // A committed raise survives rejection, a lost report and restart. A later
+        // approved view, including the Active recovery view, can lower it here.
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.record_safety_lowerings(lowerings))
+            .await
+            .map_err(|_| store_failure())?
+            .map_err(|_| store_failure())?;
+        self.has_view = true;
+        Ok(())
     }
 
-    async fn refresh(&mut self) {
+    async fn refresh(&mut self, startup: bool) {
         if !self.report().await {
             return;
         }
@@ -291,12 +335,12 @@ impl Delivery {
             }) {
             Ok(reply) => reply,
             Err(code) => {
-                self.warn(code);
+                self.warn(&code);
                 return;
             }
         };
         let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) else {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         };
         if view.project_id.is_some()
@@ -305,21 +349,23 @@ impl Delivery {
                 .as_ref()
                 .is_some_and(|v| v.project_id.is_some())
         {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         }
         // Establish the approved recovery view before trying a first pending delivery.
         if !self.has_view && reply.pending.is_some() {
             if let Some(active) = &reply.active {
-                if active.status != ConfigStatus::Active || self.apply(active).await.is_err() {
-                    self.warn("invalid_recovery".into());
+                if active.status != ConfigStatus::Active
+                    || self.apply(active, startup).await.is_err()
+                {
+                    self.warn("invalid_recovery");
                     return;
                 }
             }
         }
         let pending = reply.pending.is_some();
         if pending && (view.status != ConfigStatus::Pending || view.attempt.is_none()) {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         }
         // While a declaration awaits approval, the daemon can assign a catch-up
@@ -327,11 +373,16 @@ impl Delivery {
         let attempt = view.attempt.filter(|_| {
             pending || (reply.declaration_pending.is_some() && view.status == ConfigStatus::Active)
         });
-        let outcome = self.apply(view).await;
+        let outcome = self.apply(view, startup).await;
         if let Some(attempt) = attempt {
             let (result, reasons) = match outcome {
                 Ok(()) => (ConfigApplyResult::Ack, vec![]),
-                Err(reasons) => (ConfigApplyResult::Nack, reasons),
+                Err(reasons) => {
+                    let store = Arc::clone(&self.store);
+                    let _ =
+                        tokio::task::spawn_blocking(move || store.reload_safety_settings()).await;
+                    (ConfigApplyResult::Nack, reasons)
+                }
             };
             self.report = Some(ConfigAppliedRequest::new(
                 view.generation,
@@ -341,14 +392,31 @@ impl Delivery {
             ));
             self.report().await;
         } else if outcome.is_err() {
-            self.warn("value_invalid".into());
+            self.warn("value_invalid");
         }
     }
 }
 
-fn warn_once(warned: &mut HashSet<String>, code: String) {
-    if warned.insert(code.clone()) {
-        tracing::warn!(target: "federation", %code, "config gate refused delivery; applied login sharing value retained");
+fn warn_once(warned: &mut HashSet<&'static str>, code: &str) {
+    // Error frames carry arbitrary strings. Only fixed labels may reach durable logs.
+    const LOG_CODES: &[&str] = &[
+        "anchor_pending",
+        "config_gated",
+        "connection_closed",
+        "invalid_recovery",
+        "invalid_reply",
+        "invalid_request",
+        "not_delivery_target",
+        "timeout",
+        "value_invalid",
+    ];
+    let code = LOG_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("daemon_refused");
+    if warned.insert(code) {
+        tracing::warn!(target: "federation", %code, "config gate did not complete delivery");
     }
 }
 

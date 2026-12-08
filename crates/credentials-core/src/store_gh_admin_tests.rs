@@ -72,7 +72,12 @@ fn sign(bytes: &str) -> AdminOpBody {
 }
 
 fn run(store: &EncryptedStore, op: AdminOpBody) -> Result<Value, StoreOpError> {
-    apply(store, op, "test-admin")
+    apply(
+        store,
+        op,
+        "test-admin",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
 }
 
 type Snapshot = Vec<Vec<Vec<rusqlite::types::Value>>>;

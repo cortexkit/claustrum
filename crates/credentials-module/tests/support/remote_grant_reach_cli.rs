@@ -167,6 +167,7 @@ fn remote_grant_reach_status_is_additive_and_inventory_reads_without_key_or_leas
                 v: ADMIN_OP_SCHEMA_V1,
             },
             "operator",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap()
     };

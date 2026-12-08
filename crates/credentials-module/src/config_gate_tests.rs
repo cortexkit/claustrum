@@ -17,6 +17,7 @@ struct Rig {
     writer: JoinHandle<Result<(), ModuleError>>,
     db: rusqlite::Connection,
     path: std::path::PathBuf,
+    key: credentials_core::key::MasterKey,
 }
 
 impl Rig {
@@ -35,6 +36,21 @@ impl Rig {
             + Send
             + 'static,
     {
+        Self::new_seeded(gated, persisted, None, disk, hub).await
+    }
+
+    async fn new_seeded<H>(
+        gated: bool,
+        persisted: Option<bool>,
+        safety: Option<SafetySettings>,
+        disk: &str,
+        hub: impl FnOnce(Arc<crate::hub_nats::HubHealth>) -> H + Send + 'static,
+    ) -> Self
+    where
+        H: std::future::Future<Output = Option<Arc<dyn crate::federation::hub::Hub>>>
+            + Send
+            + 'static,
+    {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "config-gate-{}-{}",
@@ -42,13 +58,14 @@ impl Rig {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let data_dir = root.join("vault");
-        credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
-            data_dir: data_dir.clone(),
-            source: credentials_core::resolver::KeySource::OperatorPath {
-                path: root.join("master.key"),
-            },
-        })
-        .unwrap();
+        let key =
+            credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
+                data_dir: data_dir.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap();
         let descriptor = StorageDescriptor {
             module_id: credentials_core::MODULE_ID.into(),
             storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
@@ -58,7 +75,7 @@ impl Rig {
             },
         };
         let ack: ModuleHelloAckBody = serde_json::from_value(json!({
-            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [],
+            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": ["operator.confirm"],
             "subc_capabilities": if gated { vec![CONFIG_GATE_CAPABILITY] } else { vec![] },
             "storage": descriptor,
         }))
@@ -74,6 +91,10 @@ impl Rig {
                 .store()
                 .set_login_sharing_audited(value, "test:seed")
                 .unwrap();
+        }
+        if let Some(safety) = safety {
+            let lowerings = surface.store().record_safety_raises(safety).unwrap();
+            surface.store().record_safety_lowerings(lowerings).unwrap();
         }
         drop((surface, admin, poll));
         std::fs::write(&path, disk).unwrap();
@@ -109,6 +130,7 @@ impl Rig {
             writer,
             db,
             path,
+            key,
         };
         let hello = rig.recv().await;
         assert_eq!(hello.header.ty, FrameType::Hello);
@@ -168,7 +190,7 @@ impl Rig {
     async fn declared(&mut self) {
         let declaration = self.request(CONFIG_DECLARE_OP).await;
         let declaration: ConfigDeclareRequest = serde_json::from_slice(&declaration.body).unwrap();
-        assert_eq!(declaration.schema, login_sharing::schema());
+        assert_eq!(declaration.schema, settings::schema());
         assert!(std::path::Path::new(&declaration.user_file).is_absolute());
         assert_eq!(declaration.user_file, self.path.to_str().unwrap());
         assert!(declaration.project_dirs.is_empty());
@@ -211,6 +233,22 @@ impl Rig {
             .unwrap()
             .map(|s| s == "true")
     }
+    fn safety(&self) -> SafetySettings {
+        SafetySettings::read(&self.db).unwrap()
+    }
+    async fn pending(&mut self, generation: u64, bytes: &[u8]) -> Frame {
+        self.get(
+            None,
+            Some(view(
+                &self.path,
+                generation,
+                ConfigStatus::Pending,
+                Some(bytes),
+            )),
+        )
+        .await;
+        self.request(CONFIG_APPLIED_OP).await
+    }
     async fn applied(&self, wanted: bool) {
         transport_support::wait_until(|| self.value() == Some(wanted)).await;
     }
@@ -219,6 +257,96 @@ impl Rig {
         let pong = self.recv().await;
         // Any unexpected applied or declare frame fails this barrier too.
         assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 900));
+    }
+
+    async fn assert_widening_grant_still_asks(&mut self) {
+        use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
+        use subc_protocol::session::ModuleControlRequest;
+        let channel = 51;
+        let epoch = 1;
+        let bind = ModuleControlRequest::RouteBind {
+            route_channel: channel,
+            epoch,
+            target: subc_protocol::RouteTarget::ManagementSurface {
+                module_id: credentials_core::MODULE_ID.into(),
+            },
+            identity: subc_protocol::BindIdentity::new("terminal", "test"),
+            principal: Some(subc_protocol::Principal::Direct),
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+            call_mode: None,
+        };
+        self.send(FrameType::Request, 51, serde_json::to_value(bind).unwrap())
+            .await;
+        assert_eq!(self.recv().await.header.ty, FrameType::Response);
+        let route = |corr, body: Value| {
+            Frame::build(
+                FrameType::Request,
+                subc_protocol::Flags::new(false, subc_protocol::Priority::Interactive, false),
+                channel,
+                epoch,
+                corr,
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .unwrap()
+        };
+        write_frame(
+            &mut self.wire,
+            &route(52, json!({"method":"admin.challenge","params":{}})),
+        )
+        .await
+        .unwrap();
+        let challenge = self.recv().await;
+        assert_eq!(challenge.header.ty, FrameType::Response);
+        let challenge = body(&challenge);
+        let decode = |key: &str| {
+            let hex = challenge["result"][key].as_str().unwrap();
+            std::array::from_fn::<_, 32, _>(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
+            })
+        };
+        let op = credentials_core::AdminOpBody::GrantCreateV2 {
+            v: credentials_core::ADMIN_OP_SCHEMA_V2,
+            principal_kind: "reserved".into(),
+            principal_id: "model-runner".into(),
+            selector_kind: credentials_core::SelectorKind::Category,
+            selector: "llm-provider".into(),
+            operation: credentials_core::store::GrantOperation::Read,
+        };
+        let op_body = serde_json::to_string(&op).unwrap();
+        let tag = AdminMacKey::derive(&self.key).sign(&TranscriptParts {
+            vault_id: &decode("vault_id_hex"),
+            key_id: self.key.key_id(),
+            nonce: &decode("nonce_hex"),
+            op_body: op_body.as_bytes(),
+        });
+        let tag = tag.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        write_frame(
+            &mut self.wire,
+            &route(
+                53,
+                json!({"method":"admin.op","params":{"op_body":op_body,"tag_hex":tag}}),
+            ),
+        )
+        .await
+        .unwrap();
+        let confirm = self.request("operator.confirm").await;
+        let params = body(&confirm);
+        assert!(params["summary"].as_str().unwrap().contains("llm-provider"));
+        assert!(params.get("kind").is_none());
+        self.ok(
+            confirm,
+            json!({"op":"operator.confirm","outcome":"confirmed"}),
+        )
+        .await;
+        let reply = self.recv().await;
+        assert_eq!(
+            (reply.header.ty, reply.header.corr),
+            (FrameType::Response, 53)
+        );
+        assert_eq!(body(&reply)["result"]["grant_created"], true);
     }
     async fn finish(mut self) {
         self.send(FrameType::Goodbye, 0, Value::Null).await;
@@ -309,8 +437,35 @@ fn view(
     view
 }
 
+const MEDIA_SCHEMA: &str = concat!(
+    r#"{"default":"automatic","description":"Choose whether a new provider key joins the voice-and-media "#,
+    r#"group at once or asks first; keys you already have keep their groups.","enum":["automatic","ask"],"#,
+    r#""title":"Voice and media keys","type":"string","x-ck-apply":"live","x-ck-bound":"raise_only","#,
+    r#""x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"]}"#,
+);
+const TERMINAL_SCHEMA: &str = concat!(
+    r#"{"default":"allowed","description":"Choose whether ck auth changes that give something new access "#,
+    r#"apply at once or wait for this computer's check.","enum":["allowed","approve"],"#,
+    r#""title":"Approval for ck auth changes that widen access","type":"string","x-ck-apply":"live","#,
+    r#""x-ck-bound":"raise_only","x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"]}"#,
+);
+
+#[test]
+fn gate_safety_schema_members_are_byte_pinned() {
+    let schema = settings::schema();
+    for (name, literal) in [
+        ("media_keys_for_new_keys", MEDIA_SCHEMA),
+        ("terminal_widening", TERMINAL_SCHEMA),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&schema["properties"][name]).unwrap(),
+            literal
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn gate_declares_the_login_sharing_schema_before_get() {
+async fn gate_declares_the_vault_settings_schema_before_get() {
     let mut rig = Rig::new(true, None, "{}").await;
     let frame = rig.request(CONFIG_DECLARE_OP).await;
     assert_eq!((frame.header.channel, frame.header.corr), (0, 2));
@@ -324,11 +479,11 @@ async fn gate_declares_the_login_sharing_schema_before_get() {
             "received from your other computers.\",",
             r#""title":"Share logins with paired computers","#,
             r#""type":"boolean","x-ck-apply":"live","x-ck-layers":["user"],"x-ck-level":"simple","#,
-            r#""x-ck-requires":["connected-devices/v1"]}}}},"#,
+            r#""x-ck-requires":["connected-devices/v1"]}},"media_keys_for_new_keys":{},"terminal_widening":{}}},"#,
             r#""title":"Credential Vault","#,
             r#""type":"object","unevaluatedProperties":false}},"user_file":{},"project_dirs":[]}}"#,
         ),
-        user_file,
+        MEDIA_SCHEMA, TERMINAL_SCHEMA, user_file,
     );
     assert_eq!(std::str::from_utf8(&frame.body).unwrap(), expected);
     let request: ConfigDeclareRequest = serde_json::from_slice(&frame.body).unwrap();
@@ -354,16 +509,18 @@ async fn gate_present_uses_only_view_bytes_and_changed_gets_without_redeclare() 
             &rig.path,
             0,
             ConfigStatus::Unstamped,
-            Some(br#"{"login_sharing":false}"#),
+            Some(br#"{"login_sharing":false,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#),
         )),
         None,
     )
     .await;
     rig.applied(false).await;
     rig.ping().await;
+    std::fs::write(&rig.path, r#"{"login_sharing":true,"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#).unwrap();
     tokio::time::advance(std::time::Duration::from_secs(4)).await;
     rig.ping().await;
     assert_eq!(rig.value(), Some(false), "no legacy poll under the gate");
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
     rig.hint(0).await;
     // Missing bytes mean absent file; the contradictory effective field is not a byte source.
     rig.get(
@@ -385,8 +542,133 @@ async fn gate_present_uses_only_view_bytes_and_changed_gets_without_redeclare() 
     rig.finish().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn gate_invalid_member_nacks_before_any_setting_applies() {
+    let mut rig = Rig::new(true, Some(false), "{}").await;
+    rig.declared().await;
+    let report = rig.pending(1, br#"{"login_sharing":true,"media_keys_for_new_keys":"ask","terminal_widening":"invalid"}"#).await;
+    assert_eq!(body(&report)["result"], "nack");
+    assert_eq!(
+        body(&report)["reasons"],
+        json!(["invalid value at /terminal_widening"])
+    );
+    assert_eq!(rig.value(), Some(false));
+    assert_eq!(rig.safety(), SafetySettings::default());
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_raise_write_failure_rolls_back_both_settings_before_sharing() {
+    let mut rig = Rig::new(true, Some(false), "{}").await;
+    rig.declared().await;
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER refuse_terminal BEFORE INSERT ON settings
+         WHEN NEW.name = 'terminal_widening'
+         BEGIN SELECT RAISE(FAIL, 'test write failure'); END;",
+        )
+        .unwrap();
+    let report = rig.pending(1, br#"{"login_sharing":true,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#).await;
+    assert_eq!(body(&report)["result"], "nack");
+    assert_eq!(
+        body(&report)["reasons"],
+        json!(["config store write failed"])
+    );
+    assert_eq!(rig.value(), Some(false));
+    assert_eq!(rig.safety(), SafetySettings::default());
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_sharing_apply_failure_keeps_committed_raise_and_never_lowers() {
+    use settings::{MediaKeysForNewKeys, TerminalWidening};
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(false),
+        Some(SafetySettings {
+            media_keys_for_new_keys: MediaKeysForNewKeys::Automatic,
+            terminal_widening: TerminalWidening::Approve,
+        }),
+        "{}",
+        |_| std::future::ready(None),
+    )
+    .await;
+    rig.declared().await;
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER refuse_sharing BEFORE INSERT ON settings
+         WHEN NEW.name = 'federation.login_sharing'
+         BEGIN SELECT RAISE(FAIL, 'test apply failure'); END;",
+        )
+        .unwrap();
+    let report = rig.pending(1, br#"{"login_sharing":true,"media_keys_for_new_keys":"ask","terminal_widening":"allowed"}"#).await;
+    assert_eq!(body(&report)["result"], "nack");
+    assert_eq!(body(&report)["reasons"], json!(["config apply failed"]));
+    assert_eq!(rig.value(), Some(false));
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.assert_widening_grant_still_asks().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_lowering_write_failure_keeps_both_values_but_not_prior_sharing() {
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(false),
+        Some(SafetySettings::STRICT),
+        "{}",
+        |_| std::future::ready(None),
+    )
+    .await;
+    rig.declared().await;
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER refuse_lowering BEFORE UPDATE ON settings
+         WHEN NEW.name = 'terminal_widening' AND NEW.value = 'allowed'
+         BEGIN SELECT RAISE(FAIL, 'test lowering failure'); END;",
+        )
+        .unwrap();
+    let report = rig.pending(1, br#"{"login_sharing":true}"#).await;
+    assert_eq!(body(&report)["result"], "nack");
+    assert_eq!(
+        body(&report)["reasons"],
+        json!(["config store write failed"])
+    );
+    assert_eq!(rig.value(), Some(true));
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.assert_widening_grant_still_asks().await;
+
+    rig.db
+        .execute_batch("DROP TRIGGER refuse_lowering")
+        .unwrap();
+    rig.hint(2).await;
+    let report = rig.pending(2, br#"{"login_sharing":true}"#).await;
+    assert_eq!(body(&report)["result"], "ack");
+    assert_eq!(
+        rig.safety(),
+        SafetySettings::default(),
+        "both lowerings commit before Ack"
+    );
+    rig.refuse(report, "invalid_reply").await;
+    rig.ping().await;
+    assert_eq!(
+        rig.safety(),
+        SafetySettings::default(),
+        "a lost Ack does not undo the applied view"
+    );
+    rig.finish().await;
+}
+
 #[test]
-fn gate_warns_once_per_distinct_refusal_code() {
+fn gate_warns_once_per_fixed_code_and_never_logs_unknown_codes() {
     struct Capture(Arc<Mutex<Vec<String>>>);
     struct Fields(String);
     impl tracing::field::Visit for Fields {
@@ -420,14 +702,23 @@ fn gate_warns_once_per_distinct_refusal_code() {
             "config_gated",
             "not_delivery_target",
             "config_gated",
+            "approve",
+            "unrecognized-config-diagnostic",
         ] {
-            warn_once(&mut warned, code.into());
+            warn_once(&mut warned, code);
         }
     });
     let logs = logs.lock().unwrap();
-    assert_eq!(logs.len(), 2);
+    assert!(
+        logs.iter()
+            .all(|line| !line.contains("approve")
+                && !line.contains("unrecognized-config-diagnostic")),
+        "an unknown daemon code reached the log"
+    );
+    assert_eq!(logs.len(), 3);
     assert!(logs[0].contains("config_gated"));
     assert!(logs[1].contains("not_delivery_target"));
+    assert!(logs[2].contains("daemon_refused"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -559,7 +850,14 @@ async fn gate_declare_refusal_consumes_declaration_and_changed_gets() {
 
 #[tokio::test(start_paused = true)]
 async fn gate_invalid_startup_is_off_and_invalid_edit_retains_applied_value() {
-    let mut rig = Rig::new(true, Some(true), r#"{"login_sharing":true}"#).await;
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(true),
+        Some(SafetySettings::STRICT),
+        r#"{"login_sharing":true}"#,
+        |_| std::future::ready(None),
+    )
+    .await;
     rig.declared().await;
     rig.get(
         Some(view(
@@ -573,6 +871,7 @@ async fn gate_invalid_startup_is_off_and_invalid_edit_retains_applied_value() {
     .await;
     rig.applied(false).await;
     rig.ping().await;
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
     rig.hint(1).await;
     rig.get(
         None,
@@ -602,7 +901,14 @@ async fn gate_invalid_startup_is_off_and_invalid_edit_retains_applied_value() {
 
 #[tokio::test(start_paused = true)]
 async fn gate_first_pending_failure_keeps_the_active_recovery_bytes() {
-    let mut rig = Rig::new(true, Some(false), r#"{"login_sharing":false}"#).await;
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(false),
+        Some(SafetySettings::STRICT),
+        r#"{"login_sharing":false}"#,
+        |_| std::future::ready(None),
+    )
+    .await;
     rig.declared().await;
     rig.get(
         Some(view(
@@ -621,6 +927,11 @@ async fn gate_first_pending_failure_keeps_the_active_recovery_bytes() {
         Some(true),
         "active recovery must precede pending apply"
     );
+    assert_eq!(
+        rig.safety(),
+        SafetySettings::default(),
+        "an approved active view can lower the recorded values"
+    );
     rig.ok(report, ConfigAppliedReply::new()).await;
     rig.ping().await;
     rig.finish().await;
@@ -628,14 +939,60 @@ async fn gate_first_pending_failure_keeps_the_active_recovery_bytes() {
 
 #[tokio::test(start_paused = true)]
 async fn gate_absent_keeps_direct_startup_and_virtual_clock_poll() {
-    let mut rig = Rig::new(false, None, r#"{"login_sharing":false}"#).await;
-    rig.applied(false).await;
-    rig.ping().await;
-    std::fs::write(&rig.path, r#"{"login_sharing":true}"#).unwrap();
-    tokio::time::advance(std::time::Duration::from_secs(2)).await;
-    rig.applied(true).await;
-    rig.ping().await;
-    rig.finish().await;
+    for seed in [None, Some(SafetySettings::STRICT)] {
+        let mut rig = Rig::new_seeded(false, None, seed, r#"{"login_sharing":false,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#, |_| std::future::ready(None)).await;
+        rig.applied(false).await;
+        rig.ping().await;
+        assert_eq!(rig.safety(), seed.unwrap_or_default());
+        std::fs::write(&rig.path, r#"{"login_sharing":true,"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#).unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        rig.applied(true).await;
+        rig.ping().await;
+        assert_eq!(rig.safety(), seed.unwrap_or_default());
+        rig.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_without_a_view_keeps_recorded_values_and_fresh_defaults() {
+    for seed in [None, Some(SafetySettings::STRICT)] {
+        let mut rig = Rig::new_seeded(
+            true,
+            Some(true),
+            seed,
+            r#"{"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#,
+            |_| std::future::ready(None),
+        )
+        .await;
+        rig.declared().await;
+        let get = rig.request(CONFIG_GET_OP).await;
+        rig.refuse(get, "config_gated").await;
+        rig.ping().await;
+        assert_eq!(rig.safety(), seed.unwrap_or_default());
+        rig.hint(1).await;
+        rig.get(None, None).await;
+        rig.ping().await;
+        assert_eq!(rig.safety(), seed.unwrap_or_default());
+
+        rig.hint(2).await;
+        rig.get(
+            Some(view(
+                &rig.path,
+                0,
+                ConfigStatus::Unstamped,
+                Some(b"invalid"),
+            )),
+            None,
+        )
+        .await;
+        // The next get proves the late bad view finished without turning sharing off.
+        rig.hint(3).await;
+        let get = rig.request(CONFIG_GET_OP).await;
+        assert_eq!(rig.value(), Some(true));
+        assert_eq!(rig.safety(), seed.unwrap_or_default());
+        rig.refuse(get, "config_gated").await;
+        rig.finish().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -652,10 +1009,16 @@ async fn gate_review_reply_uses_supplied_bytes_and_base_not_disk() {
         ConfigStatus::Active,
         Some(br#"{"login_sharing":true}"#),
     );
-    base.sources.insert("/login_sharing".into(), Layer::User);
-    for (bytes, valid) in [
-        (br#"{"login_sharing":true}"#.as_slice(), true),
-        (br#"{"login_sharing":"private-marker"}"#.as_slice(), false),
+    base.effective = json!({"login_sharing": false, "media_keys_for_new_keys": "automatic", "terminal_widening": "allowed"});
+    for member in settings::MEMBERS {
+        base.sources.insert(format!("/{member}"), Layer::User);
+    }
+    for (bytes, invalid_path) in [
+        (br#"{"login_sharing":true,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#.as_slice(), None),
+        (br#"{"login_sharing":"private-marker"}"#.as_slice(), Some("/login_sharing")),
+        (br#"{"media_keys_for_new_keys":"private-marker"}"#.as_slice(), Some("/media_keys_for_new_keys")),
+        (br#"{"terminal_widening":"private-marker"}"#.as_slice(), Some("/terminal_widening")),
+        (br#"{"unknown/key":"private-marker"}"#.as_slice(), Some("/unknown~1key")),
     ] {
         let request = ConfigReviewRequest::new(
             1,
@@ -679,26 +1042,28 @@ async fn gate_review_reply_uses_supplied_bytes_and_base_not_disk() {
             (FrameType::Response, 901)
         );
         let reply: ConfigReviewReply = serde_json::from_slice(&frame.body).unwrap();
-        if valid {
-            assert!(reply.refusals.is_empty());
-            let field = &reply.fields[0];
-            assert_eq!(reply.fields.len(), 1);
-            assert_eq!(field.path, "/login_sharing");
-            assert_eq!(field.module_id, credentials_core::MODULE_ID);
-            assert_eq!(field.old, RecordedValue::new(json!(false)));
-            assert_eq!(field.new, RecordedValue::new(json!(true)));
-            assert_eq!(
-                (field.old_source, field.new_source),
-                (Layer::User, Layer::User)
-            );
-            assert_eq!(field.apply, ApplyKind::Live);
-        } else {
+        if let Some(path) = invalid_path {
             assert!(reply.fields.is_empty());
             assert_eq!(reply.refusals[0].code, "value_invalid");
-            assert_eq!(reply.refusals[0].paths, vec!["/login_sharing"]);
+            assert_eq!(reply.refusals[0].paths, vec![path]);
             assert!(!String::from_utf8(frame.body)
                 .unwrap()
                 .contains("private-marker"));
+        } else {
+            assert!(reply.refusals.is_empty());
+            assert_eq!(reply.fields.len(), 3);
+            for (field, (path, old, new)) in reply.fields.iter().zip([
+                ("/login_sharing", json!(false), json!(true)),
+                ("/media_keys_for_new_keys", json!("automatic"), json!("ask")),
+                ("/terminal_widening", json!("allowed"), json!("approve")),
+            ]) {
+                assert_eq!(field.path, path);
+                assert_eq!(field.module_id, credentials_core::MODULE_ID);
+                assert_eq!(field.old, RecordedValue::new(old));
+                assert_eq!(field.new, RecordedValue::new(new));
+                assert_eq!((field.old_source, field.new_source), (Layer::User, Layer::User));
+                assert_eq!(field.apply, ApplyKind::Live);
+            }
         }
         assert_eq!(rig.value(), Some(false), "review has no apply side effects");
     }

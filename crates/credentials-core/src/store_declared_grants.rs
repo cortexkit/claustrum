@@ -90,7 +90,7 @@ pub fn declared_grant_approval_sentence(grant: &DeclaredGrant) -> Option<String>
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclaredGrantSet {
-    module_id: Option<String>,
+    pub(super) module_id: Option<String>,
     grants: Vec<DeclaredGrant>,
     pub(super) settings_refs: Option<SettingsRefSet>,
 }

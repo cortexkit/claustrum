@@ -989,6 +989,7 @@ async fn gateway_remote_reads_reports_and_watch_rows_are_excluded_under_each_gra
                 },
                 &["anthropic-gw-acme".into()],
                 AuditCtx::admin(AuditOp::Put),
+                credentials_core::admin_approval::ApprovalGuard::EXEMPT,
             )
             .unwrap();
         rig.grant(selector, PAIRING);

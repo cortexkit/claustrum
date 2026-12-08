@@ -182,7 +182,20 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.fenced_write(|tx| {
+        self.set_manifest_one_tap_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_manifest_one_tap_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
+        self.fenced_write_approved(approval, |tx| {
             let wanted = if enabled { "true" } else { "false" };
             let old: Option<rusqlite::types::Value> = tx
                 .query_row("SELECT value FROM settings WHERE name=?1", [MANIFEST_ONE_TAP_SETTING], |row| row.get(0))
@@ -205,7 +218,7 @@ impl EncryptedStore {
                 alarm: ctx.alarm,
             })?;
             Ok(true)
-        }).map_err(StoreOpError::from)
+        })
     }
 
     /// Propose and approve require an active signing root, a stored base and this

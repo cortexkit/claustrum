@@ -6916,6 +6916,8 @@ SOURCES
 NOTES
 A detectable account mismatch refuses until you pass identity flags to override
 or clear it.
+When media defaults are set to ask, each new key that would join the
+group asks once (default No); without a terminal, skip the group.
 "#;
     assert_eq!(output.stdout, expected.as_bytes());
 }
@@ -7839,7 +7841,12 @@ fn enrollment_regression_admin_wire_examples_pin_consent_and_removed_grants() {
         assert_eq!(String::from_utf8(op.to_bytes().unwrap()).unwrap(), bytes);
         let mut body: serde_json::Value = serde_json::from_str(bytes).unwrap();
         body["request_id"] = request.request_id.clone().into();
-        let result = apply(&store, serde_json::from_value(body).unwrap(), "operator");
+        let result = apply(
+            &store,
+            serde_json::from_value(body).unwrap(),
+            "operator",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        );
         if key == "request" {
             assert!(result.unwrap_err().to_string().contains("--keep-grants"));
         } else {
@@ -7855,7 +7862,13 @@ fn enrollment_regression_admin_wire_examples_pin_consent_and_removed_grants() {
     let bytes = revoke["request"].as_str().unwrap();
     let op: AdminOpBody = serde_json::from_str(bytes).unwrap();
     assert_eq!(String::from_utf8(op.to_bytes().unwrap()).unwrap(), bytes);
-    let mut reply = apply(&store, op, "operator").unwrap();
+    let mut reply = apply(
+        &store,
+        op,
+        "operator",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     reply["removed_grants"][0]["created_at_ms"] = 1_800_000_000_000_i64.into();
     assert_eq!(
         serde_json::to_string(&serde_json::json!({"result": reply})).unwrap(),
@@ -8590,9 +8603,24 @@ impl ProviderRoutePeer {
                             (Some("catalog.list"), _) => (FrameType::Response, serde_json::json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})),
                             (Some("route.open"), _) => (FrameType::Response, serde_json::json!({"route_channel":7,"route_epoch":3})),
                             (_, Some("admin.challenge")) => (FrameType::Response, serde_json::json!({"result":{"nonce_hex":"00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),"key_id_hex":key_id,"vault_id_hex":vault_id}})),
-                            (_, Some("admin.op")) => {
-                                let raw = body["params"]["op_body"].as_str().unwrap();
+                             (_, Some("admin.op")) => {
+                                 let raw = body["params"]["op_body"].as_str().unwrap();
                                  let op: AdminOpBody = serde_json::from_str(raw).unwrap();
+                                 if let AdminOpBody::ApprovalPreview { v, body } = &op {
+                                     assert_eq!(*v, credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2);
+                                     match body.as_ref() {
+                                         AdminOpBody::SecretPut { material_b64url, .. } => assert!(material_b64url.is_empty()),
+                                         AdminOpBody::GitHubAppCreateComplete { code, .. } => assert!(code.is_empty()),
+                                         AdminOpBody::GatewayCreate { headers, record, .. } => {
+                                             assert!(record.payload.expose().is_empty());
+                                             assert!(headers.iter().all(|header| header.value.is_empty()));
+                                         }
+                                         _ => {}
+                                     }
+                                     let response = Frame::build(FrameType::Response, Flags::new(false, Priority::Passive, false), request.header.channel, request.header.epoch, request.header.corr, br#"{"result":{"confirm":false}}"#.to_vec()).unwrap();
+                                     write_frame(&mut stream, &response).await.unwrap();
+                                     continue;
+                                 }
                                  ops.lock().unwrap().push(serde_json::from_str(raw).unwrap());
                                  if drop_create_reply {
                                      match &op {
@@ -8616,7 +8644,7 @@ impl ProviderRoutePeer {
                                  if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
-                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test") {
+                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt) {
                                         Ok(result) => (FrameType::Response, serde_json::json!({"result":result})),
                                         Err(error) => (FrameType::Error, serde_json::json!({"message":error.to_string()})),
                                     }

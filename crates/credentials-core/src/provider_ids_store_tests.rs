@@ -451,9 +451,21 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
         mode,
         provider_ids: ids(list),
     };
-    let reply = apply(&store, op(SetProvidersMode::Set, &["bb", "aa"]), "operator").unwrap();
+    let reply = apply(
+        &store,
+        op(SetProvidersMode::Set, &["bb", "aa"]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(reply, serde_json::json!({ "provider_ids": ["aa", "bb"] }));
-    let reply = apply(&store, op(SetProvidersMode::Set, &[]), "operator").unwrap();
+    let reply = apply(
+        &store,
+        op(SetProvidersMode::Set, &[]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(reply, serde_json::json!({ "provider_ids": [] }));
 
     for (list, expected) in [
@@ -470,7 +482,13 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
             "invalid_provider_id/permanent: rule=duplicate value=aa",
         ),
     ] {
-        let error = apply(&store, op(SetProvidersMode::Add, &list), "operator").unwrap_err();
+        let error = apply(
+            &store,
+            op(SetProvidersMode::Add, &list),
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), expected);
     }
     let thirty_three = numbered("p", MAX_PROVIDER_IDS_PER_CREDENTIAL + 1);
@@ -483,6 +501,7 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
             provider_ids: thirty_three.clone(),
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap_err();
     assert_eq!(
@@ -501,6 +520,7 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
             provider_ids: thirty_three,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap_err();
     assert!(matches!(error, StoreOpError::NotFound));

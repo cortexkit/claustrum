@@ -1888,7 +1888,7 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 16 | `recovery_wrap_missing` | The wrap for this database's master key is missing or has the wrong length or format tag. |
 | 17 | `recovery_wrap_stale` | The opened wrap does not match the database's master key id. |
 | 18 | `recovery_store_unreadable` | The vault database is missing or unusable, or its sealed audit key could not be opened. |
-| 19 | `recovery_key_unreadable` | The kept recovery key cannot be opened, or recovery maintenance blocks master-key rotation; follow the repair instruction. |
+| 19 | `recovery_key_unreadable` | The kept recovery key cannot be opened, or recovery maintenance blocks master-key rotation. Run the repair command printed with the refusal: `ck auth recovery-key create --replace`, or `--replace --discard-pending` for an unfinished change, with the module stopped. |
 | 20 | `key_store_occupied` | Current or Next holds a different master key. |
 | 21 | `key_store_unavailable` | The destination key store could not be accessed; unlock it or fix access, then retry. |
 | 22 | `export_destination_exists` | The export destination already exists. |

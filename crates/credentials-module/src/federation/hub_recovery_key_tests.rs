@@ -11,14 +11,27 @@ use credentials_core::{
     MasterKey,
 };
 use serde_json::{json, Value};
-use tokio::time::timeout;
+use tokio::{sync::mpsc, time::timeout};
 
 use super::*;
-use crate::federation::{
-    hub::{stand_in::StandIn, HubIdentity},
-    sharing::decode_snapshot,
+use crate::{
+    federation::{
+        hub::{
+            stand_in::{StandIn, StandInClient},
+            HubIdentity, HubWatch,
+        },
+        sharing::decode_snapshot,
+    },
+    hub_tasks::AbortOnDrop,
 };
+use federation_support::wait_for_signal;
 
+#[path = "../../tests/federation/support.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "the library's publisher tests cannot import the daemon's test module"
+)]
+mod federation_support;
 #[path = "../../tests/support/recovery_fleet_fixture.rs"]
 mod recovery_fleet_fixture;
 
@@ -78,6 +91,10 @@ fn vault(label: &str, key: Option<&RecoveryKey>) -> (TestTempDir, Arc<EncryptedS
 }
 
 async fn published(hub: &StandIn) -> HubEntry {
+    published_after(hub, 0).await
+}
+
+async fn published_after(hub: &StandIn, revision: u64) -> HubEntry {
     let mut events = hub
         .client(PEER_ONE)
         .watch_bucket(RECOVERY_KEY)
@@ -87,12 +104,115 @@ async fn published(hub: &StandIn) -> HubEntry {
         loop {
             if let HubEvent::Entry(entry) = events.next().await.unwrap().unwrap() {
                 assert_eq!(entry.key, OWN);
-                return entry;
+                if entry.revision > revision {
+                    return entry;
+                }
             }
         }
     })
     .await
     .expect("publisher did not put its record")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Call {
+    Entry,
+    Put,
+}
+
+struct ObservedHub {
+    client: StandInClient,
+    calls: mpsc::UnboundedSender<Call>,
+    fail_put: bool,
+}
+
+#[async_trait::async_trait]
+impl Hub for ObservedHub {
+    fn box_id(&self) -> &str {
+        self.client.box_id()
+    }
+
+    fn connection_changes(&self) -> watch::Receiver<u64> {
+        self.client.connection_changes()
+    }
+
+    async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
+        self.client.watch_bucket(bucket).await
+    }
+
+    async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
+        let _ = self.calls.send(Call::Entry);
+        self.client.entry(bucket, key).await
+    }
+
+    async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> Result<u64, HubError> {
+        let _ = self.calls.send(Call::Put);
+        if self.fail_put {
+            return Err(HubError::Unavailable);
+        }
+        self.client.create(bucket, key, value).await
+    }
+
+    async fn update(
+        &self,
+        bucket: &str,
+        key: &str,
+        value: Vec<u8>,
+        rev: u64,
+    ) -> Result<u64, HubError> {
+        let _ = self.calls.send(Call::Put);
+        if self.fail_put {
+            return Err(HubError::Unavailable);
+        }
+        self.client.update(bucket, key, value, rev).await
+    }
+}
+
+fn observe_hub(hub: &StandIn, fail_put: bool) -> (ObservedHub, mpsc::UnboundedReceiver<Call>) {
+    let (calls, received) = mpsc::unbounded_channel();
+    (
+        ObservedHub {
+            client: hub.client(OWN),
+            calls,
+            fail_put,
+        },
+        received,
+    )
+}
+
+fn observed_publisher(
+    store: Arc<EncryptedStore>,
+    hub: ObservedHub,
+) -> (AbortOnDrop, mpsc::UnboundedReceiver<()>) {
+    let (ready, prepared) = mpsc::unbounded_channel();
+    let task = AbortOnDrop(tokio::spawn(async move {
+        let (_resets, reset_rx) = watch::channel(());
+        publish_on_writes(&hub, reset_rx, store.subscribe_writes(), || async {
+            let result = prepare(&store, OWN).await;
+            let _ = ready.send(());
+            result
+        })
+        .await;
+    }));
+    (task, prepared)
+}
+
+async fn expect_attempt(calls: &mut mpsc::UnboundedReceiver<Call>) {
+    assert_eq!(wait_for_signal(calls.recv()).await, Some(Call::Entry));
+    assert_eq!(wait_for_signal(calls.recv()).await, Some(Call::Put));
+}
+
+fn assert_no_hub_call(calls: &mut mpsc::UnboundedReceiver<Call>) {
+    assert_eq!(calls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+fn write_unrelated(store: &EncryptedStore, name: &str) {
+    store
+        .create(
+            name,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"test".to_vec(), None),
+        )
+        .unwrap();
 }
 
 #[tokio::test]
@@ -161,20 +281,71 @@ async fn publishes_the_confirmed_fingerprint_at_start_and_reseeds_a_new_hub() {
 }
 
 #[tokio::test]
-async fn a_vault_without_a_key_never_puts_or_deletes() {
-    let (_dir, store) = vault("empty", None);
+async fn a_vault_without_a_confirmed_key_preserves_the_hub_row_until_confirm() {
+    let (dir, store) = vault("empty", None);
     let hub = StandIn::new();
-    // A previous row would survive, too: the publisher must not delete it.
     hub.tamper(RECOVERY_KEY, OWN, b"existing row").unwrap();
-    let before = hub.entry(RECOVERY_KEY, OWN).unwrap();
-    let (_resets, reset_rx) = watch::channel(());
-    timeout(
-        Duration::from_secs(5),
-        publish(store, Arc::new(hub.client(OWN)), reset_rx),
-    )
-    .await
-    .unwrap();
-    assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), before);
+    let before = hub.entry(RECOVERY_KEY, OWN).unwrap().unwrap();
+    let (client, mut calls) = observe_hub(&hub, false);
+    let (_task, mut prepared) = observed_publisher(Arc::clone(&store), client);
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+    assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), Some(before.clone()));
+
+    let key = RecoveryKey::new([0x33; 32]);
+    store
+        .stage_recovery_key(RecoveryChange::Created, &key)
+        .unwrap();
+    store.publish_recovery_wrap(&dir, &key).unwrap();
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+    assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), Some(before.clone()));
+
+    store
+        .confirm_recovery_key(RecoveryChangeActor::AlfonsoDesktop)
+        .unwrap();
+    wait_for_signal(prepared.recv()).await.unwrap();
+    expect_attempt(&mut calls).await;
+    let after = published_after(&hub, before.revision).await;
+    let envelope: Envelope = serde_json::from_slice(&after.value).unwrap();
+    let body: Body = serde_json::from_str(&envelope.body).unwrap();
+    assert_eq!(body.recovery_key_id, recovery_key_id(&key));
+
+    write_unrelated(&store, "apikey:unrelated");
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+    assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), Some(after));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_writes_do_not_add_hub_attempts_or_reset_backoff() {
+    let key = RecoveryKey::new([0x34; 32]);
+    let (_dir, store) = vault("backoff", Some(&key));
+    let hub = StandIn::new();
+    let (client, mut calls) = observe_hub(&hub, true);
+    let (_task, mut prepared) = observed_publisher(Arc::clone(&store), client);
+    wait_for_signal(prepared.recv()).await.unwrap();
+    expect_attempt(&mut calls).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    expect_attempt(&mut calls).await;
+
+    write_unrelated(&store, "apikey:first");
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    write_unrelated(&store, "apikey:second");
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    expect_attempt(&mut calls).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    write_unrelated(&store, "apikey:third");
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    expect_attempt(&mut calls).await;
 }
 
 fn joined(peers: &[(&str, &str, &str)]) -> Option<HubBindings> {

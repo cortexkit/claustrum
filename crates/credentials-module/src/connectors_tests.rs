@@ -1259,7 +1259,9 @@ mod connectors_contract {
                 // An approval is authorized by the approving device's registered key on its
                 // route, not by any grant, so it has no grant selector.
                 "policy.approve_action" | "access.approve" => None,
-                crate::recovery_passkey_route::SEAL => {
+                crate::recovery_passkey_route::SEAL
+                | crate::recovery_create_route::PREPARE
+                | crate::recovery_create_route::CONFIRM => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
                     None
                 }

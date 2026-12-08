@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     blocking_task, federation::RouteCaller, module_secret, send_route_result, uniform_not_found,
-    wrap_result, ModuleError,
+    wrap_result, ModuleError, RouteEpochs,
 };
 
 pub const DERIVED_KEY: &str = "recovery.derived_key";
@@ -48,10 +48,11 @@ impl Refusal {
     }
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     writer: &mpsc::Sender<Frame>,
     header: EnvelopeHeader,
     store: &Arc<EncryptedStore>,
+    routes: &Arc<RouteEpochs>,
     caller: &RouteCaller,
     params: &Value,
 ) -> Result<(), ModuleError> {
@@ -65,7 +66,20 @@ pub async fn serve(
     }
 
     let store = Arc::clone(store);
-    let body = blocking_task(move || release(&store).unwrap_or_else(Refusal::body)).await?;
+    let routes = Arc::clone(routes);
+    let body = blocking_task(move || {
+        let lock = routes.recovery_change_lock();
+        #[cfg(test)]
+        if let Some(hook) = &lock.before_derived_key {
+            hook();
+        }
+        let result = lock
+            .lock()
+            .map_err(|_| Refusal::Store)
+            .and_then(|_guard| release(&store));
+        result.unwrap_or_else(Refusal::body)
+    })
+    .await?;
     send_route_result(writer, header, wrap_result(body)).await
 }
 

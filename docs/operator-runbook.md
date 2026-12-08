@@ -1842,6 +1842,21 @@ included, so the backup alone cannot open the vault. Keep the words on paper or 
 password manager, keep a password-protected export with the password stored separately,
 or make a passkey file through the Alfonso desktop app.
 
+On macOS, use the Alfonso desktop app to create or replace a recovery key while
+the vault is running. Approve the system prompt and save the 24 words when the
+app shows them. Keep the words and their id when the app confirms that the key
+was kept. If the confirm reply is lost or the app reports an unfinished
+change, hold on to the new words and any old words. Restart the vault, then
+read `ck auth status --json`. The new words are usable if `recovery_key_id`
+matches their id; discard them only if this post-restart status reports
+`recovery_change_pending: false` with a different id or no id. If status cannot
+be read, keep waiting; if the change is still pending after restart, use the
+terminal repair below. That repair voids the words from the desktop attempt.
+
+On Linux and Windows, or to replace an unreadable key on any platform, use
+`ck auth recovery-key create` in a terminal. Add `--replace` when replacing a
+kept key. The phone cannot create or replace a key.
+
 **When running `ck auth recover` or a `ck auth recovery-key` subcommand (`create`,
 `export`, `import`) yourself, stop the `claustrum` vault module in the supervisor first.**
 Keep it stopped until the command finishes. These commands require an existing `store.db`

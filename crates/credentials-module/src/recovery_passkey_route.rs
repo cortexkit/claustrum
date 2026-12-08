@@ -71,7 +71,7 @@ pub(crate) struct PasskeyRequests {
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
     draw: Box<DrawRequest>,
     #[cfg(test)]
-    before_seal: Option<Box<dyn Fn() + Send + Sync>>,
+    pub(crate) before_seal: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for PasskeyRequests {
@@ -205,25 +205,28 @@ pub(crate) async fn seal(
 
     let read = Arc::clone(store);
     let expected_id = request.recovery_key_id.clone();
-    let key = match blocking_task(move || read_matching_key(&read, &expected_id))
+    let post_approval = blocking_task(move || read_matching_key(&read, &expected_id).map(drop))
         .await
-        .unwrap_or(Err(Refusal::Store))
-    {
-        Ok(key) => key,
-        Err(refusal) => return Some(refusal.body()),
-    };
+        .unwrap_or(Err(Refusal::Store));
+    if let Err(refusal) = post_approval {
+        return Some(refusal.body());
+    }
 
     let store = Arc::clone(store);
     let actor = bind.actor();
-    #[cfg(test)]
-    let test_routes = Arc::clone(routes);
+    let task_routes = Arc::clone(routes);
     // The epoch lock guards the hand-off, not the store work or reply delivery.
     let task = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             #[cfg(test)]
-            if let Some(hook) = &test_routes.5.before_seal {
+            if let Some(hook) = &task_routes.5.before_seal {
                 hook();
             }
+            let _guard = task_routes
+                .recovery_change_lock()
+                .lock()
+                .map_err(|_| Refusal::Store)?;
+            let key = read_matching_key(&store, &request.recovery_key_id)?;
             seal_and_record(&store, actor, &request, &inputs, &key)
         })
     })?;
@@ -1120,6 +1123,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn passkey_seal_refuses_replacement_after_post_approval_read() {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let finish_rx = Mutex::new(finish_rx);
+        let rig = Rig::new(PasskeyRequests {
+            before_seal: Some(Box::new(move || {
+                entered_tx.lock().unwrap().take().unwrap().send(()).unwrap();
+                finish_rx.lock().unwrap().recv().unwrap();
+            })),
+            ..PasskeyRequests::default()
+        });
+        let original = rig.stage_key();
+        rig.confirm_key();
+        let prepare = rig.result(json!({})).await;
+        assert_eq!(prepare["recovery_key_id"], original);
+
+        let mut prompts = rig.prompts();
+        let params = seal_params(&prepare["request_id"], &[1]);
+        let mut replies = rig.dispatch_op(SEAL, DESKTOP, 1, params).await;
+        let answer = expect_confirmation(&mut prompts, &mut replies, 1).await;
+        answer_confirmation(answer, confirmed());
+        tokio::select! {
+            entered = entered_rx => entered.unwrap(),
+            _ = replies.recv() => panic!("the route finished before the seal was handed off"),
+        }
+
+        let routes = Arc::clone(&rig.routes);
+        let store = Arc::clone(&rig.store);
+        tokio::task::spawn_blocking(move || {
+            let _guard = routes.recovery_change_lock().lock().unwrap();
+            let replacement = RecoveryKey::new([43; 32]);
+            store
+                .stage_recovery_key(RecoveryChange::Replaced, &replacement)
+                .unwrap();
+            store
+                .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        finish_tx.send(()).unwrap();
+
+        let reply = result_body(replies.recv().await.unwrap(), DESKTOP, 1);
+        assert_eq!(
+            reply.get("error"),
+            Some(&json!({"code": "recovery_key_changed", "class": "permanent"}))
+        );
+        assert!(rig.passkey_audit().is_empty());
     }
 
     #[tokio::test]

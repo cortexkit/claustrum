@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     sync::Arc,
 };
 
@@ -90,13 +91,10 @@ fn verify(entry: &HubEntry, bindings: Option<&HubBindings>) -> Result<String, &'
     Ok(body.recovery_key_id)
 }
 
-enum Publication {
-    NoRecoveryKey,
-    NoSigningKey,
-    Ready(Vec<u8>),
-}
-
-async fn prepare(store: &Arc<EncryptedStore>, box_id: &str) -> Result<Publication, StoreOpError> {
+async fn prepare(
+    store: &Arc<EncryptedStore>,
+    box_id: &str,
+) -> Result<Option<Vec<u8>>, StoreOpError> {
     let (store, box_id) = (Arc::clone(store), box_id.to_owned());
     store_work(move || {
         let Some(id) = store
@@ -105,12 +103,12 @@ async fn prepare(store: &Arc<EncryptedStore>, box_id: &str) -> Result<Publicatio
             .as_ref()
             .map(recovery_key_id)
         else {
-            return Ok(Publication::NoRecoveryKey);
+            return Ok(None);
         };
         let Some(key) = SigningKeyCache::default().read(&store)? else {
-            return Ok(Publication::NoSigningKey);
+            return Ok(None);
         };
-        Ok(Publication::Ready(seal(&box_id, id, pem(&key.record)?)?))
+        seal(&box_id, id, pem(&key.record)?).map(Some)
     })
     .await
 }
@@ -133,35 +131,78 @@ async fn put_if_changed(hub: &dyn Hub, bytes: &[u8]) -> Result<(), HubError> {
 pub(crate) async fn publish(
     store: Arc<EncryptedStore>,
     hub: Arc<dyn Hub>,
-    mut resets: watch::Receiver<()>,
+    resets: watch::Receiver<()>,
 ) {
-    if !is_lower_hex_16_bytes(hub.box_id()) {
+    let box_id = hub.box_id();
+    if !is_lower_hex_16_bytes(box_id) {
         return;
     }
-    let mut connections = hub.connection_changes();
-    let mut writes = store.subscribe_writes();
+    publish_on_writes(hub.as_ref(), resets, store.subscribe_writes(), || {
+        prepare(&store, box_id)
+    })
+    .await;
+}
+
+async fn next_bytes<F: Future<Output = Result<Option<Vec<u8>>, StoreOpError>>>(
+    writes: &mut watch::Receiver<()>,
+    prepare: impl Fn() -> F,
+    current: Option<&[u8]>,
+) -> Option<Vec<u8>> {
     let mut backoff = Backoff::default();
-    let bytes = loop {
-        writes.borrow_and_update();
-        match prepare(&store, hub.box_id()).await {
-            Ok(Publication::Ready(bytes)) => break bytes,
-            // Recovery keys can only be created, replaced or imported offline.
-            Ok(Publication::NoRecoveryKey) => return,
-            Ok(Publication::NoSigningKey) => {
-                if writes.changed().await.is_err() {
-                    return;
-                }
+    if current.is_some() {
+        writes.changed().await.ok()?;
+    }
+    loop {
+        match prepare().await {
+            Ok(Some(bytes)) if current != Some(bytes.as_slice()) => return Some(bytes),
+            Ok(_) => {
+                backoff.reset();
+                writes.changed().await.ok()?;
             }
-            Err(_) => sleep(backoff.next_delay()).await,
+            Err(_) => tokio::select! {
+                changed = writes.changed() => changed.ok()?,
+                _ = sleep(backoff.next_delay()) => {},
+            },
         }
+    }
+}
+
+async fn publish_on_writes<F: Future<Output = Result<Option<Vec<u8>>, StoreOpError>>>(
+    hub: &dyn Hub,
+    mut resets: watch::Receiver<()>,
+    mut writes: watch::Receiver<()>,
+    prepare: impl Fn() -> F,
+) {
+    let mut connections = hub.connection_changes();
+    let Some(mut bytes) = next_bytes(&mut writes, &prepare, None).await else {
+        return;
     };
-    backoff.reset();
+    loop {
+        // Wait for different local bytes without interrupting hub retries on unrelated writes.
+        tokio::select! {
+            biased;
+            next = next_bytes(&mut writes, &prepare, Some(&bytes)) => match next {
+                Some(next) => bytes = next,
+                None => return,
+            },
+            _ = publish_current(hub, &bytes, &mut connections, &mut resets) => return,
+        }
+    }
+}
+
+async fn publish_current(
+    hub: &dyn Hub,
+    bytes: &[u8],
+    connections: &mut watch::Receiver<u64>,
+    resets: &mut watch::Receiver<()>,
+) {
+    let mut backoff = Backoff::default();
     loop {
         connections.borrow_and_update();
         resets.borrow_and_update();
         let publish_and_retry = async {
             loop {
-                if put_if_changed(hub.as_ref(), &bytes).await.is_ok() {
+                if put_if_changed(hub, bytes).await.is_ok() {
                     backoff.reset();
                     std::future::pending::<()>().await;
                 }

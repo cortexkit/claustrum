@@ -45,14 +45,32 @@ pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> 
         .map_err(|e| format!("write catalog.list: {e}"))?;
     let response = read_control_response(stream, 1).await?;
     let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    Ok(value["modules"]
+    Ok(catalog_lists_running_module(&value))
+}
+
+/// Whether the parsed `catalog.list` reply shows the vault as able to serve
+/// the admin route. The daemon also lists modules that are not serving —
+/// stopped, restarting, failed — with a `state` member, while older daemons
+/// list modules with no `state` at all. A vault entry with no `state` (older
+/// daemon) or `state == "running"` counts as present; any other state counts
+/// as absent, so the caller sees no live module and falls back to the offline
+/// single-writer lease instead of opening a route the stopped module cannot
+/// serve.
+fn catalog_lists_running_module(catalog: &Value) -> bool {
+    catalog["modules"]
         .as_array()
         .map(|modules| {
-            modules
-                .iter()
-                .any(|module| module["module_id"] == MODULE_ID)
+            modules.iter().any(|module| {
+                if module.get("module_id").and_then(Value::as_str) != Some(MODULE_ID) {
+                    return false;
+                }
+                match module.get("state") {
+                    None => true,
+                    Some(state) => state.as_str() == Some("running"),
+                }
+            })
         })
-        .unwrap_or(false))
+        .unwrap_or(false)
 }
 
 pub async fn open_route(
@@ -206,5 +224,54 @@ mod tests {
             (reply.header.channel, reply.header.epoch, reply.header.corr),
             (2, 3, 4)
         );
+    }
+
+    fn catalog_with_entries(entries: Vec<Value>) -> Value {
+        json!({ "modules": entries })
+    }
+
+    fn vault_entry(state: Option<&str>) -> Value {
+        match state {
+            None => json!({ "module_id": MODULE_ID }),
+            Some(state) => json!({ "module_id": MODULE_ID, "state": state }),
+        }
+    }
+
+    #[test]
+    fn vault_without_state_counts_as_present_for_older_daemons() {
+        let catalog = catalog_with_entries(vec![vault_entry(None)]);
+        assert!(catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_running_counts_as_present() {
+        let catalog = catalog_with_entries(vec![vault_entry(Some("running"))]);
+        assert!(catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_stopped_counts_as_absent() {
+        let catalog = catalog_with_entries(vec![vault_entry(Some("stopped"))]);
+        assert!(!catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_restarting_counts_as_absent() {
+        let catalog = catalog_with_entries(vec![vault_entry(Some("restarting"))]);
+        assert!(!catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_unknown_state_counts_as_absent() {
+        let catalog = catalog_with_entries(vec![vault_entry(Some("draining"))]);
+        assert!(!catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_not_listed_counts_as_absent() {
+        let catalog = catalog_with_entries(vec![
+            json!({ "module_id": "other-module", "state": "running" }),
+        ]);
+        assert!(!catalog_lists_running_module(&catalog));
     }
 }

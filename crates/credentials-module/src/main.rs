@@ -261,6 +261,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         recovery_passkey_route::PREPARE,
         "Prepare a passkey recovery file",
     ),
+    (recovery_passkey_route::SEAL, "Make a passkey recovery file"),
     ("auth.enroll_propose", "Ask to connect a plugin"),
     ("auth.enroll_poll", "Check a plugin connection"),
     ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -1724,6 +1725,7 @@ async fn handle_frame(
                         | access_request::OP_REQUEST
                         | access_request::OP_STATUS
                         | recovery_passkey_route::PREPARE
+                        | recovery_passkey_route::SEAL
                 ) || github_installations::is_picker_op(&r.method)
             }) {
                 let bind =
@@ -2323,6 +2325,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::KEY_DEPOSIT_OP
                 | policy_token::OP_POLICY_TOKEN
                 | github_installations::TOKEN
+                | recovery_passkey_route::SEAL
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2815,6 +2818,16 @@ async fn serve_operator(
         operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
     } else if method == recovery_passkey_route::PREPARE {
         recovery_passkey_route::prepare(store, routes, header, bind, &params).await?
+    } else if method == recovery_passkey_route::SEAL {
+        recovery_passkey_route::seal(
+            store,
+            routes,
+            header,
+            bind,
+            admin.desktop_confirmation(),
+            params,
+        )
+        .await
     } else {
         access_request::serve(
             &method,
@@ -4133,6 +4146,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
                 description: Some("Start a plugin's request to use this vault.".to_string()),
@@ -4860,6 +4874,7 @@ mod tests {
                 "recovery.passkey_prepare",
                 "Prepare a passkey recovery file",
             ),
+            ("recovery.passkey_seal", "Make a passkey recovery file"),
             ("auth.enroll_propose", "Ask to connect a plugin"),
             ("auth.enroll_poll", "Check a plugin connection"),
             ("auth.enroll_rotate", "Replace a plugin's access key"),

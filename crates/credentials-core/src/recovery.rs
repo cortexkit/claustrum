@@ -12,12 +12,13 @@ mod heal;
 pub mod recover;
 mod rotate;
 mod rows;
+mod status;
 #[cfg(test)]
 mod vectors_test;
 mod words;
 mod wrap_file;
 
-use crate::{audit::AuditOp, secret::Secret, store::EncryptedStore, usable, MasterKey};
+use crate::{secret::Secret, store::EncryptedStore, usable, MasterKey};
 use chacha20poly1305::{aead::AeadInPlace, KeyInit, Tag, XChaCha20Poly1305};
 use claustrum_model::key::KeyId;
 use std::{fs, io, path::Path};
@@ -35,6 +36,7 @@ pub use rows::{
     PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,
     RecoveryTransaction,
 };
+pub use status::status_lines;
 pub use words::{encode_words, read_words, RecoveryInputInvalid};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -100,58 +102,6 @@ pub fn prune_other_wraps(data_dir: &Path, keep: KeyId) -> io::Result<()> {
         result = result.and(removed);
     }
     result
-}
-
-/// Render the recovery portion of status from plaintext only, without key access or a lease.
-pub fn status_lines(data_dir: &Path) -> io::Result<Vec<String>> {
-    let conn = usable::open_store_read_only(&data_dir.join("store.db"))
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let read = conn.unchecked_transaction().map_err(io::Error::other)?;
-    let confirmed = has_recovery_key(&read).map_err(io::Error::other)?;
-    let pending = has_pending_recovery_key(&read).map_err(io::Error::other)?;
-    let mut lines = Vec::new();
-    if confirmed {
-        let id: String = read
-            .query_row(
-                "SELECT payload_hash FROM audit_log WHERE op IN (?1, ?2, ?3) \
-                 ORDER BY seq DESC LIMIT 1",
-                [
-                    AuditOp::RecoveryKeyCreated.as_str(),
-                    AuditOp::RecoveryKeyReplaced.as_str(),
-                    AuditOp::RecoveryKeyImported.as_str(),
-                ],
-                |row| row.get(0),
-            )
-            .map_err(io::Error::other)?;
-        if id.len() != 32
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid recovery key id",
-            ));
-        }
-        lines.push(format!("recovery key id {id}"));
-    } else {
-        lines.push("no recovery key kept: run ck auth recovery-key create".into());
-    }
-    if pending {
-        lines.push("recovery key change unfinished: it completes or is discarded when the vault next opens; \
-                    if this persists, stop the vault module and run ck auth recovery-key create --replace --discard-pending".into());
-    }
-    if confirmed {
-        let key_id = usable::read_db_key_id_read_only(&read);
-        match key_id.map(|id| read_wrap_file(data_dir, id)) {
-            Some(Ok(WrapRead::Present(file))) if Some(file.header_id()) == key_id => (),
-            Some(Err(_)) => lines.push(
-                "recovery wrap unreadable for the current master key: check permissions on recovery/".into(),
-            ),
-            _ => lines.push("recovery wrap missing for the current master key".into()),
-        }
-    }
-    Ok(lines)
 }
 
 fn seal_secret(

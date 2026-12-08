@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod common;
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
 
 use common::{control_rpc, credential_get, read_frame_timeout, tmp_root, Route, SETUP_TIMEOUT};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
@@ -17,13 +19,17 @@ use credentials_core::{
     CredentialKind, MasterKey, VaultRecord,
 };
 use serde_json::json;
-use std::{fs, net::Ipv4Addr, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, net::Ipv4Addr, os::unix::fs::PermissionsExt, path::PathBuf, process::Output};
 use subc_protocol::{
     session::{HealthStatus, ModuleControlRequest, ModuleControlResponse},
     BindIdentity, Flags, Frame, FrameType, Principal, Priority, RouteTarget, PROTOCOL_VERSION,
 };
 use subc_transport::{authenticate_server, connection_file, write_frame, ConnectionInfo, Endpoint};
-use tokio::{net::TcpListener, process::Command, time::timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    process::{Child, Command},
+    time::timeout,
+};
 
 const RECORD_ID: &str = "apikey:recovery-heal-fixture";
 const PAYLOAD: &[u8] = b"stored recovery heal test payload";
@@ -32,6 +38,10 @@ const CONFIRMED_FAILURE: &str =
 const PENDING_FAILURE: &str = "recovery maintenance failed: a recovery key change is unfinished: stop the vault module and run ck auth recovery-key create --replace --discard-pending";
 const IO_FAILURE: &str = "recovery maintenance failed: fix space or permissions on recovery/ and restart the vault module";
 const NO_RECOVERY: &str = "no recovery key kept: run ck auth recovery-key create";
+const UNFINISHED: &str = "recovery key change unfinished: it completes or is discarded when the vault next opens; if this persists, stop the vault module and run ck auth recovery-key create --replace --discard-pending";
+const MISSING: &str = "recovery wrap missing for the current master key";
+const UNREADABLE: &str =
+    "recovery wrap unreadable for the current master key: check permissions on recovery/";
 
 struct Vault {
     root: TestTempDir,
@@ -115,6 +125,11 @@ impl Vault {
         rusqlite::Connection::open(self.config.data_dir.join("store.db")).unwrap()
     }
 
+    fn store(&self) -> EncryptedStore {
+        let master = resolver::resolve(&self.config, None).unwrap();
+        EncryptedStore::open_for_recovery(open_sqlite(&self.descriptor).unwrap(), master).unwrap()
+    }
+
     fn corrupt_row(&self, name: &str) {
         assert_eq!(
             self.connection()
@@ -127,31 +142,57 @@ impl Vault {
         );
     }
 
-    async fn assert_serves_with_health(&self, expected_detail: Option<&str>) {
+    fn cli(&self) -> std::process::Command {
+        let KeySource::OperatorPath { path } = &self.config.source else {
+            unreachable!("recovery test uses an operator key path");
+        };
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        command
+            .arg("--data-dir")
+            .arg(&self.config.data_dir)
+            .arg("--key-path")
+            .arg(path);
+        command
+    }
+
+    async fn assert_status_parity(&self, daemon: &mut RunningVault, expected: &[&str]) {
+        // The metadata path must work even while this daemon holds the writer lease.
+        let offline = self.cli().arg("status").output().unwrap();
+        // Give the CLI its own listener so the vault's outbound routes cannot be
+        // mistaken for the CLI's request.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let connection_path = self.root.join("status-connection.json");
+        let connection = write_connection(&listener, &connection_path);
+        let mut command = self.cli();
+        command.arg("status").arg("--subc").arg(&connection_path);
+        let mut command = Command::from(command);
+        command.kill_on_drop(true);
+        let (online, ()) = tokio::join!(
+            timeout(SETUP_TIMEOUT, command.output()),
+            daemon.relay_status(&listener, &connection),
+        );
+        let online = online.expect("live status did not exit").unwrap();
+
+        let offline = recovery_stdout(offline);
+        let online = recovery_stdout(online);
+        assert_eq!(online.as_bytes(), offline.as_bytes());
+        assert_eq!(offline, expected.join("\n") + "\n");
+    }
+
+    async fn start(&self) -> RunningVault {
         // Stand in for the supervisor so the built module runs its real HELLO,
         // store open, health probe and credential route without a second daemon.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let connection = ConnectionInfo {
-            schema: connection_file::SCHEMA_VERSION,
-            wire_version: None,
-            endpoints: vec![Endpoint {
-                host: addr.ip().to_string(),
-                port: addr.port(),
-            }],
-            key: vec![7; 32],
-            daemon_id: [11; 16],
-            pid: std::process::id(),
-            daemon_ver: "test".into(),
-        };
         let connection_path = self.root.join("connection.json");
-        connection_file::write_atomic(&connection_path, &connection).unwrap();
+        let connection = write_connection(&listener, &connection_path);
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-claustrum")));
         command
             .env_clear()
             .env("HOME", self.root.canonicalize().unwrap())
             .arg("--subc")
-            .arg(connection_path);
+            .arg(&connection_path);
         let mut child = Command::from(command).kill_on_drop(true).spawn().unwrap();
         let (mut peer, _) = tokio::select! {
             accepted = timeout(SETUP_TIMEOUT, listener.accept()) => accepted.expect("module did not connect").unwrap(),
@@ -184,8 +225,114 @@ impl Vault {
         )
         .await
         .unwrap();
+        RunningVault {
+            _supervisor_listener: listener,
+            peer,
+            child,
+            next_status_channel: 8,
+        }
+    }
 
-        let response = control_rpc(&mut peer, 2, json!({"op":"health.check"})).await;
+    async fn assert_serves_with_health(&self, expected_detail: Option<&str>) {
+        let mut daemon = self.start().await;
+        daemon.assert_health(expected_detail).await;
+        let route = Route {
+            channel: 7,
+            epoch: 1,
+        };
+        daemon.bind(route).await;
+        let reply = credential_get(&mut daemon.peer, route, 4, self.handle.expose()).await;
+        assert!(
+            reply["result"]["payload"] == json!(PAYLOAD),
+            "stored credential did not read back"
+        );
+        daemon.stop().await;
+    }
+
+    fn assert_logged_once(&self, detail: &str) {
+        let count: usize = fs::read_dir(self.config.data_dir.join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
+            .sum();
+        assert_eq!(count, 1, "heal must log its advice once per startup");
+    }
+}
+
+struct RunningVault {
+    _supervisor_listener: TcpListener,
+    peer: TcpStream,
+    child: Child,
+    next_status_channel: u16,
+}
+
+impl RunningVault {
+    async fn relay_status(&mut self, listener: &TcpListener, connection: &ConnectionInfo) {
+        // The supervisor stub answers discovery and binds the route. The real vault
+        // issues the challenge and authenticates the CLI's signed status request.
+        let (mut client, _) = timeout(SETUP_TIMEOUT, listener.accept())
+            .await
+            .expect("ck-auth did not connect")
+            .unwrap();
+        authenticate_server(
+            &mut client,
+            &connection.key,
+            &connection.daemon_id,
+            "test",
+            SETUP_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let catalog = read_frame_timeout(&mut client).await;
+        let body: serde_json::Value = serde_json::from_slice(&catalog.body).unwrap();
+        assert_eq!(body["op"], "catalog.list");
+        write_frame(
+            &mut client,
+            &control_frame(
+                FrameType::Response,
+                catalog.header.corr,
+                serde_json::to_vec(&json!({"modules": [{"module_id": MODULE_ID}]})).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        let open = read_frame_timeout(&mut client).await;
+        let body: serde_json::Value = serde_json::from_slice(&open.body).unwrap();
+        assert_eq!(body["op"], "route.open");
+        let route = Route {
+            channel: self.next_status_channel,
+            epoch: 1,
+        };
+        self.next_status_channel += 1;
+        self.bind(route).await;
+        write_frame(
+            &mut client,
+            &control_frame(
+                FrameType::Response,
+                open.header.corr,
+                serde_json::to_vec(
+                    &json!({"route_channel": route.channel, "route_epoch": route.epoch}),
+                )
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        for method in ["admin.challenge", "admin.op"] {
+            let request = read_frame_timeout(&mut client).await;
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["method"], method);
+            write_frame(&mut self.peer, &request).await.unwrap();
+            let reply = read_frame_timeout(&mut self.peer).await;
+            assert_eq!(reply.header.corr, request.header.corr);
+            assert_eq!(reply.header.ty, FrameType::Response, "{method}");
+            write_frame(&mut client, &reply).await.unwrap();
+        }
+    }
+
+    async fn assert_health(&mut self, expected_detail: Option<&str>) {
+        let response = control_rpc(&mut self.peer, 2, json!({"op":"health.check"})).await;
         assert_eq!(response.header.ty, FrameType::Response);
         let ModuleControlResponse::HealthCheck { status, detail, .. } =
             serde_json::from_slice(&response.body).unwrap()
@@ -194,11 +341,9 @@ impl Vault {
         };
         assert_eq!(status, HealthStatus::Ok);
         assert_eq!(detail.as_deref(), expected_detail, "recovery health detail");
+    }
 
-        let route = Route {
-            channel: 7,
-            epoch: 1,
-        };
+    async fn bind(&mut self, route: Route) {
         let bind = ModuleControlRequest::RouteBind {
             route_channel: route.channel,
             epoch: route.epoch,
@@ -213,22 +358,22 @@ impl Vault {
             scope: None,
             call_mode: None,
         };
-        let bind_reply = control_rpc(&mut peer, 3, serde_json::to_value(bind).unwrap()).await;
+        let bind_reply = control_rpc(&mut self.peer, 3, serde_json::to_value(bind).unwrap()).await;
         assert_eq!(bind_reply.header.ty, FrameType::Response);
         assert!(matches!(
             serde_json::from_slice::<ModuleControlResponse>(&bind_reply.body).unwrap(),
             ModuleControlResponse::RouteBindAck {}
         ));
-        let reply = credential_get(&mut peer, route, 4, self.handle.expose()).await;
-        assert!(
-            reply["result"]["payload"] == json!(PAYLOAD),
-            "stored credential did not read back"
-        );
+    }
 
-        write_frame(&mut peer, &control_frame(FrameType::Goodbye, 5, Vec::new()))
-            .await
-            .unwrap();
-        let status = timeout(SETUP_TIMEOUT, child.wait())
+    async fn stop(mut self) {
+        write_frame(
+            &mut self.peer,
+            &control_frame(FrameType::Goodbye, 5, Vec::new()),
+        )
+        .await
+        .unwrap();
+        let status = timeout(SETUP_TIMEOUT, self.child.wait())
             .await
             .expect("module did not exit")
             .unwrap();
@@ -237,16 +382,35 @@ impl Vault {
             "module did not shut down cleanly: {status}"
         );
     }
+}
 
-    fn assert_logged_once(&self, detail: &str) {
-        let count: usize = fs::read_dir(self.config.data_dir.join("logs"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
-            .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
-            .sum();
-        assert_eq!(count, 1, "heal must log its advice once per startup");
-    }
+fn recovery_stdout(output: Output) -> String {
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "status failed: {stderr}");
+    assert!(!stderr.contains("recovery maintenance failed"));
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|line| line.starts_with("recovery ") || line.starts_with("no recovery "))
+        .collect()
+}
+
+fn write_connection(listener: &TcpListener, path: &std::path::Path) -> ConnectionInfo {
+    let addr = listener.local_addr().unwrap();
+    let connection = ConnectionInfo {
+        schema: connection_file::SCHEMA_VERSION,
+        wire_version: None,
+        endpoints: vec![Endpoint {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+        }],
+        key: vec![7; 32],
+        daemon_id: [11; 16],
+        pid: std::process::id(),
+        daemon_ver: "test".into(),
+    };
+    connection_file::write_atomic(path, &connection).unwrap();
+    connection
 }
 
 fn control_frame(kind: FrameType, corr: u64, body: Vec<u8>) -> Frame {
@@ -338,4 +502,64 @@ async fn daemon_confirms_pending_recovery_with_the_database_key_and_vault_actor(
         .unwrap();
     assert_eq!(actor, "vault");
     assert_eq!(alarm_reason, "admin_write");
+}
+
+#[tokio::test]
+async fn live_and_lease_free_status_emit_the_same_recovery_lines() {
+    let vault = Vault::new("status-parity", false, |_, _| {});
+    let mut daemon = vault.start().await;
+    daemon.assert_health(Some(NO_RECOVERY)).await;
+    vault
+        .assert_status_parity(&mut daemon, &[NO_RECOVERY])
+        .await;
+    daemon.stop().await;
+
+    keep_recovery(&vault, &vault.store());
+    let id: String = vault
+        .connection()
+        .query_row(
+            "SELECT payload_hash FROM audit_log WHERE op = 'recovery_key_created'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let kept = format!("recovery key id {id}");
+    let mut daemon = vault.start().await;
+    daemon.assert_health(None).await;
+    vault.assert_status_parity(&mut daemon, &[&kept]).await;
+    daemon.stop().await;
+
+    vault
+        .store()
+        .stage_recovery_key(RecoveryChange::Replaced, &RecoveryKey::new([0x61; 32]))
+        .unwrap();
+    vault.corrupt_row("recovery_key_pending");
+
+    let mut daemon = vault.start().await;
+    daemon.assert_health(Some(PENDING_FAILURE)).await;
+    vault
+        .assert_status_parity(&mut daemon, &[&kept, UNFINISHED])
+        .await;
+    fs::remove_file(&vault.wrap).unwrap();
+    vault
+        .assert_status_parity(&mut daemon, &[&kept, UNFINISHED, MISSING])
+        .await;
+    assert!(!vault.wrap.exists(), "status healed the missing wrap");
+    // Both subprocesses see the same inconclusive read: the exact wrap path
+    // exists but is not a regular file. Permission bits would depend on the caller.
+    fs::create_dir(&vault.wrap).unwrap();
+    vault
+        .assert_status_parity(&mut daemon, &[&kept, UNFINISHED, UNREADABLE])
+        .await;
+    assert!(vault.wrap.is_dir());
+    let envelope: Vec<u8> = vault
+        .connection()
+        .query_row(
+            "SELECT envelope FROM vault_secrets WHERE name = 'recovery_key_pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(envelope == [0], "status changed the unopenable pending row");
+    daemon.stop().await;
 }

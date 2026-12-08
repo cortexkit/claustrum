@@ -573,7 +573,7 @@ async fn gate_lowering_write_failure_keeps_both_values_but_not_prior_sharing() {
 }
 
 #[test]
-fn gate_warns_once_per_distinct_refusal_code() {
+fn gate_warns_once_per_fixed_code_and_never_logs_unknown_codes() {
     struct Capture(Arc<Mutex<Vec<String>>>);
     struct Fields(String);
     impl tracing::field::Visit for Fields {
@@ -607,14 +607,23 @@ fn gate_warns_once_per_distinct_refusal_code() {
             "config_gated",
             "not_delivery_target",
             "config_gated",
+            "approve",
+            "unrecognized-config-diagnostic",
         ] {
-            warn_once(&mut warned, code.into());
+            warn_once(&mut warned, code);
         }
     });
     let logs = logs.lock().unwrap();
-    assert_eq!(logs.len(), 2);
+    assert!(
+        logs.iter()
+            .all(|line| !line.contains("approve")
+                && !line.contains("unrecognized-config-diagnostic")),
+        "an unknown daemon code reached the log"
+    );
+    assert_eq!(logs.len(), 3);
     assert!(logs[0].contains("config_gated"));
     assert!(logs[1].contains("not_delivery_target"));
+    assert!(logs[2].contains("daemon_refused"));
 }
 
 #[tokio::test(start_paused = true)]

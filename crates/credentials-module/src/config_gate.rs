@@ -57,7 +57,7 @@ impl Gate {
             // A refused declaration still consumes this connection's one declaration.
             match delivery.call(&declaration, CONFIG_DECLARE_OP).await {
                 Ok(_) => delivery.refresh(true).await,
-                Err(code) => delivery.warn(code),
+                Err(code) => delivery.warn(&code),
             }
             let _ = ready.send(());
             loop {
@@ -201,11 +201,11 @@ struct Delivery {
     corr: u64,
     report: Option<ConfigAppliedRequest>,
     has_view: bool,
-    warned: HashSet<String>,
+    warned: HashSet<&'static str>,
 }
 
 impl Delivery {
-    fn warn(&mut self, code: String) {
+    fn warn(&mut self, code: &str) {
         warn_once(&mut self.warned, code);
     }
 
@@ -266,7 +266,7 @@ impl Delivery {
                 if code != "anchor_pending" {
                     self.report = None;
                 }
-                self.warn(code);
+                self.warn(&code);
                 false
             }
         }
@@ -335,12 +335,12 @@ impl Delivery {
             }) {
             Ok(reply) => reply,
             Err(code) => {
-                self.warn(code);
+                self.warn(&code);
                 return;
             }
         };
         let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) else {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         };
         if view.project_id.is_some()
@@ -349,7 +349,7 @@ impl Delivery {
                 .as_ref()
                 .is_some_and(|v| v.project_id.is_some())
         {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         }
         // Establish the approved recovery view before trying a first pending delivery.
@@ -358,14 +358,14 @@ impl Delivery {
                 if active.status != ConfigStatus::Active
                     || self.apply(active, startup).await.is_err()
                 {
-                    self.warn("invalid_recovery".into());
+                    self.warn("invalid_recovery");
                     return;
                 }
             }
         }
         let pending = reply.pending.is_some();
         if pending && (view.status != ConfigStatus::Pending || view.attempt.is_none()) {
-            self.warn("invalid_reply".into());
+            self.warn("invalid_reply");
             return;
         }
         // While a declaration awaits approval, the daemon can assign a catch-up
@@ -392,13 +392,30 @@ impl Delivery {
             ));
             self.report().await;
         } else if outcome.is_err() {
-            self.warn("value_invalid".into());
+            self.warn("value_invalid");
         }
     }
 }
 
-fn warn_once(warned: &mut HashSet<String>, code: String) {
-    if warned.insert(code.clone()) {
+fn warn_once(warned: &mut HashSet<&'static str>, code: &str) {
+    // Error frames carry arbitrary strings. Only fixed labels may reach durable logs.
+    const LOG_CODES: &[&str] = &[
+        "anchor_pending",
+        "config_gated",
+        "connection_closed",
+        "invalid_recovery",
+        "invalid_reply",
+        "invalid_request",
+        "not_delivery_target",
+        "timeout",
+        "value_invalid",
+    ];
+    let code = LOG_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("daemon_refused");
+    if warned.insert(code) {
         tracing::warn!(target: "federation", %code, "config gate did not complete delivery");
     }
 }

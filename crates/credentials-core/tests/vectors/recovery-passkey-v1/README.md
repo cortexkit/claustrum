@@ -1,7 +1,7 @@
 # Recovery passkey v1 vectors
 
 `vectors.json` uses **public test inputs**, including the `00` through `1f`
-recovery key from `recovery-key-v1`. Do not install these keys or reuse these
+recovery key that the sibling `../recovery-key-v1/` vector set also uses. Do not install these keys or reuse these
 nonces. Hex fields are lowercase with no prefix.
 
 Pass the file's `prf_input` unchanged as `eval.first` in the WebAuthn PRF

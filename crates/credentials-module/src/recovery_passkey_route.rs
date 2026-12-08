@@ -178,7 +178,9 @@ mod tests {
         admin_auth::AdminMacKey,
         audit::{AuditCtx, AuditOp},
         key::{MasterKey, MASTER_KEY_LEN},
-        recovery::{RecoveryChange, RecoveryChangeActor},
+        recovery::{
+            overwrite_confirmed_recovery_envelope_for_test, RecoveryChange, RecoveryChangeActor,
+        },
         test_support::TestTempDir,
         RefreshEngine,
     };
@@ -458,11 +460,10 @@ mod tests {
         );
         rig.confirm_key();
         let db = rusqlite::Connection::open(&rig.db).unwrap();
-        db.execute(
-            "UPDATE vault_secrets SET envelope = x'00' WHERE name = 'recovery_key'",
-            [],
-        )
-        .unwrap();
+        assert_eq!(
+            overwrite_confirmed_recovery_envelope_for_test(&db, &[0]).unwrap(),
+            1
+        );
         assert_eq!(
             rig.result(json!({})).await,
             json!({"error": {"code": "recovery_key_unreadable", "class": "permanent"}})
@@ -473,8 +474,9 @@ mod tests {
             json!({"error": {"code": "recovery_change_unfinished", "class": "transient"}})
         );
         rig.store.discard_pending_recovery_key().unwrap();
+        // The pending-row lookup only needs the name column; opening the confirmed row needs the envelope column.
         db.execute(
-            "UPDATE vault_secrets SET envelope = 1 WHERE name = 'recovery_key'",
+            "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope",
             [],
         )
         .unwrap();

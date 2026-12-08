@@ -37,6 +37,9 @@ pub use passkey_file::{
 };
 pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
 pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use rows::overwrite_confirmed_recovery_envelope_for_test;
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,

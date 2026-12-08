@@ -1,0 +1,169 @@
+{
+  "key.create": {
+    "media_false": {
+      "params": {
+        "connect_ref": "install:token-key",
+        "fields": {
+          "issuer_id": "<issuer_id>",
+          "key_id": "<key_id>",
+          "private_key": "<private_key>"
+        },
+        "media": false,
+        "provider": "appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "tokenkey:appstoreconnect",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "key_session": {
+    "media_false": {
+      "login.complete": {
+        "params": {
+          "key": "<api-key>",
+          "session": "00000000000000000000000000000000"
+        },
+        "reply": {
+          "body": {
+            "result": {}
+          },
+          "frame": "Response"
+        }
+      },
+      "login.start": {
+        "params": {
+          "connect_ref": "install:media-no",
+          "id": "apikey:openai",
+          "media": false,
+          "provider": "openai",
+          "replace": false
+        },
+        "reply": {
+          "body": {
+            "result": {
+              "mode": "key",
+              "session": "00000000000000000000000000000000"
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "login.watch": {
+        "params": {
+          "session": "00000000000000000000000000000000"
+        },
+        "replies": [
+          {
+            "body": {
+              "event": "waiting"
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": {
+              "event": "done",
+              "id": "apikey:openai",
+              "identity": {},
+              "notes": [
+                "media_dropped"
+              ]
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": null,
+            "frame": "StreamEnd"
+          }
+        ]
+      }
+    },
+    "media_true": {
+      "login.complete": {
+        "params": {
+          "key": "<api-key>",
+          "session": "00000000000000000000000000000000"
+        },
+        "reply": {
+          "body": {
+            "result": {}
+          },
+          "frame": "Response"
+        }
+      },
+      "login.start": {
+        "params": {
+          "connect_ref": "install:media-yes",
+          "id": "apikey:openai",
+          "media": true,
+          "provider": "openai",
+          "replace": false
+        },
+        "reply": {
+          "body": {
+            "result": {
+              "mode": "key",
+              "session": "00000000000000000000000000000000"
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "login.watch": {
+        "params": {
+          "session": "00000000000000000000000000000000"
+        },
+        "replies": [
+          {
+            "body": {
+              "event": "waiting"
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": {
+              "event": "done",
+              "id": "apikey:openai",
+              "identity": {},
+              "notes": []
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": null,
+            "frame": "StreamEnd"
+          }
+        ]
+      }
+    }
+  },
+  "login.start": {
+    "media_null": {
+      "params": {
+        "connect_ref": "install:media-null",
+        "id": "apikey:openai",
+        "media": null,
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "v": "ck-connect-media-samples/v1"
+}

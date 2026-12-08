@@ -14,7 +14,7 @@ fn private_key() -> p256::SecretKey {
     p256::SecretKey::from_slice(&[42; 32]).unwrap()
 }
 
-fn create_params() -> Value {
+pub(super) fn create_params() -> Value {
     let pem = private_key().to_pkcs8_pem(LineEnding::LF).unwrap();
     json!({"provider":PROVIDER,"fields":{"issuer_id":ISSUER,"key_id":KEY_ID,"private_key":pem.as_str()}})
 }
@@ -58,7 +58,7 @@ async fn refused(rig: &Rig, params: Value, code: &str, field: Option<&str>) -> V
     captured
 }
 
-async fn created(rig: &Rig, params: Value, id: &str) -> (String, Value) {
+pub(super) async fn created(rig: &Rig, params: Value, id: &str) -> (String, Value) {
     let frame = raw_reply(rig, "key.create", params).await;
     assert_eq!(frame.header.ty, FrameType::Response);
     let mut captured = sample(&frame);

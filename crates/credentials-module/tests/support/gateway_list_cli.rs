@@ -316,7 +316,8 @@ fn gateway_list_and_status_below_migration_keep_output_and_schema_unchanged() {
         .iter()
         .any(|(name, _)| name == "credential_gateway_settings"));
 
-    // Pin the pre-gateway human output, not a second rendering of the new metadata.
+    // Keep the pre-gateway inventory bytes. Status also shows the safety defaults
+    // because this store has not recorded either setting.
     let expected_list = concat!(
         "STATE          VER   CREDENTIAL  CATEGORIES  PROVIDERS\n",
         "active         v1    apikey:custom  -  -\n",
@@ -327,7 +328,14 @@ fn gateway_list_and_status_below_migration_keep_output_and_schema_unchanged() {
         (vec!["list"], expected_list.to_string()),
         (
             vec!["status"],
-            format!("vault: ok (1/1 serving)\n\n{expected_list}\nread grants: none\n"),
+            format!(
+                concat!(
+                    "vault: ok (1/1 serving)\n",
+                    "safety: voice and media keys automatic; terminal access changes allowed\n",
+                    "\n{}\nread grants: none\n",
+                ),
+                expected_list
+            ),
         ),
     ] {
         let out = run(&vault, None, &args);

@@ -83,6 +83,7 @@ async fn gateway_scoped_vectors_are_producer_generated_and_pinned() {
             id,
             &VaultRecord::new_static(CredentialKind::ApiKey, "vector", b"vector-test-key".to_vec(), None),
             &input, &["anthropic-gw-acme".into()], AuditCtx::admin(AuditOp::Put),
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
         ).unwrap();
         let incarnation = format!("{:032x}", index + 1);
         rig.store.force_credential_incarnation_for_test(id, &incarnation);

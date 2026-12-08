@@ -840,9 +840,16 @@ impl EncryptedStore {
     /// paths that must audit atomically use [`append_audit_tx`] inside their own
     /// transaction.
     pub fn append_audit(&self, record: &AuditRecord) -> Result<AuditEntry, StoreOpError> {
+        self.append_audit_approved(record, crate::admin_approval::ApprovalGuard::EXEMPT)
+    }
+
+    pub(crate) fn append_audit_approved(
+        &self,
+        record: &AuditRecord,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<AuditEntry, StoreOpError> {
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| append_audit_tx(tx, &audit_key, record))
-            .map_err(StoreOpError::from)
+        self.fenced_write_approved(approval, |tx| append_audit_tx(tx, &audit_key, record))
     }
 
     /// Record a confirmed relay slot open without storing any credential or slot URL.

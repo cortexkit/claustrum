@@ -438,6 +438,7 @@ fn policy_root_mutations_are_refused_before_duplicate_or_not_found_checks() {
                     mode,
                 },
                 "operator",
+                crate::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap_err();
             assert_eq!(
@@ -450,7 +451,13 @@ fn policy_root_mutations_are_refused_before_duplicate_or_not_found_checks() {
             AdminOpBody::Invalidate { v, id: id.clone() },
             AdminOpBody::Remove { v, id },
         ] {
-            let error = apply(&store, op, "operator").unwrap_err();
+            let error = apply(
+                &store,
+                op,
+                "operator",
+                crate::admin_approval::ApprovalContext::Exempt,
+            )
+            .unwrap_err();
             assert_eq!(
                 error.wire_code(),
                 Some("policy_root_protected"),

@@ -8024,6 +8024,7 @@ mod tests {
                         enabled,
                     },
                     "offline-cli",
+                    credentials_core::admin_approval::ApprovalContext::Offline,
                 )
                 .unwrap()["changed"],
                 true
@@ -11403,6 +11404,7 @@ mod tests {
                         operation,
                     },
                     "test",
+                    credentials_core::admin_approval::ApprovalContext::Exempt,
                 )
                 .expect("create exact grant");
             }
@@ -11413,6 +11415,7 @@ mod tests {
                 v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1,
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .expect("status");
         let mut grants = status["read_grants"]
@@ -13398,7 +13401,13 @@ mod tests {
         if let AdminOpBody::EnrollApprove { request_id: id, .. } = &mut op {
             *id = request_id;
         }
-        let mut reply = apply(&store, op, "operator").unwrap();
+        let mut reply = apply(
+            &store,
+            op,
+            "operator",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
         assert_eq!(reply["display_name"], "Approved Pi label");
         reply["enrollment_id"] = "enrollment-id".into();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -19081,6 +19090,7 @@ mod tests {
                     v: ADMIN_OP_SCHEMA_V1,
                 },
                 "operator",
+                credentials_core::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap();
             assert_eq!(result["credential_id"], "signing:policy-root:1");

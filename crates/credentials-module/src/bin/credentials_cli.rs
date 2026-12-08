@@ -2161,7 +2161,13 @@ fn commit_offline_login_deposit(
 ) -> Result<serde_json::Value, CliError> {
     let store = open_for_admin_with_key(global, true, Some(key))?;
     login_shared::commit_deposit(op, id, ids, |op| {
-        credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)
+        credentials_core::admin_ops::apply(
+            &store,
+            op,
+            "offline-cli",
+            credentials_core::admin_approval::ApprovalContext::Offline,
+        )
+        .map_err(CliError::Store)
     })
     .map_err(|error| match error {
         DepositError::Store(error) => error,
@@ -2306,7 +2312,13 @@ fn commit_admin_with_key(
     #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
     credentials_core::test_support::windows_runtime_pause("writer")
         .map_err(|e| CliError::Io(e.to_string()))?;
-    credentials_core::admin_ops::apply(&store, op, "offline-cli").map_err(CliError::Store)
+    credentials_core::admin_ops::apply(
+        &store,
+        op,
+        "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
+    )
+    .map_err(CliError::Store)
 }
 
 /// Open the vault for an admin write: resolve the master key (proof of possession)

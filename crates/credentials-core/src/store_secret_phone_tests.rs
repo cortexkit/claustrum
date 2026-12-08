@@ -649,7 +649,13 @@ fn multi_host_setting_changes_are_persisted_and_audited_once() {
             })
             .unwrap();
         assert_eq!(
-            crate::admin_ops::apply(&store, op, "offline-cli").unwrap(),
+            crate::admin_ops::apply(
+                &store,
+                op,
+                "offline-cli",
+                crate::admin_approval::ApprovalContext::Offline
+            )
+            .unwrap(),
             json!({"multi_host": enabled, "changed": changed}),
         );
         assert_eq!(
@@ -817,11 +823,23 @@ fn phone_gate_persists_and_defaults_off_and_audits_once() {
         enabled: true,
     };
     assert_eq!(
-        crate::admin_ops::apply(&store, op.clone(), "offline-cli").unwrap()["changed"],
+        crate::admin_ops::apply(
+            &store,
+            op.clone(),
+            "offline-cli",
+            crate::admin_approval::ApprovalContext::Offline
+        )
+        .unwrap()["changed"],
         true
     );
     assert_eq!(
-        crate::admin_ops::apply(&store, op, "offline-cli").unwrap()["changed"],
+        crate::admin_ops::apply(
+            &store,
+            op,
+            "offline-cli",
+            crate::admin_approval::ApprovalContext::Offline
+        )
+        .unwrap()["changed"],
         false
     );
     assert!(store.secret_phone_mapping().unwrap());
@@ -1552,7 +1570,13 @@ fn basic_auth_setting_defaults_off_and_audits_only_changes() {
         assert_eq!(op.lock_id(), None);
         assert!(!op.requires_daemon());
         assert_eq!(
-            crate::admin_ops::apply(&store, op, "offline-cli").unwrap(),
+            crate::admin_ops::apply(
+                &store,
+                op,
+                "offline-cli",
+                crate::admin_approval::ApprovalContext::Offline
+            )
+            .unwrap(),
             json!({"basic_auth": enabled, "changed": changed})
         );
         assert_eq!(

@@ -473,7 +473,26 @@ impl EncryptedStore {
         to: &ModuleSecretOwner,
         ctx: AuditCtx<'_>,
     ) -> Result<usize, ModuleSecretError> {
-        self.module_secret_write(|tx| {
+        self.move_module_secrets_approved(
+            from,
+            to,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .map_err(|error| match error {
+            StoreOpError::ModuleSecret(error) => error,
+            _ => ModuleSecretError::Store,
+        })
+    }
+
+    pub(crate) fn move_module_secrets_approved(
+        &self,
+        from: &ModuleSecretOwner,
+        to: &ModuleSecretOwner,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<usize, StoreOpError> {
+        let move_rows = |tx: &rusqlite::Transaction<'_>| -> Result<usize, ModuleSecretError> {
             if from == to {
                 return Err(ModuleSecretError::InvalidParams);
             }
@@ -534,6 +553,15 @@ impl EncryptedStore {
                 )?;
             }
             Ok(rows.len())
+        };
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            Ok(move_rows(tx).map_err(StoreOpError::ModuleSecret))
+        })
+        .map_err(|error| match error {
+            StoreOpError::ApprovalStale
+            | StoreOpError::ApprovalRequiresVault
+            | StoreOpError::ModuleSecret(_) => error,
+            _ => StoreOpError::ModuleSecret(ModuleSecretError::Store),
         })
     }
 }

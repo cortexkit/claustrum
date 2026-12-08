@@ -47,6 +47,7 @@ use crate::{
     route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
     ModuleError, RouteEpochs, RouteRequest,
 };
+use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 
 // THRESHOLD: starting, live and committing work all spend the same vault slots.
 const MAX_ACTIVE_LOGINS: usize = 4;
@@ -1007,12 +1008,24 @@ impl KeyCreate {
                 provider_id,
                 settings,
             } => (
-                store.gateway_create_audited(&self.id, &record, &settings, &[provider_id], ctx)?,
+                store.gateway_create_audited(
+                    &self.id,
+                    &record,
+                    &settings,
+                    &[provider_id],
+                    ctx,
+                    ApprovalGuard::EXEMPT,
+                )?,
                 false,
             ),
-            KeySettings::RegisteredDefaults { media } => {
-                store.create_with_registered_defaults_audited(&self.id, &record, ctx, media)?
-            }
+            KeySettings::RegisteredDefaults { media } => store
+                .create_with_registered_defaults_audited(
+                    &self.id,
+                    &record,
+                    ctx,
+                    media,
+                    ApprovalGuard::EXEMPT,
+                )?,
         };
         Ok(key_created_reply(&self.id, &incarnation, media_dropped))
     }
@@ -1835,6 +1848,7 @@ fn commit_locked(
                     reference,
                     actor,
                     media,
+                    ApprovalGuard::EXEMPT,
                 )
                 .map_err(|error| DepositError::Store(AdminApplyError::Store(error)))?;
             if media_dropped {
@@ -1853,8 +1867,9 @@ fn commit_locked(
                 },
                 _ => login_shared::store_op(&id, record, audit, mode),
             };
-            let (result, sealed_identity) = apply_unlocked_with_deposit_identity(store, op, actor)
-                .map_err(DepositError::Store)?;
+            let (result, sealed_identity) =
+                apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+                    .map_err(DepositError::Store)?;
             if result["media_dropped"] == true {
                 notes.push("media_dropped");
             }
@@ -1867,7 +1882,8 @@ fn commit_locked(
             }
         }
         login_shared::set_deposit_providers(&id, &ids, |op| {
-            apply_unlocked_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+                .map(|(result, _)| result)
         })
     })();
     match result {

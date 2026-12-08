@@ -47,6 +47,7 @@ fn insert(store: &EncryptedStore, id: &str, replace: bool) -> String {
                 TokenKeyWriteMode::Create { media: None }
             },
             "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap()
         .0

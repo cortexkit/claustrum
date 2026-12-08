@@ -79,6 +79,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `condition_link_refused` | permanent | a condition report carried a link that its reason does not permit or that failed the link rules |
 | `condition_home_owned` | permanent | the operator tried to clear a condition on a shared copy instead of at its home |
 | `kind_mismatch` | permanent | replacement cannot change a stored credential's kind; no record, handle, or audit change |
+| `approval_stale` | transient | the admin transaction would add effects not covered by the `ck auth` confirmation |
 | `too_many_items` | context_overflow | a batch exceeded the per-request cap |
 | `sign_payload_too_large` | context_overflow | a sign payload or the combined `credential.open` fields exceeded 1 MiB (`MAX_SIGN_PAYLOAD`) |
 | `seal_input_too_large` | context_overflow | a `credential.seal` plaintext over 64 KiB, or info or aad over 1 KiB |
@@ -94,7 +95,7 @@ or an operator replacement must resolve that intent before the credential is ser
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
 `invalid_provider_id`, `invalid_credential_id`, `invalid_principal`, `invalid_plan_tier`,
-`enrollment_name_has_grants`, `hub_audience_reserved`, `condition_home_owned`, and `kind_mismatch` are store-taxonomy
+`enrollment_name_has_grants`, `hub_audience_reserved`, `condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
 refusals (`StoreOpError::wire_code` in `credentials-core/src/store.rs`). A read never
 produces them. Every other code in the table is a `ReadError` the read surface emits;
 `read_error_wire_codes_are_golden_and_match_the_doc_table` in `read_surface.rs` checks
@@ -104,6 +105,15 @@ For `kind_mismatch`, `admin.op` returns the existing `admin_refused` route Error
 message `kind_mismatch/permanent: '<id>' holds a <kind>; remove it first with ck auth remove --id <id> to store a different kind.`
 Older `ck auth` clients display that message without decoding the code. A replace that
 already supported repairing unreadable records still does: there is no readable kind to compare.
+
+Refusals of the computer's confirmation for `ck auth` also use `admin_refused` with a
+`code/class` message.
+`approval_declined/permanent` means the operator declined or is in confirmation backoff.
+`approval_unavailable/transient: reason=<reason>` means the check could not complete.
+The vault publishes only `route_closed`, `caller_cancelled`, `module_closed`, `timeout`,
+`provider_error`, `summary_invalid`, `not_permitted`, `unsupported_platform`, or a
+presence-unavailable reason of 1–32 ASCII lowercase letters and underscores (such as
+`app_only`). `approval_requires_vault` is an offline refusal, not a route error.
 
 **On an unknown class:** render a generic degraded state. Do not fall back to the
 nearest known class — each known class carries an actionable remedy, and applying the

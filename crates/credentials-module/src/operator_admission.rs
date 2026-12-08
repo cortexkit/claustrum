@@ -5,7 +5,7 @@
 //! `OperatorBind::admits(channel, epoch, params, is_live)` on that same token before
 //! decoding typed params. The caller supplies the live route-epoch check.
 //! A login commit that already holds the id lock uses
-//! `admin_surface::apply_unlocked(&EncryptedStore, AdminOpBody, &str) -> Result<Value, AdminApplyError>`;
+//! `admin_surface::apply_unlocked`;
 //! the function validates and applies one op without acquiring another lock.
 
 use std::collections::HashMap;
@@ -137,7 +137,14 @@ pub async fn execute_operator_op(
             return Some(reply);
         }
     }
-    match admin.dispatch(op, bind.actor(), Some((bind, epochs))).await {
+    match admin
+        .dispatch(
+            op,
+            bind.actor(),
+            crate::admin_surface::AdminAdmission::Exempt(Some((bind, epochs))),
+        )
+        .await
+    {
         AdminDispatch::Local(Ok(result)) => Some(result),
         AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
         AdminDispatch::BindChanged => None,
@@ -242,6 +249,8 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         // Refuse safely if that mapping is missing; listing the variants here makes
         // a new variant require an explicit mapping decision.
         E::ModuleSecret(_)
+        | E::ApprovalStale
+        | E::ApprovalRequiresVault
         | E::InvalidAgentSsh
         | E::SigningKeyNotFound
         | E::NotSigningKey

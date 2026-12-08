@@ -28,6 +28,7 @@ fn write(store: &EncryptedStore, replace: bool) -> Result<String, StoreOpError> 
                 TokenKeyWriteMode::Create { media: None }
             },
             "conn-7",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .map(|(incarnation, _)| incarnation)
 }
@@ -225,6 +226,7 @@ fn token_key_admin_store_rejects_reserved_kind_and_ids() {
                     mode,
                 },
                 "test",
+                crate::admin_approval::ApprovalContext::Exempt,
             )
             .unwrap_err();
             assert_eq!(error.wire_code(), Some("kind_mismatch"));

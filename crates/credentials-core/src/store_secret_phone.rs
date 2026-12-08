@@ -218,11 +218,25 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_secret_multi_host_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_multi_host_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.set_secret_feature_audited(
             MULTI_HOST_SETTING,
             AuditOp::SecretMultiHostSet,
             enabled,
             ctx,
+            approval,
         )
     }
 
@@ -231,11 +245,25 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_secret_local_programs_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_local_programs_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.set_secret_feature_audited(
             LOCAL_PROGRAMS_SETTING,
             AuditOp::SecretLocalProgramsSet,
             enabled,
             ctx,
+            approval,
         )
     }
 
@@ -244,11 +272,25 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_secret_basic_auth_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_basic_auth_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.set_secret_feature_audited(
             BASIC_AUTH_SETTING,
             AuditOp::SecretBasicAuthSet,
             enabled,
             ctx,
+            approval,
         )
     }
 
@@ -258,8 +300,9 @@ impl EncryptedStore {
         op: AuditOp,
         enabled: bool,
         ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             let wanted = if enabled { "true" } else { "false" };
             let old: Option<rusqlite::types::Value> = tx.query_row(
                 "SELECT value FROM settings WHERE name=?1",
@@ -286,7 +329,7 @@ impl EncryptedStore {
                 alarm: ctx.alarm,
             })?;
             Ok(true)
-        }).map_err(StoreOpError::from)
+        })
     }
 
     /// Read the persisted gate values for diagnostics, including external store damage.
@@ -303,15 +346,17 @@ impl EncryptedStore {
 
     pub(in crate::store) fn write_mapping_gates<T>(
         &self,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
         write: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
-    ) -> Result<T, StoreError> {
+    ) -> Result<T, StoreOpError> {
         // Serialize gate writers through publication so a slower writer cannot
         // overwrite the snapshot of a later commit. Readers never take this lock.
         let _writer = self
             .mapping_gate_writes
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        self.fenced_write_after_commit(
+        self.fenced_write_after_commit_approved(
+            approval,
             |tx| Ok((write(tx)?, mapping_gates_from_conn(tx).ok())),
             |(_, gates)| *self.mapping_gates.lock().unwrap_or_else(|p| p.into_inner()) = *gates,
         )
@@ -342,7 +387,20 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.write_mapping_gates(|tx| {
+        self.set_secret_phone_mapping_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_phone_mapping_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
+        self.write_mapping_gates(approval, |tx| {
             let wanted = if enabled { "true" } else { "false" };
             let old: Option<String> = tx.query_row("SELECT value FROM settings WHERE name = ?1", [PHONE_MAPPING_SETTING], |r| r.get(0)).optional()?;
             if old.as_deref() == Some(wanted) { return Ok(false); }
@@ -351,7 +409,7 @@ impl EncryptedStore {
             agent_secret::push_field(&mut payload,wanted.as_bytes());
             append_audit_tx(tx,&self.audit_key,&AuditRecord {op:AuditOp::SecretPhoneGateSet,credential_id:None,payload_hash:Some(hex(&payload_hash(&payload))),actor:ctx.actor.to_string(),alarm:ctx.alarm})?;
             Ok(true)
-        }).map_err(StoreOpError::from)
+        })
     }
 
     pub fn observe_secret_phone(

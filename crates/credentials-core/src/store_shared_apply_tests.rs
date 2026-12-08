@@ -136,6 +136,7 @@ fn direct_grant_validation_keeps_principal_before_category() {
             operation: GrantOperation::Read,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(matches!(admin, Err(StoreOpError::InvalidCategoryName)));
     assert!(store.list_read_grants().unwrap().is_empty());
@@ -155,6 +156,7 @@ fn admin_apply_still_creates_a_sign_grant() {
             operation: GrantOperation::Sign,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(result, json!({"grant_created": true}));

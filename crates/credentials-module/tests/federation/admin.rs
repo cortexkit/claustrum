@@ -93,21 +93,11 @@ static CHANNEL: AtomicU16 = AtomicU16::new(100);
 impl Vault {
     fn open(fixture: &VaultFixture, budget: Option<Duration>) -> Self {
         let home_store = HomeStore::open(&fixture.data_dir);
-        let key = MasterKey::from_bytes(MASTER_KEY);
-        let mut admin = AdminSurface::new(
-            Arc::clone(&home_store.engine),
-            AdminMacKey::derive(&key),
-            VAULT_ID,
-            key.key_id(),
-        );
-        if let Some(budget) = budget {
-            admin = admin.with_federation_budget(budget);
-        }
-        assert!(admin.home().attach_outbound(fixture.outbound.clone()));
+        let admin = authenticated_surface(&home_store, fixture, budget);
         Self {
             member: fixture.member.member_id.clone(),
             home_store,
-            admin: Arc::new(admin),
+            admin,
         }
     }
 
@@ -165,6 +155,25 @@ impl Vault {
         let admin = Arc::clone(&self.admin);
         tokio::spawn(async move { run_on(&admin, &op).await })
     }
+}
+
+pub(super) fn authenticated_surface(
+    home: &HomeStore,
+    fixture: &VaultFixture,
+    budget: Option<Duration>,
+) -> Arc<AdminSurface> {
+    let key = MasterKey::from_bytes(MASTER_KEY);
+    let mut admin = AdminSurface::new(
+        Arc::clone(&home.engine),
+        AdminMacKey::derive(&key),
+        VAULT_ID,
+        key.key_id(),
+    );
+    if let Some(budget) = budget {
+        admin = admin.with_federation_budget(budget);
+    }
+    assert!(admin.home().attach_outbound(fixture.outbound.clone()));
+    Arc::new(admin)
 }
 
 pub(super) async fn run_on(admin: &AdminSurface, op: &AdminOpBody) -> AdminOutcome {
@@ -258,7 +267,7 @@ async fn online_admin_replace_refuses_a_kind_change_without_writing() {
 }
 
 /// `peer_keys_read`'s reply announcing `public_hex` for `member`, in callosum's shape.
-fn peer_keys_reply(member: &str, public_hex: &str) -> Value {
+pub(super) fn peer_keys_reply(member: &str, public_hex: &str) -> Value {
     let fingerprint = member.strip_prefix("fed-computer:").unwrap();
     json!({ "peers": [{
         "fingerprint": fingerprint,
@@ -724,6 +733,7 @@ async fn home_set_checks_the_member_against_callosum_and_stores_this_vault_as_se
         a.store(),
         home_set(SecretHomeTarget::Unset),
         "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
     )
     .unwrap();
     assert_eq!(cleared, json!({ "home_member": null, "changed": true }));
@@ -888,7 +898,12 @@ async fn a_remote_role_vault_refuses_puts_and_deposits_but_allows_cleanup() {
     let elsewhere = format!("secret_home_elsewhere/permanent: remedy_member={OTHER_HOME}");
 
     assert_eq!(refusal(a.run(&secret_put_op("new-key")).await), elsewhere);
-    match credentials_core::admin_ops::apply(a.store(), secret_put_op("new-key"), "offline-cli") {
+    match credentials_core::admin_ops::apply(
+        a.store(),
+        secret_put_op("new-key"),
+        "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
+    ) {
         Err(error) => assert_eq!(error.to_string(), elsewhere),
         Ok(value) => panic!("offline put stored {value}"),
     }
@@ -1248,6 +1263,53 @@ async fn send_and_accept_run_through_the_admin_hook() {
     assert_eq!(pending[0]["sender"], a.member.as_str());
     let transfer_id = pending[0]["transfer_id"].as_str().unwrap().to_string();
 
+    let lookup = Held::new();
+    vaults
+        .callosum
+        .answer(TARGET_MODULE, PEER_KEYS_READ, Reply::Hold(lookup.clone()));
+    let mut stale = b.spawn(AdminOpBody::TransferAccept {
+        v: ADMIN_OP_SCHEMA_V2,
+        transfer_id: transfer_id.clone(),
+        from: a.member.clone(),
+        replace: false,
+    });
+    lookup.arrived_before(&mut stale).await;
+    let lowerings = b
+        .store()
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    b.store().record_safety_lowerings(lowerings).unwrap();
+    let before = b.store().audit_tip().unwrap();
+    lookup.release(Reply::Ok(peer_keys_reply(&a.member, &a_public)));
+    assert_eq!(
+        refusal(wait_for_signal(stale).await.unwrap()),
+        "approval_stale/transient"
+    );
+    let row = b
+        .store()
+        .incoming_transfer(&a.member, &transfer_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.state,
+        credentials_core::federation::IncomingTransferState::Pending
+    );
+    assert!(matches!(
+        b.store().meta(API_ID),
+        Err(StoreOpError::NotFound)
+    ));
+    assert_eq!(b.store().audit_tip().unwrap(), before);
+    let lowerings = b
+        .store()
+        .record_safety_raises(credentials_core::settings::SafetySettings::default())
+        .unwrap();
+    b.store().record_safety_lowerings(lowerings).unwrap();
+    vaults.callosum.answer(
+        TARGET_MODULE,
+        PEER_KEYS_READ,
+        Reply::Ok(peer_keys_reply(&a.member, &a_public)),
+    );
+
     let store = b.store();
     store
         .create(
@@ -1580,6 +1642,39 @@ async fn remote_add_stores_the_home_description_and_refuses_an_unregistered_adap
 }
 
 #[tokio::test]
+async fn remote_add_decline_makes_no_outbound_calls() {
+    use claustrum_module_probe::operator_confirmation::{refused, StandIn};
+    let (_root, vaults, _a, b) = remote_rig("admin-remote-decline", LOGIN_ID, "anthropic").await;
+    assert!(b
+        .admin
+        .attach_remote_reader(reader(&b, &vaults.b, &FAKE_ADAPTERS)));
+    b.store()
+        .record_safety_raises(credentials_core::settings::SafetySettings::STRICT)
+        .unwrap();
+    let confirmer = StandIn::attach(
+        &b.admin,
+        Ok(refused(
+            subc_protocol::error_codes::OPERATOR_DECLINED,
+            json!({"reason":"person"}),
+        )),
+        None,
+    );
+    let before = vaults.callosum.methods(TARGET_MODULE);
+    let result = b
+        .run(&AdminOpBody::RemoteAdd {
+            v: ADMIN_OP_SCHEMA_V2,
+            credential_id: LOGIN_ID.into(),
+            home: vaults.home_member().into(),
+        })
+        .await;
+    assert_eq!(refusal(result), "approval_declined/permanent");
+    assert_eq!(confirmer.requests.lock().unwrap().len(), 1);
+    assert_eq!(vaults.callosum.methods(TARGET_MODULE), before);
+    assert!(b.store().remote_record(LOGIN_ID).unwrap().is_none());
+    assert_eq!(audit_count(b.store(), AuditOp::RemoteAdd), 0);
+}
+
+#[tokio::test]
 async fn remote_add_provider_ids_seed_from_catalog_and_remain_operator_editable() {
     let id = "oauth:xai";
     let (_root, vaults, _a, b) = remote_rig("admin-remote-catalog", id, "xai").await;
@@ -1696,7 +1791,12 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
     for op in ops {
         assert!(op.requires_daemon(), "{op:?}");
         let name = format!("{op:?}");
-        match credentials_core::admin_ops::apply(store, op, "offline-cli") {
+        match credentials_core::admin_ops::apply(
+            store,
+            op,
+            "offline-cli",
+            credentials_core::admin_approval::ApprovalContext::Offline,
+        ) {
             Err(credentials_core::store::StoreOpError::Encode(message)) => {
                 assert!(
                     message.starts_with(FEDERATION_REQUIRES_DAEMON),

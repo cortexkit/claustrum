@@ -624,6 +624,7 @@ impl EncryptedStore {
         })?
     }
 
+    #[cfg(test)]
     pub(crate) fn grant_create_v2(
         &self,
         principal_kind: &str,
@@ -633,8 +634,31 @@ impl EncryptedStore {
         operation: GrantOperation,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
+        self.grant_create_v2_approved(
+            principal_kind,
+            principal_id,
+            selector_kind,
+            selector,
+            operation,
+            actor,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grant_create_v2_approved(
+        &self,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<serde_json::Value, StoreOpError> {
         let now = now_ms();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             self.grant_create_v2_tx(
                 tx,
                 ApplyAuthority::AdminMac,
@@ -1283,6 +1307,23 @@ impl EncryptedStore {
         categories: &[String],
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_categories_audited_approved(
+            credential_id,
+            mode,
+            categories,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_categories_audited_approved(
+        &self,
+        credential_id: &str,
+        mode: SetCategoryMode,
+        categories: &[String],
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         if credential_id.contains('|') {
             return Err(StoreOpError::InvalidCredentialId);
         }
@@ -1294,7 +1335,7 @@ impl EncryptedStore {
             requested.insert(category.clone());
         }
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             // Operator remote categories belong to this vault. A home-watch row's
             // categories are whatever the home computer last listed for it, so they
             // change only when the home changes its own record and the watch
@@ -1416,8 +1457,25 @@ impl EncryptedStore {
         provider_ids: &[String],
         ctx: AuditCtx<'_>,
     ) -> Result<Vec<String>, StoreOpError> {
+        self.set_providers_audited_approved(
+            credential_id,
+            mode,
+            provider_ids,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_providers_audited_approved(
+        &self,
+        credential_id: &str,
+        mode: SetProvidersMode,
+        provider_ids: &[String],
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<Vec<String>, StoreOpError> {
         crate::provider_ids::check_provider_ids(provider_ids)?;
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             self.set_providers_in_tx(tx, credential_id, mode, provider_ids, ctx)
         })?
     }
@@ -1589,8 +1647,17 @@ impl EncryptedStore {
         force: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<usize, StoreOpError> {
+        self.reclassify_audited_approved(force, ctx, crate::admin_approval::ApprovalGuard::EXEMPT)
+    }
+
+    pub(crate) fn reclassify_audited_approved(
+        &self,
+        force: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<usize, StoreOpError> {
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             let mut ids_stmt = tx.prepare("SELECT credential_id FROM credentials ORDER BY credential_id")?;
             let ids = ids_stmt
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -1711,6 +1778,5 @@ impl EncryptedStore {
             }
             Ok(changed)
         })
-        .map_err(StoreOpError::from)
     }
 }

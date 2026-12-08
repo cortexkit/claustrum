@@ -255,10 +255,13 @@ impl crate::desktop_confirm::OperatorConfirmation for RegistrationClaims {
         // Match the SDK's deadline for the daemon prompt, including queueing the request.
         let body = serde_json::to_value(request)
             .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        let reply = tokio::time::timeout(Duration::from_secs(290), self.control_call(&body, true))
-            .await
-            .map_err(|_| ConfirmFailure::Unavailable("timeout"))?
-            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        let reply = tokio::time::timeout(
+            crate::desktop_confirm::OPERATOR_CONFIRM_DEADLINE,
+            self.control_call(&body, true),
+        )
+        .await
+        .map_err(|_| ConfirmFailure::Unavailable("timeout"))?
+        .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
         if reply.header.ty == FrameType::Error {
             let refused = serde_json::from_slice::<ErrorBody>(&reply.body)
                 .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;

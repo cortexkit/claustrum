@@ -67,6 +67,8 @@ mod migrations;
 #[path = "store_enrollment.rs"]
 mod enrollment;
 
+#[path = "admin_approval.rs"]
+pub mod admin_approval;
 #[path = "admin_widening.rs"]
 pub mod admin_widening;
 #[path = "store_grants.rs"]
@@ -877,6 +879,8 @@ pub fn refresh_token_hash(refresh_token: &str) -> String {
 /// A store operation failure. Distinct, typed, fail-closed — never a panic.
 #[derive(Debug)]
 pub enum StoreOpError {
+    ApprovalStale,
+    ApprovalRequiresVault,
     /// A module-secret refusal, shared by operator and module-owned operations.
     ModuleSecret(module_secrets::ModuleSecretError),
     /// SSH enrollment is malformed or was supplied through a generic record write.
@@ -1112,6 +1116,8 @@ impl std::fmt::Display for StoreOpError {
                  flow_grants={flow_grants} pending_requests={pending_requests}; delete the \
                  secrets on this vault before naming another member as the home"
             ),
+            StoreOpError::ApprovalStale => f.write_str("approval_stale"),
+            StoreOpError::ApprovalRequiresVault => f.write_str("approval_requires_vault"),
             StoreOpError::NotFound => f.write_str("credential not found"),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
@@ -1246,6 +1252,8 @@ impl StoreOpError {
     /// Stable refusal code for typed operator refusals.
     pub fn wire_code(&self) -> Option<&'static str> {
         match self {
+            Self::ApprovalStale => Some("approval_stale"),
+            Self::ApprovalRequiresVault => Some("approval_requires_vault"),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh => Some("invalid_params"),
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
@@ -1295,6 +1303,7 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
+            Self::ApprovalStale => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }

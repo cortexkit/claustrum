@@ -555,7 +555,12 @@ fn route_reply(
                 AdminOpBody::Status { .. } | AdminOpBody::SetProviders { .. } => {}
                 _ => panic!("unexpected admin op"),
             }
-            match admin_ops::apply(store, op, "media-cli-test") {
+            match admin_ops::apply(
+                store,
+                op,
+                "media-cli-test",
+                credentials_core::admin_approval::ApprovalContext::Exempt,
+            ) {
                 Ok(result) => json!({"result": result}),
                 Err(error) => return (FrameType::Error, json!({"message": error.to_string()})),
             }

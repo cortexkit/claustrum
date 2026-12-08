@@ -15,6 +15,8 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::admin_approval::{ApprovalContext, ApprovalGuard};
+use crate::admin_widening::WideningClass;
 use crate::agent_policy::Binding;
 use crate::agent_secret::SecretPut;
 use crate::audit::AuditRecord;
@@ -1876,8 +1878,9 @@ pub fn apply(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
+    context: ApprovalContext<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
-    apply_with_deposit_identity(store, op, actor).map(|(result, _)| result)
+    apply_with_deposit_identity(store, op, actor, context).map(|(result, _)| result)
 }
 
 /// Apply an op and return the identity sealed by a create or unconditional
@@ -1886,12 +1889,61 @@ pub fn apply_with_deposit_identity(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
+    context: ApprovalContext<'_>,
 ) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
     let mut identity = None;
-    let result = apply_inner(store, op, actor, &mut identity)?;
+    let result = apply_inner(store, op, actor, context, &mut identity)?;
     Ok((result, identity))
 }
 
+impl AdminOpBody {
+    /// Keep put validation ahead of the confirmation prompt. Preview has no material.
+    pub fn validate_before_approval(&self) -> Result<(), StoreOpError> {
+        if matches!(self, Self::SecretPut { .. }) {
+            EncryptedStore::validate_secret_put(
+                &self.clone().into_secret_put().expect("matched SecretPut"),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn into_secret_put(self) -> Option<SecretPut> {
+        let AdminOpBody::SecretPut {
+            kind,
+            name,
+            host,
+            path_prefix,
+            location,
+            origin,
+            rules,
+            origins,
+            material_b64url,
+            program,
+            r#use,
+            targets,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(SecretPut {
+            kind,
+            name,
+            host,
+            path_prefix,
+            location,
+            origin,
+            rules,
+            origins,
+            material_b64url,
+            program,
+            r#use,
+            targets,
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_store(
     store: &EncryptedStore,
     id: &str,
@@ -1899,6 +1951,7 @@ fn apply_store(
     ctx: AuditCtx<'_>,
     mode: StoreMode,
     media: Option<bool>,
+    approval: ApprovalGuard<'_>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     crate::store::refuse_token_key_deposit(id, record.kind)?;
@@ -1906,19 +1959,20 @@ fn apply_store(
     match mode {
         StoreMode::Create => {
             let (identity, media_dropped) =
-                store.create_audited_with_identity(id, record, ctx, media)?;
+                store.create_audited_with_identity(id, record, ctx, media, approval)?;
             *deposit_identity = Some(identity);
             if media_dropped {
                 return Ok(serde_json::json!({"stored": true, "media_dropped": true}));
             }
         }
         StoreMode::ReplaceUnconditional => {
-            *deposit_identity = Some(store.overwrite_audited_with_identity(id, record, true, ctx)?);
+            *deposit_identity =
+                Some(store.overwrite_audited_with_identity(id, record, true, ctx, approval)?);
         }
         StoreMode::ReplaceCas { expected_hash_hex } => {
             let expected = decode_hash32(&expected_hash_hex)
                 .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
-            store.overwrite_cas_audited(id, record, &expected, ctx)?;
+            store.overwrite_cas_audited_approved(id, record, &expected, ctx, approval)?;
         }
     }
     Ok(serde_json::json!({"stored": true}))
@@ -1928,6 +1982,7 @@ fn apply_inner(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
+    context: ApprovalContext<'_>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     if !op.has_valid_schema_version() {
@@ -1946,6 +2001,15 @@ fn apply_inner(
     if op.requires_daemon() {
         return Err(requires_daemon_refusal(&op));
     }
+    if matches!(context, ApprovalContext::Offline) {
+        op.validate_before_approval()?;
+    }
+    let checked_op = (!matches!(context, ApprovalContext::Exempt)
+        && op.widening_class() != WideningClass::Never)
+        .then(|| op.clone());
+    let approval = checked_op.as_ref().map_or(ApprovalGuard::EXEMPT, |op| {
+        ApprovalGuard::for_op(op, context)
+    });
     match op {
         AdminOpBody::PolicyRootInit { .. } => store.init_policy_root_admin(actor),
         AdminOpBody::PolicyRootShow { .. } => store.show_policy_root_admin(),
@@ -1956,10 +2020,11 @@ fn apply_inner(
             store.prepare_github_app_manifest(&agent)
         }
         AdminOpBody::SshKeyAgentAllow { id, targets, .. } => {
-            let enrollment = store.set_agent_ssh_audited(
+            let enrollment = store.set_agent_ssh_audited_approved(
                 &id,
                 Some(crate::record::AgentSsh { targets }),
                 actor,
+                approval,
             )?;
             Ok(serde_json::json!({"targets": enrollment.map(|e| e.targets).unwrap_or_default()}))
         }
@@ -1968,18 +2033,18 @@ fn apply_inner(
             Ok(serde_json::json!({"targets": []}))
         }
         AdminOpBody::ManifestImport { envelope, .. } => {
-            store.import_gh_manifest_admin(&envelope, actor)
+            store.import_gh_manifest_admin(&envelope, actor, approval)
         }
         AdminOpBody::ManifestSign {
             manifest_bytes,
             approver,
             ..
-        } => store.sign_gh_manifest_admin(&manifest_bytes, &approver, actor),
+        } => store.sign_gh_manifest_admin(&manifest_bytes, &approver, actor, approval),
         AdminOpBody::GitHubBindingPreview { change, .. } => {
             store.preview_github_binding_admin(&change)
         }
         AdminOpBody::GitHubBindingCommit { change, base, .. } => {
-            store.commit_github_binding_admin(&change, base, actor)
+            store.commit_github_binding_admin(&change, base, actor, approval)
         }
         AdminOpBody::ManifestExport { version, .. } => {
             let envelope = store.export_gh_manifest_admin(version)?;
@@ -1996,9 +2061,10 @@ fn apply_inner(
             Ok(serde_json::json!({"retired": true, "member_id": member_id}))
         }
         AdminOpBody::ManifestOneTapSet { enabled, .. } => {
-            let changed = store.set_manifest_one_tap_audited(
+            let changed = store.set_manifest_one_tap_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::GhManifestOneTapSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"one_tap": enabled, "changed": changed}))
         }
@@ -2010,7 +2076,13 @@ fn apply_inner(
             manifest_version,
             approver,
             ..
-        } => store.sign_agent_policy_admin(&policy_bytes, manifest_version, &approver, actor),
+        } => store.sign_agent_policy_admin(
+            &policy_bytes,
+            manifest_version,
+            &approver,
+            actor,
+            approval,
+        ),
         AdminOpBody::AgentPolicyList { .. } => store.list_agent_policies_admin(),
         AdminOpBody::AgentPolicyExport { version, .. } => {
             serde_json::to_value(store.export_agent_policy_admin(version)?)
@@ -2051,19 +2123,21 @@ fn apply_inner(
             } else {
                 None
             };
-            let changed = store.set_registered_provider_settings_audited(
+            let changed = store.set_registered_provider_settings_audited_approved(
                 &service,
                 &categories,
                 &provider_ids,
                 settings.as_ref(),
                 AuditCtx::route_admin(AuditOp::ProviderSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"changed": changed}))
         }
         AdminOpBody::ProviderRemove { service, .. } => {
-            let changed = store.remove_registered_provider_audited(
+            let changed = store.remove_registered_provider_audited_approved(
                 &service,
                 AuditCtx::route_admin(AuditOp::ProviderRemove, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"changed": changed}))
         }
@@ -2125,14 +2199,16 @@ fn apply_inner(
             grant_requested,
             ..
         } => {
-            let (enrollment_id, display_name) = store.approve_enrollment_with_requested_grants(
-                &request_id,
-                &final_name,
-                keep_grants,
-                display_name.as_deref(),
-                grant_requested,
-                actor,
-            )?;
+            let (enrollment_id, display_name) = store
+                .approve_enrollment_with_requested_grants_approved(
+                    &request_id,
+                    &final_name,
+                    keep_grants,
+                    display_name.as_deref(),
+                    grant_requested,
+                    actor,
+                    approval,
+                )?;
             Ok(enrollment_approve_result(
                 &enrollment_id,
                 &final_name,
@@ -2171,7 +2247,7 @@ fn apply_inner(
             Ok(serde_json::json!({ "revoked": true, "removed_grants": removed_grants }))
         }
         AdminOpBody::EnrollReissue { name, .. } => {
-            let rotation = store.reissue_enrollment(&name, actor)?;
+            let rotation = store.reissue_enrollment_approved(&name, actor, approval)?;
             // THE ONE ADMIN REPLY THAT CARRIES BEARER MATERIAL. The generation rides
             // beside it so the operator can tell the consumer which incarnation they
             // now hold, and so a forensic reader can date a spend to one side of the
@@ -2204,13 +2280,16 @@ fn apply_inner(
             // Keep the authenticated origin and namespace the human label so it cannot
             // impersonate a vault-owned actor. The hash remains the artifact commitment.
             let ctx = AuditCtx::route_admin(AuditOp::Approval, actor);
-            store.append_audit(&AuditRecord {
-                op: ctx.op,
-                credential_id: Some(credential_id.clone()),
-                payload_hash: Some(artifact_sha256.clone()),
-                actor: format!("{}/approver:{}", ctx.actor, approver),
-                alarm: ctx.alarm,
-            })?;
+            store.append_audit_approved(
+                &AuditRecord {
+                    op: ctx.op,
+                    credential_id: Some(credential_id.clone()),
+                    payload_hash: Some(artifact_sha256.clone()),
+                    actor: format!("{}/approver:{}", ctx.actor, approver),
+                    alarm: ctx.alarm,
+                },
+                approval,
+            )?;
             Ok(serde_json::json!({
                 "approved": artifact_sha256,
                 "credential_id": credential_id,
@@ -2242,6 +2321,7 @@ fn apply_inner(
                 &settings,
                 &provider_ids,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
+                approval,
             )?;
             Ok(serde_json::json!({ "stored": true }))
         }
@@ -2259,6 +2339,7 @@ fn apply_inner(
             AuditCtx::route_admin(audit_op.to_audit_op(), actor),
             mode,
             Some(media),
+            approval,
             deposit_identity,
         ),
         AdminOpBody::Store {
@@ -2274,6 +2355,7 @@ fn apply_inner(
             AuditCtx::route_admin(audit_op.to_audit_op(), actor),
             mode,
             None,
+            approval,
             deposit_identity,
         ),
         AdminOpBody::StoreWithCategories {
@@ -2282,7 +2364,7 @@ fn apply_inner(
             categories,
             ..
         } => {
-            store.create_with_categories_audited(&id, &record, categories, actor)?;
+            store.create_with_categories_audited(&id, &record, categories, actor, approval)?;
             Ok(serde_json::json!({ "stored": true }))
         }
         AdminOpBody::StoreWithIdentityPolicy {
@@ -2299,6 +2381,7 @@ fn apply_inner(
                 &record,
                 !clear_identity,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
+                approval,
             )?);
             Ok(serde_json::json!({ "stored": true }))
         }
@@ -2336,7 +2419,7 @@ fn apply_inner(
         }
         AdminOpBody::Reactivate { id, .. } => {
             let ctx = AuditCtx::route_admin(AuditOp::Reactivate, actor);
-            let state_changed = store.reactivate_audited(&id, ctx)?;
+            let state_changed = store.reactivate_audited_approved(&id, ctx, approval)?;
             // `state_changed` rides the wire for the same reason it does on invalidate:
             // without it, a no-op (already active, or corrupt and refused) is
             // indistinguishable from a real repair, and an operator would read success
@@ -2371,7 +2454,7 @@ fn apply_inner(
             store.meta(&id)?;
             let handle = mint_handle().map_err(|e| StoreOpError::Encode(format!("csprng: {e}")))?;
             let ctx = AuditCtx::route_admin(AuditOp::MintHandle, actor);
-            store.put_handle_hash(&handle.hash, &id, ctx)?;
+            store.put_handle_hash_approved(&handle.hash, &id, ctx, approval)?;
             // The raw handle is returned ONCE here; only its hash is persisted.
             Ok(serde_json::json!({ "handle": handle.raw }))
         }
@@ -2410,13 +2493,14 @@ fn apply_inner(
             selector,
             operation,
             ..
-        } => store.grant_create_v2(
+        } => store.grant_create_v2_approved(
             &principal_kind,
             &principal_id,
             selector_kind,
             &selector,
             operation,
             actor,
+            approval,
         ),
         AdminOpBody::GrantRevokeV2 {
             principal_kind,
@@ -2493,11 +2577,12 @@ fn apply_inner(
             categories,
             ..
         } => {
-            let changed = store.set_categories_audited(
+            let changed = store.set_categories_audited_approved(
                 &credential_id,
                 mode,
                 &categories,
                 AuditCtx::route_admin(AuditOp::SetCategory, actor),
+                approval,
             )?;
             Ok(serde_json::json!({ "category_changed": changed }))
         }
@@ -2507,11 +2592,12 @@ fn apply_inner(
             provider_ids,
             ..
         } => {
-            let resulting = store.set_providers_audited(
+            let resulting = store.set_providers_audited_approved(
                 &credential_id,
                 mode,
                 &provider_ids,
                 AuditCtx::route_admin(AuditOp::SetProviders, actor),
+                approval,
             )?;
             Ok(serde_json::json!({ "provider_ids": resulting }))
         }
@@ -2540,82 +2626,65 @@ fn apply_inner(
             Ok(serde_json::json!({ "cleared": cleared }))
         }
         AdminOpBody::Reclassify { force, .. } => {
-            let changed = store
-                .reclassify_audited(force, AuditCtx::route_admin(AuditOp::SetCategory, actor))?;
+            let changed = store.reclassify_audited_approved(
+                force,
+                AuditCtx::route_admin(AuditOp::SetCategory, actor),
+                approval,
+            )?;
             Ok(serde_json::json!({ "credentials_reclassified": changed }))
         }
         AdminOpBody::SecretBasicAuthSet { enabled, .. } => {
-            let changed = store.set_secret_basic_auth_audited(
+            let changed = store.set_secret_basic_auth_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretBasicAuthSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"basic_auth": enabled, "changed": changed}))
         }
         AdminOpBody::SecretMultiHostSet { enabled, .. } => {
-            let changed = store.set_secret_multi_host_audited(
+            let changed = store.set_secret_multi_host_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretMultiHostSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"multi_host": enabled, "changed": changed}))
         }
         AdminOpBody::SecretPhoneGateSet { enabled, .. } => {
-            let changed = store.set_secret_phone_mapping_audited(
+            let changed = store.set_secret_phone_mapping_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretPhoneGateSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"phone_mapping": enabled, "changed": changed}))
         }
         AdminOpBody::SecretLocalProgramsSet { enabled, .. } => {
-            let changed = store.set_secret_local_programs_audited(
+            let changed = store.set_secret_local_programs_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretLocalProgramsSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"local_programs": enabled, "changed": changed}))
         }
         AdminOpBody::SecretDevDesktopApprovalsSet { enabled, .. } => {
-            let changed = store.set_secret_dev_desktop_approvals_audited(
+            let changed = store.set_secret_dev_desktop_approvals_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretDevDesktopApprovalsSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"dev_desktop_approvals": enabled, "changed": changed}))
         }
         AdminOpBody::SecretDesktopConfirmSet { enabled, .. } => {
-            let changed = store.set_secret_desktop_confirm_audited(
+            let changed = store.set_secret_desktop_confirm_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::SecretDesktopConfirmSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({"desktop_confirm": enabled, "changed": changed}))
         }
-        AdminOpBody::SecretPut {
-            kind,
-            name,
-            host,
-            path_prefix,
-            location,
-            origin,
-            rules,
-            origins,
-            material_b64url,
-            program,
-            r#use,
-            targets,
-            ..
-        } => store.secret_put_audited(
-            &SecretPut {
-                kind,
-                name,
-                host,
-                path_prefix,
-                location,
-                origin,
-                rules,
-                origins,
-                material_b64url,
-                program,
-                r#use,
-                targets,
-            },
+        put @ AdminOpBody::SecretPut { .. } => store.secret_put_approved(
+            &put.into_secret_put().expect("matched SecretPut"),
             actor,
+            approval,
         ),
         AdminOpBody::SecretDelete { name, .. } => {
             store.secret_operator_delete_audited(&name, actor)
@@ -2658,13 +2727,12 @@ fn apply_inner(
         AdminOpBody::ModuleSecretMove { from, to, .. } => {
             let from = ModuleSecretOwner::new(&from).map_err(StoreOpError::ModuleSecret)?;
             let to = ModuleSecretOwner::new(&to).map_err(StoreOpError::ModuleSecret)?;
-            let moved = store
-                .move_module_secrets(
-                    &from,
-                    &to,
-                    AuditCtx::route_admin(AuditOp::ModuleSecretMove, actor),
-                )
-                .map_err(StoreOpError::ModuleSecret)?;
+            let moved = store.move_module_secrets_approved(
+                &from,
+                &to,
+                AuditCtx::route_admin(AuditOp::ModuleSecretMove, actor),
+                approval,
+            )?;
             Ok(serde_json::json!({"moved": moved}))
         }
         AdminOpBody::SecretRevokeGrant { grant_id, .. } => {
@@ -2685,9 +2753,10 @@ fn apply_inner(
             Ok(serde_json::json!({ "home_member": change.stored, "changed": change.changed }))
         }
         AdminOpBody::FederationGateSet { enabled, .. } => {
-            let changed = store.set_federation_member_mapping_audited(
+            let changed = store.set_federation_member_mapping_audited_approved(
                 enabled,
                 AuditCtx::route_admin(AuditOp::FederationGateSet, actor),
+                approval,
             )?;
             Ok(serde_json::json!({ "member_mapping": enabled, "changed": changed }))
         }
@@ -2707,7 +2776,7 @@ fn apply_inner(
             home: SecretHomeTarget::Member(_),
             ..
         }) => Err(requires_daemon_refusal(&op)),
-        AdminOpBody::TransferRecover { .. } => recover_transfer_key(store, actor),
+        AdminOpBody::TransferRecover { .. } => recover_transfer_key(store, actor, approval),
         AdminOpBody::TransferReceive { .. } => {
             store.expire_incoming_transfers(wall_now_ms())?;
             let pending: Vec<serde_json::Value> = store
@@ -2860,14 +2929,16 @@ fn wall_now_ms() -> i64 {
 fn recover_transfer_key(
     store: &EncryptedStore,
     actor: &str,
+    approval: ApprovalGuard<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
     let pem = crate::kem::generate_key()
         .map_err(|e| StoreOpError::Encode(format!("transfer key generation failed: {e}")))?;
     let record =
         VaultRecord::new_static(CredentialKind::KemKey, "operator", pem.into_bytes(), None);
-    let recovery = store.recover_vault_transfer_key_audited(
+    let recovery = store.recover_vault_transfer_key_audited_approved(
         &record,
         AuditCtx::route_admin(AuditOp::Overwrite, actor),
+        approval,
     )?;
     let rejected: Vec<serde_json::Value> = recovery
         .rejected_incoming
@@ -4272,6 +4343,7 @@ mod operator_sign_tests {
                 payload_b64: base64::engine::general_purpose::STANDARD.encode(payload),
             },
             actor,
+            crate::admin_approval::ApprovalContext::Exempt,
         )
     }
 
@@ -4417,6 +4489,7 @@ mod operator_sign_tests {
                     payload_b64: "!".into(),
                 },
                 "offline-cli",
+                crate::admin_approval::ApprovalContext::Offline,
             )
             .unwrap_err();
             assert_eq!(
@@ -4457,6 +4530,7 @@ mod operator_sign_tests {
                 payload_b64: "!".into(),
             },
             "offline-cli",
+            crate::admin_approval::ApprovalContext::Offline,
         )
         .unwrap_err();
         assert!(error.to_string().contains("not valid base64"));
@@ -4558,6 +4632,7 @@ mod remote_record_handle_tests {
                 id: id.into(),
             },
             "offline-cli",
+            crate::admin_approval::ApprovalContext::Offline,
         );
         match refused {
             Err(StoreOpError::Encode(message)) => {

@@ -38,6 +38,7 @@ impl EncryptedStore {
     /// Store the provider-validated field set and return the new incarnation and
     /// whether media was dropped from the create defaults. A replacement keeps the
     /// record's current categories, but never its old incarnation.
+    #[allow(clippy::too_many_arguments)]
     pub fn store_token_key_audited(
         &self,
         id: &str,
@@ -46,6 +47,7 @@ impl EncryptedStore {
         categories: &[String],
         mode: TokenKeyWriteMode<'_>,
         actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(String, bool), StoreOpError> {
         if !id.starts_with("tokenkey:") {
             return Err(StoreOpError::TokenKeyWriteReserved);
@@ -81,7 +83,7 @@ impl EncryptedStore {
             &self.audit_key,
             record.payload.expose(),
         ));
-        let created = self.fenced_write_or_refuse(|tx| {
+        let created = self.fenced_write_or_refuse_approved(approval, |tx| {
             let now = now_ms();
             let media_dropped = match mode {
                 TokenKeyWriteMode::Replace => {

@@ -14,6 +14,7 @@ fn gateway(store: &EncryptedStore) {
             &settings(),
             &[PROVIDER.into()],
             AuditCtx::admin(AuditOp::Login),
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
 }

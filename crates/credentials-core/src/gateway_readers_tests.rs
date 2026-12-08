@@ -17,6 +17,7 @@ fn create_gateway(store: &EncryptedStore) {
             &settings,
             &[PROVIDER.into()],
             AuditCtx::admin(AuditOp::Put),
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
 }
@@ -294,6 +295,7 @@ fn gateway_header_debug_redacts_values_in_settings_admin_ops_and_metadata() {
             &settings,
             &[PROVIDER.into()],
             AuditCtx::admin(AuditOp::Put),
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
     for debug in [

@@ -232,6 +232,7 @@ mod tests {
                 v: ADMIN_OP_SCHEMA_V1,
             },
             "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         status["credentials"]

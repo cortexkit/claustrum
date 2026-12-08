@@ -522,7 +522,7 @@ async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
             id: BROWSER_ID.into(),
         },
         "remove-fixture",
-        None,
+        crate::admin_surface::AdminAdmission::Exempt(None),
     );
     let mut remove = std::pin::pin!(remove);
     // Poll once while the deposit worker is held: the real admin dispatch must park on
@@ -668,6 +668,62 @@ async fn login_key_session_binds_before_the_provider_ids_write() {
 }
 
 #[tokio::test]
+async fn desktop_key_sessions_with_and_without_connect_ref_commit_at_approve() {
+    use credentials_core::settings::{SafetySettings, TerminalWidening};
+    use credentials_core::store::{GrantOperation, SelectorKind};
+    for connect in [false, true] {
+        let rig = rig(TestHooks {
+            transport: Some(Arc::new(FixtureTransport::new(vec![Ok(HttpResponse {
+                status: 200,
+                body: b"{}".to_vec(),
+            })]))),
+            ..TestHooks::default()
+        });
+        let credential_id = "apikey:openai";
+        rig.store
+            .record_safety_raises(SafetySettings {
+                terminal_widening: TerminalWidening::Approve,
+                ..Default::default()
+            })
+            .unwrap();
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                "model-runner",
+                SelectorKind::Exact,
+                credential_id,
+                GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+        bind_desktop(&rig).await;
+        let mut params = json!({"provider":"openai", "id":credential_id, "replace":false});
+        if connect {
+            approve_connect(&rig, "openai", "card");
+            params["connect_ref"] = json!("card");
+        }
+        let started = call(&rig, "login.start", params).await;
+        let mut watch = watch_waiting(&rig, id(&started), 45).await;
+        assert_eq!(complete_key(&rig, &started).await, json!({}));
+        watch_event(
+            &mut watch,
+            45,
+            json!({"event":"done", "id":credential_id, "identity":{}, "notes":[]}),
+        )
+        .await;
+        watch_end(&mut watch, 45).await;
+        assert!(rig.store.meta(credential_id).is_ok());
+        let bound: i64 = rig
+            .db()
+            .query_row("SELECT count(*) FROM flow_entry_grants", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(bound, i64::from(connect));
+    }
+}
+
+#[tokio::test]
 async fn login_key_session_accepts_connect_ref_without_auth_but_does_not_bind() {
     let rig = rig(TestHooks {
         transport: Some(Arc::new(NoOutbound)),
@@ -781,6 +837,7 @@ async fn replacing_a_key_keeps_explicit_provider_ids_without_a_missing_note() {
             provider_ids: provider_ids.clone(),
         },
         "fixture",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     let start = start_unchecked(&rig, true).await;

@@ -46,7 +46,13 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
             },
         ];
         for operation in operations {
-            let error = apply(&store, operation, "test").expect_err("invalid id");
+            let error = apply(
+                &store,
+                operation,
+                "test",
+                crate::admin_approval::ApprovalContext::Exempt,
+            )
+            .expect_err("invalid id");
             assert!(matches!(&error, StoreOpError::InvalidCredentialId));
             assert_eq!(error.wire_code(), Some("invalid_credential_id"));
             assert_eq!(error.wire_class(), Some("permanent"));
@@ -85,6 +91,7 @@ fn media_default_creates_use_the_recorded_setting_not_the_advisory_copy() {
         &store,
         store_op("apikey:openai:auto", Some(false), StoreMode::Create),
         "test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(reply, json!({"stored":true}));
@@ -109,7 +116,13 @@ fn media_default_creates_use_the_recorded_setting_not_the_advisory_copy() {
             (Some(true), "yes", false),
         ] {
             let id = format!("apikey:openai:{suffix}-{label}");
-            let reply = apply(&store, store_op(&id, choice, StoreMode::Create), "test").unwrap();
+            let reply = apply(
+                &store,
+                store_op(&id, choice, StoreMode::Create),
+                "test",
+                crate::admin_approval::ApprovalContext::Exempt,
+            )
+            .unwrap();
             let groups = if dropped {
                 vec!["llm-provider"]
             } else {
@@ -131,7 +144,13 @@ fn media_default_creates_use_the_recorded_setting_not_the_advisory_copy() {
         .unwrap();
     store.record_safety_lowerings(lowerings).unwrap();
     let id = "apikey:openai:lowered";
-    let reply = apply(&store, store_op(id, Some(false), StoreMode::Create), "test").unwrap();
+    let reply = apply(
+        &store,
+        store_op(id, Some(false), StoreMode::Create),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(reply, json!({"stored":true}));
     assert_eq!(
         store.categories(id).unwrap(),
@@ -144,7 +163,13 @@ fn media_only_no_stays_empty_until_forced_reclassify() {
     let (_root, store) = rig("media-reclassify", 86);
     store.record_safety_raises(SafetySettings::STRICT).unwrap();
     let id = "apikey:elevenlabs";
-    let result = apply(&store, store_op(id, Some(false), StoreMode::Create), "test").unwrap();
+    let result = apply(
+        &store,
+        store_op(id, Some(false), StoreMode::Create),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     assert_eq!(result, json!({"stored":true,"media_dropped":true}));
     assert!(store.meta(id).unwrap().categories.is_empty());
     let ctx = AuditCtx::admin(AuditOp::SetCategory);
@@ -158,7 +183,13 @@ fn media_only_no_stays_empty_until_forced_reclassify() {
 fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or_replace() {
     let (_root, store) = rig("media-read-failure", 86);
     let existing = "apikey:openai:existing";
-    apply(&store, store_op(existing, None, StoreMode::Create), "test").unwrap();
+    apply(
+        &store,
+        store_op(existing, None, StoreMode::Create),
+        "test",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     store.record_safety_raises(SafetySettings::STRICT).unwrap();
     store
         .with_raw_conn(|conn| {
@@ -168,7 +199,13 @@ fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or
     let audit = store.audit_tip().unwrap();
     let new = "apikey:openai:new";
     for choice in [None, Some(false), Some(true)] {
-        let error = apply(&store, store_op(new, choice, StoreMode::Create), "test").unwrap_err();
+        let error = apply(
+            &store,
+            store_op(new, choice, StoreMode::Create),
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap_err();
         assert!(matches!(error, StoreOpError::Store(_)));
         assert!(matches!(store.meta(new), Err(StoreOpError::NotFound)));
         assert_eq!(store.audit_tip().unwrap(), audit);
@@ -178,7 +215,8 @@ fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or
         apply(
             &store,
             store_op(existing, None, StoreMode::ReplaceUnconditional),
-            "test"
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap(),
         json!({"stored":true})
@@ -194,7 +232,13 @@ fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or
         categories: vec!["media-provider".into()],
     };
     assert_eq!(
-        apply(&store, explicit, "test").unwrap(),
+        apply(
+            &store,
+            explicit,
+            "test",
+            crate::admin_approval::ApprovalContext::Exempt
+        )
+        .unwrap(),
         json!({"stored":true})
     );
     assert_eq!(store.meta(new).unwrap().categories, ["media-provider"]);
@@ -220,7 +264,12 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
         },
     ] {
         assert!(matches!(
-            apply(&store, operation, "test"),
+            apply(
+                &store,
+                operation,
+                "test",
+                crate::admin_approval::ApprovalContext::Exempt
+            ),
             Err(StoreOpError::NotFound)
         ));
     }
@@ -235,6 +284,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
             mode: StoreMode::Create,
         },
         "test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(
@@ -259,6 +309,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
             mode: StoreMode::ReplaceUnconditional,
         },
         "test",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert!(

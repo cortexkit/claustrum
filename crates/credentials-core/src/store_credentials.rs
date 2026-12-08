@@ -356,7 +356,22 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        self.create_audited_with_identity(credential_id, record, ctx, None)
+        self.create_audited_approved(
+            credential_id,
+            record,
+            ctx,
+            super::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub fn create_audited_approved(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
+        self.create_audited_with_identity(credential_id, record, ctx, None, approval)
             .map(|_| ())
     }
 
@@ -366,12 +381,14 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(RecordIdentity, bool), StoreOpError> {
         self.create_with_category_selection_audited(
             credential_id,
             record,
             ctx,
             CreateCategories::Defaults(media),
+            approval,
             |_, identity| Ok(Ok(identity)),
         )
     }
@@ -384,12 +401,14 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(String, bool), StoreOpError> {
         self.create_with_category_selection_audited(
             credential_id,
             record,
             ctx,
             CreateCategories::Defaults(media),
+            approval,
             |tx, _| {
                 let registered = registered_providers::from_conn(tx)?;
                 if let Some(provider) =
@@ -429,6 +448,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         mut categories: Vec<String>,
         actor: &str,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
         refuse_token_key_deposit(credential_id, record.kind)?;
         if categories.is_empty()
@@ -457,6 +477,7 @@ impl EncryptedStore {
             record,
             AuditCtx::route_admin(AuditOp::Put, actor),
             CreateCategories::Explicit(&categories),
+            approval,
             |_, _| Ok(Ok(())),
         )
         .map(|((), _)| ())
@@ -468,6 +489,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
         categories: CreateCategories<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
         finish: impl FnOnce(
             &rusqlite::Transaction<'_>,
             RecordIdentity,
@@ -477,7 +499,7 @@ impl EncryptedStore {
         // A retry as create must not bypass the write check for the vault's
         // active transfer key.
         self.check_vault_transfer_key_writable(credential_id)?;
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -568,6 +590,7 @@ impl EncryptedStore {
     /// Create a static key for a daemon login session, binding in the same write.
     /// Return its identity and whether media was dropped. This create-only path
     /// is not available through an admin operation.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_login_key_with_connect_ref(
         &self,
         catalog: crate::catalog::ProviderCatalog<'_>,
@@ -576,9 +599,10 @@ impl EncryptedStore {
         reference: &str,
         actor: &str,
         media: Option<bool>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(RecordIdentity, bool), StoreOpError> {
         check_github_app_companion_id(id)?;
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             let created = match self.create_with_category_selection_in_tx(
                 tx,
                 id,
@@ -755,6 +779,21 @@ impl EncryptedStore {
         enrollment: Option<crate::record::AgentSsh>,
         actor: &str,
     ) -> Result<Option<crate::record::AgentSsh>, StoreOpError> {
+        self.set_agent_ssh_audited_approved(
+            id,
+            enrollment,
+            actor,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_agent_ssh_audited_approved(
+        &self,
+        id: &str,
+        enrollment: Option<crate::record::AgentSsh>,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<Option<crate::record::AgentSsh>, StoreOpError> {
         if enrollment.is_some() {
             crate::agent_secret::validate_ssh_card_key_id(id)
                 .map_err(|_| StoreOpError::InvalidAgentSsh)?;
@@ -769,7 +808,7 @@ impl EncryptedStore {
             .map(crate::record::AgentSsh::canonicalized)
             .transpose()
             .map_err(|_| StoreOpError::InvalidAgentSsh)?;
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             if enrollment.is_some() && !store_agent_secrets::local_programs_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
@@ -837,6 +876,23 @@ impl EncryptedStore {
         expected_payload_hash: &[u8; 32],
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.overwrite_cas_audited_approved(
+            credential_id,
+            record,
+            expected_payload_hash,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn overwrite_cas_audited_approved(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        expected_payload_hash: &[u8; 32],
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         validate_deposit_credential_id(credential_id)?;
         // A CAS replace at the current version is still a replace: the transfer key's
@@ -869,7 +925,7 @@ impl EncryptedStore {
         // The version in the WHERE makes the UPDATE itself a compare-and-set on the
         // version we read, so a concurrent writer that already bumped it leaves zero
         // rows changed (no error-string matching). Zero changed => CasMismatch.
-        let changed = self.fenced_write_or_refuse(|tx| {
+        let changed = self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -974,8 +1030,14 @@ impl EncryptedStore {
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        self.overwrite_audited_with_identity(credential_id, record, preserve_existing_identity, ctx)
-            .map(|_| ())
+        self.overwrite_audited_with_identity(
+            credential_id,
+            record,
+            preserve_existing_identity,
+            ctx,
+            super::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn overwrite_audited_with_identity(
@@ -984,6 +1046,7 @@ impl EncryptedStore {
         record: &VaultRecord,
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<RecordIdentity, StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
@@ -1011,7 +1074,7 @@ impl EncryptedStore {
         // removed. A CasMismatch here would mean the row vanished mid-txn (a
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
-        let (outcome, identity) = self.fenced_write_or_refuse(|tx| {
+        let (outcome, identity) = self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2327,6 +2390,19 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.reactivate_audited_approved(
+            credential_id,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn reactivate_audited_approved(
+        &self,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         // Reactivation is the one state op that would put the transfer key back into
         // service, so it is refused by the fence even when the key is already `Active`
         // and the transition would change nothing: the answer to "reactivate the transfer
@@ -2338,7 +2414,7 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             if credential_id.starts_with("tokenkey:") {
                 let row: Option<(i64, Vec<u8>)> = tx.query_row(
                     "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",

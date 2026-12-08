@@ -552,11 +552,25 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_secret_desktop_confirm_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_desktop_confirm_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.set_secret_feature_audited(
             phone::DESKTOP_CONFIRM_SETTING,
             AuditOp::SecretDesktopConfirmSet,
             enabled,
             ctx,
+            approval,
         )
     }
 
@@ -632,11 +646,25 @@ impl EncryptedStore {
         enabled: bool,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_secret_dev_desktop_approvals_audited_approved(
+            enabled,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_secret_dev_desktop_approvals_audited_approved(
+        &self,
+        enabled: bool,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.set_secret_feature_audited(
             phone::DEV_DESKTOP_APPROVALS_SETTING,
             AuditOp::SecretDevDesktopApprovalsSet,
             enabled,
             ctx,
+            approval,
         )
     }
 

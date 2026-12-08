@@ -211,13 +211,27 @@ impl EncryptedStore {
         home: Option<&str>,
         ctx: AuditCtx<'_>,
     ) -> Result<SecretHomeChange, StoreOpError> {
+        self.set_secret_home_audited_approved(
+            home,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn set_secret_home_audited_approved(
+        &self,
+        home: Option<&str>,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<SecretHomeChange, StoreOpError> {
         if let Some(home) = home {
             if home != SECRET_HOME_SELF && !valid_member_id(home) {
                 return Err(StoreOpError::InvalidMemberId);
             }
         }
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             let (current, self_member) = secret_home_settings_conn(tx)?;
             let wanted = match home {
                 Some(member) if self_member.as_deref() == Some(member) => Some(SECRET_HOME_SELF),
@@ -284,7 +298,7 @@ impl EncryptedStore {
                 changed: true,
             }))
         })
-        .map_err(StoreOpError::from)?
+        ?
     }
 
     /// Create one agent secret from operator-supplied material.
@@ -298,7 +312,22 @@ impl EncryptedStore {
         put: &SecretPut,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.secret_put_inner(put, actor, &|| {})
+        self.secret_put_approved(put, actor, crate::admin_approval::ApprovalGuard::EXEMPT)
+    }
+
+    pub(crate) fn secret_put_approved(
+        &self,
+        put: &SecretPut,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<serde_json::Value, StoreOpError> {
+        self.secret_put_inner(put, actor, &|| {}, approval)
+    }
+
+    pub(crate) fn validate_secret_put(put: &SecretPut) -> Result<(), StoreOpError> {
+        agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
+        put.scope_and_material().map_err(secret_validation_error)?;
+        Ok(())
     }
 
     /// [`Self::secret_put_audited`], calling `gate` inside the write transaction after
@@ -310,7 +339,12 @@ impl EncryptedStore {
         actor: &str,
         gate: &dyn Fn(),
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.secret_put_inner(put, actor, gate)
+        self.secret_put_inner(
+            put,
+            actor,
+            gate,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
     }
 
     fn secret_put_inner(
@@ -318,11 +352,12 @@ impl EncryptedStore {
         put: &SecretPut,
         actor: &str,
         gate: &dyn Fn(),
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
         let (scope, material) = put.scope_and_material().map_err(secret_validation_error)?;
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(refusal) = secret_home_role_conn(tx).local_create_allowed() {
                 return Ok(Err(refusal));
             }
@@ -386,7 +421,6 @@ impl EncryptedStore {
             )?;
             Ok(Ok(serde_json::json!({"status":"stored","incarnation":incarnation})))
         })
-        .map_err(StoreOpError::from)?
     }
 
     /// Remove a secret, its grants and its pending requests.

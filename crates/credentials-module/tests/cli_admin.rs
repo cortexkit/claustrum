@@ -7800,7 +7800,12 @@ fn enrollment_regression_admin_wire_examples_pin_consent_and_removed_grants() {
         assert_eq!(String::from_utf8(op.to_bytes().unwrap()).unwrap(), bytes);
         let mut body: serde_json::Value = serde_json::from_str(bytes).unwrap();
         body["request_id"] = request.request_id.clone().into();
-        let result = apply(&store, serde_json::from_value(body).unwrap(), "operator");
+        let result = apply(
+            &store,
+            serde_json::from_value(body).unwrap(),
+            "operator",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        );
         if key == "request" {
             assert!(result.unwrap_err().to_string().contains("--keep-grants"));
         } else {
@@ -7816,7 +7821,13 @@ fn enrollment_regression_admin_wire_examples_pin_consent_and_removed_grants() {
     let bytes = revoke["request"].as_str().unwrap();
     let op: AdminOpBody = serde_json::from_str(bytes).unwrap();
     assert_eq!(String::from_utf8(op.to_bytes().unwrap()).unwrap(), bytes);
-    let mut reply = apply(&store, op, "operator").unwrap();
+    let mut reply = apply(
+        &store,
+        op,
+        "operator",
+        credentials_core::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
     reply["removed_grants"][0]["created_at_ms"] = 1_800_000_000_000_i64.into();
     assert_eq!(
         serde_json::to_string(&serde_json::json!({"result": reply})).unwrap(),
@@ -8577,7 +8588,7 @@ impl ProviderRoutePeer {
                                  if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
-                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test") {
+                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt) {
                                         Ok(result) => (FrameType::Response, serde_json::json!({"result":result})),
                                         Err(error) => (FrameType::Error, serde_json::json!({"message":error.to_string()})),
                                     }

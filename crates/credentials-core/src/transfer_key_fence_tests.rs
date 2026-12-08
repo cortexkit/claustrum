@@ -67,7 +67,12 @@ fn static_record() -> VaultRecord {
 /// One case of "this admin op is refused while the key is active, and changes nothing".
 fn assert_protected(store: &EncryptedStore, op: AdminOpBody) {
     let before = version_and_state(store, VAULT_TRANSFER_ID);
-    let result = apply(store, op, ACTOR);
+    let result = apply(
+        store,
+        op,
+        ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
+    );
     assert!(
         matches!(result, Err(StoreOpError::TransferKeyProtected)),
         "an op that would change the active transfer key must be refused by name: {result:?}"
@@ -219,6 +224,7 @@ fn apply_refuses_a_transfer_key_grant_through_the_cli_verbs() {
             operation: GrantOperation::Open,
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(
         matches!(refused, Err(StoreOpError::TransferKeyReserved)),
@@ -235,6 +241,7 @@ fn apply_refuses_a_transfer_key_grant_through_the_cli_verbs() {
             operation: GrantOperation::Seal,
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(
         matches!(revoked, Err(StoreOpError::TransferKeyReserved)),
@@ -315,6 +322,7 @@ fn add_inactive_case_variant(store: &EncryptedStore) {
             id: lookalike.into(),
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(
@@ -518,6 +526,7 @@ fn reactivate_is_refused_on_the_active_transfer_key() {
             id: VAULT_TRANSFER_ID.into(),
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     );
     assert!(
         matches!(result, Err(StoreOpError::TransferKeyProtected)),
@@ -578,7 +587,13 @@ fn transfer_init_replace_is_refused_active_and_admitted_off_active() {
         store.vault_transfer_key_state().expect("state"),
         Some(RecordState::NeedsReauth)
     );
-    apply(&store, replace(), ACTOR).expect("replace is admitted once the key is off active");
+    apply(
+        &store,
+        replace(),
+        ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .expect("replace is admitted once the key is off active");
     assert_eq!(version_and_state(&store, VAULT_TRANSFER_ID).0, 2);
     // The replacement is written active again, so the fences come back with it.
     assert_eq!(
@@ -654,6 +669,7 @@ fn ordinary_admin_operations_still_apply_around_the_transfer_key() {
             id: "apikey:zai".into(),
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .expect("an ordinary invalidation still applies");
     assert_eq!(
@@ -667,6 +683,7 @@ fn ordinary_admin_operations_still_apply_around_the_transfer_key() {
             id: "apikey:zai".into(),
         },
         ACTOR,
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .expect("an ordinary reactivation still applies");
     assert_eq!(

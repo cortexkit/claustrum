@@ -1,0 +1,120 @@
+//! Checks writes that would let more callers use credentials or secrets.
+//! The transaction reads `terminal_widening` before making the change.
+
+use super::{DeclaredGrantSet, EncryptedStore, StoreOpError};
+use crate::{
+    admin_ops::AdminOpBody,
+    admin_widening::{WideningClass, WideningEffects},
+    settings::TerminalWidening,
+};
+use rusqlite::Transaction;
+
+/// A caller must choose how its operation was authorized.
+#[derive(Clone, Copy)]
+pub enum ApprovalContext<'a> {
+    Exempt,
+    Offline,
+    Confirmed {
+        effects: &'a WideningEffects,
+        live: &'a [DeclaredGrantSet],
+    },
+}
+
+/// The request whose effects a recording transaction must recheck.
+#[derive(Clone, Copy)]
+pub struct ApprovalGuard<'a>(Option<(&'a AdminOpBody, ApprovalContext<'a>)>);
+
+impl<'a> ApprovalGuard<'a> {
+    pub const EXEMPT: Self = Self(None);
+
+    pub fn for_op(op: &'a AdminOpBody, context: ApprovalContext<'a>) -> Self {
+        if matches!(context, ApprovalContext::Exempt) || op.widening_class() == WideningClass::Never
+        {
+            return Self::EXEMPT;
+        }
+        Self(Some((op, context)))
+    }
+
+    fn check(
+        self,
+        store: &EncryptedStore,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let Some((op, context)) = self.0 else {
+            return Ok(Ok(()));
+        };
+        if TerminalWidening::read(tx)? == TerminalWidening::Allowed {
+            return Ok(Ok(()));
+        }
+        Ok(match context {
+            ApprovalContext::Exempt => Ok(()),
+            ApprovalContext::Offline => {
+                if store.admin_widening_effects_in_tx(tx, op, &[]).is_empty() {
+                    Ok(())
+                } else {
+                    Err(StoreOpError::ApprovalRequiresVault)
+                }
+            }
+            ApprovalContext::Confirmed { effects, live } => {
+                if store
+                    .admin_widening_effects_in_tx(tx, op, live)
+                    .is_subset(effects)
+                {
+                    Ok(())
+                } else {
+                    Err(StoreOpError::ApprovalStale)
+                }
+            }
+        })
+    }
+}
+
+impl EncryptedStore {
+    /// Admit a daemon operation before it calls out. Reversible calls must also
+    /// check approval in the transaction that records the result.
+    pub fn check_admin_approval(&self, approval: ApprovalGuard<'_>) -> Result<(), StoreOpError> {
+        if approval.0.is_none() {
+            return Ok(());
+        }
+        self.fenced_write_or_refuse(|tx| approval.check(self, tx))
+    }
+
+    pub(super) fn fenced_write_approved<T>(
+        &self,
+        approval: ApprovalGuard<'_>,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.fenced_write_or_refuse_approved(approval, |tx| work(tx).map(Ok))
+    }
+
+    pub(super) fn fenced_write_after_commit_approved<T>(
+        &self,
+        approval: ApprovalGuard<'_>,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreOpError> {
+        let mut refusal = None;
+        let result = self.fenced_write_after_commit(
+            |tx| match approval.check(self, tx)? {
+                Ok(()) => work(tx),
+                Err(error) => {
+                    refusal = Some(error);
+                    Err(rusqlite::Error::InvalidQuery)
+                }
+            },
+            after_commit,
+        );
+        result.map_err(|error| refusal.unwrap_or_else(|| error.into()))
+    }
+
+    pub(super) fn fenced_write_or_refuse_approved<T>(
+        &self,
+        approval: ApprovalGuard<'_>,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<Result<T, StoreOpError>>,
+    ) -> Result<T, StoreOpError> {
+        self.fenced_write_or_refuse(|tx| match approval.check(self, tx)? {
+            Ok(()) => work(tx),
+            Err(error) => Ok(Err(error)),
+        })
+    }
+}

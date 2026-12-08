@@ -67,7 +67,8 @@ fn import_v28(rig: &Rig, pair: &Ed25519KeyPair) {
                 v: ADMIN_OP_SCHEMA_V2,
                 envelope,
             },
-            "test-admin"
+            "test-admin",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap()["version"],
         28

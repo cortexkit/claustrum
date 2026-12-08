@@ -79,13 +79,25 @@ const MAX_REPLY_CODE_LEN: usize = 48;
 
 /// Prepare the key and public-key announce without changing federation identity or mapping.
 pub fn ensure_transfer_key(store: &EncryptedStore, actor: &str) -> Result<bool, StoreOpError> {
+    ensure_transfer_key_approved(
+        store,
+        actor,
+        credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+    )
+}
+
+pub(crate) fn ensure_transfer_key_approved(
+    store: &EncryptedStore,
+    actor: &str,
+    approval: credentials_core::admin_approval::ApprovalGuard<'_>,
+) -> Result<bool, StoreOpError> {
     let created = match store.meta(VAULT_TRANSFER_ID) {
         Ok(_) => false,
         Err(StoreOpError::NotFound) => {
             let pem = credentials_core::kem::generate_key().map_err(|e| {
                 StoreOpError::Encode(format!("transfer key generation failed: {e}"))
             })?;
-            store.create_audited(
+            store.create_audited_approved(
                 VAULT_TRANSFER_ID,
                 &VaultRecord::new_static(
                     CredentialKind::KemKey,
@@ -94,6 +106,7 @@ pub fn ensure_transfer_key(store: &EncryptedStore, actor: &str) -> Result<bool, 
                     None,
                 ),
                 AuditCtx::route_admin(AuditOp::Put, actor),
+                approval,
             )?;
             true
         }
@@ -1603,6 +1616,17 @@ impl Transfers {
     /// so does a body that fails validation. Otherwise the record, its categories, its
     /// provider ids, the accepted marker and `transfer_in` commit in one transaction.
     pub fn accept_commit(&self, plan: &AcceptPlan) -> Result<AcceptReport, TransferRefusal> {
+        self.accept_commit_approved(
+            plan,
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn accept_commit_approved(
+        &self,
+        plan: &AcceptPlan,
+        approval: credentials_core::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<AcceptReport, TransferRefusal> {
         let row = &plan.row;
         let replace = plan.replace;
         let Some(sealed) = row.sealed.clone() else {
@@ -1636,17 +1660,24 @@ impl Transfers {
         };
         let outcome = self
             .store
-            .accept_incoming_transfer_audited(&TransferAcceptance {
-                sender_member: row.sender_member.clone(),
-                transfer_id: row.transfer_id.clone(),
-                body_hash: row.body_hash.clone(),
-                credential_id: aad.credential_id.clone(),
-                record: valid.record,
-                categories: valid.categories,
-                provider_ids: valid.provider_ids,
-                replace,
-            })
+            .accept_incoming_transfer_audited_approved(
+                &TransferAcceptance {
+                    sender_member: row.sender_member.clone(),
+                    transfer_id: row.transfer_id.clone(),
+                    body_hash: row.body_hash.clone(),
+                    credential_id: aad.credential_id.clone(),
+                    record: valid.record,
+                    categories: valid.categories,
+                    provider_ids: valid.provider_ids,
+                    replace,
+                },
+                approval,
+            )
             .map_err(|error| match error {
+                StoreOpError::ApprovalStale => TransferRefusal::new("approval_stale", "transient"),
+                StoreOpError::ApprovalRequiresVault => {
+                    TransferRefusal::new("approval_requires_vault", "permanent")
+                }
                 StoreOpError::AlreadyExists => {
                     TransferRefusal::new("credential_exists", "permanent")
                 }

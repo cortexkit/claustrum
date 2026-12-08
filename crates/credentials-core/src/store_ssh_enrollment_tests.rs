@@ -41,6 +41,7 @@ fn allow(store: &EncryptedStore, host: &str) -> serde_json::Value {
             targets: targets(host),
         },
         "route:operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap()
 }
@@ -85,7 +86,8 @@ fn allow_replaces_targets_noop_preserves_state_and_deny_clears_authority_while_o
                 id: ID.into(),
                 targets: targets("192.0.2.1")
             },
-            "operator"
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
         ),
         Err(StoreOpError::SecretLocalProgramsDisabled)
     ));
@@ -127,6 +129,7 @@ fn allow_replaces_targets_noop_preserves_state_and_deny_clears_authority_while_o
             id: ID.into(),
         },
         "route:operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(result, serde_json::json!({"targets":[]}));
@@ -179,6 +182,7 @@ fn generic_admin_writes_refuse_incoming_enrollment_for_every_mode_and_identity_p
                 mode,
             },
             "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap_err();
         assert_eq!(error.wire_code(), Some("invalid_params"));
@@ -193,6 +197,7 @@ fn generic_admin_writes_refuse_incoming_enrollment_for_every_mode_and_identity_p
             clear_identity: true,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap_err();
     assert_eq!(error.wire_code(), Some("invalid_params"));
@@ -246,7 +251,13 @@ fn signing_overwrites_clear_ssh_state_even_when_the_old_envelope_is_corrupt() {
                 },
             }
         };
-        apply(&store, op, "operator").unwrap();
+        apply(
+            &store,
+            op,
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
         assert!(store.get(ID).unwrap().agent_ssh.is_none());
         assert_eq!(store.credential_incarnation(ID).unwrap(), incarnation);
         assert_cleaned(&store, ID, "replaced");
@@ -307,6 +318,7 @@ fn allow_refuses_unreadable_card_ids_without_writing() {
             targets: targets("::1"),
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert!(store.get(&accepted).unwrap().agent_ssh.is_some());
@@ -335,6 +347,7 @@ fn allow_refuses_unreadable_card_ids_without_writing() {
                 targets: targets("::1"),
             },
             "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap_err();
         assert!(matches!(error, StoreOpError::InvalidAgentSsh));

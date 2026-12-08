@@ -1057,8 +1057,30 @@ impl EncryptedStore {
         grant_requested: bool,
         actor: &str,
     ) -> Result<(String, Option<String>), StoreOpError> {
+        self.approve_enrollment_with_requested_grants_approved(
+            request_id,
+            final_name,
+            keep_grants,
+            display_name,
+            grant_requested,
+            actor,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn approve_enrollment_with_requested_grants_approved(
+        &self,
+        request_id: &str,
+        final_name: &str,
+        keep_grants: bool,
+        display_name: Option<&str>,
+        grant_requested: bool,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(String, Option<String>), StoreOpError> {
         let now = now_ms();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             self.approve_enrollment_with_requested_grants_tx(
                 tx,
                 ApplyAuthority::AdminMac,
@@ -1402,8 +1424,17 @@ impl EncryptedStore {
         name: &str,
         actor: &str,
     ) -> Result<EnrollmentRotation, StoreOpError> {
+        self.reissue_enrollment_approved(name, actor, crate::admin_approval::ApprovalGuard::EXEMPT)
+    }
+
+    pub(crate) fn reissue_enrollment_approved(
+        &self,
+        name: &str,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<EnrollmentRotation, StoreOpError> {
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             let enrollment = tx
                 .query_row(
                     "SELECT enrollment_id, token_generation FROM enrolled_consumers \
@@ -1441,8 +1472,7 @@ impl EncryptedStore {
                 token,
                 token_generation: next_generation as u64,
             }))
-        })
-        .map_err(StoreOpError::from)?
+        })?
         .ok_or(StoreOpError::NotFound)
     }
 

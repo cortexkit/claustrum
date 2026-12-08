@@ -238,6 +238,25 @@ impl EncryptedStore {
         settings: Option<&RegisteredProviderSettings>,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.set_registered_provider_settings_audited_approved(
+            service,
+            categories,
+            provider_ids,
+            settings,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn set_registered_provider_settings_audited_approved(
+        &self,
+        service: &str,
+        categories: &[String],
+        provider_ids: &[String],
+        settings: Option<&RegisteredProviderSettings>,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
         validate_registered_provider_service(service)?;
         let empty = RegisteredProviderSettings::default();
         validate_registered_provider_settings(settings.unwrap_or(&empty))?;
@@ -278,7 +297,7 @@ impl EncryptedStore {
         let replacement = settings.unwrap_or(&empty);
         let hosts_json = serde_json::to_string(&replacement.hosts)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             let changed = tx.execute(
                 "INSERT INTO registered_providers (service, categories_json, provider_ids_json, created_at_ms, hosts_json, auth_header, auth_scheme, fusiform_provider_id) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(service) DO UPDATE SET \
@@ -310,7 +329,7 @@ impl EncryptedStore {
                 })?;
             }
             Ok(changed > 0)
-        }).map_err(StoreOpError::from)
+        })
     }
 
     pub fn remove_registered_provider_audited(
@@ -318,7 +337,20 @@ impl EncryptedStore {
         service: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.fenced_write(|tx| {
+        self.remove_registered_provider_audited_approved(
+            service,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn remove_registered_provider_audited_approved(
+        &self,
+        service: &str,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<bool, StoreOpError> {
+        self.fenced_write_approved(approval, |tx| {
             let changed = tx.execute(
                 "DELETE FROM registered_providers WHERE service = ?1",
                 [service],
@@ -338,7 +370,6 @@ impl EncryptedStore {
             }
             Ok(changed > 0)
         })
-        .map_err(StoreOpError::from)
     }
 }
 

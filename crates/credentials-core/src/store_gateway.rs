@@ -139,6 +139,7 @@ impl EncryptedStore {
         settings: &GatewaySettings,
         provider_ids: &[String],
         ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<String, StoreOpError> {
         refuse_incoming_agent_ssh(record)?;
         validate_gateway_settings(credential_id, settings, provider_ids)?;
@@ -179,7 +180,7 @@ impl EncryptedStore {
         let headers_json = serde_json::to_string(&settings.headers)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
 
-        let incarnation = self.fenced_write(|tx| {
+        let incarnation = self.fenced_write_approved(approval, |tx| {
             let n = tx.execute(
                  // Gateways are API keys without a refresh adapter, so have no token deadline.
                  "INSERT INTO credentials \

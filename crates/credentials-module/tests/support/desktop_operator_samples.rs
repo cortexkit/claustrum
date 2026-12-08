@@ -143,6 +143,7 @@ async fn capture_additional_failures(refusals: &mut serde_json::Map<String, Valu
             },
             &["anthropic-gw-acme".into()],
             AuditCtx::admin(AuditOp::Login),
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
     rig.store

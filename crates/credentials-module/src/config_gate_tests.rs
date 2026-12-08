@@ -17,6 +17,7 @@ struct Rig {
     writer: JoinHandle<Result<(), ModuleError>>,
     db: rusqlite::Connection,
     path: std::path::PathBuf,
+    key: credentials_core::key::MasterKey,
 }
 
 impl Rig {
@@ -57,13 +58,14 @@ impl Rig {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let data_dir = root.join("vault");
-        credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
-            data_dir: data_dir.clone(),
-            source: credentials_core::resolver::KeySource::OperatorPath {
-                path: root.join("master.key"),
-            },
-        })
-        .unwrap();
+        let key =
+            credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
+                data_dir: data_dir.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap();
         let descriptor = StorageDescriptor {
             module_id: credentials_core::MODULE_ID.into(),
             storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
@@ -73,7 +75,7 @@ impl Rig {
             },
         };
         let ack: ModuleHelloAckBody = serde_json::from_value(json!({
-            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [],
+            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": ["operator.confirm"],
             "subc_capabilities": if gated { vec![CONFIG_GATE_CAPABILITY] } else { vec![] },
             "storage": descriptor,
         }))
@@ -128,6 +130,7 @@ impl Rig {
             writer,
             db,
             path,
+            key,
         };
         let hello = rig.recv().await;
         assert_eq!(hello.header.ty, FrameType::Hello);
@@ -254,6 +257,96 @@ impl Rig {
         let pong = self.recv().await;
         // Any unexpected applied or declare frame fails this barrier too.
         assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 900));
+    }
+
+    async fn assert_widening_grant_still_asks(&mut self) {
+        use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
+        use subc_protocol::session::ModuleControlRequest;
+        let channel = 51;
+        let epoch = 1;
+        let bind = ModuleControlRequest::RouteBind {
+            route_channel: channel,
+            epoch,
+            target: subc_protocol::RouteTarget::ManagementSurface {
+                module_id: credentials_core::MODULE_ID.into(),
+            },
+            identity: subc_protocol::BindIdentity::new("terminal", "test"),
+            principal: Some(subc_protocol::Principal::Direct),
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+            call_mode: None,
+        };
+        self.send(FrameType::Request, 51, serde_json::to_value(bind).unwrap())
+            .await;
+        assert_eq!(self.recv().await.header.ty, FrameType::Response);
+        let route = |corr, body: Value| {
+            Frame::build(
+                FrameType::Request,
+                subc_protocol::Flags::new(false, subc_protocol::Priority::Interactive, false),
+                channel,
+                epoch,
+                corr,
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .unwrap()
+        };
+        write_frame(
+            &mut self.wire,
+            &route(52, json!({"method":"admin.challenge","params":{}})),
+        )
+        .await
+        .unwrap();
+        let challenge = self.recv().await;
+        assert_eq!(challenge.header.ty, FrameType::Response);
+        let challenge = body(&challenge);
+        let decode = |key: &str| {
+            let hex = challenge["result"][key].as_str().unwrap();
+            std::array::from_fn::<_, 32, _>(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
+            })
+        };
+        let op = credentials_core::AdminOpBody::GrantCreateV2 {
+            v: credentials_core::ADMIN_OP_SCHEMA_V2,
+            principal_kind: "reserved".into(),
+            principal_id: "model-runner".into(),
+            selector_kind: credentials_core::SelectorKind::Category,
+            selector: "llm-provider".into(),
+            operation: credentials_core::store::GrantOperation::Read,
+        };
+        let op_body = serde_json::to_string(&op).unwrap();
+        let tag = AdminMacKey::derive(&self.key).sign(&TranscriptParts {
+            vault_id: &decode("vault_id_hex"),
+            key_id: self.key.key_id(),
+            nonce: &decode("nonce_hex"),
+            op_body: op_body.as_bytes(),
+        });
+        let tag = tag.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        write_frame(
+            &mut self.wire,
+            &route(
+                53,
+                json!({"method":"admin.op","params":{"op_body":op_body,"tag_hex":tag}}),
+            ),
+        )
+        .await
+        .unwrap();
+        let confirm = self.request("operator.confirm").await;
+        let params = body(&confirm);
+        assert!(params["summary"].as_str().unwrap().contains("llm-provider"));
+        assert!(params.get("kind").is_none());
+        self.ok(
+            confirm,
+            json!({"op":"operator.confirm","outcome":"confirmed"}),
+        )
+        .await;
+        let reply = self.recv().await;
+        assert_eq!(
+            (reply.header.ty, reply.header.corr),
+            (FrameType::Response, 53)
+        );
+        assert_eq!(body(&reply)["result"]["grant_created"], true);
     }
     async fn finish(mut self) {
         self.send(FrameType::Goodbye, 0, Value::Null).await;
@@ -519,6 +612,7 @@ async fn gate_sharing_apply_failure_keeps_committed_raise_and_never_lowers() {
     assert_eq!(rig.safety(), SafetySettings::STRICT);
     rig.ok(report, ConfigAppliedReply::new()).await;
     rig.ping().await;
+    rig.assert_widening_grant_still_asks().await;
     rig.finish().await;
 }
 
@@ -550,6 +644,7 @@ async fn gate_lowering_write_failure_keeps_both_values_but_not_prior_sharing() {
     assert_eq!(rig.safety(), SafetySettings::STRICT);
     rig.ok(report, ConfigAppliedReply::new()).await;
     rig.ping().await;
+    rig.assert_widening_grant_still_asks().await;
 
     rig.db
         .execute_batch("DROP TRIGGER refuse_lowering")

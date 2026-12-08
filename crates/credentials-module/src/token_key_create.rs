@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use credentials_core::{
+    admin_approval::ApprovalGuard,
     catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
     settings::MediaKeysForNewKeys,
     store::{
@@ -107,6 +108,7 @@ impl<'a> Create<'a> {
         store: &EncryptedStore,
         catalog: ProviderCatalog<'_>,
         actor: &str,
+        approval: ApprovalGuard<'_>,
     ) -> Result<Value, StoreOpError> {
         let Self {
             id,
@@ -135,8 +137,15 @@ impl<'a> Create<'a> {
             },
             (false, None) => TokenKeyWriteMode::Create { media },
         };
-        let (incarnation, media_dropped) =
-            store.store_token_key_audited(&id, field_set, &providers, &categories, mode, actor)?;
+        let (incarnation, media_dropped) = store.store_token_key_audited(
+            &id,
+            field_set,
+            &providers,
+            &categories,
+            mode,
+            actor,
+            approval,
+        )?;
         Ok(key_created_reply(&id, &incarnation, media_dropped))
     }
 }
@@ -199,7 +208,12 @@ pub(crate) async fn create(
     let Some(worker) = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            request.write(&store, PROVIDER_CATALOG, &format!("conn-{channel}"))
+            request.write(
+                &store,
+                PROVIDER_CATALOG,
+                &format!("conn-{channel}"),
+                ApprovalGuard::EXEMPT,
+            )
         })
     }) else {
         return uniform_not_found();
@@ -255,7 +269,7 @@ mod tests {
                 media,
                 replace,
             }
-            .write(&rig.store, catalog, "test")
+            .write(&rig.store, catalog, "test", ApprovalGuard::EXEMPT)
             .unwrap()
         };
         for (id, connect_ref, media, dropped) in [

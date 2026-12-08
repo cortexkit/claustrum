@@ -265,12 +265,13 @@ impl EncryptedStore {
         manifest_version: i64,
         approver: &str,
         actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<Value, StoreOpError> {
         let input = signed_input(policy_bytes.as_bytes()).map_err(policy_error)?;
         let policy = AgentPolicy::parse_canonical(policy_bytes.as_bytes()).map_err(policy_error)?;
         validate_signer_rule_sets(&policy).map_err(policy_error)?;
         validate_binding_owners(&policy.bindings)?;
-        self.manifest_admin_transaction(|tx| {
+        self.manifest_admin_transaction(approval, |tx| {
             let manifest = pairing_candidate(tx, manifest_version)?;
             let head = head_agent_policy_conn(tx)?;
             if policy.version != next_version(head.as_ref()) {

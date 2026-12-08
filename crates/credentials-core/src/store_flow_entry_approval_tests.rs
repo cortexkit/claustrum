@@ -514,6 +514,7 @@ fn create_release_token_key(store: &EncryptedStore) -> (p256::ecdsa::SigningKey,
             &[],
             TokenKeyWriteMode::Create { media: None },
             "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap()
         .0;
@@ -947,6 +948,7 @@ fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
             reference,
             "conn-7",
             None,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap();
 }
@@ -1082,6 +1084,7 @@ fn flow_entry_binding_failure_rolls_back_the_token_key_creation_and_grant() {
                 media: None,
             },
             "conn-7",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
     };
     assert!(create().is_err());
@@ -1328,6 +1331,7 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
             &[],
             TokenKeyWriteMode::Create { media: None },
             "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap()
         .0;
@@ -1357,6 +1361,7 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
             &[],
             TokenKeyWriteMode::Replace,
             "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
         )
         .unwrap()
         .0;

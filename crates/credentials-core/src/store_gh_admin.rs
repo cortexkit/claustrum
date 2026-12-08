@@ -36,25 +36,19 @@ impl EncryptedStore {
     // when approval or signature audit rows have already been appended.
     pub(super) fn manifest_admin_transaction<T>(
         &self,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreOpError>,
     ) -> Result<T, StoreOpError> {
-        let mut operation_error = None;
-        let result = self.fenced_write(|tx| match f(tx) {
-            Ok(value) => Ok(value),
-            Err(error) => {
-                operation_error = Some(error);
-                Err(rusqlite::Error::InvalidQuery)
-            }
-        });
-        result.map_err(|error| operation_error.unwrap_or_else(|| error.into()))
+        self.fenced_write_or_refuse_approved(approval, |tx| Ok(f(tx)))
     }
 
     pub(crate) fn import_gh_manifest_admin(
         &self,
         envelope: &GhManifestHandoffEnvelope,
         actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<Value, StoreOpError> {
-        self.manifest_admin_transaction(|tx| {
+        self.manifest_admin_transaction(approval, |tx| {
             if super::agent_policy::has_agent_policy_conn(tx).map_err(sql)? {
                 return Err(StoreOpError::Encode("manifest_import_after_policy".into()));
             }
@@ -120,8 +114,9 @@ impl EncryptedStore {
         manifest_bytes: &str,
         approver: &str,
         actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<Value, StoreOpError> {
-        self.manifest_admin_transaction(|tx| {
+        self.manifest_admin_transaction(approval, |tx| {
             let manifest = validate_version(tx, manifest_bytes.as_bytes())?;
             if let Some(head) = super::agent_policy::head_agent_policy_conn(tx)? {
                 let projection = manifest_projection(&manifest)

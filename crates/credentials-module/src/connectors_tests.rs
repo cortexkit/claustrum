@@ -272,7 +272,7 @@ mod connectors_contract {
             base_url: base_url.clone(),
             auth: credentials_core::GatewayAuth { header: "authorization".into(), scheme: "bearer".into() },
             headers: vec![],
-        }, &[provider.into()], AuditCtx::admin(AuditOp::Put)).unwrap();
+        }, &[provider.into()], AuditCtx::admin(AuditOp::Put), credentials_core::admin_approval::ApprovalGuard::EXEMPT).unwrap();
         settings_bind(&surface, &admin, 77, reserved("settings-test"), "self", CallerClaim::Own, Some((1, vec![id.clone()]))).await;
         let reply = routed_json(&surface, &admin, 77, OP_GET_SCOPED, json!({"credential_id":id})).await;
         assert!(reply["result"].get("payload").is_some());
@@ -2598,6 +2598,7 @@ mod connectors_contract {
                 },
                 &["openai-gw-acme".into()],
                 AuditCtx::admin(AuditOp::Put),
+                credentials_core::admin_approval::ApprovalGuard::EXEMPT,
             )
             .unwrap();
         gateway_store

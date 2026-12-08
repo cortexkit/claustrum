@@ -41,7 +41,8 @@ fn enrollment_requested_grants_second_audit_failure_rolls_back_everything() {
             keep_grants: false,
             grant_requested: true,
         },
-        "operator"
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt
     )
     .is_err());
     assert_eq!(store.audit_tip().unwrap(), before);
@@ -73,6 +74,7 @@ fn enrollment_requested_grants_second_audit_failure_rolls_back_everything() {
             grant_requested: true,
         },
         "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(store.list_read_grants().unwrap().len(), 2);
@@ -231,6 +233,7 @@ fn enrollment_revoke_removes_and_audits_every_grant_and_returns_exact_rows() {
             name: "consumer".into(),
         },
         "operator:revoker",
+        crate::admin_approval::ApprovalContext::Exempt,
     )
     .unwrap();
     assert_eq!(
@@ -304,6 +307,7 @@ fn enrollment_approval_requires_explicit_consent_for_retained_or_preprovisioned_
             &store,
             serde_json::from_value(body.clone()).unwrap(),
             "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap_err();
         assert!(
@@ -324,6 +328,7 @@ fn enrollment_approval_requires_explicit_consent_for_retained_or_preprovisioned_
             &store,
             serde_json::from_value(explicit).unwrap(),
             "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
         )
         .unwrap();
         assert!(matches!(

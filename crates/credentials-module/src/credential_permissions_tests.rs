@@ -201,7 +201,7 @@ async fn permissions_credential_grants_default_display_names_are_read_only_and_e
                 v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
                 name: "anthropic-auth-pi".into(),
                 display_name: stored.map(str::to_owned),
-            }, "operator").unwrap();
+            }, "operator", credentials_core::admin_approval::ApprovalContext::Exempt).unwrap();
         }
         let before = store.with_raw_conn(|conn| {
             conn.query_row("SELECT display_name FROM enrolled_consumers WHERE name='anthropic-auth-pi'", [], |row| row.get::<_, Option<String>>(0))
@@ -318,7 +318,7 @@ async fn permissions_credential_grants_dispatcher_lists_and_pins_samples() {
             v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
             name: "approved-plugin".into(),
             display_name: label.map(str::to_owned),
-        }, "operator").unwrap();
+        }, "operator", credentials_core::admin_approval::ApprovalContext::Exempt).unwrap();
         let updated = cp_reply(&surface, &admin, "permissions.list", json!({})).await;
         let body: serde_json::Value = serde_json::from_slice(&updated).unwrap();
         let holder = &body["result"]["grants"].as_array().unwrap().iter()

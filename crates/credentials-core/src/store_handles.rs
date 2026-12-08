@@ -297,6 +297,21 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.put_handle_hash_approved(
+            handle_hash_hex,
+            credential_id,
+            ctx,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    pub(crate) fn put_handle_hash_approved(
+        &self,
+        handle_hash_hex: &str,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         if crate::federation::is_bus_key_id(credential_id) {
             return Err(StoreOpError::BusKeyReserved);
@@ -312,7 +327,7 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write(|tx| {
+        self.fenced_write_approved(approval, |tx| {
             tx.execute(
                 "INSERT INTO handles (handle_hash, credential_id, created_at_ms, revoked) \
                  VALUES (?1, ?2, ?3, 0)",
@@ -356,7 +371,6 @@ impl EncryptedStore {
             )?;
             Ok(())
         })
-        .map_err(StoreOpError::from)
     }
 
     /// Revoke a single handle by its raw value. Only revoking a live handle appends

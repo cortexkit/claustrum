@@ -901,6 +901,7 @@ where
             }
         },
         Some(Arc::clone(&admin.home().manifest_watches)),
+        admin.fleet_recovery(),
     );
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
@@ -22701,6 +22702,8 @@ mod tests {
     ///             fixed text, member id and a limit boolean; never the value
     ///   warn!     hub manifest report persistence, admission reconcile or activation
     ///             write failure: fixed text and member id only; never report bytes
+    ///   warn!     unverified recovery key fingerprint: a validated box id, if available,
+    ///             and a fixed reason; never the fingerprint or the signed bytes
     ///   warn!     hub value older than the one already accepted, or newer than the
     ///             local store (login list or manifest report): fixed text, member or
     ///             home id and generation/sequence integers only; never the value
@@ -22735,6 +22738,7 @@ mod tests {
         let request_action = include_str!("broker_action.rs");
         let policy_token = include_str!("policy_token.rs");
         let hub_tasks = include_str!("federation/hub_tasks.rs");
+        let hub_recovery_key = include_str!("federation/hub_recovery_key.rs");
         let login_daemon = include_str!("login_daemon.rs");
         let login_shared = include_str!("login_shared.rs");
         let operator_admission = include_str!("operator_admission.rs");
@@ -22804,6 +22808,7 @@ mod tests {
             include_str!("plugin_reads.rs"),
             github_installations,
             config_gate,
+            hub_recovery_key,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -22821,7 +22826,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 47, 0),
+            (3, 3, 1, 48, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22839,6 +22844,13 @@ mod tests {
         let shapes = [
             "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
+        assert_eq!(
+            output_site_arguments(hub_recovery_key, &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"federation\", box_id = logged_box.as_deref(), reason, \"unverified hub recovery key fingerprint ignored\"".into()
+            )]
+        );
         assert_eq!(
             output_site_arguments(config_gate, &shapes),
             vec![(

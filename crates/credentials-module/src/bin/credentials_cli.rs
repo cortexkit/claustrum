@@ -1457,7 +1457,8 @@ fn help_verb(verb: &str) -> String {
              table says degraded. Shows provider login conditions and links when set.\n\
               Long-lived local logins with a stored end date show when the token ends (UTC).\n\
               Shows the safety settings recorded in the store, not the settings file.\n\
-              Reads the running daemon when one is up, otherwise the offline store."
+               Reads the running daemon when one is up, otherwise the offline store.\n\
+               Offline JSON: fleet recovery key id is null, conflict is false."
         }
         "list" => {
             "ck auth list [--json]\n\

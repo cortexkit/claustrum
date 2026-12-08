@@ -300,6 +300,7 @@ pub struct AdminSurface {
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
     login_data_dir: Option<std::path::PathBuf>,
+    fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -457,6 +458,7 @@ impl AdminSurface {
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
             login_data_dir: None,
+            fleet_recovery: Arc::default(),
             engine,
             mac_key,
             vault_id,
@@ -464,6 +466,11 @@ impl AdminSurface {
             binds: Arc::default(),
             outstanding_nonces: AtomicU64::new(0),
         }
+    }
+
+    #[allow(dead_code)] // Only the daemon starts the hub workers for this admin surface.
+    pub(crate) fn fleet_recovery(&self) -> Arc<crate::federation::hub_recovery_key::FleetRecovery> {
+        Arc::clone(&self.fleet_recovery)
     }
 
     #[allow(dead_code)] // Not used by the standalone test library's admin surface.
@@ -1206,6 +1213,7 @@ impl AdminSurface {
         // engine's per-credential single-flight lock (same lock a refresh holds), so
         // an admin write and a refresh for one credential are strictly serialized;
         // revoke-by-handle names no credential, so it commits directly.
+        let is_status = matches!(op, AdminOpBody::Status { .. });
         let guard = match op.lock_id() {
             Some(id) => Some(self.engine.acquire_admin_lock(id).await),
             None => None,
@@ -1242,12 +1250,17 @@ impl AdminSurface {
                 worker
             }
         };
-        let result = worker.await.unwrap_or_else(|_| {
+        let mut result = worker.await.unwrap_or_else(|_| {
             Err(AdminApplyError::Store(StoreOpError::Store(
                 "admin store task failed".into(),
             )))
         });
-        if let Ok(value) = &result {
+        if let Ok(value) = &mut result {
+            if is_status {
+                let (id, conflict) = self.fleet_recovery.status();
+                value["fleet_recovery_key_id"] = serde_json::json!(id);
+                value["fleet_recovery_key_conflict"] = serde_json::json!(conflict);
+            }
             if value
                 .get("declared_grants_incomplete")
                 .and_then(serde_json::Value::as_bool)

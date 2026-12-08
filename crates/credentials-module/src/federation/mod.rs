@@ -37,6 +37,8 @@ mod hub_manifest_tests;
     reason = "started by the daemon when the hub transport is available"
 )]
 pub(crate) mod hub_member_watcher;
+#[allow(dead_code, reason = "the daemon starts the hub workers")]
+pub(crate) mod hub_recovery_key;
 #[cfg(test)]
 mod hub_wire_tests;
 pub mod ingress;

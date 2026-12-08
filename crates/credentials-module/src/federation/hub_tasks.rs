@@ -9,7 +9,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use crate::federation::{
     hub::{Backoff, Hub},
     hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
-    hub_member_watcher,
+    hub_member_watcher, hub_recovery_key,
     manifest_watch_ingress::ManifestWatchHub,
     sharing, OutboundClient,
 };
@@ -75,6 +75,7 @@ pub(crate) fn start(
     outbound: OutboundClient,
     hub: impl Future<Output = Option<Arc<dyn Hub>>> + Send + 'static,
     manifest_watches: Option<Arc<ManifestWatchHub>>,
+    fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
 ) -> [AbortOnDrop; 2] {
     // Callosum pairing reconciliation and local manifest watches also serve paths
     // that don't use the hub. Start them even while the hub connection is pending.
@@ -96,6 +97,7 @@ pub(crate) fn start(
         };
         drop(removals);
         let (joined_tx, joined_rx) = watch::channel(None);
+        let (recovery_resets, recovery_reset_rx) = watch::channel(());
         // The same Hub stays with all workers as its NATS connection changes.
         // In particular the home writer retains pending work across replacement.
         tokio::join!(
@@ -109,6 +111,13 @@ pub(crate) fn start(
                 pairings_rx.clone(),
             ),
             hub_manifest_reporter::run(Arc::clone(&store), Arc::clone(&hub)),
+            hub_recovery_key::publish(Arc::clone(&store), Arc::clone(&hub), recovery_reset_rx),
+            hub_recovery_key::collect(
+                Arc::clone(&hub),
+                joined_rx.clone(),
+                fleet_recovery,
+                recovery_resets,
+            ),
             hub_manifest_collector::run(
                 Arc::clone(&store),
                 Arc::clone(&hub),

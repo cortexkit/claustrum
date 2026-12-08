@@ -417,6 +417,8 @@ struct StatusJson<'a> {
     recovery_key_id: Option<&'a str>,
     recovery_change_pending: bool,
     recovery_wrap: Option<&'a str>,
+    fleet_recovery_key_id: Option<&'a str>,
+    fleet_recovery_key_conflict: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -428,10 +430,14 @@ struct StatusSafetyJson<'a> {
 pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     let inventory = parse_inventory(&result)?;
-    // Both status paths use the same local plaintext snapshot. Nothing recovery-related
-    // is added to the live admin reply or read from the configured key source.
+    // Both status paths read local recovery state from the same plaintext snapshot.
+    // Only the live daemon can supply a verified fingerprint from the fleet.
     let recovery = credentials_core::recovery::read_status(&global.data_dir)
         .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let fleet_recovery_key_conflict = result["fleet_recovery_key_conflict"].as_bool() == Some(true);
+    let fleet_recovery_key_id = result["fleet_recovery_key_id"].as_str().filter(|id| {
+        !fleet_recovery_key_conflict && credentials_core::federation::is_lower_hex_16_bytes(id)
+    });
 
     let status = result["status"].as_str().unwrap_or("unknown");
     let total = result["credentials_total"].as_u64().unwrap_or(0);
@@ -458,6 +464,8 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             recovery_key_id: recovery.key_id.as_deref(),
             recovery_change_pending: recovery.change_pending,
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
+            fleet_recovery_key_id,
+            fleet_recovery_key_conflict,
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
@@ -481,6 +489,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     }
     for line in recovery.lines() {
         println!("{line}");
+    }
+    if fleet_recovery_key_conflict {
+        println!("computers in this fleet keep different recovery keys");
+    } else if let (Some(fleet), Some(kept)) = (fleet_recovery_key_id, recovery.key_id.as_deref()) {
+        if fleet != kept {
+            println!("fleet recovery key id {fleet} differs from this vault's");
+        }
     }
     println!();
     print_inventory(&inventory, &result);

@@ -2,29 +2,54 @@
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/recovery_fleet_fixture.rs"]
+mod recovery_fleet_fixture;
+#[allow(dead_code)] // Only this test target uses the generic server directly.
+#[path = "common/route_daemon.rs"]
+mod route_daemon;
 
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
-    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    contract::{vault_id_for, MODULE_ID, STORAGE_NAMESPACE},
     recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
+    resolver::{self, KeySource, ResolverConfig},
     store::EncryptedStore,
     test_support::TestTempDir,
     MasterKey,
 };
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Output};
+use subc_protocol::{Flags, Frame, FrameType, Priority};
+use subc_transport::{read_frame, write_frame};
 
 struct Vault {
     store: EncryptedStore,
-    dir: TestTempDir,
+    _root: TestTempDir,
+    dir: PathBuf,
     wrap: PathBuf,
 }
 
 impl Vault {
     fn new(label: &str) -> Self {
-        let dir = TestTempDir::new(format!("status-json-{label}-{}", std::process::id()));
-        let master = MasterKey::from_bytes([0x19; 32]);
+        Self::with_source(label, false)
+    }
+
+    fn with_source(label: &str, online: bool) -> Self {
+        let root = TestTempDir::new(format!("status-json-{label}-{}", std::process::id()));
+        let dir = root.canonicalize().unwrap().join("vault");
+        fs::create_dir_all(&dir).unwrap();
+        let master = if online {
+            resolver::bootstrap(&ResolverConfig {
+                data_dir: dir.clone(),
+                source: KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap()
+        } else {
+            MasterKey::from_bytes([0x19; 32])
+        };
         let wrap = dir
             .join("recovery")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()));
@@ -39,7 +64,12 @@ impl Vault {
         .unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();
-        Self { store, dir, wrap }
+        Self {
+            store,
+            _root: root,
+            dir,
+            wrap,
+        }
     }
 
     fn keep_recovery_key(&self) {
@@ -59,7 +89,7 @@ impl Vault {
         isolated_cli::assert_isolated(&command);
         command
             .arg("--data-dir")
-            .arg(&*self.dir)
+            .arg(&self.dir)
             .arg("status")
             .args(args)
             .output()
@@ -79,6 +109,78 @@ impl Vault {
     fn json_status(&self) -> Value {
         serde_json::from_str(&self.json_status_stdout()).expect("one JSON value on stdout")
     }
+
+    fn online_status(&self, args: &[&str], id: Option<&str>, conflict: bool) -> String {
+        let key_id = self.store.key_id().to_hex();
+        let vault_id: String = vault_id_for(&self.dir)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
+        result["fleet_recovery_key_id"] = json!(id);
+        result["fleet_recovery_key_conflict"] = json!(conflict);
+        let peer = route_daemon::spawn_route_server(&self._root, move |mut stream| async move {
+            while let Some(request) = read_frame(&mut stream).await.unwrap() {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let reply = match (body["op"].as_str(), body["method"].as_str()) {
+                    (Some("catalog.list"), _) => json!({"modules": [{"module_id": MODULE_ID}]}),
+                    (Some("route.open"), _) => json!({"route_channel":7,"route_epoch":3}),
+                    (_, Some("admin.challenge")) => json!({"result": {
+                        "nonce_hex": "00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),
+                        "key_id_hex": key_id,
+                        "vault_id_hex": vault_id,
+                    }}),
+                    (_, Some("admin.op")) => {
+                        let op: Value =
+                            serde_json::from_str(body["params"]["op_body"].as_str().unwrap())
+                                .unwrap();
+                        assert_eq!(op, json!({"op":"admin.status","v":1}));
+                        json!({"result": result})
+                    }
+                    _ => panic!("unexpected status route request"),
+                };
+                let response = Frame::build(
+                    FrameType::Response,
+                    Flags::new(false, Priority::Passive, false),
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr,
+                    serde_json::to_vec(&reply).unwrap(),
+                )
+                .unwrap();
+                write_frame(&mut stream, &response).await.unwrap();
+                if body["method"] == "admin.op" {
+                    return;
+                }
+            }
+            panic!("status did not request admin.status");
+        });
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        let output = command
+            .arg("--data-dir")
+            .arg(&self.dir)
+            .arg("--key-path")
+            .arg(self._root.join("master.key"))
+            .arg("--subc")
+            .arg(&peer.connection)
+            .arg("status")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "online status fell back to the store"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
 }
 
 #[test]
@@ -97,6 +199,8 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
             "recovery_key_id": null,
             "recovery_change_pending": false,
             "recovery_wrap": null,
+            "fleet_recovery_key_id": null,
+            "fleet_recovery_key_conflict": false,
         })
     );
     // A parsed JSON object does not preserve the order of its members.
@@ -111,6 +215,8 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
         "recovery_key_id",
         "recovery_change_pending",
         "recovery_wrap",
+        "fleet_recovery_key_id",
+        "fleet_recovery_key_conflict",
     ] {
         (_, remaining) = remaining
             .split_once(&format!("\"{member}\""))
@@ -147,6 +253,56 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
     // A directory at the wrap path makes the read fail regardless of user permissions.
     fs::create_dir(&vault.wrap).unwrap();
     assert_eq!(vault.json_status()["recovery_wrap"], "unreadable");
+}
+
+#[test]
+fn fleet_status_json_samples_are_recorded_online_and_offline() {
+    let vault = Vault::with_source("fleet", true);
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let offline = vault.json_status_stdout();
+    let online = vault.online_status(&["--json"], Some(FLEET), false);
+    let online_status: Value = serde_json::from_str(&online).unwrap();
+    let mut expected: Value = serde_json::from_str(&offline).unwrap();
+    assert!(expected["fleet_recovery_key_id"].is_null());
+    assert_eq!(expected["fleet_recovery_key_conflict"], false);
+    expected["fleet_recovery_key_id"] = json!(FLEET);
+    assert_eq!(online_status, expected);
+    assert!(online.ends_with(&format!(
+        ",\"fleet_recovery_key_id\":\"{FLEET}\",\"fleet_recovery_key_conflict\":false}}\n"
+    )));
+    recovery_fleet_fixture::pin(&[
+        ("status-offline.json", offline.as_bytes()),
+        ("status-online.json", online.as_bytes()),
+    ]);
+
+    let conflict: Value =
+        serde_json::from_str(&vault.online_status(&["--json"], None, true)).unwrap();
+    assert!(conflict["fleet_recovery_key_id"].is_null());
+    assert_eq!(conflict["fleet_recovery_key_conflict"], true);
+
+    vault.keep_recovery_key();
+    let local = vault.json_status();
+    let human = vault.online_status(&[], local["recovery_key_id"].as_str(), false);
+    assert!(!human.contains("fleet recovery key id"));
+    assert!(!human.contains("different recovery keys"));
+    let human = vault.online_status(&[], Some(FLEET), false);
+    assert_eq!(
+        human
+            .lines()
+            .filter(|line| line.starts_with("fleet recovery key id"))
+            .collect::<Vec<_>>(),
+        [format!(
+            "fleet recovery key id {FLEET} differs from this vault's"
+        )]
+    );
+    let human = vault.online_status(&[], None, true);
+    assert_eq!(
+        human
+            .lines()
+            .filter(|line| line.contains("fleet keep different recovery keys"))
+            .collect::<Vec<_>>(),
+        ["computers in this fleet keep different recovery keys"]
+    );
 }
 
 #[test]

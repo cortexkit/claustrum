@@ -112,8 +112,8 @@ pub(super) struct Input {
     key: Arc<SigningKey>,
 }
 
-struct SigningKey {
-    record: VaultRecord,
+pub(super) struct SigningKey {
+    pub(super) record: VaultRecord,
     key_id: String,
 }
 
@@ -150,7 +150,10 @@ impl Input {
 }
 
 impl SigningKeyCache {
-    fn read(&mut self, store: &EncryptedStore) -> Result<Option<Arc<SigningKey>>, StoreOpError> {
+    pub(super) fn read(
+        &mut self,
+        store: &EncryptedStore,
+    ) -> Result<Option<Arc<SigningKey>>, StoreOpError> {
         let meta = match store.meta(RECORD_KEY_ID) {
             Ok(meta) if meta.state == RecordState::Active => meta,
             Ok(_) | Err(StoreOpError::NotFound) => {
@@ -192,7 +195,7 @@ impl SigningKeyCache {
     }
 }
 
-fn pem(key: &VaultRecord) -> Result<&str, StoreOpError> {
+pub(super) fn pem(key: &VaultRecord) -> Result<&str, StoreOpError> {
     std::str::from_utf8(key.payload.expose())
         .map_err(|_| StoreOpError::Encode("hub manifest signing key".into()))
 }

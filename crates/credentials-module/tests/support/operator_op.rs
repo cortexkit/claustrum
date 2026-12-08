@@ -26,6 +26,17 @@ mod bodies;
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
 
+fn historical_status_projection(result: &mut Value) {
+    // Consumers pin the published v1 bytes. The recovery fleet samples cover the
+    // new fields; only these two additive members are outside the v1 projection.
+    let result = result.as_object_mut().unwrap();
+    assert_eq!(result.remove("fleet_recovery_key_id"), Some(Value::Null));
+    assert_eq!(
+        result.remove("fleet_recovery_key_conflict"),
+        Some(json!(false))
+    );
+}
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 const ID: &str = "apikey:operator-fixture";
@@ -236,6 +247,29 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn admin_status_reports_the_current_fleet_recovery_key_state() {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (id, conflict) in [(None, false), (Some(ID), false), (None, true)] {
+        rig.admin.fleet_recovery().set_for_test(id, conflict);
+        let frame = rig
+            .request(OP_OPERATOR_OP, json!({"op":"admin.status","v":1}))
+            .await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let body: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(
+            body["result"].get("fleet_recovery_key_id"),
+            Some(&json!(id))
+        );
+        assert_eq!(
+            body["result"].get("fleet_recovery_key_conflict"),
+            Some(&json!(conflict))
+        );
+    }
+}
+
+#[tokio::test]
 async fn claude_token_inventory_samples_are_recorded_through_handlers() {
     use crate::claude_token_samples::{
         pin_sample, seed_inventory, DATED_ID, ENDS_AT_MS, REFRESHING_ID,
@@ -285,7 +319,7 @@ async fn claude_token_inventory_samples_are_recorded_through_handlers() {
         (scoped, "list-scoped.json", "credentials"),
     ] {
         assert_eq!(frame.header.ty, FrameType::Response, "{filename}");
-        let reply: Value = serde_json::from_slice(&frame.body).unwrap();
+        let mut reply: Value = serde_json::from_slice(&frame.body).unwrap();
         let result = &reply["result"];
         let rows = result[rows_key].as_array().unwrap();
         assert_eq!(rows.len(), 2, "{filename}");
@@ -298,6 +332,7 @@ async fn claude_token_inventory_samples_are_recorded_through_handlers() {
         if filename == "admin-status.json" {
             assert_eq!(result["token_ends_soon"], 1);
             assert_eq!(result["token_ends_soon_ids"], json!([DATED_ID]));
+            historical_status_projection(&mut reply["result"]);
         }
         pin_sample(
             filename,

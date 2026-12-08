@@ -1302,8 +1302,17 @@ the store directly when it is not.
 For scripts, `ck auth status --json` prints one object on stdout: `status`, `serving`,
 `total`, `safety` (with `media_keys_for_new_keys` and `terminal_widening`),
 `recovery_key_id` (32 lowercase hex characters, or `null`),
-`recovery_change_pending` (a boolean), and `recovery_wrap` (`ok`, `missing`,
-or `unreadable` when a recovery key is kept, otherwise `null`).
+`recovery_change_pending` (a boolean), `recovery_wrap` (`ok`, `missing`,
+or `unreadable` when a recovery key is kept, otherwise `null`),
+`fleet_recovery_key_id`, and `fleet_recovery_key_conflict`, in that order.
+
+When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
+reported by the other verified computers, if at least one reported and they all
+agree. It is `null` when no verified peer has reported or the peers disagree.
+`fleet_recovery_key_conflict` is `true` only when verified peers report different
+fingerprints. Offline, the two fields are always `null` and `false`. Neither
+field carries the recovery key itself. The text view warns if the fleet id differs
+from a key kept locally, or if the verified peers disagree.
 
 `status` reports the same health the supervisor probes:
 
@@ -1866,9 +1875,11 @@ twice at the hidden prompt. `export`, `import` and `recover` need a terminal on 
 enter words or passwords only at the hidden prompts, never on a command line or in an
 environment variable.
 
-To use the same recovery key on a second computer, copy the 32-hex recovery key id from
-`ck auth status` on the first vault. With the second vault already provisioned and its
-module stopped, run:
+To use the same recovery key on a second computer, start its provisioned vault and
+read `fleet_recovery_key_id` from `ck auth status --json` there. If no peers have reported,
+get the 32-hex id from `ck auth status` on the first vault instead. If
+`fleet_recovery_key_conflict` is `true`, confirm which recovery key you intend to use
+before importing. Stop the second vault's module, then run:
 
 ```sh
 ck auth recovery-key import --data-dir "$DATA_DIR" --expect-id "$RECOVERY_KEY_ID"

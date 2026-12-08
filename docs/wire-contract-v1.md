@@ -7485,6 +7485,29 @@ blocks release even if there is no confirmed key.
 
 Pinned request, response and derivation samples: [recovery-derived-key-v1](../crates/credentials-module/tests/fixtures/recovery-derived-key-v1/).
 
+### Fleet recovery key fingerprints
+
+On startup and after moving to another hub, a vault that keeps a recovery key
+publishes its public fingerprint to `vault-recovery-key` under its own hub box
+id. Vaults can read the whole bucket, write only their own key, and cannot delete
+entries. A vault with no kept key does not publish. The recovery key itself
+never leaves the vault on this path.
+
+The JSON envelope has `v: 1`, `body` (a JSON string), `signature_b64` (RFC 4648
+standard base64), and `key_id` (the fleet record signing key's id). The body is
+`{"v":1,"box_id":"<box id>","recovery_key_id":"<32 lowercase hex>"}`. The Ed25519
+signature covers `ck-vault-hub/recovery-key/v1` followed by a NUL byte and the
+exact UTF-8 bytes of the body string. The receiver checks the body box id against
+the bucket key and uses the paired computer's bound fleet record public key,
+not a key supplied in the envelope. It ignores its own row and unverifiable rows.
+
+Live `admin.status` includes `fleet_recovery_key_id` (the agreed id of at least
+one verified peer, otherwise `null`) and `fleet_recovery_key_conflict` (`true`
+when verified peers report different ids, otherwise `false`). `ck auth status
+--json` appends these members after `recovery_wrap`, in that order; offline they
+are `null` and `false`. See the
+[signed record and CLI samples](../crates/credentials-module/tests/fixtures/recovery-key-fleet-v1/).
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop

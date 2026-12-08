@@ -60,8 +60,9 @@ pub(crate) async fn capture_operator() -> Value {
     status_rig.bind_desktop().await;
     let frame = status_rig.request(OP_OPERATOR_OP, status).await;
     assert_eq!(frame.header.ty, FrameType::Response);
-    let captured = sample(&frame);
+    let mut captured = sample(&frame);
     assert!(captured["body"]["result"].get("error").is_none());
+    historical_status_projection(&mut captured["body"]["result"]);
     successes.insert("admin.status".into(), captured);
 
     let refused = status_rig.request(OP_OPERATOR_OP, json!({"op":"admin.enroll_approve","v":2,"request_id":"fixture","final_name":"fixture"})).await;

@@ -571,9 +571,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.8"
+version = "0.5.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdc413cc942c415aeaf96d312850542cfa46219d1eb422534ead0f624a013d8f"
+checksum = "38d5d96ff0a1d584082421d6053e70b69ac0b2f617bf9a932875d4e22920dee2"
 
 [[package]]
 name = "cortexkit-bus-nats"
@@ -753,6 +753,7 @@ dependencies = [
  "chrono",
  "console",
  "cortexkit-bus-client",
+ "cortexkit-bus-naming",
  "cortexkit-bus-nats",
  "cortexkit-claustrum-client",
  "cortexkit-lease",

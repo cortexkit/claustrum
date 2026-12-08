@@ -64,6 +64,8 @@ crates/credentials-core/src/store_handles.rs cortexkit-credentials/handle/v1 cor
 crates/credentials-core/src/store_key_deposit.rs ck-key-deposit/v1 ck-key-deposit/v1
 crates/credentials-core/src/store_tests.rs cortexkit-credentials/audit-payload-key/v1 cortexkit-credentials/audit-payload-key/v1
 crates/credentials-module/src/federation/hub_manifest.rs ck-vault-hub/manifest-active/v1\0 ck-vault-hub/manifest-active/v1\0
+crates/credentials-module/src/federation/hub_recovery_key.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
+crates/credentials-module/src/federation/hub_recovery_key_tests.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
 crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/remote-token/v1 cortexkit/claustrum/remote-token/v1
 crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/secret-release/v1 cortexkit/claustrum/secret-release/v1
 crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/ssh-sign-release/v1 cortexkit/claustrum/ssh-sign-release/v1

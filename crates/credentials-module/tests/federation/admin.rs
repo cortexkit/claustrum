@@ -1906,6 +1906,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/hub_logins.rs",
         "federation/hub_member_watcher.rs",
         "federation/hub_member_watcher_tests.rs",
+        "federation/hub_recovery_key.rs",
+        "federation/hub_recovery_key_tests.rs",
         "federation/hub_nats.rs",
         "federation/hub_tasks.rs",
         "federation/hub_wire_tests.rs",

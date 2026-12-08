@@ -1,4 +1,4 @@
-//! The shared hub transport for login lists and manifest reports.
+//! The transport for the vault's shared hub buckets.
 
 use std::{fmt, time::Duration};
 
@@ -12,6 +12,7 @@ pub(crate) mod stand_in;
 
 pub(crate) const SHARED_LOGINS: &str = "vault-shared-logins";
 pub(crate) const MANIFEST_ACTIVE: &str = "vault-manifest-active";
+pub(crate) const RECOVERY_KEY: &str = cortexkit_bus_naming::federation::VAULT_RECOVERY_KEY_BUCKET;
 
 #[derive(Clone)]
 pub(crate) struct HubIdentity {

@@ -130,7 +130,7 @@ pub mod hub_test_support {
         ) -> RunningVault {
             let client = self.0.client(box_id);
             let hub: Arc<dyn Hub> = Arc::new(client.clone());
-            let guards = hub_tasks::start(store, outbound, ready(Some(hub)), None);
+            let guards = hub_tasks::start(store, outbound, ready(Some(hub)), None, Arc::default());
             RunningVault {
                 client,
                 _guards: guards,
@@ -149,7 +149,7 @@ pub mod hub_test_support {
             let hub: Arc<dyn Hub> = Arc::new(client.clone());
             let (release, released) = tokio::sync::oneshot::channel();
             let connected = async move { released.await.ok().map(|()| hub) };
-            let guards = hub_tasks::start(store, outbound, connected, None);
+            let guards = hub_tasks::start(store, outbound, connected, None, Arc::default());
             (
                 RunningVault {
                     client,

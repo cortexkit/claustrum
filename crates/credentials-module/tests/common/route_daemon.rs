@@ -3,9 +3,9 @@
 //! file, completes the client handshake, answers one `route.open` and one
 //! `credential.get` with a canned body, and records what it was sent.
 
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::{future::Future, ops::Deref};
 
 use serde_json::{json, Value};
 
@@ -53,9 +53,69 @@ pub fn spawn_route_daemon_recording(
     response: Value,
 ) -> TestDaemon {
     use subc_protocol::{Flags, Frame, FrameType, Priority};
-    use subc_transport::{
-        authenticate_server, connection_file, read_frame, write_frame, ConnectionInfo, Endpoint,
-    };
+    use subc_transport::{read_frame, write_frame};
+
+    spawn_route_server(root, move |mut stream| async move {
+        let open = read_frame(&mut stream)
+            .await
+            .expect("read route open")
+            .expect("route frame");
+        let open_body: Value = serde_json::from_slice(&open.body).expect("route open json");
+        *opened.lock().expect("opened") = Some(open_body.clone());
+        observed
+            .lock()
+            .expect("methods")
+            .push(open_body["op"].as_str().unwrap_or_default().to_string());
+        let route = Frame::build(
+            FrameType::Response,
+            Flags::new(false, Priority::Passive, false),
+            0,
+            0,
+            open.header.corr,
+            serde_json::to_vec(&json!({"route_channel": 7, "route_epoch": 3})).unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut stream, &route)
+            .await
+            .expect("write route open");
+
+        let get = read_frame(&mut stream)
+            .await
+            .expect("read credential get")
+            .expect("get frame");
+        let get_body: Value = serde_json::from_slice(&get.body).expect("credential get json");
+        observed
+            .lock()
+            .expect("methods")
+            .push(get_body["method"].as_str().unwrap_or_default().to_string());
+        assert_eq!(get_body["method"], "credential.get");
+        assert_eq!(get_body["params"]["handle"], "ckh_owned_capability");
+        assert_eq!(get_body["params"]["force_refresh"], false);
+        assert_eq!(get_body["params"]["min_ttl_ms"], 0);
+        let reply = Frame::build(
+            FrameType::Response,
+            Flags::new(false, Priority::Interactive, false),
+            7,
+            3,
+            get.header.corr,
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut stream, &reply)
+            .await
+            .expect("write get response");
+    })
+}
+
+/// Serve one authenticated test client, leaving the routed methods to the handler.
+pub fn spawn_route_server<Fut>(
+    root: &Path,
+    handler: impl FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+) -> TestDaemon
+where
+    Fut: Future<Output = ()>,
+{
+    use subc_transport::{authenticate_server, connection_file, ConnectionInfo, Endpoint};
 
     let listener =
         std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("listener");
@@ -102,55 +162,7 @@ pub fn spawn_route_daemon_recording(
             )
             .await
             .expect("handshake");
-
-            let open = read_frame(&mut stream)
-                .await
-                .expect("read route open")
-                .expect("route frame");
-            let open_body: Value = serde_json::from_slice(&open.body).expect("route open json");
-            *opened.lock().expect("opened") = Some(open_body.clone());
-            observed
-                .lock()
-                .expect("methods")
-                .push(open_body["op"].as_str().unwrap_or_default().to_string());
-            let route = Frame::build(
-                FrameType::Response,
-                Flags::new(false, Priority::Passive, false),
-                0,
-                0,
-                open.header.corr,
-                serde_json::to_vec(&json!({"route_channel": 7, "route_epoch": 3})).unwrap(),
-            )
-            .unwrap();
-            write_frame(&mut stream, &route)
-                .await
-                .expect("write route open");
-
-            let get = read_frame(&mut stream)
-                .await
-                .expect("read credential get")
-                .expect("get frame");
-            let get_body: Value = serde_json::from_slice(&get.body).expect("credential get json");
-            observed
-                .lock()
-                .expect("methods")
-                .push(get_body["method"].as_str().unwrap_or_default().to_string());
-            assert_eq!(get_body["method"], "credential.get");
-            assert_eq!(get_body["params"]["handle"], "ckh_owned_capability");
-            assert_eq!(get_body["params"]["force_refresh"], false);
-            assert_eq!(get_body["params"]["min_ttl_ms"], 0);
-            let reply = Frame::build(
-                FrameType::Response,
-                Flags::new(false, Priority::Interactive, false),
-                7,
-                3,
-                get.header.corr,
-                serde_json::to_vec(&response).unwrap(),
-            )
-            .unwrap();
-            write_frame(&mut stream, &reply)
-                .await
-                .expect("write get response");
+            handler(stream).await;
         });
     });
     TestDaemon {

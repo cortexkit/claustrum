@@ -707,6 +707,7 @@ dependencies = [
  "aft-secret-rules",
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",

@@ -602,7 +602,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "reactivate" => cmd_reactivate(&global, &args),
         "logout" => cmd_logout(&global, &args),
         "remove" => cmd_remove(&global, &args),
-        "status" => cmd_status(&global),
+        "status" => cmd_status(&global, &args),
         "rotate-master-key" => cmd_rotate_master_key(&global),
         "mint-handle" => cmd_mint_handle(&global, &args),
         "revoke-handle" => cmd_revoke_handle(&global, &args),
@@ -787,7 +787,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "reclassify" => &["--from-registry", "--force"],
         "login" => &["--replace", "--no-listener", "--no-browser", "--device"],
         "transfer" => &["--replace"],
-        "list" => &["--json"],
+        "list" | "status" => &["--json"],
         "grants" => &["--declared"],
         "provider-report" => &["--missing"],
         "enroll" => &[
@@ -1097,7 +1097,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            login               OAuth/device/API-key login; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
-        status              vault health, safety settings and credential inventory\n\
+        status              vault health, safety settings, recovery and inventory\n\
         list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
        provider            list, set or remove operator provider defaults\n\
@@ -1448,7 +1448,9 @@ fn help_verb(verb: &str) -> String {
              For a temporary stop use `logout` instead."
         }
         "status" => {
-            "ck auth status\n\
+            "ck auth status [--json]\n\
+             \n\
+             \x20 --json  print the status as one JSON object for scripts\n\
              \n\
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\

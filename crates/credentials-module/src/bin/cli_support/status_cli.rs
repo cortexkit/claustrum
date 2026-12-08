@@ -408,18 +408,34 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value) {
     }
 }
 
-pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
+#[derive(serde::Serialize)]
+struct StatusJson<'a> {
+    status: &'a str,
+    serving: u64,
+    total: u64,
+    safety: StatusSafetyJson<'a>,
+    recovery_key_id: Option<&'a str>,
+    recovery_change_pending: bool,
+    recovery_wrap: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct StatusSafetyJson<'a> {
+    media_keys_for_new_keys: &'a str,
+    terminal_widening: &'a str,
+}
+
+pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     let inventory = parse_inventory(&result)?;
     // Both status paths use the same local plaintext snapshot. Nothing recovery-related
     // is added to the live admin reply or read from the configured key source.
-    let recovery_lines = credentials_core::recovery::status_lines(&global.data_dir)
+    let recovery = credentials_core::recovery::read_status(&global.data_dir)
         .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
 
     let status = result["status"].as_str().unwrap_or("unknown");
     let total = result["credentials_total"].as_u64().unwrap_or(0);
-    let active = result["active"].as_u64().unwrap_or(0);
-    println!("vault: {status} ({active}/{total} serving)");
+    let serving = result["active"].as_u64().unwrap_or(0);
     use credentials_core::settings::{MediaKeysForNewKeys, TerminalWidening};
     let db = credentials_core::usable::open_store_read_only(&store_path(global)).ok();
     let media = db
@@ -430,6 +446,27 @@ pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
         .as_ref()
         .and_then(|db| TerminalWidening::read(db).ok())
         .unwrap_or(TerminalWidening::Approve);
+    if has_flag(args, "--json") {
+        let report = StatusJson {
+            status,
+            serving,
+            total,
+            safety: StatusSafetyJson {
+                media_keys_for_new_keys: media.as_str(),
+                terminal_widening: widening.as_str(),
+            },
+            recovery_key_id: recovery.key_id.as_deref(),
+            recovery_change_pending: recovery.change_pending,
+            recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
+        };
+        let json = serde_json::to_string(&report)
+            .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
+        println!("{json}");
+        print_inventory_store_behind_note(store_schema);
+        return Ok(());
+    }
+
+    println!("vault: {status} ({serving}/{total} serving)");
     println!(
         "safety: voice and media keys {}; terminal access changes {}",
         media.as_str(),
@@ -442,7 +479,7 @@ pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
     if open_intents > 0 {
         println!("open refresh intents: {open_intents}");
     }
-    for line in recovery_lines {
+    for line in recovery.lines() {
         println!("{line}");
     }
     println!();

@@ -197,35 +197,43 @@ pub(super) fn payload(is_cookie: bool) -> Result<Vec<u8>, CliError> {
     }
 }
 
+pub(super) enum ProviderPrompt {
+    Proceed { media_picked: bool },
+    Cancel,
+}
+
 /// Resolve an unknown API-key service before reading any secret bytes.
 pub(super) fn provider(
     global: &GlobalArgs,
     id: &str,
     replacing: bool,
     has_explicit_categories: bool,
-) -> Result<bool, CliError> {
+) -> Result<ProviderPrompt, CliError> {
     use credentials_core::store::{
         api_key_service, check_replacement_kind_read_only, registered_providers_read_only,
         RegisteredProvider, StoreOpError,
     };
 
+    let unchanged = ProviderPrompt::Proceed {
+        media_picked: false,
+    };
     let Some(service) = api_key_service(id) else {
-        return Ok(true);
+        return Ok(unchanged);
     };
     if service.contains("-gw-") {
-        return Ok(true);
+        return Ok(unchanged);
     }
     if credentials_core::catalog::provider(id).is_some() {
-        return Ok(true);
+        return Ok(unchanged);
     }
     let registered =
         registered_providers_read_only(&super::store_path(global)).map_err(CliError::Store)?;
     if RegisteredProvider::for_id(&registered, id).is_some() {
-        return Ok(true);
+        return Ok(unchanged);
     }
     if has_explicit_categories || !is_terminal() {
         eprintln!("Unknown provider {service}; use ck auth provider set --service {service} to choose defaults for future keys.");
-        return Ok(true);
+        return Ok(unchanged);
     }
     if replacing {
         // Don't ask to save settings for a replacement already known to be invalid.
@@ -269,10 +277,13 @@ pub(super) fn provider(
     if selected.is_empty() {
         eprintln!("No groups chosen. To let one module read this key, run ck auth grant --principal reserved:<module> --selector-kind exact --selector {id} --operation read");
     }
-    let categories = selected
+    let categories: Vec<_> = selected
         .into_iter()
         .map(|index| groups[index].to_string())
         .collect();
+    let media_picked = categories.iter().any(|category| {
+        category == credentials_core::catalog::CredentialCategory::MediaProvider.as_str()
+    });
     eprintln!("Routing provider ids tell routing which models the key may serve. A wrong id sends work to a key that refuses it; empty is the safe answer.");
     let raw: String = Input::with_theme(&theme)
         .with_prompt("Which models may this key run? Leave empty if unsure.")
@@ -337,10 +348,10 @@ pub(super) fn provider(
         .interact()
         .map_err(prompt_error)?
     {
-        return Ok(false);
+        return Ok(ProviderPrompt::Cancel);
     }
     super::commit_admin(global, op)?;
-    Ok(true)
+    Ok(ProviderPrompt::Proceed { media_picked })
 }
 
 fn routing_ids(raw: &str) -> Vec<String> {

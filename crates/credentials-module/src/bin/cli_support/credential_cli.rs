@@ -1,5 +1,7 @@
 //! Credential deposit, import, identity, category, and lifecycle commands.
 
+use super::media_choice::{MediaChoice, Question};
+use super::put_prompt::ProviderPrompt;
 use super::{
     check_deposit_provider_flags, commit_admin, created_id_is_already_reachable, decode_hash,
     default_refresh_adapter, deposit_provider_ids, finish_provider_deposit, github_apps, has_flag,
@@ -204,8 +206,7 @@ pub(super) fn cmd_put(
         check_deposit_provider_flags(options.optional("--id").as_deref(), &ids)?;
         ids
     };
-    // Generated secrets never enter the interactive path, which can prompt for
-    // metadata and turn a create into a replacement.
+    // Generated secrets are create-only: skip the prompt that offers to replace an existing id.
     if generate_hex.is_none() && !put_prompt::prepare(global, &mut options)? {
         return Ok(());
     }
@@ -224,15 +225,20 @@ pub(super) fn cmd_put(
     } else {
         check_deposit_provider_flags(Some(&id), &explicit_ids)?;
     }
-    let replacing = options.has_flag("--replace") ^ options.optional("--expected-hash").is_some();
-    if generate_hex.is_none()
+    let replace = options.has_flag("--replace");
+    let cas = options.optional("--expected-hash");
+    let media_picked = if generate_hex.is_none()
         && options
             .optional("--kind")
             .is_none_or(|kind| kind == "api_key")
-        && !put_prompt::provider(global, &id, replacing, !categories.is_empty())?
     {
-        return Ok(());
-    }
+        match put_prompt::provider(global, &id, replace ^ cas.is_some(), !categories.is_empty())? {
+            ProviderPrompt::Proceed { media_picked } => media_picked,
+            ProviderPrompt::Cancel => return Ok(()),
+        }
+    } else {
+        false
+    };
     // The provider prompt can register defaults. Resolve them after it returns,
     // but before storing the key, so a refused metadata write leaves no key behind.
     let ids = if gateway.is_some() {
@@ -245,6 +251,11 @@ pub(super) fn cmd_put(
             "signing keys must be generated with mint-signing-key, not put".to_string(),
         ));
     }
+    let media = if gateway.is_none() && categories.is_empty() && !replace && cas.is_none() {
+        MediaChoice::for_create(global, &id, Question::Key, media_picked)?
+    } else {
+        MediaChoice::default()
+    };
     let payload = if generate_hex.is_none() {
         read_put_payload(&options, is_cookie)?
     } else {
@@ -376,8 +387,7 @@ pub(super) fn cmd_put(
     // the provider console and the record_version bump invalidates every consumer's
     // cache. The two are mutually exclusive: a CAS is a targeted overwrite, --replace
     // is a deliberate blind one.
-    let replace = options.has_flag("--replace");
-    match (options.optional("--expected-hash"), replace) {
+    match (cas, replace) {
         (Some(_), true) => {
             return Err(CliError::Usage(
                 "pass only one of --expected-hash (CAS) or --replace (unconditional)".to_string(),
@@ -412,7 +422,7 @@ pub(super) fn cmd_put(
         }
         (None, false) => {
             let op = if categories.is_empty() {
-                store_op(&id, record, AdminAuditOp::Put, StoreMode::Create)
+                media.create_op(&id, record, AdminAuditOp::Put)
             } else {
                 AdminOpBody::StoreWithCategories {
                     v: ADMIN_OP_SCHEMA_V1,
@@ -421,7 +431,8 @@ pub(super) fn cmd_put(
                     categories,
                 }
             };
-            commit_admin(global, op)?;
+            let result = commit_admin(global, op)?;
+            media.print_hint(&id, &result);
             println!("created {id}");
             // SAID ONLY ON THE CREATE ARM, and only when nothing already reaches the id.
             //
@@ -656,10 +667,9 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         )?;
         println!("replaced {id}");
     } else {
-        commit_admin(
-            global,
-            store_op(&id, record, AdminAuditOp::Import, StoreMode::Create),
-        )?;
+        let media = MediaChoice::for_create(global, &id, Question::Import, false)?;
+        let result = commit_admin(global, media.create_op(&id, record, AdminAuditOp::Import))?;
+        media.print_hint(&id, &result);
         println!("imported {id}");
     }
     Ok(())

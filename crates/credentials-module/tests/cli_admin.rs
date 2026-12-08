@@ -6875,6 +6875,8 @@ SOURCES
 NOTES
 A detectable account mismatch refuses until you pass identity flags to override
 or clear it.
+When media defaults are set to ask, each new key that would join the
+group asks once (default No); without a terminal, skip the group.
 "#;
     assert_eq!(output.stdout, expected.as_bytes());
 }

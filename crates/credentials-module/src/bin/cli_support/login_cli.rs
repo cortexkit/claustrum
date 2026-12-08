@@ -1,6 +1,8 @@
 //! Interactive, device, API-key, gateway, and browser login and logout commands.
 
 use super::login_shared::uses_device_login;
+use super::media_choice::{MediaChoice, Question};
+use super::put_prompt::ProviderPrompt;
 #[cfg(all(test, unix))]
 use super::spawn_browser;
 use super::{
@@ -624,9 +626,16 @@ fn cmd_other_api_key_login(
         replace,
         format!("{id} already holds a credential."),
     )?;
-    if !put_prompt::provider(global, id, replace, false)? {
+    let ProviderPrompt::Proceed { media_picked } =
+        put_prompt::provider(global, id, replace, false)?
+    else {
         return Ok(());
-    }
+    };
+    let media = if replace {
+        MediaChoice::default()
+    } else {
+        MediaChoice::for_create(global, id, Question::Key, media_picked)?
+    };
     println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);
     let name = choice.key.name();
     let key = dialoguer::Password::new()
@@ -639,17 +648,18 @@ fn cmd_other_api_key_login(
         key.trim().as_bytes().to_vec(),
         None,
     );
-    let (audit_op, store_mode) = if replace {
-        (AdminAuditOp::Overwrite, StoreMode::ReplaceUnconditional)
+    let op = if replace {
+        store_op(
+            id,
+            record,
+            AdminAuditOp::Overwrite,
+            StoreMode::ReplaceUnconditional,
+        )
     } else {
-        (AdminAuditOp::Put, StoreMode::Create)
+        media.create_op(id, record, AdminAuditOp::Put)
     };
-    commit_login_admin(
-        global,
-        store_op(id, record, audit_op, store_mode),
-        preflighted_key,
-        args,
-    )?;
+    let result = commit_login_admin(global, op, preflighted_key, args)?;
+    media.print_hint(id, &result);
     println!(
         "logged in and {} {id}",
         if replace { "replaced" } else { "stored" }
@@ -982,6 +992,11 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         ) {
             println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);
         }
+        let media = if replace {
+            MediaChoice::default()
+        } else {
+            MediaChoice::for_create(global, &id, Question::Key, false)?
+        };
         let key = if let Some(path) = optional(args, "--payload-file") {
             super::credential_cli::read_key_file(&path)?
         } else {
@@ -1050,16 +1065,15 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
         let record = login_shared::api_key_record(key, account_id);
 
-        let (audit_op, store_mode) = if replace {
-            (AdminAuditOp::Overwrite, StoreMode::ReplaceUnconditional)
-        } else {
-            (AdminAuditOp::Put, StoreMode::Create)
-        };
-
         if replace {
             commit_login_admin(
                 global,
-                store_op(&id, record, audit_op, store_mode),
+                store_op(
+                    &id,
+                    record,
+                    AdminAuditOp::Overwrite,
+                    StoreMode::ReplaceUnconditional,
+                ),
                 preflighted_key,
                 args,
             )?;
@@ -1067,7 +1081,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         } else {
             let result = commit_login_admin(
                 global,
-                store_op(&id, record, audit_op, store_mode),
+                media.create_op(&id, record, AdminAuditOp::Put),
                 preflighted_key,
                 args,
             );
@@ -1083,7 +1097,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
                     d = p.default_id
                 )));
             }
-            result?;
+            media.print_hint(&id, &result?);
             println!("logged in and stored {id}");
         }
 

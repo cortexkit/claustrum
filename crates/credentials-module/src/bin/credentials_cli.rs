@@ -144,6 +144,8 @@ mod login_listener;
 #[cfg(test)]
 #[path = "cli_support/login_wire.rs"]
 mod login_wire;
+#[path = "cli_support/media_choice.rs"]
+mod media_choice;
 #[path = "cli_support/provider_login.rs"]
 mod provider_login;
 #[path = "cli_support/put_prompt.rs"]
@@ -994,6 +996,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
+     See login, put and import help for when new keys ask about voice and media.\n\
+     \n\
      GLOBAL FLAGS\n\
      \x20 --data-dir <dir>   vault location (default: <data_home>/cortexkit/claustrum)\n\
      \x20 --subc <file>      connection file; auto-discovered on a standard install\n\
@@ -1224,6 +1228,8 @@ fn help_verb(verb: &str) -> String {
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
              was stored unchecked, and why.\n\
+             At the ask setting, new keys that would join the media group ask first\n\
+             (default No). Without a terminal, skip the group.\n\
              After API-key providers, Company AI gateway enrolls a LiteLLM, Portkey,\n\
              Cloudflare or custom gateway. It asks for settings and a hidden key,\n\
              never replaces, and confirms with default No. It does not check the key.\n\
@@ -1608,13 +1614,16 @@ fn help_verb(verb: &str) -> String {
               stores the key and names ck auth provider set for future defaults.\n\
               Use ck auth set-category to change one key's groups afterwards.\n\
              \n\
-             --generate-hex needs --id and never prompts or replaces a record. Use it\n\
+             --generate-hex needs --id and never replaces or asks for a value. Use it\n\
              only for api_key or opaque records, without --payload-file, --replace,\n\
              --expected-hash or gateway flags. Cookie and github_app: ids are refused.\n\
              \n\
              --category is create-only; use ck auth set-category for existing records.\n\
              Names match ^[a-z][a-z0-9-]{1,31}$. Do not combine with --replace,\n\
              --expected-hash, gateway flags, cookie ids, or github_app: deposits.\n\
+             At the ask setting, new keys that would join the media group ask first\n\
+             (default No). Without a terminal, skip the group. Naming categories or\n\
+             choosing the media group in this run already answers the question.\n\
              \n\
              Gateway creation needs all three settings flags and exactly one routing\n\
              id, matching the service in apikey:<vendor>-gw-<name>[:<label>].\n\
@@ -1677,7 +1686,9 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              A detectable account mismatch refuses until you pass identity flags to override\n\
-             or clear it."
+             or clear it.\n\
+             When media defaults are set to ask, each new key that would join the\n\
+             group asks once (default No); without a terminal, skip the group."
         }
         "set-identity" => {
             "ck auth set-identity <credential-id> --account-id <id> [--email <email>]\n\
@@ -1989,9 +2000,9 @@ fn commit_login_admin(
 ) -> Result<serde_json::Value, CliError> {
     let explicit = provider_id_flags(args)?;
     let id = match &op {
-        AdminOpBody::Store { id, .. } | AdminOpBody::StoreWithIdentityPolicy { id, .. } => {
-            id.clone()
-        }
+        AdminOpBody::Store { id, .. }
+        | AdminOpBody::StoreWithIdentityPolicy { id, .. }
+        | AdminOpBody::StoreWithMediaChoice { id, .. } => id.clone(),
         _ => return Err(CliError::Usage("login requires a deposit op".into())),
     };
     // A catalog deposit stores its default provider ids when the operator

@@ -383,8 +383,10 @@ fi
 # not a staged artifact.
 # The long_lived_plan.rs cadence test injects Tokio's paused clock and a profile
 # transport in-process (cfg(test)); it does not run against a staged daemon.
-# The recovery seal and derived-key ordering hooks are also cfg(test) only and
-# run in-process, so they do not add to the debug-assertions count.
+# The recovery-key tests pause a passkey-file seal (recovery_passkey_route.rs) or a
+# recovery.derived_key release (recovery_route.rs) at a hook so a key replacement can
+# run in between. Those hooks are cfg(test) only and run in-process, so they do not
+# add to the debug-assertions count.
 #
 # A NEW seam silently NARROWS artifact verification while every line above still prints
 # green, so the count is pinned. Raising it means deciding what the matching test arm

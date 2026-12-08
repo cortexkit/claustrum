@@ -596,7 +596,6 @@ type FlagSpec = (&'static [&'static str], &'static [&'static str]);
 fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
         "recovery-key" => return recovery_cli::flag_spec(subcommand),
-        "recover" => return (&["--recovery-file"], &[]),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -698,6 +697,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         ],
         "audit" => &["--limit"],
         "events" => &["--limit"],
+        "recover" => &["--recovery-file"],
         "transfer" => &["--self", "--id", "--to", "--resume", "--from"],
         "remote" => &["--id", "--home"],
         "member" => &["--member", "--operation", "--id", "--category"],

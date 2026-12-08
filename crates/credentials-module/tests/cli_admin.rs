@@ -6754,9 +6754,11 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        50,
-        "the rendered verb-table scan must include public-key"
+        51,
+        "the rendered verb-table scan must include every verb"
     );
+    assert!(verbs.contains(&"public-key"));
+    assert!(verbs.contains(&"recover"));
     assert!(accepted_help_flags("login").contains(&"--no-browser".to_string()));
     assert!(accepted_help_flags("revoke-handle").contains(&"--hash".to_string()));
     let mut violations = Vec::new();

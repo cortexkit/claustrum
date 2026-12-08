@@ -132,12 +132,12 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
             "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\n\
-            \x20 --data-dir <folder>    restored vault directory (required)\n\
-            \x20 --key-path <file>      use an operator key file instead of the OS store\n\
             \x20 --recovery-file <file> use a password-protected file instead of words\n\n\
             NOTES\n\
-            Stop the vault module before running this command. A terminal on stdin is\n\
-            required. Enter the words or file password at a hidden prompt.\n\n\
+            Stop the vault module before running this command. Point --data-dir at the\n\
+            restored vault. Use --key-path for a key file instead of the OS key store.\n\n\
+            A terminal on stdin is required. Enter the words or file password at a\n\
+            hidden prompt.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
         }
         "recovery-key create" => {

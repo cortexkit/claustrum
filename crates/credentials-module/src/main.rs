@@ -71,6 +71,7 @@ mod plan_warnings;
 mod plugin_reads;
 mod policy_token;
 mod read_surface;
+mod recovery_change_lock;
 mod recovery_passkey_route;
 mod recovery_route;
 mod secret_phone;
@@ -553,12 +554,17 @@ struct RouteEpochs(
     login_daemon::LoginSessions,
     Arc<tokio::sync::Notify>,
     recovery_passkey_route::PasskeyRequests,
+    recovery_change_lock::RecoveryChangeLock,
 );
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn recovery_change_lock(&self) -> &recovery_change_lock::RecoveryChangeLock {
+        &self.6
+    }
+
     fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
         &self.4
     }
@@ -1790,6 +1796,7 @@ async fn handle_frame(
             // Everything else runs on its own task, including a federation op, whose
             // callosum lookups and refresh wait on the outbound client: no outbound
             // wait ever runs on this frame loop or the control lane.
+            let routes = Arc::clone(routes);
             tokio::spawn(async move {
                 let _ = dispatch_request(
                     request,
@@ -1799,6 +1806,7 @@ async fn handle_frame(
                     caller,
                     remote_watch,
                     secret_carrier,
+                    &routes,
                 )
                 .await;
             });
@@ -2358,6 +2366,7 @@ async fn dispatch_route_request(
 ) -> Result<(), ModuleError> {
     let request = RouteRequest::decode(frame);
     let carrier = secret_carrier(&request, admin, &caller);
+    let routes = Arc::new(RouteEpochs::default());
     dispatch_request(
         request,
         writer,
@@ -2366,6 +2375,7 @@ async fn dispatch_route_request(
         caller,
         remote_watch,
         carrier,
+        &routes,
     )
     .await
 }
@@ -2419,6 +2429,7 @@ fn secret_carrier(
 /// federation ops (`federation::HomeVault::serve` enforces the closed allowlist), a
 /// refused channel otherwise answers with the uniform `not_found`. On the read
 /// surface, federation ops answer the uniform `not_found` regardless of grants.
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_request(
     decoded: RouteRequest,
     writer: &mpsc::Sender<Frame>,
@@ -2427,6 +2438,7 @@ async fn dispatch_request(
     caller: federation::RouteCaller,
     remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
     secret_carrier: SecretCarrier,
+    routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
@@ -2495,8 +2507,15 @@ async fn dispatch_request(
         }
     }
     if let Some(request) = method.filter(|r| r.method == recovery_route::DERIVED_KEY) {
-        return recovery_route::serve(writer, header, surface.store(), &caller, &request.params)
-            .await;
+        return recovery_route::serve(
+            writer,
+            header,
+            surface.store(),
+            routes,
+            &caller,
+            &request.params,
+        )
+        .await;
     }
     if let Some(request) = method.as_ref().filter(|r| manifest::is_op(&r.method)) {
         if !matches!(&caller, federation::RouteCaller::Principal(principal) if manifest::admitted(&request.method, principal.as_ref()))

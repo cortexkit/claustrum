@@ -145,17 +145,13 @@ fn rig(hooks: TestHooks) -> Rig {
 
 fn with_hooks(mut rig: Rig, mut hooks: TestHooks) -> Rig {
     hooks.listener_port = hooks.listener_port.or(Some(0));
-    rig.routes = Arc::new(RouteEpochs(
-        Default::default(),
-        Default::default(),
-        Default::default(),
-        LoginSessions {
+    rig.routes = Arc::new(RouteEpochs {
+        3: LoginSessions {
             hooks,
             ..LoginSessions::default()
         },
-        Default::default(),
-        Default::default(),
-    ));
+        ..RouteEpochs::default()
+    });
     rig
 }
 

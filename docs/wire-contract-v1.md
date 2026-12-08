@@ -146,8 +146,9 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
-`recovery.derived_key` and both passkey recovery operations use the same
-classified refusal shape (§ 19a and § 19b).
+`recovery.derived_key`, both passkey recovery operations, and both desktop
+recovery-key creation operations use the same classified refusal shape
+(§ 19a, § 19b and § 19c).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
 `invalid_params`/`permanent` (§ 20 and § 21). Desktop carrier refusals use the
@@ -7488,11 +7489,11 @@ Pinned request, response and derivation samples: [recovery-derived-key-v1](../cr
 
 ### Fleet recovery key fingerprints
 
-On startup and after moving to another hub, a vault that keeps a recovery key
-publishes its public fingerprint to `vault-recovery-key` under its own hub box
-id. Vaults can read the whole bucket, write only their own key, and cannot delete
-entries. A vault with no kept key does not publish. The recovery key itself
-never leaves the vault on this path.
+On startup, after moving to another hub, and when desktop confirm changes the
+kept recovery key, the vault publishes the key's public fingerprint to
+`vault-recovery-key` under its own hub box id. Vaults can read the whole bucket,
+write only their own key, and cannot delete entries. A vault with no kept key
+does not publish. The recovery key itself never leaves the vault on this path.
 
 The JSON envelope has `v: 1`, `body` (a JSON string), `signature_b64` (RFC 4648
 standard base64), and `key_id` (the fleet record signing key's id). The body is
@@ -7619,15 +7620,145 @@ request untouched.
 
 Pinned frame bodies: [recovery-passkey-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-v1/).
 
+## 19c. Desktop recovery-key creation (`recovery.key_create_prepare`, `recovery.key_create_confirm`)
+
+Both operations are `Mutate`, with no grant selector. Prepare allocates an
+in-memory request and can evict an older one. Confirm claims a request and
+keeps its key in the vault.
+
+**Admission and frames.** The daemon must have stamped the route
+`operator_app: alfonso-desktop` (§ 20), on a `Direct` bind with no Callosum
+identity, scope or federated scope. Other routes get the classless
+`operator_carrier_required` route `Error` before parameter decoding or
+request lookup. A captured bind that does not match the channel and live epoch,
+or a request that carries `enrollment_token` (even `null`), gets the uniform
+`not_found`. Neither admission refusal creates or consumes a request. Send a
+route `Request` body with `method` and `params`; successes and classified
+refusals are `Response` bodies wrapped in `result`. Classified refusals have
+`result.error.{code, class}` and never include the words. Approval refusals
+can include the extra fields below. The vault drops a reply if its route's
+epoch has retired by delivery time.
+
+**Prepare.** Send `recovery.key_create_prepare` with exactly
+`{"replace":false}` to create, or `{"replace":true}` to replace. After admission:
+
+1. Validate the parameter object and boolean, then refuse if a pending
+   recovery row exists.
+2. With `replace: false`, refuse if a confirmed row exists, even if it is
+   unreadable. With `replace: true`, read the confirmed key; refuse if it is
+   missing or unreadable. Record the baseline (confirmed recovery key id or
+   absence).
+3. If the route is still live, ask the supervisor for `operator.confirm` on
+   channel 0, with its `route_channel` and `route_epoch`, no `kind` or
+   `operation`, and the `summary` exactly `Create a recovery key for this vault`
+   or `Replace this vault's recovery key`, respectively. Only `confirmed`
+   proceeds.
+4. Re-read the store: check for a pending row, then read the confirmed key
+   (distinguishing an unreadable key from other read failures). Refuse if the
+   confirmed id or absence differs from the baseline. Generate a new key;
+   insert the request and build the reply only while the route is live. A
+   route that retires during approval gets no request or reply.
+
+| Success field | Value |
+|---|---|
+| `request_id` | Random 32-character lowercase hex request id. |
+| `words` | 24 lowercase recovery words separated by single spaces. Treat them as a secret. |
+| `recovery_key_id` | The new key's 32-character lowercase hex id. |
+| `expires_at_ms` | Prepare's Unix wall-clock time in milliseconds plus 600,000, for display only. |
+
+Prepare writes nothing to the store, audit log or `recovery/` directory. The
+vault holds at most four open create requests, separate from passkey requests;
+a fifth evicts the oldest. Each expires after 600,000 ms on the daemon's
+monotonic clock, even without another request. A restart forgets them all.
+
+**Confirm.** After the person says they kept the words, send
+`recovery.key_create_confirm` with exactly `request_id` and `recovery_key_id`
+in `params`. Both values must be strings of 32 lowercase hex characters. After
+admission:
+
+1. Validate the entire object before touching the request. An admitted
+   confirm with valid params looks up and removes the request atomically.
+   Unknown, expired, evicted and consumed ids all get `request_unknown`.
+   Any live admitted desktop route may claim the request, including after
+   reconnecting.
+2. Refuse if `recovery_key_id` does not match the id in that request. This
+   consumes the request, so a valid retry on the same id gets `request_unknown`.
+3. Hand the change off only while the route epoch is live. Under the recovery
+   change lock, check for a pending row, read the confirmed key and compare
+   its id or absence with the saved baseline. A retired epoch before hand-off
+   leaves the vault unchanged; after hand-off the change can commit even if
+   the reply is lost. The request remains consumed in either case.
+4. Stage the change, publish the master-key wrap, and commit with audit actor
+   `operator_app:alfonso-desktop`. The vault retries a failed wrap publication
+   once; if the retry fails, startup repair settles the pending change. If the
+   commit fails after publication, the vault tries to heal and then re-reads
+   the store. It returns success only if it can establish that the request's
+   key was confirmed, or `store_error` only if it can establish that the words
+   are void. A fenced-out writer leaves settlement to the lease holder.
+   On successful replacement, the vault prunes old wraps; a prune failure
+   does not invalidate the new key.
+
+Success is `{"result":{"recovery_key_id":"<32 lowercase hex>"}}`: keep the words
+and their id. A fleet fingerprint publication failure does not change this reply.
+
+**Refusals.** Prepare refusals leave no words outstanding. For confirm, “retry”
+means send valid params on a stamped, admitted route using the same open
+request. “Discard” applies to the words from this request, not any previously
+kept words. “Resolve” means follow the indeterminate-outcome rule below.
+
+| Code | Class | Operation | What the app does |
+|---|---|---|---|
+| `invalid_params` | `permanent` | Prepare | Correct the params before preparing again. |
+| `recovery_change_unfinished` | `transient` | Prepare | Show the terminal repair command below. |
+| `recovery_key_exists` | `permanent` | Prepare | Offer to replace the kept key explicitly. |
+| `no_recovery_key` | `permanent` | Prepare | Offer to create instead of replacing. |
+| `recovery_key_unreadable` | `permanent` | Prepare | Show terminal replacement: `ck auth recovery-key create --replace`. |
+| `approval_declined` | `permanent` | Prepare | Stop the flow and show `reason` (e.g. `person` or `backoff`); respect `retry_after_ms` if present. |
+| `approval_unavailable` | `transient` | Prepare | Show `reason` (e.g. `no_presence` or `timeout`) and offer to prepare when approval is available. |
+| `recovery_key_changed` | `permanent` | Prepare | Start over with the vault's current recovery state. |
+| `store_error` | `transient` | Prepare | Offer a fresh prepare after the failure clears. |
+| `operator_carrier_required` | classless route `Error` | Prepare | Start from the trusted Alfonso desktop route. |
+| `not_found` | `permanent` | Prepare | Start a new prepare on the live route without `enrollment_token`. |
+| `invalid_params` | `permanent` | Confirm | Retry with corrected params; the request was not consumed. |
+| `request_unknown` | `permanent` | Confirm | Discard and prepare again only if every earlier confirm for this request received a reply; otherwise resolve. |
+| `recovery_key_mismatch` | `permanent` | Confirm | Discard and prepare again. |
+| `recovery_change_unfinished` | `transient` | Confirm | Resolve; the words may still become usable. |
+| `recovery_key_changed` | `permanent` | Confirm | Discard and prepare again against the current state. |
+| `recovery_key_unreadable` | `permanent` | Confirm | Discard and show terminal replacement: `ck auth recovery-key create --replace`. |
+| `store_error` | `transient` | Confirm | Discard and prepare again after the failure clears. |
+| `operator_carrier_required` | classless route `Error` | Confirm | Retry from the trusted Alfonso desktop route; the request was not consumed. |
+| `not_found` | `permanent` | Confirm | Retry on a live route without `enrollment_token`; the request was not consumed. |
+
+Definite confirm outcomes (success, discard, or retry in the table) do not
+require a restart or status check. If confirm was never sent, prepare alone
+cannot make the words usable.
+
+**Indeterminate confirm.** A lost confirm reply, confirm's
+`recovery_change_unfinished`, or `request_unknown` after an unanswered confirm
+for the same request means the change may have committed. Keep the words while
+restarting the vault to let startup heal run, then read `ck auth status --json`.
+If the post-open status shows the request's id as `recovery_key_id`, keep the
+words. Discard them only when a post-open read shows
+`recovery_change_pending: false` and a different id or no id. A status read
+before the next open can show the old id while the change is pending or still
+running; it is not evidence to discard. If the read fails or still shows a
+pending change, continue holding the words. If it is still pending after the
+restart, show the terminal repair command:
+`ck auth recovery-key create --replace --discard-pending`. Doing that repair
+voids the desktop words.
+
+Pinned frame bodies and a test-only words-to-id sample:
+[recovery-create-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-create-desktop-v1/).
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop
 operations require `operator_app: alfonso-desktop`, stamped by the daemon after
 verifying the app's code signature. The caller cannot supply the stamp in params.
 This applies to `operator.op`, `operator.request`, `operator.request_status`,
-both passkey recovery methods, all `login.*` methods, `enrollment.list`,
-connectors, desktop Secrets page methods, and desktop approvals (with or without
-device-key signatures). Where a method also serves a phone or
+the passkey and desktop recovery-key methods, all `login.*` methods,
+`enrollment.list`, connectors, desktop Secrets page methods, and desktop
+approvals (with or without device-key signatures). Where a method also serves a phone or
 `reserved:cingulate`, that route's rules still apply.
 
 A caller without a required carrier receives a route `Error` with no `class`:

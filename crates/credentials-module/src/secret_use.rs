@@ -2,6 +2,7 @@
 use base64::Engine as _;
 use credentials_core::{
     agent_secret::*,
+    secret::SecretString,
     store::{EncryptedStore, ForwardedUse, ReleaseRequest, SealedRelease},
 };
 use serde::{Deserialize, Serialize};
@@ -80,12 +81,7 @@ enum Target {
 impl Target {
     fn into_use_target(self) -> Result<UseTarget, ValidationError> {
         match self {
-            Self::Api(t) => Ok(UseTarget::ApiKey {
-                scheme: t.scheme,
-                host: t.host,
-                port: t.port,
-                path: t.path,
-            }),
+            Self::Api(t) => Ok(t.into_use_target()),
             Self::Login(t) => Ok(UseTarget::SiteLogin { origin: t.origin }),
             Self::Local(_) => Err(ValidationError::InvalidParams),
         }
@@ -99,7 +95,28 @@ struct ApiTarget {
     #[serde(default = "default_port")]
     port: u16,
     path: String,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    query: Option<String>,
 }
+
+impl ApiTarget {
+    fn into_use_target(self) -> UseTarget {
+        UseTarget::ApiKey {
+            scheme: self.scheme,
+            host: self.host,
+            port: self.port,
+            path: self.path,
+            query: self.query.map(SecretString::new),
+        }
+    }
+}
+
+fn deserialize_present_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 fn default_port() -> u16 {
     443
 }

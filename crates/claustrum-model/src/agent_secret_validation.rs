@@ -14,6 +14,8 @@ pub const MAX_SECRET_ORIGINS: usize = 4;
 pub const MAX_SECRET_HEADER_BYTES: usize = 64;
 pub const MAX_SECRET_BASIC_USER_BYTES: usize = 128;
 pub const MAX_SECRET_QUERY_BYTES: usize = 64;
+// THRESHOLD: maximum bytes in a request's raw query string.
+pub const MAX_SECRET_TARGET_QUERY_BYTES: usize = 2048;
 pub const MAX_SECRET_POINTER_BYTES: usize = 256;
 pub const MAX_SECRET_USERNAME_BYTES: usize = 256;
 pub const MAX_SECRET_PASSWORD_BYTES: usize = 1024;
@@ -377,6 +379,20 @@ pub fn validate_path(path: &str) -> Result<(), ValidationError> {
     if decoded
         .split(|b| *b == b'/')
         .any(|segment| matches!(segment.split(|b| *b == b';').next(), Some(b"." | b"..")))
+    {
+        return Err(InvalidParams);
+    }
+    Ok(())
+}
+
+/// Validate the raw query carried separately from a secret-use request path.
+pub fn validate_target_query(query: &str) -> Result<(), ValidationError> {
+    if query.is_empty()
+        || query.len() > MAX_SECRET_TARGET_QUERY_BYTES
+        || query.starts_with('?')
+        || !query
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'#')
     {
         return Err(InvalidParams);
     }

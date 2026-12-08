@@ -40,6 +40,37 @@ fn body(answer: UseAnswer) -> Value {
 }
 
 #[test]
+fn secret_use_query_accepts_2048_bytes_and_refuses_2049() {
+    let (_root, store) = rig("query-grammar");
+    let aft = principal("aft");
+    let mut request = params();
+    let use_aft = |request: &Value| body(serve(&store, Some(&aft), request, || 1000));
+
+    for query in [
+        "x".to_owned(),
+        "q=%2f+%2F&x=?raw".to_owned(),
+        "x".repeat(2048),
+    ] {
+        request["target"]["query"] = json!(query);
+        assert_eq!(use_aft(&request), SecretError::NotFound.body());
+    }
+    for query in [
+        Value::Null,
+        json!(42),
+        json!(""),
+        json!("?x"),
+        json!("x#y"),
+        json!("x y"),
+        json!("x\u{7f}"),
+        json!("é"),
+        json!("x".repeat(2049)),
+    ] {
+        request["target"]["query"] = query;
+        assert_eq!(use_aft(&request), json!({"transport":"invalid_params"}));
+    }
+}
+
+#[test]
 fn secret_use_only_trusted_senders_parse_and_write_diagnostics() {
     let (_root, store) = rig("caller");
     for p in [

@@ -133,6 +133,7 @@ fn target(fields: &Value) -> UseTarget {
     } else {
         UseTarget::ApiKey {
             scheme: fields["scheme"].as_str().unwrap().into(),
+            query: None,
             host: fields["host"].as_str().unwrap().into(),
             port: u16::try_from(fields["port"].as_u64().unwrap()).unwrap(),
             path: fields["path"].as_str().unwrap().into(),
@@ -360,6 +361,7 @@ fn targets_for(fields: &Value) -> Vec<UseTarget> {
             .iter()
             .map(|rule| UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: rule["host"].as_str().unwrap().replace("*.", "child."),
                 port: 443,
                 path: rule["path_prefix"]

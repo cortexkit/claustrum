@@ -2225,6 +2225,7 @@ console.log('2 Node Ed25519 verification checks passed');
             agent_id: Some("agent-A".into()),
             target: agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "x.test".into(),
                 port: 443,
                 path: "/repos/a/canary-token".into(),
@@ -2247,6 +2248,7 @@ console.log('2 Node Ed25519 verification checks passed');
             flow: v2_flow(),
             target: agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "x.test".into(),
                 port: 443,
                 path: "/repos/a".into(),

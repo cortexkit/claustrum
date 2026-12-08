@@ -1,5 +1,6 @@
 //! Validated release inputs. None of these types format the requested target path.
 use super::{SecretScope, ValidationError};
+use crate::secret::SecretString;
 
 pub const SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 600_000;
 pub const MAX_SECRET_PENDING_PER_SCOPE: usize = 8;
@@ -158,6 +159,7 @@ pub enum UseTarget {
         host: String,
         port: u16,
         path: String,
+        query: Option<SecretString>,
     },
     SiteLogin {
         origin: String,
@@ -169,7 +171,11 @@ impl UseTarget {
         match self {
             Self::LocalProgram(_) => Ok(()),
             Self::ApiKey {
-                scheme, host, path, ..
+                scheme,
+                host,
+                path,
+                query,
+                ..
             } => {
                 if scheme.is_empty()
                     || !scheme.bytes().all(|b| {
@@ -179,7 +185,11 @@ impl UseTarget {
                     return Err(ValidationError::InvalidParams);
                 }
                 super::validate_host(host)?;
-                super::validate_path(path)
+                super::validate_path(path)?;
+                if let Some(query) = query {
+                    super::validate_target_query(query.expose())?;
+                }
+                Ok(())
             }
             Self::SiteLogin { origin } => origin_parts(origin).map(|_| ()),
         }
@@ -195,6 +205,7 @@ impl UseTarget {
                 host,
                 port,
                 path,
+                ..
             } => RuleTarget::ApiKey {
                 scheme,
                 host,

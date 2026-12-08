@@ -38,6 +38,7 @@ fn call() -> SecretUse {
         agent_id: Some("agent-A".into()),
         target: agent_secret::UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a/canary-token".into(),
@@ -123,6 +124,7 @@ fn secret_targets_enforce_raw_path_segments_and_exact_https_authority() {
         host: host.into(),
         port,
         path: path.into(),
+        query: None,
     };
     for path in ["/repos/a", "/repos/a/", "/repos/a/x"] {
         assert!(

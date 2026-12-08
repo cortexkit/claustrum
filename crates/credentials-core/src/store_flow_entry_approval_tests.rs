@@ -39,6 +39,7 @@ fn call(provider: &str, path: &str) -> SecretFlowApproval {
         },
         target: UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             port: 443,
             host: row(provider).hosts[0].into(),
             path: path.into(),

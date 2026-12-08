@@ -836,6 +836,12 @@ async fn connect_flow_token_release_samples_keep_query_only_in_the_verified_toke
     let target = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
     ask["provider"] = json!(row.key);
     ask["target"] = target.clone();
+    let mut ask_with_query = ask.clone();
+    ask_with_query["target"]["query"] = json!("limit=1");
+    assert!(matches!(
+        crate::secret_use::serve_flow_approval(&rig.store, Some(&basal), &ask_with_query, || NOW),
+        crate::secret_use::UseAnswer::InvalidParams
+    ));
     let asked = sc_use_answer(crate::secret_use::serve_flow_approval(
         &rig.store,
         Some(&basal),
@@ -876,6 +882,7 @@ async fn connect_flow_token_release_samples_keep_query_only_in_the_verified_toke
         }
     };
     let mut cases = serde_json::Map::new();
+    let mut query_samples = serde_json::Map::new();
     for (name, query) in [
         ("without_query", None),
         ("with_query", Some("sort=%2F&limit=1")),
@@ -906,10 +913,27 @@ async fn connect_flow_token_release_samples_keep_query_only_in_the_verified_toke
         assert!(body["scope"] == json!([expected]));
         reply["key_b64url"] = json!("<jwt_b64url>");
         if query.is_some() {
+            query_samples.insert("token_key".into(), json!({
+                "params":input, "result":reply, "jwt_scope":body["scope"]
+            }));
             input["target"]["query"] = json!("<query>");
         }
         cases.insert(name.to_owned(), json!({"params":input,"result":reply}));
     }
+    let mut outside = params.clone();
+    outside["target"]["path"] = json!("/apps2");
+    assert_eq!(release(&outside).await, permanent("not_found"));
+    outside["target"]["query"] = json!("path=/apps");
+    assert_eq!(release(&outside).await, permanent("not_found"));
+
+    let mut malformed = params.clone();
+    for query in [Value::Null, json!(""), json!("?x"), json!("x".repeat(2049))] {
+        malformed["target"]["query"] = query;
+        assert_eq!(release(&malformed).await, json!({"transport":"invalid_params"}));
+    }
+    malformed["target"]["query"] = json!("x".repeat(2048));
+    assert_eq!(release(&malformed).await, permanent("scope_invalid"));
+
     let mut oversized = params.clone();
     oversized["target"]["query"] = json!("q".repeat(512));
     assert_eq!(release(&oversized).await, permanent("scope_invalid"));
@@ -954,4 +978,54 @@ async fn connect_flow_token_release_samples_keep_query_only_in_the_verified_toke
         "token-flow.json",
         json!({"method":"secret.use","cases":cases}),
     );
+    query_samples.insert(
+        "agent_api_key".into(),
+        agent_key_query_release_sample(&rig).await,
+    );
+    pin_sample(
+        "connect-flow-v1",
+        "secret-use-query.json",
+        json!({"method":"secret.use","cases":query_samples}),
+    );
+}
+
+async fn agent_key_query_release_sample(rig: &Rig) -> Value {
+    let mut request = secret_golden("use.request.api_key");
+    let name = request["name"].as_str().unwrap();
+    seed_api(rig, name, 5);
+    let aft = subc_protocol::Principal::Reserved {
+        module_id: "aft".into(),
+    };
+    let release = |params: &Value| {
+        sc_use_answer(crate::secret_use::serve(&rig.store, Some(&aft), params, || NOW))
+    };
+    let pending = release(&request);
+    assert_eq!(pending["status"], "approval_required");
+    let statement = sc_unb64(pending["statement_b64url"].as_str().unwrap());
+    let item =
+        json!({"request_id":pending["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+    let approved = route(
+        rig,
+        "secret.approve",
+        use_params(&[item], COMPUTER_FP, NOW, "permanent"),
+    )
+    .await;
+    assert_eq!(result(&approved)["results"][0]["outcome"], "granted");
+
+    let mut reply = release(&request);
+    assert_eq!(
+        reply,
+        json!({"status":"released","kind":"agent_api_key","key_b64url":sc_b64(b"fixture"),"location":"authorization_bearer"})
+    );
+    request["target"]["query"] = json!("per_page=1&search=hello%20world");
+    assert_eq!(release(&request), reply);
+
+    let mut refused = request.clone();
+    refused["target"]["port"] = json!(8443);
+    assert_eq!(release(&refused), permanent("not_found"));
+    refused["target"].as_object_mut().unwrap().remove("query");
+    assert_eq!(release(&refused), permanent("not_found"));
+
+    reply["key_b64url"] = json!("<key_b64url>");
+    json!({"params":request,"result":reply})
 }

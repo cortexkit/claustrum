@@ -56,6 +56,7 @@ fn call() -> SecretUseByTarget {
         agent_id: Some("agent-A".into()),
         target: UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a/project.git/info/refs".into(),

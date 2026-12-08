@@ -10213,6 +10213,7 @@ fn a_put_secret_releases_to_an_agent_and_operator_revoke_removes_the_grant() {
         agent_id: None,
         target: UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a/issues/1".into(),

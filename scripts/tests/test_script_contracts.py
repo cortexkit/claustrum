@@ -101,6 +101,9 @@ class ScriptContracts(unittest.TestCase):
         self.assertEqual(guard.code_violations('let reason = "long message\\\n next line";\nCommand::new(env!("CARGO_BIN_EXE_ck-auth"));'), ['Command::new(env!("CARGO_BIN_EXE_ck-auth"))'])
         self.assertEqual(guard.code_violations("fn launch(binary: &'static str) { Command::new(binary); }"), ['Command::new(binary)'])
         self.assertEqual(guard.code_violations('Command::new(env!("CUSTOM_BINARY"));'), ['Command::new(env!("CUSTOM_BINARY"))'])
+        # Re-executing the test binary itself is allowed; any other current_exe use is not.
+        self.assertEqual(guard.code_violations('Command::new(std::env::current_exe().unwrap());'), [])
+        self.assertEqual(guard.code_violations('let exe = std::env::current_exe().unwrap().with_file_name("ck-auth");\nCommand::new(exe);'), ['Command::new(exe)'])
         self.assertEqual(guard.violations(Path('ci.yml'), 'run: target/debug/ck-auth --version'), ['target/debug/ck-auth'])
         self.assertEqual(guard.shell_violations('fake="$(echo ckdev_binary /tmp/ck-auth)"\n"$fake" --version'), ['$fake'])
 

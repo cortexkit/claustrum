@@ -54,6 +54,11 @@ def safe_expr(ts, bindings):
     # Crash-cut helpers have underscore names, not the fleet's ck- prefix.
     if expr.startswith('common::warmed('):
         return not any('CARGO_BIN_EXE_ck-' in t for t in ts)
+    # A test that re-executes itself starts its own binary again. Every scanned
+    # scope builds integration tests, examples or credentials-core helpers, which
+    # Cargo names after their file with underscores, never with the ck- prefix.
+    if expr in ('std::env::current_exe().unwrap()', 'env::current_exe().unwrap()'):
+        return True
     return False
 
 

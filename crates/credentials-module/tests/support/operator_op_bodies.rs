@@ -35,6 +35,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
     ];
     let refused = [
         (
+            "approval_preview",
+            json!({"body":{"op":"admin.status","v":1}}),
+        ),
+        (
             "provider_set",
             json!({"service":"fixture","categories":[],"provider_ids":[]}),
         ),

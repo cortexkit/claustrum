@@ -188,7 +188,11 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            if matches!(e, CliError::Approval(_)) {
+                eprintln!("{e}");
+            } else {
+                eprintln!("error: {e}");
+            }
             // RESTATE A USAGE REFUSAL AFTER THE HELP PAGE, because the help page is
             // longer than the refusal and buries it.
             //
@@ -266,9 +270,72 @@ enum CliError {
     /// meant serving. It has its own exit code so a script that revokes the same value
     /// twice on purpose can accept exactly this case.
     NothingRevoked(String),
+    Approval(ApprovalRefusal),
+}
+
+#[derive(Debug)]
+enum ApprovalRefusal {
+    Declined,
+    Unavailable(String),
+    Stale,
+    RequiresVault,
+}
+
+#[cfg(test)]
+#[test]
+fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
+    for (reason, shown) in [
+        ("a".repeat(32), "a".repeat(32)),
+        ("a".repeat(33), "provider_error".into()),
+        (
+            "provider_error\nmore details".into(),
+            "provider_error".into(),
+        ),
+        (String::new(), "provider_error".into()),
+    ] {
+        let error =
+            CliError::route_refused(format!("approval_unavailable/transient: reason={reason}"));
+        assert_eq!(
+            error.to_string(),
+            format!("refused: approval_unavailable ({shown})")
+        );
+        assert_eq!(error.exit_code(), ExitCode::from(8));
+    }
 }
 
 impl CliError {
+    fn route_refused(message: String) -> Self {
+        Self::route_approval_refusal(&message).unwrap_or(Self::RouteRefused(message))
+    }
+
+    fn route_approval_refusal(message: &str) -> Option<Self> {
+        let refusal = match message {
+            "approval_declined/permanent" => ApprovalRefusal::Declined,
+            "approval_stale/transient" => ApprovalRefusal::Stale,
+            "approval_unavailable/transient" => {
+                ApprovalRefusal::Unavailable("provider_error".into())
+            }
+            message => {
+                let reason = message.strip_prefix("approval_unavailable/transient: ")?;
+                let reason = reason.strip_prefix("reason=").filter(|reason| {
+                    (1..=32).contains(&reason.len())
+                        && reason
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                });
+                ApprovalRefusal::Unavailable(reason.unwrap_or("provider_error").into())
+            }
+        };
+        Some(Self::Approval(refusal))
+    }
+
+    fn offline_admin_error(error: StoreOpError) -> Self {
+        match error {
+            StoreOpError::ApprovalRequiresVault => Self::Approval(ApprovalRefusal::RequiresVault),
+            error => Self::Store(error),
+        }
+    }
+
     fn is_already_exists(&self) -> bool {
         match self {
             Self::Store(StoreOpError::AlreadyExists) => true,
@@ -285,6 +352,11 @@ impl CliError {
             // treat it as a clean failure and blindly retry a possibly-committed op.
             CliError::RouteIndeterminate(_) => ExitCode::from(5),
             CliError::NothingRevoked(_) => ExitCode::from(6),
+            CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
+            CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
+                ExitCode::from(8)
+            }
+            CliError::Approval(ApprovalRefusal::RequiresVault) => ExitCode::from(9),
             _ => ExitCode::FAILURE,
         }
     }
@@ -342,6 +414,15 @@ impl std::fmt::Display for CliError {
             ),
             CliError::RouteIndeterminate(m) => write!(f, "{m}"),
             CliError::NothingRevoked(m) => write!(f, "{m}"),
+            CliError::Approval(ApprovalRefusal::Declined) => f.write_str("refused: approval_declined"),
+            CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
+                write!(f, "refused: approval_unavailable ({reason})")
+            }
+            CliError::Approval(ApprovalRefusal::Stale) => f.write_str("refused: approval_stale"),
+            CliError::Approval(ApprovalRefusal::RequiresVault) => f.write_str(
+                "refused: approval_requires_vault: this change gives something new access and needs \
+                 this computer's check; start the vault module and run the command again",
+            ),
         }
     }
 }
@@ -949,7 +1030,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            login               OAuth/device/API-key login; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
-       status              vault health, credential inventory and token end dates\n\
+        status              vault health, safety settings and credential inventory\n\
         list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
        provider            list, set or remove operator provider defaults\n\
@@ -1292,8 +1373,9 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
-             Long-lived local logins with a stored end date show when the token ends (UTC).\n\
-             Reads the running daemon when one is up, otherwise the offline store."
+              Long-lived local logins with a stored end date show when the token ends (UTC).\n\
+              Shows the safety settings recorded in the store, not the settings file.\n\
+              Reads the running daemon when one is up, otherwise the offline store."
         }
         "list" => {
             "ck auth list [--json]\n\
@@ -2167,7 +2249,7 @@ fn commit_offline_login_deposit(
             "offline-cli",
             credentials_core::admin_approval::ApprovalContext::Offline,
         )
-        .map_err(CliError::Store)
+        .map_err(CliError::offline_admin_error)
     })
     .map_err(|error| match error {
         DepositError::Store(error) => error,
@@ -2180,7 +2262,7 @@ fn provider_route_result(
 ) -> Result<serde_json::Value, CliError> {
     match outcome {
         admin_client::RouteCommit::Committed(result) => Ok(result),
-        admin_client::RouteCommit::Refused(m) => Err(CliError::RouteRefused(m)),
+        admin_client::RouteCommit::Refused(m) => Err(CliError::route_refused(m)),
         admin_client::RouteCommit::Indeterminate(m) => Err(CliError::RouteIndeterminate(m)),
         admin_client::RouteCommit::LocalFailure(m) | admin_client::RouteCommit::NoLiveModule(m) => {
             Err(CliError::LocalFailure(m))
@@ -2282,7 +2364,7 @@ fn commit_admin_with_key(
             preflighted_key.as_ref(),
         ) {
             admin_client::RouteCommit::Committed(v) => return Ok(v),
-            admin_client::RouteCommit::Refused(m) => return Err(CliError::RouteRefused(m)),
+            admin_client::RouteCommit::Refused(m) => return Err(CliError::route_refused(m)),
             admin_client::RouteCommit::LocalFailure(m) => return Err(CliError::LocalFailure(m)),
             admin_client::RouteCommit::Indeterminate(m) => {
                 return Err(CliError::RouteIndeterminate(m))
@@ -2318,7 +2400,7 @@ fn commit_admin_with_key(
         "offline-cli",
         credentials_core::admin_approval::ApprovalContext::Offline,
     )
-    .map_err(CliError::Store)
+    .map_err(CliError::offline_admin_error)
 }
 
 /// Open the vault for an admin write: resolve the master key (proof of possession)

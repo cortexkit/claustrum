@@ -8,6 +8,10 @@ use crate::{
     settings::TerminalWidening,
 };
 use rusqlite::Transaction;
+use std::time::Duration;
+
+/// Maximum time the vault waits for the daemon's operator confirmation reply.
+pub const OPERATOR_CONFIRM_DEADLINE: Duration = Duration::from_secs(290);
 
 /// A caller must choose how its operation was authorized.
 #[derive(Clone, Copy)]

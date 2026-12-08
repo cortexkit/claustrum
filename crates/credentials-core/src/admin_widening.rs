@@ -212,6 +212,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
     };
     match op {
         Status { .. }
+        | ApprovalPreview { .. }
         | SigningPublicKey { .. }
         | ManifestExport { .. }
         | ManifestList { .. }
@@ -420,6 +421,128 @@ impl AdminOpBody {
             Classification::Conditional(_) => WideningClass::Conditional,
             Classification::Reach(_) => WideningClass::Reach,
         }
+    }
+
+    /// Make the advisory request without sending material that only the commit needs.
+    pub fn approval_preview(&self) -> Option<Self> {
+        use zeroize::Zeroize;
+        use AdminOpBody::*;
+
+        if self.widening_class() == WideningClass::Never {
+            return None;
+        }
+        fn blank_record(record: &mut crate::VaultRecord) {
+            record.payload = Vec::new().into();
+            if let Some(oauth) = &mut record.oauth {
+                oauth.access_token = String::new().into();
+                oauth.refresh_token = String::new().into();
+                if let Some(secret) = &mut oauth.client_secret {
+                    *secret = String::new().into();
+                }
+            }
+        }
+
+        let mut body = self.clone();
+        match &mut body {
+            SecretPut {
+                material_b64url, ..
+            } => material_b64url.zeroize(),
+            GitHubAppCreateComplete { code, .. } => code.zeroize(),
+            Store { record, .. }
+            | StoreWithCategories { record, .. }
+            | StoreWithMediaChoice { record, .. }
+            | StoreWithIdentityPolicy { record, .. } => blank_record(record),
+            GatewayCreate {
+                record, headers, ..
+            } => {
+                blank_record(record);
+                for header in headers {
+                    header.value.zeroize();
+                }
+            }
+            ApprovalPreview { .. } => return None,
+            Status { .. }
+            | SigningPublicKey { .. }
+            | ManifestExport { .. }
+            | ManifestList { .. }
+            | ManifestOneTapStatus { .. }
+            | PolicyRootShow { .. }
+            | AgentPolicyList { .. }
+            | AgentPolicyExport { .. }
+            | AgentPolicyDerive { .. }
+            | GitHubBindingPreview { .. }
+            | ModuleSecretList { .. }
+            | RemoteList { .. }
+            | MemberList { .. }
+            | Invalidate { .. }
+            | Logout { .. }
+            | Remove { .. }
+            | RevokeHandle { .. }
+            | RevokeHandleByHash { .. }
+            | RevokeAllHandles { .. }
+            | GrantRevokeV2 { .. }
+            | EnrollDeny { .. }
+            | EnrollRevoke { .. }
+            | SshKeyAgentDeny { .. }
+            | SecretDelete { .. }
+            | ModuleSecretDelete { .. }
+            | SecretRevokeGrant { .. }
+            | RemoteRemove { .. }
+            | MemberRevoke { .. }
+            | ManifestRetireMachine { .. }
+            | TransferReject { .. }
+            | EnrollLabel { .. }
+            | SetIdentity { .. }
+            | SetPlan { .. }
+            | ClearCondition { .. }
+            | OperatorSign { .. }
+            | PolicyRootInit { .. }
+            | FederationSelfSet { .. }
+            | TransferSend { .. }
+            | TransferResume { .. }
+            | TransferReceive { .. }
+            | GitHubAppManifestPrepare { .. }
+            | GitHubAppRelaySlotOpen { .. }
+            | GitHubAppRelayRetry { .. }
+            | GitHubAppWebhookRotate { .. }
+            | GrantCreate { .. }
+            | GrantRevoke { .. }
+            | GrantCreateV2 { .. }
+            | EnrollApprove { .. }
+            | EnrollReissue { .. }
+            | MintHandle { .. }
+            | ManifestImport { .. }
+            | ManifestSign { .. }
+            | AgentPolicySign { .. }
+            | Approval { .. }
+            | TransferAccept { .. }
+            | TransferRecover { .. }
+            | RemoteAdd { .. }
+            | MemberGrant { .. }
+            | ModuleSecretMove { .. }
+            | Reactivate { .. }
+            | ManifestOneTapSet { .. }
+            | SecretMultiHostSet { .. }
+            | SecretBasicAuthSet { .. }
+            | SecretLocalProgramsSet { .. }
+            | SecretDevDesktopApprovalsSet { .. }
+            | SecretDesktopConfirmSet { .. }
+            | SecretPhoneGateSet { .. }
+            | FederationGateSet { .. }
+            | TransferInit { .. }
+            | ProviderSet { .. }
+            | ProviderRemove { .. }
+            | SshKeyAgentAllow { .. }
+            | GitHubBindingCommit { .. }
+            | SecretHomeSet { .. }
+            | SetCategory { .. }
+            | SetProviders { .. }
+            | Reclassify { .. } => {}
+        }
+        Some(ApprovalPreview {
+            v: crate::admin_ops::ADMIN_OP_SCHEMA_V2,
+            body: Box::new(body),
+        })
     }
 }
 

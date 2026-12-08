@@ -25,6 +25,131 @@ fn op(name: &str, mut fields: Value) -> AdminOpBody {
 }
 
 #[test]
+fn approval_preview_serialization_blanks_all_secret_material() {
+    let payload = b"payload sentinel";
+    let record = crate::VaultRecord::new_oauth(
+        "fixture",
+        "fixture",
+        crate::oauth::OAuthCredential {
+            access_token: "access-sentinel".to_owned().into(),
+            refresh_token: "refresh-sentinel".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: Some("client-sentinel".to_owned().into()),
+            scopes: Vec::new(),
+        },
+        payload.to_vec(),
+    );
+    for (name, more) in [
+        ("store", json!({"mode":{"kind":"create"}})),
+        (
+            "store_with_media_choice",
+            json!({"v":2,"mode":{"kind":"create"},"media":true}),
+        ),
+        (
+            "store_with_categories",
+            json!({"categories":["llm-provider"]}),
+        ),
+        (
+            "store_with_identity_policy",
+            json!({"clear_identity":false}),
+        ),
+        (
+            "gateway_create",
+            json!({"v":2,"base_url":"","auth_header":"","auth_scheme":"",
+            "headers":[{"name":"x-fixture","value":"header-sentinel"}],"provider_ids":[]}),
+        ),
+    ] {
+        let mut fields = json!({"id":KEY,"record":record,"audit_op":"put"});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let original = op(name, fields);
+        let bytes = original.approval_preview().unwrap().to_bytes().unwrap();
+        let decoded: AdminOpBody = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.op_name(), "admin.approval_preview");
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["v"], 2);
+        assert_eq!(wire["body"]["record"]["payload"], json!([]));
+        for field in ["access_token", "refresh_token", "client_secret"] {
+            assert_eq!(wire["body"]["record"]["oauth"][field], "", "{field}");
+        }
+        if name == "gateway_create" {
+            assert_eq!(
+                wire["body"]["headers"],
+                json!([{"name":"x-fixture","value":""}])
+            );
+        }
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("sentinel"));
+        assert!(serde_json::to_value(&original).unwrap()["record"]["payload"] == json!(payload));
+    }
+    for (name, field, original) in [
+        (
+            "secret_put",
+            "material_b64url",
+            json!({"v":2,"kind":"agent_api_key","name":"fixture","material_b64url":"material-sentinel"}),
+        ),
+        (
+            "github_app_create_complete",
+            "code",
+            json!({"agent":"fixture","code":"code-sentinel"}),
+        ),
+    ] {
+        let original = op(name, original);
+        let bytes = original.approval_preview().unwrap().to_bytes().unwrap();
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["body"][field], "");
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("sentinel"));
+        assert!(serde_json::to_value(&original).unwrap()[field]
+            .as_str()
+            .unwrap()
+            .ends_with("-sentinel"));
+    }
+}
+
+#[test]
+fn offline_approval_leaves_existing_validation_and_daemon_refusals_first() {
+    use crate::admin_approval::ApprovalContext;
+    use crate::admin_ops::{apply, FEDERATION_REQUIRES_DAEMON};
+    use crate::store::StoreOpError;
+
+    let (_dir, store) = rig();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    let malformed = op(
+        "secret_put",
+        json!({
+            "v":2,"kind":"agent_api_key","name":"fixture","host":"x.test",
+            "location":"authorization_bearer","material_b64url":"!",
+        }),
+    );
+    let baseline = apply(
+        &store,
+        malformed.clone(),
+        "operator",
+        ApprovalContext::Exempt,
+    )
+    .unwrap_err();
+    let offline = apply(&store, malformed, "offline-cli", ApprovalContext::Offline).unwrap_err();
+    assert_eq!(offline.wire_code(), Some("invalid_credential_id"));
+    assert_eq!(offline.to_string(), baseline.to_string());
+
+    let daemon = op(
+        "github_app_create_complete",
+        json!({"agent":"fixture","code":"fixture"}),
+    );
+    assert!(
+        matches!(apply(&store, daemon, "offline-cli", ApprovalContext::Offline),
+        Err(StoreOpError::Encode(message)) if message.starts_with(FEDERATION_REQUIRES_DAEMON))
+    );
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
+#[test]
 fn every_admin_variant_matches_the_widening_table() {
     let (_dir, store) = rig();
     store.create(KEY, &api_record()).unwrap();
@@ -55,7 +180,7 @@ fn every_admin_variant_matches_the_widening_table() {
         .record_safety_raises(crate::settings::SafetySettings::STRICT)
         .unwrap();
     let rows = [
-        (WideningClass::Never, "status signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
+        (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
         (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move"),
         (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
@@ -88,6 +213,7 @@ fn every_admin_variant_matches_the_widening_table() {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             match name {
+                "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
                 "member_grant" | "member_revoke" => {
                     fields["operation"] = json!("remote_read");
                     fields["selector"] = json!({"kind": "exact", "selector": KEY});
@@ -99,6 +225,10 @@ fn every_admin_variant_matches_the_widening_table() {
             }
             let body = op(name, fields);
             assert_eq!(body.widening_class(), class, "{}", body.op_name());
+            assert_eq!(
+                body.approval_preview().is_none(),
+                class == WideningClass::Never
+            );
             assert!(tested.insert(body.op_name()), "duplicate {name}");
             if matches!(class, WideningClass::Always | WideningClass::Conditional) {
                 assert_unapproved_widening_is_refused(&store, body, signing_id);

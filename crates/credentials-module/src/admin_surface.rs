@@ -31,7 +31,7 @@ use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN
 #[cfg(test)]
 use credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1;
 use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget};
-use credentials_core::admin_widening::{WideningClass, WideningEffects};
+use credentials_core::admin_widening::{WideningClass, WideningEffects, WideningPlan};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::engine::RefreshEngine;
 use credentials_core::federation::{
@@ -226,6 +226,20 @@ fn live_declarations(binds: &HashMap<u16, BindState>) -> Vec<DeclaredGrantSet> {
         .values()
         .map(|bind| (*bind.declared).clone())
         .collect()
+}
+
+fn advisory_plan(
+    store: &EncryptedStore,
+    binds: &AdminBinds,
+    op: &AdminOpBody,
+) -> Option<WideningPlan> {
+    if op.widening_class() == WideningClass::Never
+        || store.advisory_safety_settings().terminal_widening != TerminalWidening::Approve
+    {
+        return None;
+    }
+    let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
+    Some(store.plan_admin_widening(op, &live))
 }
 
 fn with_approval<T>(
@@ -1019,18 +1033,34 @@ impl AdminSurface {
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error)).into_admin_outcome();
         }
+        if let AdminOpBody::ApprovalPreview { body, .. } = op {
+            if matches!(*body, AdminOpBody::ApprovalPreview { .. }) {
+                return refused("invalid_params", "permanent", None);
+            }
+            if let Err(error) = validate_op(&body) {
+                return AdminDispatch::Local(Err(error)).into_admin_outcome();
+            }
+            let store = Arc::clone(self.engine.store());
+            let binds = Arc::clone(&self.binds);
+            return match tokio::task::spawn_blocking(move || {
+                // Material is intentionally blank in a preview. Only the authenticated
+                // commit validates it, before any request for confirmation.
+                advisory_plan(&store, &binds, &body).and_then(|plan| plan.summary)
+            })
+            .await
+            {
+                Ok(Some(summary)) => {
+                    AdminOutcome::Ok(serde_json::json!({"confirm": true, "summary": summary}))
+                }
+                Ok(None) => AdminOutcome::Ok(serde_json::json!({"confirm": false})),
+                Err(_) => store_err(StoreOpError::Store("admin plan task failed".into())),
+            };
+        }
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
-            let plan = if op.widening_class() != WideningClass::Never
-                && store.advisory_safety_settings().terminal_widening == TerminalWidening::Approve
-            {
-                let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
-                Some(store.plan_admin_widening(&op, &live))
-            } else {
-                None
-            };
+            let plan = advisory_plan(&store, &binds, &op);
             Ok::<_, StoreOpError>((op, plan))
         })
         .await;
@@ -2010,6 +2040,69 @@ mod tests {
             AdminOutcome::Ok(_) => panic!("admin operation unexpectedly committed"),
             AdminOutcome::Challenge { .. } => panic!("unexpected challenge"),
         }
+    }
+
+    async fn execute_direct(rig: &Rig, op: &AdminOpBody) -> AdminOutcome {
+        let body = op.to_bytes().unwrap();
+        let (tag, _) = challenge_and_sign(rig, 5, std::str::from_utf8(&body).unwrap());
+        rig.admin.execute(5, &body, &tag).await
+    }
+
+    #[tokio::test]
+    async fn approval_preview_of_static_and_oauth_deposits_only_plans() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        let r = rig(209);
+        r.admin.record_bind(5, Principal::Direct);
+        let confirmer = StandIn::attach(&r.admin, Ok(confirmed()), None);
+        let static_id = "apikey:openai:approval-preview";
+        let oauth_id = "opencode:openai:approval-preview";
+        let static_op: AdminOpBody = serde_json::from_str(&store_op_body(static_id)).unwrap();
+        let oauth_op = AdminOpBody::Store {
+            v: 1,
+            id: oauth_id.into(),
+            record: Box::new(openai_record("acct", b"fixture")),
+            audit_op: credentials_core::admin_ops::AdminAuditOp::Put,
+            mode: credentials_core::admin_ops::StoreMode::Create,
+        };
+        grant_exact(&r.store, static_id);
+        grant_exact(&r.store, oauth_id);
+        let before = r.store.audit_tip().unwrap();
+        assert!(matches!(
+            execute_direct(&r, &static_op.approval_preview().unwrap()).await,
+            AdminOutcome::Ok(value) if value == serde_json::json!({"confirm":false})
+        ));
+        raise_terminal_approval(&r.store);
+        for (id, op) in [(static_id, static_op), (oauth_id, oauth_op)] {
+            assert!(matches!(
+                execute_direct(&r, &op.approval_preview().unwrap()).await,
+                AdminOutcome::Ok(value) if value["confirm"] == true
+                    && value["summary"].as_str().is_some_and(|summary| summary.contains(id))
+            ));
+            assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+        }
+        assert!(confirmer.requests.lock().unwrap().is_empty());
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn approval_preview_validates_both_versions_and_refuses_nesting() {
+        let r = rig(210);
+        r.admin.record_bind(5, Principal::Direct);
+        let wrap = |v, body| AdminOpBody::ApprovalPreview {
+            v,
+            body: Box::new(body),
+        };
+        for op in [
+            wrap(1, AdminOpBody::Status { v: 1 }),
+            wrap(2, AdminOpBody::Status { v: 2 }),
+        ] {
+            assert!(approval_refusal(execute_direct(&r, &op).await).contains("schema version"));
+        }
+        let nested = wrap(2, wrap(2, AdminOpBody::Status { v: 1 }));
+        assert_eq!(
+            approval_refusal(execute_direct(&r, &nested).await),
+            "invalid_params/permanent"
+        );
     }
 
     #[tokio::test]

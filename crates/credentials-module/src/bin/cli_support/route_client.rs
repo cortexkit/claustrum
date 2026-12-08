@@ -7,7 +7,7 @@ use subc_transport::{authenticate_client, connection_file, read_frame, write_fra
 use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct OpenRoute {
     pub stream: TcpStream,
@@ -142,7 +142,17 @@ pub async fn read_route_response(
     epoch: u32,
     corr: u64,
 ) -> Result<Frame, String> {
-    tokio::time::timeout(RPC_TIMEOUT, async {
+    read_route_response_with_timeout(stream, channel, epoch, corr, RPC_TIMEOUT).await
+}
+
+pub async fn read_route_response_with_timeout(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    channel: u16,
+    epoch: u32,
+    corr: u64,
+    timeout: Duration,
+) -> Result<Frame, String> {
+    tokio::time::timeout(timeout, async {
         loop {
             let frame = read_frame(stream)
                 .await

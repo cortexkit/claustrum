@@ -8562,9 +8562,24 @@ impl ProviderRoutePeer {
                             (Some("catalog.list"), _) => (FrameType::Response, serde_json::json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})),
                             (Some("route.open"), _) => (FrameType::Response, serde_json::json!({"route_channel":7,"route_epoch":3})),
                             (_, Some("admin.challenge")) => (FrameType::Response, serde_json::json!({"result":{"nonce_hex":"00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),"key_id_hex":key_id,"vault_id_hex":vault_id}})),
-                            (_, Some("admin.op")) => {
-                                let raw = body["params"]["op_body"].as_str().unwrap();
+                             (_, Some("admin.op")) => {
+                                 let raw = body["params"]["op_body"].as_str().unwrap();
                                  let op: AdminOpBody = serde_json::from_str(raw).unwrap();
+                                 if let AdminOpBody::ApprovalPreview { v, body } = &op {
+                                     assert_eq!(*v, credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2);
+                                     match body.as_ref() {
+                                         AdminOpBody::SecretPut { material_b64url, .. } => assert!(material_b64url.is_empty()),
+                                         AdminOpBody::GitHubAppCreateComplete { code, .. } => assert!(code.is_empty()),
+                                         AdminOpBody::GatewayCreate { headers, record, .. } => {
+                                             assert!(record.payload.expose().is_empty());
+                                             assert!(headers.iter().all(|header| header.value.is_empty()));
+                                         }
+                                         _ => {}
+                                     }
+                                     let response = Frame::build(FrameType::Response, Flags::new(false, Priority::Passive, false), request.header.channel, request.header.epoch, request.header.corr, br#"{"result":{"confirm":false}}"#.to_vec()).unwrap();
+                                     write_frame(&mut stream, &response).await.unwrap();
+                                     continue;
+                                 }
                                  ops.lock().unwrap().push(serde_json::from_str(raw).unwrap());
                                  if drop_create_reply {
                                      match &op {

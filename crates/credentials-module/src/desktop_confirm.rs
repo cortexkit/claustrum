@@ -6,7 +6,6 @@ use credentials_core::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 use subc_protocol::{
     error_codes,
     session::{OperatorConfirmReply, OperatorConfirmRequest},
@@ -19,7 +18,7 @@ pub(crate) enum ConfirmFailure {
 }
 
 pub(crate) const BATCH_OP: &str = "secret.approve_batch";
-pub(crate) const OPERATOR_CONFIRM_DEADLINE: Duration = Duration::from_secs(290);
+pub(crate) use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
 const MAX_CONFIRM_REASON_LEN: usize = 32;
 
 /// A `ck auth` confirmation uses the admin refusal format, not a desktop reply body.

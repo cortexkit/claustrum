@@ -416,6 +416,21 @@ pub(super) fn cmd_status(global: &GlobalArgs) -> Result<(), CliError> {
     let total = result["credentials_total"].as_u64().unwrap_or(0);
     let active = result["active"].as_u64().unwrap_or(0);
     println!("vault: {status} ({active}/{total} serving)");
+    use credentials_core::settings::{MediaKeysForNewKeys, TerminalWidening};
+    let db = credentials_core::usable::open_store_read_only(&store_path(global)).ok();
+    let media = db
+        .as_ref()
+        .and_then(|db| MediaKeysForNewKeys::read(db).ok())
+        .unwrap_or(MediaKeysForNewKeys::Ask);
+    let widening = db
+        .as_ref()
+        .and_then(|db| TerminalWidening::read(db).ok())
+        .unwrap_or(TerminalWidening::Approve);
+    println!(
+        "safety: voice and media keys {}; terminal access changes {}",
+        media.as_str(),
+        widening.as_str(),
+    );
     if result["fenced_out"].as_bool() == Some(true) {
         println!("FENCED OUT: this writer lost the single-writer lease to a newer instance");
     }

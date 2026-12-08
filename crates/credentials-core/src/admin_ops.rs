@@ -451,6 +451,9 @@ pub enum AdminOpBody {
     /// status` against a RUNNING daemon.
     #[serde(rename = "admin.status")]
     Status { v: u32 },
+    /// Advisory plan of an authenticated admin operation, without applying it.
+    #[serde(rename = "admin.approval_preview")]
+    ApprovalPreview { v: u32, body: Box<AdminOpBody> },
     /// Switch the federation member-mapping gate. While it is off, callosum's channel
     /// keeps the release-1 behaviour; while it is on, another member's vault reaching
     /// this one is mapped to its member id and only `callosum-self` keeps callosum's
@@ -1048,6 +1051,10 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("approver", approver)
                 .finish(),
             AdminOpBody::Status { v } => f.debug_struct("Status").field("v", v).finish(),
+            AdminOpBody::ApprovalPreview { v, .. } => f
+                .debug_struct("ApprovalPreview")
+                .field("v", v)
+                .finish_non_exhaustive(),
             AdminOpBody::SecretBasicAuthSet { v, enabled } => f
                 .debug_struct("SecretBasicAuthSet")
                 .field("v", v)
@@ -1330,6 +1337,7 @@ impl AdminOpBody {
             | AdminOpBody::MemberGrant { v, .. }
             | AdminOpBody::MemberRevoke { v, .. }
             | AdminOpBody::MemberList { v }
+            | AdminOpBody::ApprovalPreview { v, .. }
             | AdminOpBody::Status { v } => *v,
         }
     }
@@ -1377,6 +1385,7 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
             | AdminOpBody::StoreWithMediaChoice { .. }
+            | AdminOpBody::ApprovalPreview { .. }
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1572,6 +1581,7 @@ impl AdminOpBody {
             | AdminOpBody::MemberGrant { .. }
             | AdminOpBody::MemberRevoke { .. }
             | AdminOpBody::MemberList { .. }
+            | AdminOpBody::ApprovalPreview { .. }
             | AdminOpBody::Status { .. } => None,
         }
     }
@@ -1606,6 +1616,7 @@ impl AdminOpBody {
     /// refused without nesting the whole body).
     pub fn op_name(&self) -> &'static str {
         match self {
+            AdminOpBody::ApprovalPreview { .. } => "admin.approval_preview",
             AdminOpBody::SshKeyAgentAllow { .. } => "admin.ssh_key_agent_allow",
             AdminOpBody::SshKeyAgentDeny { .. } => "admin.ssh_key_agent_deny",
             AdminOpBody::OperatorSign { .. } => "admin.operator_sign",
@@ -1754,6 +1765,7 @@ impl AdminOpBody {
             | AdminOpBody::ClearCondition { .. }
             | AdminOpBody::Reclassify { .. }
             | AdminOpBody::Approval { .. }
+            | AdminOpBody::ApprovalPreview { .. }
             | AdminOpBody::Status { .. }
             // The gate is a store setting: a pure local write, run through `apply`
             // from the offline lease path too. The secret value ops are local too; only
@@ -2011,6 +2023,9 @@ fn apply_inner(
         ApprovalGuard::for_op(op, context)
     });
     match op {
+        AdminOpBody::ApprovalPreview { .. } => Err(StoreOpError::Encode(
+            "invalid_params: approval preview is only available on the live admin route".into(),
+        )),
         AdminOpBody::PolicyRootInit { .. } => store.init_policy_root_admin(actor),
         AdminOpBody::PolicyRootShow { .. } => store.show_policy_root_admin(),
         AdminOpBody::SigningPublicKey { id, .. } => {
@@ -3994,6 +4009,15 @@ mod admin_schema_v2_tests {
                 Some("id"),
             ),
             ("Status", AdminOpBody::Status { v: v1 }, v1, None),
+            (
+                "ApprovalPreview",
+                AdminOpBody::ApprovalPreview {
+                    v: v2,
+                    body: Box::new(AdminOpBody::Status { v: v1 }),
+                },
+                v2,
+                None,
+            ),
             (
                 "GrantCreateV2",
                 AdminOpBody::GrantCreateV2 {

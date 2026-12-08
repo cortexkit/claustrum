@@ -8,7 +8,7 @@ mod terminal_cli;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::ckdev_binary;
 use credentials_core::admin_ops::{self, AdminOpBody};
-use credentials_core::settings::{MediaKeysForNewKeys, SafetySettings};
+use credentials_core::settings::{MediaKeysForNewKeys, SafetySettings, TerminalWidening};
 use credentials_core::store::EncryptedStore;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -413,6 +413,122 @@ fn media_cli_live_route_uses_plain_store_at_automatic_and_reports_a_commit_time_
     }
 }
 
+#[test]
+fn approval_cli_waits_on_true_and_sends_the_deposit_after_a_preview_refusal() {
+    let vault = Vault::new();
+    let mut cases = vec![
+        (Ok(true), None, 0, "waiting for this computer's check: Add fixture access\n"),
+        (Ok(true), Some("approval_declined/permanent"), 7,
+            "waiting for this computer's check: Add fixture access\nrefused: approval_declined\n"),
+        (Ok(true), Some("approval_unavailable/transient: reason=app_only"), 8,
+            "waiting for this computer's check: Add fixture access\nrefused: approval_unavailable (app_only)\n"),
+        (Ok(false), Some("approval_stale/transient"), 8, "refused: approval_stale\n"),
+    ];
+    for reason in ["admin op body not decodable", "admin op body too large"] {
+        cases.push((Err(reason), None, 0, ""));
+    }
+    for (index, (preview, refusal, exit, stderr)) in cases.into_iter().enumerate() {
+        let route = Route::start_with(&vault, Some(ApprovalReply { preview, refusal }));
+        let id = format!("apikey:openai:approval-{index}");
+        let output = vault
+            .command(&[
+                "put",
+                "--id",
+                &id,
+                "--category",
+                "llm-provider",
+                "--payload-file",
+                "key.txt",
+            ])
+            .arg("--subc")
+            .arg(&route.connection)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if exit == 0 {
+            let actual = String::from_utf8_lossy(&output.stderr);
+            let waiting: Vec<_> = actual
+                .lines()
+                .filter(|line| line.starts_with("waiting for "))
+                .collect();
+            assert_eq!(waiting, stderr.lines().collect::<Vec<_>>());
+        } else {
+            assert_eq!(output.stderr, stderr.as_bytes());
+        }
+        drop(route);
+        let store = vault.store();
+        if exit == 0 {
+            assert!(store.get(&id).unwrap().payload.expose() == KEY.as_bytes());
+        } else {
+            assert!(matches!(
+                store.meta(&id),
+                Err(credentials_core::store::StoreOpError::NotFound)
+            ));
+        }
+    }
+}
+
+#[test]
+fn approval_cli_offline_refuses_widening_but_allows_removal_and_matches_live_status() {
+    let vault = Vault::new();
+    checked(
+        vault
+            .command(&["put", "--id", OPENAI, "--payload-file", "key.txt"])
+            .output()
+            .unwrap(),
+    );
+    let store = vault.store();
+    store
+        .record_safety_raises(SafetySettings {
+            media_keys_for_new_keys: MediaKeysForNewKeys::Ask,
+            terminal_widening: TerminalWidening::Approve,
+        })
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    drop(store);
+
+    let route = Route::start(&vault);
+    let live = checked(
+        vault
+            .command(&["status"])
+            .arg("--subc")
+            .arg(&route.connection)
+            .output()
+            .unwrap(),
+    );
+    // Omit --subc while the lease is still held to exercise the lease-free reader.
+    let lease_free = checked(vault.command(&["status"]).output().unwrap());
+    for output in [live, lease_free] {
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().find(|line| line.starts_with("safety: ")),
+            Some("safety: voice and media keys ask; terminal access changes approve")
+        );
+    }
+    drop(route);
+
+    let widening = vault
+        .command(&["mint-handle", "--id", OPENAI])
+        .output()
+        .unwrap();
+    assert_eq!(widening.status.code(), Some(9));
+    assert_eq!(widening.stderr, b"refused: approval_requires_vault: this change gives something new access and needs this computer's check; start the vault module and run the command again\n");
+    assert!(widening.stdout.is_empty());
+    assert_eq!(vault.store().audit_tip().unwrap(), before);
+    checked(vault.command(&["remove", "--id", OPENAI]).output().unwrap());
+}
+
+#[derive(Clone, Copy)]
+struct ApprovalReply {
+    preview: Result<bool, &'static str>,
+    refusal: Option<&'static str>,
+}
+
 /// A loopback route holds the writer lease and applies incoming stores with the
 /// real core applier, recording only the media-use choice supplied on the wire.
 struct Route {
@@ -423,6 +539,10 @@ struct Route {
 
 impl Route {
     fn start(vault: &Vault) -> Self {
+        Self::start_with(vault, None)
+    }
+
+    fn start_with(vault: &Vault, approval: Option<ApprovalReply>) -> Self {
         let store = vault.store();
         let key_id = store.key_id().to_hex();
         let vault_id = credentials_core::vault_id_for(&vault.0.join("vault"))
@@ -487,7 +607,7 @@ impl Route {
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request.body).unwrap();
                             let (kind, reply) =
-                                route_reply(&store, &seen, &key_id, &vault_id, &body);
+                                route_reply(&store, &seen, &key_id, &vault_id, &body, approval);
                             let response = Frame::build(
                                 kind,
                                 Flags::new(false, Priority::Passive, false),
@@ -527,6 +647,7 @@ fn route_reply(
     key_id: &str,
     vault_id: &str,
     request: &serde_json::Value,
+    approval: Option<ApprovalReply>,
 ) -> (FrameType, serde_json::Value) {
     use serde_json::json;
     let reply = match (request["op"].as_str(), request["method"].as_str()) {
@@ -542,6 +663,26 @@ fn route_reply(
             let op: AdminOpBody =
                 serde_json::from_str(request["params"]["op_body"].as_str().unwrap()).unwrap();
             match &op {
+                AdminOpBody::ApprovalPreview { v, body } => {
+                    assert_eq!(*v, admin_ops::ADMIN_OP_SCHEMA_V2);
+                    if let AdminOpBody::StoreWithCategories { record, .. } = body.as_ref() {
+                        assert!(record.payload.expose().is_empty());
+                    }
+                    let preview = match body.as_ref() {
+                        AdminOpBody::StoreWithCategories { .. } => {
+                            approval.map_or(Ok(false), |approval| approval.preview)
+                        }
+                        _ => Ok(false),
+                    };
+                    return match preview {
+                        Ok(true) => (
+                            FrameType::Response,
+                            json!({"result":{"confirm":true,"summary":"Add fixture access"}}),
+                        ),
+                        Ok(false) => (FrameType::Response, json!({"result":{"confirm":false}})),
+                        Err(message) => (FrameType::Error, json!({"message":message})),
+                    };
+                }
                 AdminOpBody::Store { id, .. } => {
                     seen.lock().unwrap().push(None);
                     if id == RAISE_AT_COMMIT {
@@ -551,6 +692,11 @@ fn route_reply(
                 AdminOpBody::StoreWithMediaChoice { v, media, .. } => {
                     assert_eq!(*v, admin_ops::ADMIN_OP_SCHEMA_V2);
                     seen.lock().unwrap().push(Some(*media));
+                }
+                AdminOpBody::StoreWithCategories { .. } => {
+                    if let Some(message) = approval.and_then(|approval| approval.refusal) {
+                        return (FrameType::Error, json!({"message":message}));
+                    }
                 }
                 AdminOpBody::Status { .. } | AdminOpBody::SetProviders { .. } => {}
                 _ => panic!("unexpected admin op"),

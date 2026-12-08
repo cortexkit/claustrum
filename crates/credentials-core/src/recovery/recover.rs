@@ -201,6 +201,16 @@ impl RecoveryCustody {
         self.install_with_backend(key, self.config.source.backend().as_ref())
     }
 
+    /// Exercise the same install and read-back checks with a test custody backend.
+    #[cfg(feature = "test-support")]
+    pub fn install_current_for_test(
+        &self,
+        key: &MasterKey,
+        backend: &dyn MasterKeyStore,
+    ) -> Result<(), RecoveryCustodyError> {
+        self.install_with_backend(key, backend)
+    }
+
     fn install_with_backend(
         &self,
         key: &MasterKey,

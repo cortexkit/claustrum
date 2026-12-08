@@ -187,14 +187,30 @@ pub(super) fn cmd_recover(
         prompt_recovery_input,
         resolver::preflight_recovery_custody,
     )?;
+    complete_recover(
+        verified,
+        custody,
+        RecoveryCustody::install_current,
+        io::stdout(),
+    )
+}
+
+fn complete_recover(
+    verified: AuthenticatedRecovery,
+    custody: RecoveryCustody,
+    install_current: impl FnOnce(
+        &RecoveryCustody,
+        &super::MasterKey,
+    ) -> Result<(), RecoveryCustodyError>,
+    mut stdout: impl Write,
+) -> Result<(), CliError> {
     let master_id = verified.key_id().to_hex();
     if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
         custody
             .replace_source_record()
             .map_err(CliError::MasterKey)?;
         drop(verified);
-        println!("already_recovered {master_id}");
-        return Ok(());
+        return writeln!(stdout, "already_recovered {master_id}").map_err(output_failed);
     }
 
     let (store, master_key, adoption) = verified.commit().map_err(recover_error)?;
@@ -207,15 +223,12 @@ pub(super) fn cmd_recover(
             );
         }
     }
-    custody
-        .install_current(&master_key)
-        .map_err(custody_error)?;
+    install_current(&custody, &master_key).map_err(custody_error)?;
     custody
         .replace_source_record()
         .map_err(CliError::MasterKey)?;
     drop(store);
-    println!("recovered {master_id}");
-    Ok(())
+    writeln!(stdout, "recovered {master_id}").map_err(output_failed)
 }
 
 fn preflight_recover(
@@ -910,6 +923,113 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn recover_refuses_wrong_current_readback_before_key_source_or_stdout() {
+        use super::{
+            complete_recover, descriptor_for, fs, preflight_recover, recovery, resolver,
+            EncryptedStore, ParsedOptions,
+        };
+        use cortexkit_store::open_sqlite;
+        use credentials_core::{
+            resolver::{KeySlot, MasterKeyStore},
+            test_support::TestTempDir,
+            KeyId, MasterKey,
+        };
+        use std::{cell::RefCell, path::Path};
+
+        struct WrongReadback {
+            expected: KeyId,
+            calls: RefCell<Vec<&'static str>>,
+        }
+
+        impl MasterKeyStore for WrongReadback {
+            fn store_slot(
+                &self,
+                _: &Path,
+                slot: KeySlot,
+                key: &MasterKey,
+            ) -> Result<(), MasterKeyError> {
+                assert_eq!(slot, KeySlot::Current);
+                assert_eq!(key.key_id(), self.expected);
+                self.calls.borrow_mut().push("store");
+                Ok(())
+            }
+
+            fn load_slot(
+                &self,
+                _: &Path,
+                slot: KeySlot,
+            ) -> Result<Option<MasterKey>, MasterKeyError> {
+                assert_eq!(slot, KeySlot::Current);
+                let mut calls = self.calls.borrow_mut();
+                assert_eq!(*calls, ["store"], "read-back must follow the store");
+                calls.push("read");
+                Ok(Some(MasterKey::from_bytes([0x62; 32])))
+            }
+
+            fn clear_slot(&self, _: &Path, _: KeySlot) -> Result<(), MasterKeyError> {
+                panic!("recover must not clear custody slots")
+            }
+        }
+
+        let root = TestTempDir::new(format!("recover-cli-wrong-readback-{}", std::process::id()));
+        let root = root.canonicalize().unwrap();
+        let data_dir = root.join("vault");
+        let sqlite = open_sqlite(&descriptor_for(&data_dir)).unwrap();
+        let master = MasterKey::from_bytes([0x61; 32]);
+        let expected = master.key_id();
+        EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+        let store = EncryptedStore::open(sqlite, master).unwrap();
+        let key = recovery::RecoveryKey::new([0x43; 32]);
+        store.publish_recovery_wrap(&data_dir, &key).unwrap();
+        drop(store);
+
+        let record = data_dir.join("key-source");
+        let original = b"version:1\nfile:/nonexistent/old\n";
+        fs::write(&record, original).unwrap();
+        let mut globals = ParsedOptions::default();
+        globals
+            .values
+            .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
+        globals.values.insert(
+            "--key-path".into(),
+            root.join("master.key").to_str().unwrap().into(),
+        );
+        let (verified, custody) = preflight_recover(
+            &globals,
+            &ParsedOptions::default(),
+            |_| Ok(key),
+            resolver::preflight_recovery_custody,
+        )
+        .unwrap();
+        assert!(!custody.current_matches);
+
+        let backend = WrongReadback {
+            expected,
+            calls: RefCell::new(Vec::new()),
+        };
+        let mut stdout = Vec::new();
+        let outcome = complete_recover(
+            verified,
+            custody,
+            |custody, key| custody.install_current_for_test(key, &backend),
+            &mut stdout,
+        );
+        assert_eq!(*backend.calls.borrow(), ["store", "read"]);
+        let error = outcome.expect_err("a different Current key must refuse key_store_unavailable");
+        assert_eq!(error.exit_code(), ExitCode::from(21));
+        assert_eq!(error.to_string(), "refused: key_store_unavailable");
+        assert_eq!(
+            fs::read(record).unwrap(),
+            original,
+            "recover replaced key-source after failed read-back"
+        );
+        assert!(
+            stdout.is_empty(),
+            "recover reported success after failed read-back"
+        );
     }
 
     #[cfg(unix)]

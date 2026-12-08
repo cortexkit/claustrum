@@ -9,8 +9,12 @@
 
 #![forbid(unsafe_code)]
 
-use credentials_core::resolver::{KeySlot, KeySource};
-use std::path::PathBuf;
+use cortexkit_store::{acquire_store_lease, Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::{
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    resolver::{KeySlot, KeySource},
+};
+use std::{path::PathBuf, process::ExitCode};
 
 /// Honour the daemon's key-source setting. An operator-path store has fixed files,
 /// not data-directory-derived scopes, so moving the data directory needs no key move.
@@ -31,12 +35,41 @@ fn key_source_label(source: &KeySource) -> String {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let old_dir = PathBuf::from(args.next().expect("usage: ck_key_move <OLD_DIR> <NEW_DIR>"));
     let new_dir = PathBuf::from(args.next().expect("usage: ck_key_move <OLD_DIR> <NEW_DIR>"));
 
     let source = key_source_from_env(&old_dir);
+    if matches!(source, KeySource::OperatorPath { .. }) {
+        eprintln!("REFUSING: the operator-path store has one fixed key file (plus its rotation slot), so there is nothing to move between data-directory scopes");
+        return ExitCode::from(2);
+    }
+    let store_path = new_dir.join("store.db");
+    if !store_path.is_file() {
+        eprintln!(
+            "REFUSING: no destination store.db at {}",
+            store_path.display()
+        );
+        return ExitCode::from(2);
+    }
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: store_path.to_string_lossy().into_owned(),
+        },
+    };
+    // Recover can replace key-source and install a key. Hold the same lease from
+    // the custody check through the slot read-backs so neither can race the move.
+    let _destination_lease = match acquire_store_lease(&descriptor) {
+        Ok(lease) => lease,
+        Err(e) => {
+            eprintln!("REFUSING: cannot take destination writer lease: {e}");
+            return ExitCode::from(2);
+        }
+    };
     if let Some(recorded) = credentials_core::resolver::read_key_source(&new_dir)
         .unwrap_or_else(|e| panic!("REFUSING: cannot read destination custody: {e}"))
     {
@@ -44,10 +77,6 @@ fn main() {
             recorded, source,
             "REFUSING: destination records another key store"
         );
-    }
-    if matches!(source, KeySource::OperatorPath { .. }) {
-        eprintln!("REFUSING: the operator-path store has one fixed key file (plus its rotation slot), so there is nothing to move between data-directory scopes");
-        std::process::exit(2);
     }
     println!("key store: {}", key_source_label(&source));
     let backend = source.backend();
@@ -67,11 +96,11 @@ fn main() {
                     k.key_id().to_hex()
                 );
                 eprintln!("Something wrote here before this run. Investigate before proceeding.");
-                std::process::exit(2);
+                return ExitCode::from(2);
             }
             Err(e) => {
                 eprintln!("REFUSING: cannot read destination {slot:?}: {e}");
-                std::process::exit(2);
+                return ExitCode::from(2);
             }
         }
     }
@@ -108,4 +137,5 @@ fn main() {
 
     assert!(moved >= 1, "no key found in the OLD scope — wrong old dir?");
     println!("OK: {moved} slot(s) moved. Source scope left intact.");
+    ExitCode::SUCCESS
 }

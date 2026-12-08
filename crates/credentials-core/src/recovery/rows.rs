@@ -175,6 +175,19 @@ fn read_secret(
         .transpose()
 }
 
+/// Replace the confirmed row's envelope without sealing it, so tests can model row damage.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn overwrite_confirmed_recovery_envelope_for_test(
+    conn: &Connection,
+    envelope: &[u8],
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE vault_secrets SET envelope = ?1 WHERE name = ?2",
+        params![envelope, RECOVERY_KEY_ROW],
+    )
+}
+
 fn binding(name: &str) -> RecordBinding<'_> {
     RecordBinding {
         credential_id: name,

@@ -21,9 +21,10 @@ use credentials_core::{
 use rusqlite::Connection;
 use std::{
     fs, io,
+    io::Write as _,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 const WORDS_PROMPT: &str = "Recovery words (hidden): ";
@@ -83,6 +84,34 @@ impl Vault {
 
     fn output(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
+    }
+
+    fn with_pipe(&self, args: &[&str], input: &str) -> Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Dropping the write end sends EOF, including when input is empty.
+        let write = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        if let Err(error) = write {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            assert!(
+                !output.status.success(),
+                "import succeeded before all input was sent"
+            );
+        }
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(
+                input.split_whitespace().all(|word| !text.contains(word)),
+                "a word from stdin reached the transcript"
+            );
+        }
+        output
     }
 
     fn terminal(&self, args: &[&str], steps: &[(&str, &[u8], bool)]) -> TerminalOutput {
@@ -267,14 +296,179 @@ fn import_args(id: &str) -> Vec<&str> {
     [IMPORT, &["--expect-id", id]].concat()
 }
 
+fn assert_pipe_imported(output: Output, id: &str) {
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout == format!("imported {id}\n").as_bytes());
+    assert!(
+        output.stderr.is_empty(),
+        "import emitted a prompt or other stderr"
+    );
+}
+
+#[test]
+fn recovery_import_reads_words_from_non_terminal_stdin() {
+    let vault = Vault::initialized("piped-words");
+    let key = RecoveryKey::new([0x42; 32]);
+    let id = "ec6a224f51624fcb0da9f4f8cb2fd9dd";
+    let args = [import_args(id).as_slice(), &["--words-stdin"]].concat();
+    let words = recovery::encode_words(&key);
+    let (first, rest) = words.expose().split_once(' ').unwrap();
+    let input = Secret::new(format!("\t{}\n{rest}\r\n", first.to_ascii_uppercase()));
+    assert_pipe_imported(vault.with_pipe(&args, input.expose()), id);
+    vault.assert_imported(&key, id, 1);
+
+    let status = vault.output(&["status", "--json"]);
+    assert!(status.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["recovery_key_id"], id);
+}
+
+#[test]
+fn recovery_import_refuses_invalid_words_stdin_without_writes() {
+    let vault = Vault::initialized("piped-word-refusals");
+    let key = RecoveryKey::new([0x42; 32]);
+    let words = recovery::encode_words(&key);
+    let (_, rest) = words.expose().split_once(' ').unwrap();
+    let wrong = Secret::new(format!("not-a-recovery-word {rest}\n"));
+    let extra = Secret::new(format!("{}\nextra-input\n", words.expose()));
+    let id = recovery::recovery_key_id(&key);
+    let args = [import_args(&id).as_slice(), &["--words-stdin"]].concat();
+    let before = vault.snapshot();
+    for input in ["", wrong.expose(), extra.expose()] {
+        refused(vault.with_pipe(&args, input), 13, "recovery_input_invalid");
+        assert!(vault.snapshot() == before);
+    }
+    let wrong_id = [
+        import_args("00000000000000000000000000000000").as_slice(),
+        &["--words-stdin"],
+    ]
+    .concat();
+    refused(
+        vault.with_pipe(&wrong_id, words.expose()),
+        15,
+        "recovery_key_mismatch",
+    );
+    assert!(vault.snapshot() == before);
+    assert!(!vault.data.join("recovery").exists());
+}
+
+#[test]
+fn recovery_import_words_stdin_accepts_4096_bytes_and_refuses_4097() {
+    let vault = Vault::initialized("piped-limit");
+    let key = RecoveryKey::new([0x42; 32]);
+    let id = recovery::recovery_key_id(&key);
+    let args = [import_args(&id).as_slice(), &["--words-stdin"]].concat();
+    let words = recovery::encode_words(&key);
+    let padded = |len: usize| Secret::new(format!("{:<width$}\n", words.expose(), width = len - 1));
+
+    // Both inputs would decode to the same key; the final LF counts toward the cap.
+    let before = vault.snapshot();
+    refused(
+        vault.with_pipe(&args, padded(4097).expose()),
+        13,
+        "recovery_input_invalid",
+    );
+    assert!(vault.snapshot() == before);
+    assert_pipe_imported(vault.with_pipe(&args, padded(4096).expose()), &id);
+}
+
+#[test]
+fn recovery_import_reads_exact_file_password_from_stdin() {
+    let vault = Vault::initialized("piped-password");
+    let key = RecoveryKey::new([0x71; 32]);
+    let id = recovery::recovery_key_id(&key);
+    let password = Secret::new("  fixture passphrase with café  \n".to_owned());
+    let export = vault.root.join("export");
+    fs::write(
+        &export,
+        recovery::seal_export_file(&key, &password).unwrap(),
+    )
+    .unwrap();
+    let args = [
+        import_args(&id).as_slice(),
+        &[
+            "--recovery-file",
+            export.to_str().unwrap(),
+            "--password-stdin",
+        ],
+    ]
+    .concat();
+
+    let before = vault.snapshot();
+    refused(
+        vault.with_pipe(&args, "wrong fixture password\n"),
+        13,
+        "recovery_input_invalid",
+    );
+    assert!(vault.snapshot() == before);
+    let input = Secret::new(format!("{}\r\n", password.expose()));
+    assert_pipe_imported(vault.with_pipe(&args, input.expose()), &id);
+    vault.assert_imported(&key, &id, 1);
+}
+
+#[test]
+fn recovery_import_rejects_conflicting_stdin_flags_before_opening_a_vault() {
+    let vault = Vault::new("piped-usage");
+    let args = import_args("00000000000000000000000000000000");
+    for (flags, error) in [
+        (
+            &["--words-stdin", "--recovery-file", "missing"][..],
+            "--words-stdin cannot be used with --recovery-file",
+        ),
+        (
+            &["--password-stdin"][..],
+            "--password-stdin requires --recovery-file",
+        ),
+        (
+            &[
+                "--password-stdin",
+                "--recovery-file",
+                "missing",
+                "--passkey-secret-stdin",
+            ][..],
+            "--password-stdin cannot be used with --passkey-secret-stdin",
+        ),
+    ] {
+        let output = vault.output(&[args.as_slice(), flags].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, format!("error: {error}\n").as_bytes());
+    }
+    for flag in ["--words-stdin", "--password-stdin"] {
+        let output = vault.output(&["recovery-key", "create", flag]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+    }
+    assert!(!vault.data.exists());
+    assert!(!vault.key_path.exists());
+}
+
 #[test]
 fn recovery_import_validates_usage_before_touching_a_missing_store() {
     let vault = Vault::new("usage");
+    let table = vault.output(&["help", "recovery-key"]);
+    assert!(table.status.success());
+    assert!(String::from_utf8_lossy(&table.stdout)
+        .lines()
+        .any(|line| line.trim_start().starts_with("import ") && line.contains("stdin")));
     let help = vault.output(&["help", "recovery-key", "import"]);
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recovery-key import --expect-id <32 hex>"));
     assert!(help.contains("--recovery-file <file>") && help.contains("--replace"));
+    for flag in ["--words-stdin", "--password-stdin"] {
+        assert_eq!(
+            help.lines()
+                .filter(|line| {
+                    line.strip_prefix("  ")
+                        .and_then(|row| row.split_whitespace().next())
+                        == Some(flag)
+                })
+                .count(),
+            1
+        );
+    }
     assert!(help.lines().all(|line| line.chars().count() <= 80));
 
     let missing = vault.output(IMPORT);

@@ -1956,12 +1956,12 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
         let source = include_str!("../src/bin/cli_support/recovery_cli.rs");
         let table = source.split_once("fn flag_spec(").unwrap().1;
         let arm = table
-            .lines()
-            .find(|line| {
-                line.trim_start()
-                    .starts_with(&format!("\"{subcommand}\" =>"))
-            })
-            .expect("the recovery flag table contains the help subcommand");
+            .split_once(&format!("\"{subcommand}\" => ("))
+            .expect("the recovery flag table contains the help subcommand")
+            .1
+            .split_once("),")
+            .expect("the recovery flag spec closes its tuple")
+            .0;
         return arm
             .split('"')
             .filter(|token| token.starts_with("--"))
@@ -6803,7 +6803,10 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
             violations.push(format!("top-level: line {} exceeds 80 columns", i + 1));
         }
     }
-    for verb in verbs.into_iter().chain(["recovery-key create"]) {
+    for verb in verbs
+        .into_iter()
+        .chain(["recovery-key create", "recovery-key import"])
+    {
         let output = cli()
             .arg("help")
             .args(verb.split_whitespace())

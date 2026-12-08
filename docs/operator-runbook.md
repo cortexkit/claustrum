@@ -1873,10 +1873,12 @@ and confirm `done` as for `create`.
 `export` writes a new file outside the vault data directory, in an existing parent
 directory. It won't overwrite a file. Enter a strong passphrase of at least 12 characters
 twice at the hidden prompt. `export` needs a terminal on stdin, as do `import` and
-`recover` when you enter words or a password. Enter words or passwords only at the hidden
-prompts, never on a command line or in an environment variable. For a passkey file, the
-desktop app passes `--recovery-file` and `--passkey-secret-stdin` to `import` or `recover`
-and supplies stdin itself; no terminal is needed.
+`recover` by default. Never put words or passwords on a command line or in an environment
+variable. When setup runs without a terminal, the Alfonso desktop app pipes the words to
+`import --words-stdin`, or the password to `import --recovery-file <file> --password-stdin`.
+For a passkey file it uses `--recovery-file` and `--passkey-secret-stdin` with `import` or
+`recover`. `create` deliberately has no stdin or pipe form; it shows the words only on a
+terminal.
 
 Make a passkey file in the Alfonso desktop app on a computer where the daemon marks
 the app as a trusted local caller. Where the daemon does not mark the app (Linux

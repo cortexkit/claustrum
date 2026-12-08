@@ -1,6 +1,7 @@
 //! Kill a writer at each recovery persistence boundary, then exercise the real
-//! offline CLI against the crash bytes. The child drives the store and custody
-//! primitives directly so it can stop between commits without a release-code hook.
+//! offline CLI against the crash bytes. The child calls the store's recovery-row
+//! writes and the master-key and wrap-file writes directly, one step at a time,
+//! so it can stop between commits without a test hook in release code.
 
 #![cfg(unix)]
 

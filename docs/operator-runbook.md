@@ -1728,6 +1728,10 @@ password manager, or keep a password-protected export with the password stored s
 or any `ck auth recovery-key` subcommand (`create`, `export`, `import`).** Keep it stopped
 until the command finishes. These commands require an existing `store.db` and the
 offline writer lease. If the running vault holds the lease, the command exits 3.
+While the module is stopped, agents that read their model logins from this vault
+can't run, so start it again as soon as the command finishes. An agent must never
+stop the vault in one step and plan to start it in a later one: once the vault is
+down, the agent may have no model left to run the start.
 
 Set `DATA_DIR` to the vault directory and `RECOVERY_FILE` to the path for the export:
 

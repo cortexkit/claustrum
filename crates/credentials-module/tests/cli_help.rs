@@ -167,17 +167,36 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 // This flag selects an input file; it isn't a JSON output switch.
                 check_refusal(home.run(AUTH, &args), &args, "--json", "requires a value");
             }
-            "list" => {
+            "list" | "status" => {
                 let vault = Home::new();
                 let globals = ["--data-dir", "vault", "--key-path", "master.key"];
                 let boot = vault.run(AUTH, &[globals.as_slice(), &["bootstrap"]].concat());
                 assert!(boot.status.success(), "bootstrap test vault: {boot:?}");
-                let list = vault.run(AUTH, &[globals.as_slice(), &args].concat());
-                assert!(list.status.success(), "list test vault: {list:?}");
-                assert_eq!(
-                    serde_json::from_slice::<serde_json::Value>(&list.stdout).unwrap(),
-                    serde_json::json!({"v": 1, "credentials": []})
-                );
+                if path == "status" {
+                    // Bootstrap leaves recovery tables for the first writer to migrate.
+                    let put = [
+                        "put",
+                        "--id",
+                        "status-fixture",
+                        "--kind",
+                        "opaque",
+                        "--generate-hex",
+                        "16",
+                    ];
+                    let init = vault.run(AUTH, &[globals.as_slice(), &put].concat());
+                    assert!(
+                        init.status.success(),
+                        "initialize status test vault: {init:?}"
+                    );
+                }
+                let output = vault.run(AUTH, &[globals.as_slice(), &args].concat());
+                assert!(output.status.success(), "{path} test vault: {output:?}");
+                let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+                if path == "list" {
+                    assert_eq!(json, serde_json::json!({"v": 1, "credentials": []}));
+                } else {
+                    assert_eq!(json["status"], "ok");
+                }
             }
             _ => {
                 let help = format!("{} --help", format!("ck auth {path}").trim_end());

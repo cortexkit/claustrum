@@ -929,10 +929,12 @@ not an approval card on the phone.
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
 
 Reach means a principal gains a permitted operation on an active or needs-reauth
-credential. This includes access from stored grants, live module binds and their
-settings refs, member grants and live handles. A category assignment can add reach
+credential. This includes access from stored grants, from modules connected now
+through their declared grants and the keys picked in their approved settings, from
+other computers' member grants, and from live access handles. A category assignment can add reach
 to an existing reader, and creating an id can give effect to an exact grant already
-naming it. Last-seen declarations and settings refs can also identify gains, but
+naming it. The declarations and picked keys last seen from modules not connected now
+can also identify gains, but
 cannot cancel a gain from another source. If the vault cannot prove the change is
 narrower, it treats it as widening. Replacing an active key with unchanged groups
 and no new access does not ask.

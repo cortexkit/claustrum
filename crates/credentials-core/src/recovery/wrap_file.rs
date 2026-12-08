@@ -193,12 +193,14 @@ pub fn write_wrap_file(
 }
 
 #[cfg(feature = "test-support")]
-pub use faults::{inject_wrap_file_fault, WrapFileFault, WrapFileFaultGuard};
+pub use faults::{
+    inject_wrap_file_fault, inject_wrap_file_fault_after, WrapFileFault, WrapFileFaultGuard,
+};
 
 #[cfg(feature = "test-support")]
 mod faults {
     use std::{
-        collections::HashSet,
+        collections::HashMap,
         io,
         path::{Path, PathBuf},
         sync::{LazyLock, Mutex},
@@ -211,8 +213,8 @@ mod faults {
         ParentSyncAfterRename,
     }
 
-    type Faults = HashSet<(PathBuf, WrapFileFault)>;
-    static ACTIVE: LazyLock<Mutex<Faults>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+    type Faults = HashMap<(PathBuf, WrapFileFault), usize>;
+    static ACTIVE: LazyLock<Mutex<Faults>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
     #[must_use = "dropping the guard removes the fault"]
     pub struct WrapFileFaultGuard((PathBuf, WrapFileFault));
@@ -225,24 +227,38 @@ mod faults {
 
     /// Inject an I/O failure for calls with the same data-directory path until the guard drops.
     pub fn inject_wrap_file_fault(data_dir: &Path, fault: WrapFileFault) -> WrapFileFaultGuard {
+        inject_wrap_file_fault_after(data_dir, fault, 0)
+    }
+
+    /// Let the first `skip` matching calls proceed, then fail until the guard drops.
+    pub fn inject_wrap_file_fault_after(
+        data_dir: &Path,
+        fault: WrapFileFault,
+        skip: usize,
+    ) -> WrapFileFaultGuard {
         let entry = (data_dir.to_path_buf(), fault);
-        let inserted = ACTIVE.lock().unwrap().insert(entry.clone());
-        assert!(inserted, "fault is already active for this data directory");
+        let mut active = ACTIVE.lock().unwrap();
+        assert!(
+            !active.contains_key(&entry),
+            "fault is already active for this data directory"
+        );
+        active.insert(entry.clone(), skip);
         WrapFileFaultGuard(entry)
     }
 
     pub(super) fn check(data_dir: &Path, fault: WrapFileFault) -> io::Result<()> {
-        if ACTIVE
-            .lock()
-            .unwrap()
-            .contains(&(data_dir.to_path_buf(), fault))
-        {
-            return Err(io::Error::other(match fault {
-                WrapFileFault::Read => "injected recovery wrap read error",
-                WrapFileFault::ParentSyncAfterRename => "injected parent sync error after rename",
-            }));
+        let mut active = ACTIVE.lock().unwrap();
+        let Some(skip) = active.get_mut(&(data_dir.to_path_buf(), fault)) else {
+            return Ok(());
+        };
+        if *skip > 0 {
+            *skip -= 1;
+            return Ok(());
         }
-        Ok(())
+        Err(io::Error::other(match fault {
+            WrapFileFault::Read => "injected recovery wrap read error",
+            WrapFileFault::ParentSyncAfterRename => "injected parent sync error after rename",
+        }))
     }
 }
 
@@ -372,6 +388,21 @@ mod tests {
             panic!("expected a structurally valid wrap");
         };
         file
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn delayed_wrap_read_fault_stays_armed_until_guard_drops() {
+        let dir = temp_dir("delayed-read-fault");
+        let (key, master) = key_pair();
+        write_wrap_file(dir.path(), &key, &master).unwrap();
+        let guard = inject_wrap_file_fault_after(dir.path(), WrapFileFault::Read, 1);
+        let read = || read_wrap_file(dir.path(), master.key_id());
+        assert!(matches!(read(), Ok(WrapRead::Present(_))));
+        assert!(read().is_err());
+        assert!(read().is_err());
+        drop(guard);
+        assert!(matches!(read(), Ok(WrapRead::Present(_))));
     }
 
     struct Unreadable;

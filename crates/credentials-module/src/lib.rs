@@ -31,8 +31,6 @@ pub mod operator_admission;
 #[path = "../tests/support/operator_confirmation.rs"]
 pub mod operator_confirmation;
 mod plan_warnings;
-#[cfg(test)]
-mod recovery_create_table;
 pub mod secret_phone;
 pub mod secret_use;
 

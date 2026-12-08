@@ -1831,6 +1831,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret_tests.rs",
         "recovery_route.rs",
         "recovery_passkey_route.rs",
+        "recovery_create_route.rs",
         "recovery_create_table.rs",
         "recovery_change_lock.rs",
         "operator_admission.rs",

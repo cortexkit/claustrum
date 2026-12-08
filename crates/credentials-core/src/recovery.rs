@@ -49,7 +49,9 @@ pub use status::{read_status, status_lines, RecoveryStatus, RecoveryWrapStatus};
 pub use words::{encode_words, read_words, RecoveryInputInvalid};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use wrap_file::{inject_wrap_file_fault, WrapFileFault, WrapFileFaultGuard};
+pub use wrap_file::{
+    inject_wrap_file_fault, inject_wrap_file_fault_after, WrapFileFault, WrapFileFaultGuard,
+};
 pub use wrap_file::{
     read_wrap_file, seal_wrap_file, wrap_file_key_id, write_wrap_file, WrapFile, WrapOpenError,
     WrapRead,

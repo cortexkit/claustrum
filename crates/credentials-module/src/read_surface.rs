@@ -2281,7 +2281,7 @@ pub struct ReadSurface {
     // no await held across the lock.
     health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubHealthStatus>)>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
-    recovery_health_details: [Option<&'static str>; 2],
+    recovery_health_details: std::sync::Mutex<[Option<&'static str>; 2]>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -2942,7 +2942,7 @@ impl ReadSurface {
             open_refusals: std::sync::Mutex::new(HashMap::new()),
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new((initial, None)),
-            recovery_health_details: [None; 2],
+            recovery_health_details: Default::default(),
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
@@ -2977,12 +2977,32 @@ impl ReadSurface {
         mut self,
         details: [Option<&'static str>; 2],
     ) -> Self {
-        self.recovery_health_details = details;
+        self.recovery_health_details = std::sync::Mutex::new(details);
         self
     }
 
+    pub(crate) fn update_recovery_health_details(
+        &self,
+        no_key: Option<&'static str>,
+        heal_error: Option<&'static str>,
+        succeeded: bool,
+    ) {
+        let mut details = self
+            .recovery_health_details
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if heal_error.is_some() || succeeded {
+            details[0] = heal_error;
+        }
+        details[1] = no_key;
+    }
+
     pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = &'static str> {
-        self.recovery_health_details.into_iter().flatten()
+        let details = *self
+            .recovery_health_details
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        details.into_iter().flatten()
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.

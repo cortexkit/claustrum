@@ -72,6 +72,8 @@ mod plugin_reads;
 mod policy_token;
 mod read_surface;
 mod recovery_change_lock;
+mod recovery_create_route;
+mod recovery_create_table;
 mod recovery_passkey_route;
 mod recovery_route;
 mod secret_phone;
@@ -89,7 +91,7 @@ use credentials_core::audit::AuthEventKind;
 use credentials_core::engine::RefreshEngine;
 use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, EnrollmentRefusal};
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
-use credentials_core::recovery::{has_recovery_key, RecoveryChangeActor};
+use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
 use credentials_core::resolver::{self, ResolverConfig};
 use credentials_core::store::EncryptedStore;
@@ -263,6 +265,8 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         "Prepare a passkey recovery file",
     ),
     (recovery_passkey_route::SEAL, "Make a passkey recovery file"),
+    (recovery_create_route::PREPARE, "Prepare a recovery key"),
+    (recovery_create_route::CONFIRM, "Keep a recovery key"),
     ("auth.enroll_propose", "Ask to connect a plugin"),
     ("auth.enroll_poll", "Check a plugin connection"),
     ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -555,6 +559,8 @@ struct RouteEpochs(
     Arc<tokio::sync::Notify>,
     recovery_passkey_route::PasskeyRequests,
     recovery_change_lock::RecoveryChangeLock,
+    recovery_create_table::CreateRequests,
+    #[cfg(test)] recovery_create_route::ConfirmHooks,
 );
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
@@ -563,6 +569,15 @@ const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_sec
 impl RouteEpochs {
     fn recovery_change_lock(&self) -> &recovery_change_lock::RecoveryChangeLock {
         &self.6
+    }
+
+    fn create_requests(&self) -> &recovery_create_table::CreateRequests {
+        &self.7
+    }
+
+    #[cfg(test)]
+    fn confirm_hooks(&self) -> &recovery_create_route::ConfirmHooks {
+        &self.8
     }
 
     fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
@@ -837,6 +852,10 @@ where
         admin.attach_desktop_confirmation(Arc::new(daemon_control.clone()));
     }
     let routes = Arc::new(RouteEpochs::default());
+    let sweep_routes = Arc::clone(&routes);
+    let _create_sweeper = AbortOnDrop(tokio::spawn(async move {
+        sweep_routes.create_requests().run_sweeper().await;
+    }));
     let _close_logins = login_daemon::CloseLogins(Arc::clone(&routes));
     surface.set_live_routes(Arc::clone(&routes));
     let mut deferred = std::collections::VecDeque::new();
@@ -1330,15 +1349,7 @@ async fn build_surface(
             tracing::warn!(target: "claustrum.recovery", "{detail}");
             detail
         });
-    let no_recovery_key =
-        credentials_core::usable::open_store_read_only(&data_dir.join("store.db"))
-            .ok()
-            .and_then(|conn| has_recovery_key(&conn).ok())
-            == Some(false);
-    let recovery_health_details = [
-        heal_detail,
-        no_recovery_key.then_some("no recovery key kept: run ck auth recovery-key create"),
-    ];
+    let recovery_health_details = [heal_detail, recovery_create_route::no_key_detail(data_dir)];
     store
         .ensure_secret_deposit_key()
         .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
@@ -1733,15 +1744,18 @@ async fn handle_frame(
                         | access_request::OP_STATUS
                         | recovery_passkey_route::PREPARE
                         | recovery_passkey_route::SEAL
+                        | recovery_create_route::PREPARE
+                        | recovery_create_route::CONFIRM
                 ) || github_installations::is_picker_op(&r.method)
             }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
                 let routes = Arc::clone(routes);
-                let store = Arc::clone(surface.store());
+                let surface = Arc::clone(surface);
                 tokio::spawn(async move {
-                    let _ = serve_operator(request, &route, &admin, &store, bind.as_ref(), &routes)
-                        .await;
+                    let _ =
+                        serve_operator(request, &route, &admin, &surface, bind.as_ref(), &routes)
+                            .await;
                 });
                 return Ok(true);
             }
@@ -2335,6 +2349,8 @@ impl std::fmt::Debug for ReadRequest {
                 | policy_token::OP_POLICY_TOKEN
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
+                | recovery_create_route::PREPARE
+                | recovery_create_route::CONFIRM
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2819,7 +2835,7 @@ async fn serve_operator(
     request: RouteRequest,
     writer: &mpsc::Sender<Frame>,
     admin: &admin_surface::AdminSurface,
-    store: &Arc<EncryptedStore>,
+    surface: &Arc<ReadSurface>,
     bind: Option<&operator_admission::OperatorBind>,
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
@@ -2834,6 +2850,7 @@ async fn serve_operator(
     if bind.is_none() {
         return send_live_operator_carrier_required(writer, header, routes).await;
     }
+    let store = surface.store();
     let result = if method == OP_OPERATOR_OP {
         operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
     } else if method == recovery_passkey_route::PREPARE {
@@ -2848,6 +2865,10 @@ async fn serve_operator(
             params,
         )
         .await
+    } else if method == recovery_create_route::PREPARE {
+        recovery_create_route::prepare(surface, routes, header, bind, admin, &params).await
+    } else if method == recovery_create_route::CONFIRM {
+        recovery_create_route::confirm(surface, routes, header, bind, admin, &params).await
     } else {
         access_request::serve(
             &method,
@@ -4167,6 +4188,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.key_create_confirm".into(), description: Some("Keep a prepared recovery key in this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
                 description: Some("Start a plugin's request to use this vault.".to_string()),
@@ -4895,6 +4918,8 @@ mod tests {
                 "Prepare a passkey recovery file",
             ),
             ("recovery.passkey_seal", "Make a passkey recovery file"),
+            ("recovery.key_create_prepare", "Prepare a recovery key"),
+            ("recovery.key_create_confirm", "Keep a recovery key"),
             ("auth.enroll_propose", "Ask to connect a plugin"),
             ("auth.enroll_poll", "Check a plugin connection"),
             ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -22710,6 +22735,7 @@ mod tests {
     ///             KIND only (never its message, which can carry a path)
     ///   warn!     recovery maintenance failed: fixed operator advice for the failure class,
     ///             never a key, file path or underlying error
+    ///   warn!     obsolete recovery wraps could not be pruned: fixed text only
     ///   warn!     permanent account exchange failure: fixed text only, never the JWT,
     ///             challenge, upstream body or signer material
     ///   info!     admitted development desktop approval (including `policy.approve_action`):
@@ -22789,6 +22815,7 @@ mod tests {
         let policy_token = include_str!("policy_token.rs");
         let hub_tasks = include_str!("federation/hub_tasks.rs");
         let hub_recovery_key = include_str!("federation/hub_recovery_key.rs");
+        let recovery_create = include_str!("recovery_create_route.rs");
         let login_daemon = include_str!("login_daemon.rs");
         let login_shared = include_str!("login_shared.rs");
         let operator_admission = include_str!("operator_admission.rs");
@@ -22859,6 +22886,7 @@ mod tests {
             github_installations,
             config_gate,
             hub_recovery_key,
+            recovery_create,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -22876,7 +22904,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 48, 0),
+            (3, 3, 1, 49, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -22894,6 +22922,14 @@ mod tests {
         let shapes = [
             "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
+        assert_eq!(
+            output_site_arguments(recovery_create, &shapes),
+            vec![(
+                "warn".into(),
+                "target: \"claustrum.recovery\", \"could not prune obsolete recovery wraps\""
+                    .into()
+            )]
+        );
         assert_eq!(
             output_site_arguments(hub_recovery_key, &shapes),
             vec![(

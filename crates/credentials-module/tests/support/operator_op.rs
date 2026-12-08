@@ -1342,7 +1342,7 @@ async fn operator_op_rebind_while_waiting_for_the_id_lock_writes_nothing() {
                 )),
                 &writer,
                 &rig.admin,
-                &rig.store,
+                &rig.surface,
                 Some(&bind),
                 &rig.routes,
             );
@@ -1393,7 +1393,7 @@ fn operator_op_rebind_after_worker_handoff_keeps_old_actor_and_drops_reply() {
             )),
             &writer,
             &rig.admin,
-            &rig.store,
+            &rig.surface,
             Some(&bind),
             &rig.routes,
         );
@@ -1496,7 +1496,7 @@ async fn assert_remove_serializes_behind_refresh() {
         RouteRequest::decode(frame(OP_OPERATOR_OP, remove(id))),
         &writer,
         &rig.admin,
-        &rig.store,
+        &rig.surface,
         Some(&bind),
         &rig.routes,
     );

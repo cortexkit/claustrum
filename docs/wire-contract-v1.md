@@ -7153,6 +7153,8 @@ blocks release even if there is no confirmed key.
 | `recovery_key_unreadable` | `permanent` | The confirmed recovery key did not open. |
 | `store_error` | `transient` | A store read failed, or the release audit row could not be appended or committed. |
 
+Pinned request, response and derivation samples: [recovery-derived-key-v1](../crates/credentials-module/tests/fixtures/recovery-derived-key-v1/).
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop

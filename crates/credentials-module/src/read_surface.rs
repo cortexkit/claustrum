@@ -2254,6 +2254,8 @@ pub struct ReadSurface {
     // tokio one) because every critical section here is a trivial clone/swap with
     // no await held across the lock.
     health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubHealthStatus>)>,
+    // Recovery maintenance runs before serving; its advice survives health refreshes.
+    recovery_health_details: [Option<&'static str>; 2],
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -2914,6 +2916,7 @@ impl ReadSurface {
             open_refusals: std::sync::Mutex::new(HashMap::new()),
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new((initial, None)),
+            recovery_health_details: [None; 2],
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
@@ -2942,6 +2945,18 @@ impl ReadSurface {
             names,
         ));
         self
+    }
+
+    pub(crate) fn with_recovery_health_details(
+        mut self,
+        details: [Option<&'static str>; 2],
+    ) -> Self {
+        self.recovery_health_details = details;
+        self
+    }
+
+    pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = &'static str> {
+        self.recovery_health_details.into_iter().flatten()
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.

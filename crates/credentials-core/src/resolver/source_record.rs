@@ -1,7 +1,9 @@
 //! The non-secret record of which backend holds the vault's master key, shared
 //! by the daemon and operator CLI. A file backend records its absolute path.
 
-use super::{fsync_parent_dir, write_key_file, KeySource, MasterKeyError, ResolverConfig};
+use super::{
+    fsync_parent_dir, write_key_file, KeySource, MasterKeyError, RecoveryCustody, ResolverConfig,
+};
 use crate::store::AUDIT_KEY_SECRET_NAME;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -300,6 +302,59 @@ pub(super) fn record_source(data_dir: &Path, source: &KeySource) -> Result<(), M
     cleanup.map_err(MasterKeyError::Io)?;
     fsync_parent_dir(&path).map_err(MasterKeyError::Io)?;
     Ok(())
+}
+
+impl RecoveryCustody {
+    /// Publish this computer's custody after confirming Current, under the writer lease.
+    /// The copied record is not a custody authority; it is read only to avoid rewriting it
+    /// when it already names the selected backend.
+    pub fn replace_source_record(&self) -> Result<(), MasterKeyError> {
+        let data_dir = &self.config.data_dir;
+        let requested = name(&self.config.source)?;
+        if read_key_source(data_dir)
+            .ok()
+            .flatten()
+            .and_then(|recorded| name(&recorded).ok())
+            .as_ref()
+            == Some(&requested)
+        {
+            return Ok(());
+        }
+
+        let mut nonce = [0u8; 16];
+        getrandom::getrandom(&mut nonce).map_err(|_| MasterKeyError::Csprng)?;
+        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let temp = data_dir.join(format!(".key-source.{suffix}.tmp"));
+        let dest = data_dir.join("key-source");
+        #[cfg(windows)]
+        let mut file = {
+            subc_os::windows_acl::verify_private_dir(data_dir).map_err(MasterKeyError::Io)?;
+            subc_os::windows_acl::create_private_file(&temp).map_err(MasterKeyError::Io)?
+        };
+        #[cfg(not(windows))]
+        let mut file = {
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(MasterKeyError::Io)?
+        };
+
+        use std::io::Write;
+        let written = writeln!(file, "{VERSION}\n{requested}").and_then(|()| file.sync_all());
+        drop(file);
+        let published = written.and_then(|()| cortexkit_lease::durable_replace(&temp, &dest));
+        if published.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        published.map_err(MasterKeyError::Io)
+    }
 }
 
 #[cfg(test)]

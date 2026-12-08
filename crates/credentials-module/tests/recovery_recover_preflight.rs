@@ -11,7 +11,9 @@ use cortexkit_store::{
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{self, RecoveryChange, RecoveryChangeActor, RecoveryKey},
+    recovery::{
+        self, recover::RecoveryPreflight, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+    },
     resolver::{KeySlot, KeySource},
     secret::Secret,
     store::{EncryptedStore, AUDIT_KEY_SECRET_NAME},
@@ -31,7 +33,6 @@ use std::{
 
 const WORDS_PROMPT: &str = "Recovery words (hidden): ";
 const FILE_PROMPT: &str = "Recovery file password (hidden): ";
-const CHECKS_PASSED: &str = "recovery checks passed; nothing was changed";
 
 struct Vault {
     root: TestTempDir,
@@ -147,13 +148,10 @@ impl Vault {
             .args(child.get_args())
             .args(flags);
         let (status, screen) = terminal_cli::run(shell, steps);
-        assert!(
-            fs::read(capture).unwrap().is_empty(),
-            "recover preflight wrote to stdout"
-        );
         TerminalOutput {
             exit: status.code(),
             screen: Secret::new(screen),
+            stdout: Secret::new(fs::read_to_string(capture).unwrap()),
         }
     }
 
@@ -297,6 +295,7 @@ fn recovery_key() -> RecoveryKey {
 struct TerminalOutput {
     exit: Option<i32>,
     screen: Secret<String>,
+    stdout: Secret<String>,
 }
 
 impl TerminalOutput {
@@ -316,7 +315,16 @@ impl TerminalOutput {
     }
 
     fn refused(&self, exit: i32, code: &str) {
+        assert!(self.stdout.expose().is_empty(), "refusal wrote to stdout");
         self.line(exit, &format!("refused: {code}"));
+    }
+
+    fn recovered(&self, verb: &str) {
+        assert_eq!(self.exit, Some(0));
+        assert!(
+            *self.stdout.expose() == format!("{verb} {}\n", master_key().key_id().to_hex()),
+            "unexpected recovery stdout"
+        );
     }
 
     fn no_prompt(&self) {
@@ -339,7 +347,11 @@ fn recover_preflight_reads_db_only_without_creating_sidecars() {
     assert!(!vault.data.join("store.db-wal").exists());
     assert!(!vault.data.join("store.db-shm").exists());
     let before = vault.snapshot();
-    vault.words(&recovery_key()).line(1, CHECKS_PASSED);
+    let verified = RecoveryPreflight::open(&vault.descriptor())
+        .and_then(|preflight| preflight.authenticate(recovery_key()))
+        .unwrap();
+    assert_eq!(verified.key_id(), master_key().key_id());
+    drop(verified);
     vault.snapshot().assert_unchanged(&before);
 }
 
@@ -380,7 +392,11 @@ fn recover_preflight_reads_latest_wal_row_without_creating_shm() {
     }
     assert!(!copy.data.join("store.db-shm").exists());
     let before = copy.snapshot();
-    copy.words(&recovery_key()).line(1, CHECKS_PASSED);
+    let verified = RecoveryPreflight::open(&copy.descriptor())
+        .and_then(|preflight| preflight.authenticate(recovery_key()))
+        .unwrap();
+    assert_eq!(verified.key_id(), master_key().key_id());
+    drop(verified);
     copy.snapshot().assert_unchanged(&before);
 }
 
@@ -453,6 +469,8 @@ fn recover_preflight_checks_the_audit_row_and_wrap_before_prompting() {
 #[test]
 fn recover_preflight_refuses_bad_words_stale_wrap_and_unopenable_audit_key() {
     let vault = Vault::initialized("word-refusals");
+    assert!(!vault.data.join("store.db-wal").exists());
+    assert!(!vault.data.join("store.db-shm").exists());
     let before = vault.snapshot();
     let phrase = recovery::encode_words(&recovery_key());
     let bad_checksum = Secret::new(format!("{}\n", "abandon ".repeat(24)));
@@ -538,7 +556,19 @@ fn recover_preflight_refuses_other_keys_in_either_slot_including_leftover_next()
     fs::set_permissions(&next, fs::Permissions::from_mode(0o600)).unwrap();
     vault.set_slot(KeySlot::Next, &master_key());
     let before = vault.snapshot();
-    vault.words(&recovery_key()).line(1, CHECKS_PASSED);
+    vault.words(&recovery_key()).recovered("already_recovered");
+    let after = vault.snapshot();
+    assert!(after.rows == before.rows, "SQLite rows changed");
+    assert!(
+        after.slots.expose() == before.slots.expose(),
+        "custody slots changed"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.data.join("key-source")).unwrap(),
+        format!("version:1\nfile:{}\n", vault.key_path.display())
+    );
+    let before = vault.snapshot();
+    vault.words(&recovery_key()).recovered("already_recovered");
     vault.snapshot().assert_unchanged(&before);
 }
 
@@ -588,8 +618,20 @@ fn recover_preflight_checks_export_structure_before_prompt_and_authenticates_the
     fs::write(&export, valid).unwrap();
     vault
         .terminal(&flags, &[(FILE_PROMPT, answer.expose().as_bytes(), true)])
-        .line(1, CHECKS_PASSED);
-    vault.snapshot().assert_unchanged(&before);
+        .recovered("recovered");
+    let backend = KeySource::OperatorPath {
+        path: vault.key_path.clone(),
+    }
+    .backend();
+    let installed = backend
+        .load_slot(&vault.data, KeySlot::Current)
+        .unwrap()
+        .unwrap();
+    assert_eq!(installed.key_id(), master_key().key_id());
+    assert_eq!(
+        fs::read_to_string(vault.data.join("key-source")).unwrap(),
+        format!("version:1\nfile:{}\n", vault.key_path.display())
+    );
 }
 
 #[test]

@@ -181,14 +181,41 @@ pub(super) fn cmd_recover(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    let _ready = preflight_recover(
+    let (verified, custody) = preflight_recover(
         globals,
         options,
         prompt_recovery_input,
         resolver::preflight_recovery_custody,
     )?;
-    // The preflight-only command cannot report recovery until it can install the key.
-    Err(CliError::RecoverPreflightOnly)
+    let master_id = verified.key_id().to_hex();
+    if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
+        custody
+            .replace_source_record()
+            .map_err(CliError::MasterKey)?;
+        drop(verified);
+        println!("already_recovered {master_id}");
+        return Ok(());
+    }
+
+    let (store, master_key, adoption) = verified.commit().map_err(recover_error)?;
+    if let Some(adoption) = adoption {
+        eprintln!("recovery key id {} is now kept by this vault", adoption.id);
+        if adoption.replaced_earlier {
+            eprintln!(
+                "these words were replaced earlier; they now protect future copies too; \
+                run ck auth recovery-key create --replace if they may be exposed"
+            );
+        }
+    }
+    custody
+        .install_current(&master_key)
+        .map_err(custody_error)?;
+    custody
+        .replace_source_record()
+        .map_err(CliError::MasterKey)?;
+    drop(store);
+    println!("recovered {master_id}");
+    Ok(())
 }
 
 fn preflight_recover(
@@ -200,7 +227,7 @@ fn preflight_recover(
         Option<&Path>,
         credentials_core::KeyId,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
-) -> Result<(RecoveryKey, AuthenticatedRecovery, RecoveryCustody), CliError> {
+) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     let data_dir = std::path::absolute(globals.required("--data-dir")?)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
@@ -216,13 +243,18 @@ fn preflight_recover(
         .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
 
     let key = prompt(file)?;
-    let verified = preflight.authenticate(&key).map_err(recover_error)?;
-    let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.master_key.key_id())
-        .map_err(|error| match error {
-            RecoveryCustodyError::Unavailable => RecoveryRefusal::KeyStoreUnavailable,
-            RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied,
-        })?;
-    Ok((key, verified, custody))
+    let verified = preflight.authenticate(key).map_err(recover_error)?;
+    let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.key_id())
+        .map_err(custody_error)?;
+    Ok((verified, custody))
+}
+
+fn custody_error(error: RecoveryCustodyError) -> CliError {
+    match error {
+        RecoveryCustodyError::Unavailable => RecoveryRefusal::KeyStoreUnavailable,
+        RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied,
+    }
+    .into()
 }
 
 fn recover_error(error: PreflightError) -> CliError {

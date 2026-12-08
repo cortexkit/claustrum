@@ -190,10 +190,7 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(
-                e,
-                CliError::Recovery { .. } | CliError::RecoverPreflightOnly
-            ) {
+            if matches!(e, CliError::Recovery { .. }) {
                 eprintln!("{e}");
             } else {
                 eprintln!("error: {e}");
@@ -258,7 +255,6 @@ enum CliError {
         code: RecoveryRefusal,
         detail: Option<&'static str>,
     },
-    RecoverPreflightOnly,
     Store(StoreOpError),
     StoreOpen(StoreError),
     Io(String),
@@ -343,9 +339,6 @@ impl std::fmt::Display for CliError {
                     write!(f, "\n{detail}")?;
                 }
                 Ok(())
-            }
-            CliError::RecoverPreflightOnly => {
-                f.write_str("recovery checks passed; nothing was changed")
             }
             CliError::Store(StoreOpError::ConditionHomeOwned) => {
                 f.write_str("condition_home_owned/permanent")
@@ -1070,7 +1063,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-        recover             check a restored vault with its recovery key (offline)\n\
+         recover             restore a vault using its recovery key (offline)\n\
          recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\

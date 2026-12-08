@@ -86,6 +86,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"id":id,"record":record,"audit_op":"put","mode":{"kind":"create"}}),
         ),
         (
+            "store_with_media_choice",
+            json!({"id":id,"record":record,"audit_op":"put","mode":{"kind":"create"},"media":true}),
+        ),
+        (
             "store_with_categories",
             json!({"id":id,"record":record,"categories":[]}),
         ),

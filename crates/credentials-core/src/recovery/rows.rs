@@ -47,11 +47,12 @@ pub struct PendingRecoveryKey {
     pub key: RecoveryKey,
 }
 
-/// Whether a kept-key change was made during an offline command or daemon heal.
+/// Who confirmed or adopted a kept recovery key.
 #[derive(Clone, Copy)]
 pub enum RecoveryChangeActor {
     OfflineCli,
     Vault,
+    AlfonsoDesktop,
 }
 
 /// Audit events that do not themselves keep a new recovery key.
@@ -332,6 +333,10 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                 actor: "vault",
                 ..admin
             },
+            RecoveryChangeActor::AlfonsoDesktop => AuditCtx {
+                actor: "operator_app:alfonso-desktop",
+                ..admin
+            },
         };
         self.append_record(ctx, recovery_key_id(key))
     }
@@ -456,6 +461,26 @@ mod tests {
         assert!(envelope::open(&fixture.key, &kept, &pending_binding).is_err());
         let audit = store.read_audit(Some(1)).unwrap();
         assert_eq!(audit[0].op, "recovery_key_imported");
+    }
+
+    #[test]
+    fn desktop_confirmation_records_the_alfonso_desktop_actor() {
+        let fixture = Fixture::new("desktop-confirm");
+        let store = fixture.open_store();
+        let key = RecoveryKey::new([0xab; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Created, &key)
+            .unwrap();
+        store
+            .publish_recovery_wrap(fixture.path.parent().unwrap(), &key)
+            .unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::AlfonsoDesktop)
+            .unwrap();
+
+        let audit = store.read_audit(Some(1)).unwrap();
+        assert_eq!(audit[0].op, "recovery_key_created");
+        assert_eq!(audit[0].actor, "operator_app:alfonso-desktop");
     }
 
     #[test]

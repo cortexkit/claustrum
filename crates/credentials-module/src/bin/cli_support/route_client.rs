@@ -53,8 +53,9 @@ pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> 
 /// stopped, restarting, failed — with a `state` member, while older daemons
 /// list modules with no `state` at all. A vault entry with no `state` (older
 /// daemon) or `state == "running"` counts as present; any other state counts
-/// as absent so the caller takes the offline single-writer path instead of
-/// opening a route the stopped module cannot serve.
+/// as absent, so the caller sees no live module and falls back to the offline
+/// single-writer lease instead of opening a route the stopped module cannot
+/// serve.
 fn catalog_lists_running_module(catalog: &Value) -> bool {
     catalog["modules"]
         .as_array()

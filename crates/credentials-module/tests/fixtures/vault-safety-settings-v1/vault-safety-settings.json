@@ -1,0 +1,5556 @@
+{
+  "apikey.create": {
+    "media_false": {
+      "params": {
+        "key": "<api-key>",
+        "media": false,
+        "name": "fixture-media-service:media-no"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:fixture-media-service:media-no",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "media_dropped": true
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "media_true": {
+      "params": {
+        "key": "<api-key>",
+        "media": true,
+        "name": "fixture-media-service:media-yes"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:fixture-media-service:media-yes",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "key_session": {
+    "media_false": {
+      "login.complete": {
+        "params": {
+          "key": "<api-key>",
+          "session": "01010101010101010101010101010101"
+        },
+        "reply": {
+          "body": {
+            "result": {}
+          },
+          "frame": "Response"
+        }
+      },
+      "login.start": {
+        "params": {
+          "id": "apikey:openai:media-no",
+          "media": false,
+          "provider": "openai",
+          "replace": false
+        },
+        "reply": {
+          "body": {
+            "result": {
+              "mode": "key",
+              "session": "01010101010101010101010101010101"
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "login.watch": {
+        "params": {
+          "session": "01010101010101010101010101010101"
+        },
+        "replies": [
+          {
+            "body": {
+              "event": "waiting"
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": {
+              "event": "done",
+              "id": "apikey:openai:media-no",
+              "identity": {},
+              "notes": [
+                "media_dropped"
+              ]
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": null,
+            "frame": "StreamEnd"
+          }
+        ]
+      }
+    },
+    "media_true": {
+      "login.complete": {
+        "params": {
+          "key": "<api-key>",
+          "session": "00000000000000000000000000000000"
+        },
+        "reply": {
+          "body": {
+            "result": {}
+          },
+          "frame": "Response"
+        }
+      },
+      "login.start": {
+        "params": {
+          "id": "apikey:openai:media-yes",
+          "media": true,
+          "provider": "openai",
+          "replace": false
+        },
+        "reply": {
+          "body": {
+            "result": {
+              "mode": "key",
+              "session": "00000000000000000000000000000000"
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "login.watch": {
+        "params": {
+          "session": "00000000000000000000000000000000"
+        },
+        "replies": [
+          {
+            "body": {
+              "event": "waiting"
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": {
+              "event": "done",
+              "id": "apikey:openai:media-yes",
+              "identity": {},
+              "notes": []
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": null,
+            "frame": "StreamEnd"
+          }
+        ]
+      }
+    }
+  },
+  "login.providers": {
+    "ask": {
+      "params": {},
+      "reply": {
+        "body": {
+          "result": {
+            "gateway": {
+              "kinds": [
+                {
+                  "auth_header": "authorization",
+                  "auth_scheme": "bearer",
+                  "name": "LiteLLM"
+                },
+                {
+                  "auth_header": "x-portkey-api-key",
+                  "auth_scheme": "raw",
+                  "name": "Portkey"
+                },
+                {
+                  "auth_header": "cf-aig-authorization",
+                  "auth_scheme": "bearer",
+                  "name": "Cloudflare AI Gateway"
+                }
+              ],
+              "vendors": [
+                {
+                  "id": "anthropic",
+                  "name": "Anthropic"
+                },
+                {
+                  "id": "alibaba",
+                  "name": "Qwen (Alibaba)"
+                },
+                {
+                  "id": "deepseek",
+                  "name": "DeepSeek"
+                },
+                {
+                  "id": "google",
+                  "name": "Google"
+                },
+                {
+                  "id": "inception",
+                  "name": "Inception Labs"
+                },
+                {
+                  "id": "meta",
+                  "name": "Meta"
+                },
+                {
+                  "id": "minimax",
+                  "name": "MiniMax"
+                },
+                {
+                  "id": "mistral",
+                  "name": "Mistral AI"
+                },
+                {
+                  "id": "moonshotai",
+                  "name": "Moonshot AI"
+                },
+                {
+                  "id": "nvidia",
+                  "name": "NVIDIA"
+                },
+                {
+                  "id": "openai",
+                  "name": "OpenAI"
+                },
+                {
+                  "id": "perplexity",
+                  "name": "Perplexity"
+                },
+                {
+                  "id": "stepfun-ai",
+                  "name": "StepFun"
+                },
+                {
+                  "id": "xai",
+                  "name": "xAI"
+                },
+                {
+                  "id": "xiaomi",
+                  "name": "Xiaomi"
+                },
+                {
+                  "id": "zhipuai",
+                  "name": "Zhipu AI"
+                }
+              ]
+            },
+            "providers": [
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "302.AI",
+                "id": "apikey:302ai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "302ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Abacus",
+                "id": "apikey:abacus",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "abacus"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AbliteratedLLM",
+                "id": "apikey:abliteratedllm",
+                "mode": "key",
+                "provider": "abliteratedllm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Abliteration",
+                "id": "apikey:abliteration",
+                "mode": "key",
+                "provider": "abliteration"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "above.dev",
+                "id": "apikey:above",
+                "mode": "key",
+                "provider": "above"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Adaption",
+                "id": "apikey:adaption",
+                "mode": "key",
+                "provider": "adaption"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Adzuki AI",
+                "id": "apikey:adzuki",
+                "mode": "key",
+                "provider": "adzuki"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AgentRouter",
+                "id": "apikey:agentrouter",
+                "mode": "key",
+                "provider": "agentrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Agnes AI",
+                "id": "apikey:agnes",
+                "mode": "key",
+                "provider": "agnes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI-ROUTER",
+                "id": "apikey:ai-router",
+                "mode": "key",
+                "provider": "ai-router"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI21 Labs",
+                "id": "apikey:ai21",
+                "mode": "key",
+                "provider": "ai21"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ai&",
+                "id": "apikey:aiand",
+                "mode": "key",
+                "provider": "aiand"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AIGROW",
+                "id": "apikey:aigrow",
+                "mode": "key",
+                "provider": "aigrow"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AIHubMix",
+                "id": "apikey:aihubmix",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "aihubmix"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI/ML API",
+                "id": "apikey:aimlapi",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "aimlapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ainetcafe",
+                "id": "apikey:ainetcafe",
+                "mode": "key",
+                "provider": "ainetcafe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI Power Grid",
+                "id": "apikey:aipg",
+                "mode": "key",
+                "provider": "aipg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI Stupid Level",
+                "id": "apikey:aistupidlevel",
+                "mode": "key",
+                "provider": "aistupidlevel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Aixy",
+                "id": "apikey:aixy",
+                "mode": "key",
+                "provider": "aixy"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AKI.IO",
+                "id": "apikey:aki-io",
+                "mode": "key",
+                "provider": "aki-io"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba",
+                "id": "apikey:alibaba",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "alibaba"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba (China)",
+                "id": "apikey:alibaba-cn",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "alibaba-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Coding Plan",
+                "id": "apikey:alibaba-coding-plan",
+                "mode": "key",
+                "provider": "alibaba-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Coding Plan (China)",
+                "id": "apikey:alibaba-coding-plan-cn",
+                "mode": "key",
+                "provider": "alibaba-coding-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Token Plan",
+                "id": "apikey:alibaba-token-plan",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "alibaba-token-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Token Plan (China)",
+                "id": "apikey:alibaba-token-plan-cn",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "alibaba-token-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ambient",
+                "id": "apikey:ambient",
+                "mode": "key",
+                "provider": "ambient"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AMD",
+                "id": "apikey:amd",
+                "mode": "key",
+                "provider": "amd"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AnonRouter",
+                "id": "apikey:anonrouter",
+                "mode": "key",
+                "provider": "anonrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Anthropic (API Key)",
+                "id": "apikey:anthropic",
+                "mode": "key",
+                "provider": "anthropic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AnyAPI",
+                "id": "apikey:anyapi",
+                "mode": "key",
+                "provider": "anyapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "APIKO",
+                "id": "apikey:apiko",
+                "mode": "key",
+                "provider": "apiko"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Arcee",
+                "id": "apikey:arcee",
+                "mode": "key",
+                "provider": "arcee"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Augure",
+                "id": "apikey:augure",
+                "mode": "key",
+                "provider": "augure"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Auriko",
+                "id": "apikey:auriko",
+                "mode": "key",
+                "provider": "auriko"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Autarcho",
+                "id": "apikey:autarcho",
+                "mode": "key",
+                "provider": "autarcho"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bailing",
+                "id": "apikey:bailing",
+                "mode": "key",
+                "provider": "bailing"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Baseten",
+                "id": "apikey:baseten",
+                "mode": "key",
+                "provider": "baseten"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bee by HEOSSI",
+                "id": "apikey:bee",
+                "mode": "key",
+                "provider": "bee"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Berget.AI",
+                "id": "apikey:berget",
+                "mode": "key",
+                "provider": "berget"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Blue Claw",
+                "id": "apikey:blueclaw",
+                "mode": "key",
+                "provider": "blueclaw"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bothub",
+                "id": "apikey:bothub",
+                "mode": "key",
+                "provider": "bothub"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Boundless",
+                "id": "apikey:boundless",
+                "mode": "key",
+                "provider": "boundless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Brave Search",
+                "id": "apikey:brave",
+                "mode": "key",
+                "provider": "brave"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bumo Router",
+                "id": "apikey:bumo",
+                "mode": "key",
+                "provider": "bumo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "BytePlus ModelArk",
+                "id": "apikey:byteplus",
+                "mode": "key",
+                "provider": "byteplus"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cerebras",
+                "id": "apikey:cerebras",
+                "mode": "key",
+                "provider": "cerebras"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Charm Hyper",
+                "id": "apikey:charm-hyper",
+                "mode": "key",
+                "provider": "charm-hyper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "cheapaimodel",
+                "id": "apikey:cheapaimodel",
+                "mode": "key",
+                "provider": "cheapaimodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CheapestToken",
+                "id": "apikey:cheapest-token",
+                "mode": "key",
+                "provider": "cheapest-token"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "cheapllm.shop",
+                "id": "apikey:cheapllm",
+                "mode": "key",
+                "provider": "cheapllm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Chutes",
+                "id": "apikey:chutes",
+                "mode": "key",
+                "provider": "chutes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Claudinio",
+                "id": "apikey:claudinio",
+                "mode": "key",
+                "provider": "claudinio"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ClinePass",
+                "id": "apikey:cline-pass",
+                "mode": "key",
+                "provider": "cline-pass"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CloudCode.ONE",
+                "id": "apikey:cloudcode",
+                "mode": "key",
+                "provider": "cloudcode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CloudFerro Sherlock",
+                "id": "apikey:cloudferro-sherlock",
+                "mode": "key",
+                "provider": "cloudferro-sherlock"
+              },
+              {
+                "account_id": "required",
+                "device_option": false,
+                "display_name": "Cloudflare Workers AI",
+                "id": "apikey:cloudflare-workers-ai",
+                "mode": "key",
+                "provider": "cloudflare-workers-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cohere",
+                "id": "apikey:cohere",
+                "mode": "key",
+                "provider": "cohere"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Command Code",
+                "id": "apikey:commandcode",
+                "mode": "key",
+                "provider": "commandcode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Concentrate",
+                "id": "apikey:concentrate",
+                "mode": "key",
+                "provider": "concentrate"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Confidential AI",
+                "id": "apikey:confidential-ai",
+                "mode": "key",
+                "provider": "confidential-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CoralBricks",
+                "id": "apikey:coralbricks",
+                "mode": "key",
+                "provider": "coralbricks"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cortecs",
+                "id": "apikey:cortecs",
+                "mode": "key",
+                "provider": "cortecs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CrossModel",
+                "id": "apikey:crossmodel",
+                "mode": "key",
+                "provider": "crossmodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Crusoe",
+                "id": "apikey:crusoe",
+                "mode": "key",
+                "provider": "crusoe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DaoXE",
+                "id": "apikey:daoxe",
+                "mode": "key",
+                "provider": "daoxe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Decision Models",
+                "id": "apikey:decisionmodels",
+                "mode": "key",
+                "provider": "decisionmodels"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DeepInfra",
+                "id": "apikey:deepinfra",
+                "mode": "key",
+                "provider": "deepinfra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DeepSeek",
+                "id": "apikey:deepseek",
+                "mode": "key",
+                "provider": "deepseek"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DInference",
+                "id": "apikey:dinference",
+                "mode": "key",
+                "provider": "dinference"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DotHoosh",
+                "id": "apikey:dothoosh",
+                "mode": "key",
+                "provider": "dothoosh"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Doubleword",
+                "id": "apikey:doubleword",
+                "mode": "key",
+                "provider": "doubleword"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "D.Run (China)",
+                "id": "apikey:drun",
+                "mode": "key",
+                "provider": "drun"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Echo",
+                "id": "apikey:echo",
+                "mode": "key",
+                "provider": "echo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Eden AI",
+                "id": "apikey:edenai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "edenai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ElevenLabs",
+                "id": "apikey:elevenlabs",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "elevenlabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "EmpirioLabs AI",
+                "id": "apikey:empiriolabs",
+                "mode": "key",
+                "provider": "empiriolabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "engy",
+                "id": "apikey:engy",
+                "mode": "key",
+                "provider": "engy"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Entrim",
+                "id": "apikey:entrim",
+                "mode": "key",
+                "provider": "entrim"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "evroc",
+                "id": "apikey:evroc",
+                "mode": "key",
+                "provider": "evroc"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Exa",
+                "id": "apikey:exa",
+                "mode": "key",
+                "provider": "exa"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ezkielyna",
+                "id": "apikey:ezkielyna",
+                "mode": "key",
+                "provider": "ezkielyna"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FastRouter",
+                "id": "apikey:fastrouter",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "fastrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "50X",
+                "id": "apikey:fiftyx",
+                "mode": "key",
+                "provider": "fiftyx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Firecrawl",
+                "id": "apikey:firecrawl",
+                "mode": "key",
+                "provider": "firecrawl"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fire Pass (Fireworks subscription)",
+                "id": "apikey:firepass",
+                "mode": "key",
+                "provider": "firepass"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fireworks AI",
+                "id": "apikey:fireworks-ai",
+                "mode": "key",
+                "provider": "fireworks-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fortytwo",
+                "id": "apikey:fortytwo",
+                "mode": "key",
+                "provider": "fortytwo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FreeModel",
+                "id": "apikey:freemodel",
+                "mode": "key",
+                "provider": "freemodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Frequency",
+                "id": "apikey:frequency",
+                "mode": "key",
+                "provider": "frequency"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Friendli",
+                "id": "apikey:friendli",
+                "mode": "key",
+                "provider": "friendli"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FrogBot",
+                "id": "apikey:frogbot",
+                "mode": "key",
+                "provider": "frogbot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Gisoo",
+                "id": "apikey:gisoo",
+                "mode": "key",
+                "provider": "gisoo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GMI Cloud",
+                "id": "apikey:gmi-cloud",
+                "mode": "key",
+                "provider": "gmi-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Google AI Studio (API Key)",
+                "id": "apikey:google",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "google"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vertex (express mode)",
+                "id": "apikey:google-vertex",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "google-vertex"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GraphN",
+                "id": "apikey:graphn",
+                "mode": "key",
+                "provider": "graphn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GreenPT",
+                "id": "apikey:greenpt",
+                "mode": "key",
+                "provider": "greenpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Groq",
+                "id": "apikey:groq",
+                "mode": "key",
+                "provider": "groq"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Helicone",
+                "id": "apikey:helicone",
+                "mode": "key",
+                "provider": "helicone"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hopper",
+                "id": "apikey:hopper",
+                "mode": "key",
+                "provider": "hopper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hostinger Router",
+                "id": "apikey:hostinger-router",
+                "mode": "key",
+                "provider": "hostinger-router"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "HPC-AI",
+                "id": "apikey:hpc-ai",
+                "mode": "key",
+                "provider": "hpc-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Huawei Cloud MAAS",
+                "id": "apikey:huawei-maas",
+                "mode": "key",
+                "provider": "huawei-maas"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hubris",
+                "id": "apikey:hubris",
+                "mode": "key",
+                "provider": "hubris"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hugging Face",
+                "id": "apikey:huggingface",
+                "mode": "key",
+                "provider": "huggingface"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Impossibl",
+                "id": "apikey:impossibl",
+                "mode": "key",
+                "provider": "impossibl"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inception (Mercury)",
+                "id": "apikey:inception",
+                "mode": "key",
+                "provider": "inception"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inceptron",
+                "id": "apikey:inceptron",
+                "mode": "key",
+                "provider": "inceptron"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inco",
+                "id": "apikey:inco",
+                "mode": "key",
+                "provider": "inco"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infer by Flow7",
+                "id": "apikey:infer",
+                "mode": "key",
+                "provider": "infer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "InferAll",
+                "id": "apikey:inferall",
+                "mode": "key",
+                "provider": "inferall"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference",
+                "id": "apikey:inference",
+                "mode": "key",
+                "provider": "inference"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference Cooperative",
+                "id": "apikey:inference-coop",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "inference-coop"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference APIs",
+                "id": "apikey:inferenceapis",
+                "mode": "key",
+                "provider": "inferenceapis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inferris",
+                "id": "apikey:inferris",
+                "mode": "key",
+                "provider": "inferris"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infersia",
+                "id": "apikey:infersia",
+                "mode": "key",
+                "provider": "infersia"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "InferX",
+                "id": "apikey:inferx",
+                "mode": "key",
+                "provider": "inferx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infomaniak",
+                "id": "apikey:infomaniak",
+                "mode": "key",
+                "provider": "infomaniak"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "IO.NET",
+                "id": "apikey:io-net",
+                "mode": "key",
+                "provider": "io-net"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Isoquant",
+                "id": "apikey:isoquant",
+                "mode": "key",
+                "provider": "isoquant"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "IteraCompute",
+                "id": "apikey:iteracompute",
+                "mode": "key",
+                "provider": "iteracompute"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jalapeno Cloud",
+                "id": "apikey:jalapeno",
+                "mode": "key",
+                "provider": "jalapeno"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jiekou.AI",
+                "id": "apikey:jiekou",
+                "mode": "key",
+                "provider": "jiekou"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jina AI",
+                "id": "apikey:jina",
+                "mode": "key",
+                "provider": "jina"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "JoinGonka",
+                "id": "apikey:joingonka",
+                "mode": "key",
+                "provider": "joingonka"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "JZSTOKEN",
+                "id": "apikey:jzstoken",
+                "mode": "key",
+                "provider": "jzstoken"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kagi",
+                "id": "apikey:kagi",
+                "mode": "key",
+                "provider": "kagi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Keln",
+                "id": "apikey:keln",
+                "mode": "key",
+                "provider": "keln"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kenari",
+                "id": "apikey:kenari",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "kenari"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kilo Gateway",
+                "id": "apikey:kilo",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "kilo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi For Coding (kimi.com)",
+                "id": "apikey:kimi-code-plan-cn",
+                "mode": "key",
+                "provider": "kimi-code-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi for Coding",
+                "id": "apikey:kimi-for-coding",
+                "mode": "key",
+                "provider": "kimi-for-coding"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kiro",
+                "id": "apikey:kiro",
+                "mode": "key",
+                "provider": "kiro"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kitani",
+                "id": "apikey:kitani",
+                "mode": "key",
+                "provider": "kitani"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Klavo AI",
+                "id": "apikey:klavo",
+                "mode": "key",
+                "provider": "klavo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kling AI",
+                "id": "apikey:klingai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "klingai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "klokintegration.se",
+                "id": "apikey:klokintegration",
+                "mode": "key",
+                "provider": "klokintegration"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "KoRouter",
+                "id": "apikey:korouter",
+                "mode": "key",
+                "provider": "korouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kosmik Compute",
+                "id": "apikey:kosmik",
+                "mode": "key",
+                "provider": "kosmik"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kunavo",
+                "id": "apikey:kunavo",
+                "mode": "key",
+                "provider": "kunavo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Liquid Inference",
+                "id": "apikey:liquid",
+                "mode": "key",
+                "provider": "liquid"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LithosAI",
+                "id": "apikey:lithosai",
+                "mode": "key",
+                "provider": "lithosai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DevPass (LLM Gateway)",
+                "id": "apikey:llmgateway",
+                "mode": "key",
+                "provider": "llmgateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LLM Gateway",
+                "id": "apikey:llmgateway-providers",
+                "mode": "key",
+                "provider": "llmgateway-providers"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LLMTR",
+                "id": "apikey:llmtr",
+                "mode": "key",
+                "provider": "llmtr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Logits",
+                "id": "apikey:logits",
+                "mode": "key",
+                "provider": "logits"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LongCat",
+                "id": "apikey:longcat",
+                "mode": "key",
+                "provider": "longcat"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LowRouter",
+                "id": "apikey:lowrouter",
+                "mode": "key",
+                "provider": "lowrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LucidQuery",
+                "id": "apikey:lucidquery",
+                "mode": "key",
+                "provider": "lucidquery"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Lyceum",
+                "id": "apikey:lyceum",
+                "mode": "key",
+                "provider": "lyceum"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mallard AI",
+                "id": "apikey:mallard",
+                "mode": "key",
+                "provider": "mallard"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meganova",
+                "id": "apikey:meganova",
+                "mode": "key",
+                "provider": "meganova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Melious",
+                "id": "apikey:melious",
+                "mode": "key",
+                "provider": "melious"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "meraGPT",
+                "id": "apikey:meragpt",
+                "mode": "key",
+                "provider": "meragpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Merge Gateway",
+                "id": "apikey:merge-gateway",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "merge-gateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meta Model API",
+                "id": "apikey:meta",
+                "mode": "key",
+                "provider": "meta"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax (minimax.io)",
+                "id": "apikey:minimax",
+                "mode": "key",
+                "provider": "minimax"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax (minimax.cn)",
+                "id": "apikey:minimax-cn",
+                "mode": "key",
+                "provider": "minimax-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax Token Plan (International)",
+                "id": "apikey:minimax-code",
+                "mode": "key",
+                "provider": "minimax-code"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax Token Plan (China)",
+                "id": "apikey:minimax-code-cn",
+                "mode": "key",
+                "provider": "minimax-code-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mistral",
+                "id": "apikey:mistral",
+                "mode": "key",
+                "provider": "mistral"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mixlayer",
+                "id": "apikey:mixlayer",
+                "mode": "key",
+                "provider": "mixlayer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moark",
+                "id": "apikey:moark",
+                "mode": "key",
+                "provider": "moark"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Model Oracle AI",
+                "id": "apikey:model-oracle-ai",
+                "mode": "key",
+                "provider": "model-oracle-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Modelis",
+                "id": "apikey:modelis",
+                "mode": "key",
+                "provider": "modelis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ModelScope",
+                "id": "apikey:modelscope",
+                "mode": "key",
+                "provider": "modelscope"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Modular",
+                "id": "apikey:modular",
+                "mode": "key",
+                "provider": "modular"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moneo",
+                "id": "apikey:moneo",
+                "mode": "key",
+                "provider": "moneo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moonshot",
+                "id": "apikey:moonshot",
+                "mode": "key",
+                "provider": "moonshot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moonshot AI (China)",
+                "id": "apikey:moonshotai-cn",
+                "mode": "key",
+                "provider": "moonshotai-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Morph",
+                "id": "apikey:morph",
+                "mode": "key",
+                "provider": "morph"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Munito AI",
+                "id": "apikey:munito",
+                "mode": "key",
+                "provider": "munito"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Munito AI (EU)",
+                "id": "apikey:munito-eu",
+                "mode": "key",
+                "provider": "munito-eu"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NaN",
+                "id": "apikey:nan",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "nan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NanoGPT",
+                "id": "apikey:nanogpt",
+                "mode": "key",
+                "provider": "nanogpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NEAR AI Cloud",
+                "id": "apikey:nearai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "nearai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Nebius Token Factory",
+                "id": "apikey:nebius",
+                "mode": "key",
+                "provider": "nebius"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Neuralwatt",
+                "id": "apikey:neuralwatt",
+                "mode": "key",
+                "provider": "neuralwatt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Nodecode",
+                "id": "apikey:nodecode",
+                "mode": "key",
+                "provider": "nodecode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "nokeep",
+                "id": "apikey:nokeep",
+                "mode": "key",
+                "provider": "nokeep"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Novita",
+                "id": "apikey:novita",
+                "mode": "key",
+                "provider": "novita"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NVIDIA",
+                "id": "apikey:nvidia",
+                "mode": "key",
+                "provider": "nvidia"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Oathbreaker AI",
+                "id": "apikey:oathbreaker",
+                "mode": "key",
+                "provider": "oathbreaker"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Obscurify.ai",
+                "id": "apikey:obscurify",
+                "mode": "key",
+                "provider": "obscurify"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ofox",
+                "id": "apikey:ofox",
+                "mode": "key",
+                "provider": "ofox"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ollama Cloud",
+                "id": "apikey:ollama-cloud",
+                "mode": "key",
+                "provider": "ollama-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenAI (API Key)",
+                "id": "apikey:openai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "openai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenCode Go",
+                "id": "apikey:opencode-go",
+                "mode": "key",
+                "provider": "opencode-go"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenCode Zen",
+                "id": "apikey:opencode-zen",
+                "mode": "key",
+                "provider": "opencode-zen"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenRouter",
+                "id": "apikey:openrouter",
+                "mode": "key",
+                "provider": "openrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Opper",
+                "id": "apikey:opper",
+                "mode": "key",
+                "provider": "opper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OrcaRouter",
+                "id": "apikey:orcarouter",
+                "mode": "key",
+                "provider": "orcarouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Outer Labs",
+                "id": "apikey:outerlabs",
+                "mode": "key",
+                "provider": "outerlabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OVHcloud AI Endpoints",
+                "id": "apikey:ovhcloud",
+                "mode": "key",
+                "provider": "ovhcloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Parallel",
+                "id": "apikey:parallel",
+                "mode": "key",
+                "provider": "parallel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ParalonCloud",
+                "id": "apikey:paraloncloud",
+                "mode": "key",
+                "provider": "paraloncloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pareto Inference",
+                "id": "apikey:pareto",
+                "mode": "key",
+                "provider": "pareto"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pendra",
+                "id": "apikey:pendra",
+                "mode": "key",
+                "provider": "pendra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Perplexity",
+                "id": "apikey:perplexity",
+                "mode": "key",
+                "provider": "perplexity"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Perplexity Agent",
+                "id": "apikey:perplexity-agent",
+                "mode": "key",
+                "provider": "perplexity-agent"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Phala",
+                "id": "apikey:phala",
+                "mode": "key",
+                "provider": "phala"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Phase Router",
+                "id": "apikey:phase",
+                "mode": "key",
+                "provider": "phase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pioneer",
+                "id": "apikey:pioneer",
+                "mode": "key",
+                "provider": "pioneer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Poe",
+                "id": "apikey:poe",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "poe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Poolside",
+                "id": "apikey:poolside",
+                "mode": "key",
+                "provider": "poolside"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Powerspring",
+                "id": "apikey:powerspring",
+                "mode": "key",
+                "provider": "powerspring"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "PrimaLabs",
+                "id": "apikey:primalabs",
+                "mode": "key",
+                "provider": "primalabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Prime Inference",
+                "id": "apikey:prime",
+                "mode": "key",
+                "provider": "prime"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Privatemode AI",
+                "id": "apikey:privatemode-ai",
+                "mode": "key",
+                "provider": "privatemode-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ProxyStacks Relay",
+                "id": "apikey:proxystacks",
+                "mode": "key",
+                "provider": "proxystacks"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qianfan",
+                "id": "apikey:qianfan",
+                "mode": "key",
+                "provider": "qianfan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qiniu",
+                "id": "apikey:qiniu-ai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "qiniu-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qwen Portal",
+                "id": "apikey:qwen-portal",
+                "mode": "key",
+                "provider": "qwen-portal"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Rayline",
+                "id": "apikey:rayline",
+                "mode": "key",
+                "provider": "rayline"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Reflection",
+                "id": "apikey:reflection",
+                "mode": "key",
+                "provider": "reflection"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Refuseless",
+                "id": "apikey:refuseless",
+                "mode": "key",
+                "provider": "refuseless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Regolo AI",
+                "id": "apikey:regolo-ai",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "regolo-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Requesty",
+                "id": "apikey:requesty",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "requesty"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "RuAPI",
+                "id": "apikey:ruapi",
+                "mode": "key",
+                "provider": "ruapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Runcrate",
+                "id": "apikey:runcrate",
+                "mode": "key",
+                "provider": "runcrate"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "RunInfra",
+                "id": "apikey:runinfra",
+                "mode": "key",
+                "provider": "runinfra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SAGG",
+                "id": "apikey:sagg",
+                "mode": "key",
+                "provider": "sagg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Sakana AI",
+                "id": "apikey:sakana",
+                "mode": "key",
+                "provider": "sakana"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SaladCloud AI Gateway",
+                "id": "apikey:salad-cloud",
+                "mode": "key",
+                "provider": "salad-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SambaNova",
+                "id": "apikey:sambanova",
+                "mode": "key",
+                "provider": "sambanova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SandBase",
+                "id": "apikey:sandbase",
+                "mode": "key",
+                "provider": "sandbase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Sarvam AI",
+                "id": "apikey:sarvam",
+                "mode": "key",
+                "provider": "sarvam"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Scaleway",
+                "id": "apikey:scaleway",
+                "mode": "key",
+                "provider": "scaleway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SearXNG",
+                "id": "apikey:searxng",
+                "mode": "key",
+                "provider": "searxng"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SenseNova (China)",
+                "id": "apikey:sensenova",
+                "mode": "key",
+                "provider": "sensenova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SiliconFlow",
+                "id": "apikey:siliconflow",
+                "mode": "key",
+                "provider": "siliconflow"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SiliconFlow (China)",
+                "id": "apikey:siliconflow-cn",
+                "mode": "key",
+                "provider": "siliconflow-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SingularityAPI",
+                "id": "apikey:singularityapi-dev",
+                "mode": "key",
+                "provider": "singularityapi-dev"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SingularityAPI Reserved Lanes",
+                "id": "apikey:singularityapi-tech",
+                "mode": "key",
+                "provider": "singularityapi-tech"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SOKKAN Router",
+                "id": "apikey:sokkan",
+                "mode": "key",
+                "provider": "sokkan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SparrowCodes",
+                "id": "apikey:sparrowcodes",
+                "mode": "key",
+                "provider": "sparrowcodes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "STACKIT",
+                "id": "apikey:stackit",
+                "mode": "key",
+                "provider": "stackit"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Standard Compute",
+                "id": "apikey:standardcompute",
+                "mode": "key",
+                "provider": "standardcompute"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SteadyRouter",
+                "id": "apikey:steadyrouter",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "steadyrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun",
+                "id": "apikey:stepfun",
+                "mode": "key",
+                "provider": "stepfun"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun Step Plan (Global)",
+                "id": "apikey:stepfun-ai-step-plan",
+                "mode": "key",
+                "provider": "stepfun-ai-step-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun (China)",
+                "id": "apikey:stepfun-cn",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "stepfun-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun Step Plan (China)",
+                "id": "apikey:stepfun-step-plan",
+                "mode": "key",
+                "provider": "stepfun-step-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "stepping stone AG",
+                "id": "apikey:stepping-stone",
+                "mode": "key",
+                "provider": "stepping-stone"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Subconscious",
+                "id": "apikey:subconscious",
+                "mode": "key",
+                "provider": "subconscious"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "submodel",
+                "id": "apikey:submodel",
+                "mode": "key",
+                "provider": "submodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "superbot",
+                "id": "apikey:superbot-gg",
+                "mode": "key",
+                "provider": "superbot-gg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Synthetic",
+                "id": "apikey:synthetic",
+                "mode": "key",
+                "provider": "synthetic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Synthorai",
+                "id": "apikey:synthorai",
+                "mode": "key",
+                "provider": "synthorai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tavily",
+                "id": "apikey:tavily",
+                "mode": "key",
+                "provider": "tavily"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TeamoRouter",
+                "id": "apikey:teamorouter",
+                "mode": "key",
+                "provider": "teamorouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tempr Gateway",
+                "id": "apikey:tempr",
+                "mode": "key",
+                "provider": "tempr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TensorX",
+                "id": "apikey:tensorx",
+                "mode": "key",
+                "provider": "tensorx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "The Grid AI",
+                "id": "apikey:the-grid-ai",
+                "mode": "key",
+                "provider": "the-grid-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TheRouter",
+                "id": "apikey:therouter",
+                "mode": "key",
+                "provider": "therouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Thinking Machines",
+                "id": "apikey:thinkingmachines",
+                "mode": "key",
+                "provider": "thinkingmachines"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tinfoil",
+                "id": "apikey:tinfoil",
+                "mode": "key",
+                "provider": "tinfoil"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TinyFish",
+                "id": "apikey:tinyfish",
+                "mode": "key",
+                "provider": "tinyfish"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ToAPIs",
+                "id": "apikey:toapis",
+                "mode": "key",
+                "provider": "toapis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Together AI",
+                "id": "apikey:together",
+                "mode": "key",
+                "provider": "together"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenGo",
+                "id": "apikey:tokengo",
+                "mode": "key",
+                "provider": "tokengo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tokenify",
+                "id": "apikey:tokenify",
+                "mode": "key",
+                "provider": "tokenify"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenLab",
+                "id": "apikey:tokenlab",
+                "mode": "key",
+                "provider": "tokenlab"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenWatt",
+                "id": "apikey:tokenwatt",
+                "mode": "key",
+                "provider": "tokenwatt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TrustedRouter",
+                "id": "apikey:trustedrouter",
+                "mode": "key",
+                "provider": "trustedrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TrustedTokens",
+                "id": "apikey:trustedtokens",
+                "mode": "key",
+                "provider": "trustedtokens"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Turion",
+                "id": "apikey:turion",
+                "mode": "key",
+                "provider": "turion"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TypeSafe",
+                "id": "apikey:typesafe",
+                "mode": "key",
+                "provider": "typesafe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Umans AI Coding Plan",
+                "id": "apikey:umans",
+                "mode": "key",
+                "provider": "umans"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UncensuredAI",
+                "id": "apikey:uncensuredai",
+                "mode": "key",
+                "provider": "uncensuredai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UnoRouter",
+                "id": "apikey:unorouter",
+                "mode": "key",
+                "provider": "unorouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Unrestricted",
+                "id": "apikey:unrestricted",
+                "mode": "key",
+                "provider": "unrestricted"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UplinkSwitch",
+                "id": "apikey:uplinkswitch",
+                "mode": "key",
+                "provider": "uplinkswitch"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Upstage",
+                "id": "apikey:upstage",
+                "mode": "key",
+                "provider": "upstage"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vancine",
+                "id": "apikey:vancine",
+                "mode": "key",
+                "provider": "vancine"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Venice",
+                "id": "apikey:venice",
+                "mode": "key",
+                "provider": "venice"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vercel AI Gateway",
+                "id": "apikey:vercel-ai-gateway",
+                "mode": "key",
+                "provider": "vercel-ai-gateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Verda",
+                "id": "apikey:verda",
+                "mode": "key",
+                "provider": "verda"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vivgrid",
+                "id": "apikey:vivgrid",
+                "mode": "key",
+                "provider": "vivgrid"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Volcengine Ark",
+                "id": "apikey:volcengine",
+                "mode": "key",
+                "provider": "volcengine"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Volcengine Ark Coding Plan",
+                "id": "apikey:volcengine-coding-plan",
+                "mode": "key",
+                "provider": "volcengine-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Voyage AI",
+                "id": "apikey:voyage",
+                "mode": "key",
+                "provider": "voyage"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vultr",
+                "id": "apikey:vultr",
+                "mode": "key",
+                "provider": "vultr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wafer Serverless (pay-as-you-go)",
+                "id": "apikey:wafer-serverless",
+                "mode": "key",
+                "provider": "wafer-serverless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wallaby",
+                "id": "apikey:wallaby",
+                "mode": "key",
+                "provider": "wallaby"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wally",
+                "id": "apikey:wally",
+                "mode": "key",
+                "provider": "wally"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CoreWeave",
+                "id": "apikey:wandb",
+                "mode": "key",
+                "provider": "wandb"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Watt Cloud",
+                "id": "apikey:watt",
+                "mode": "key",
+                "provider": "watt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "xAI (API Key)",
+                "id": "apikey:xai",
+                "mode": "key",
+                "provider": "xai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi (Standard API)",
+                "id": "apikey:xiaomi",
+                "mode": "key",
+                "provider": "xiaomi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (Europe)",
+                "id": "apikey:xiaomi-token-plan-ams",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-ams"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (China)",
+                "id": "apikey:xiaomi-token-plan-cn",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (Singapore)",
+                "id": "apikey:xiaomi-token-plan-sgp",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-sgp"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xpersona",
+                "id": "apikey:xpersona",
+                "mode": "key",
+                "provider": "xpersona"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "xxapi",
+                "id": "apikey:xxapi",
+                "mode": "key",
+                "provider": "xxapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Yolo-Auto",
+                "id": "apikey:yolo-auto",
+                "mode": "key",
+                "provider": "yolo-auto"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Z.AI (GLM Coding Plan)",
+                "id": "apikey:zai",
+                "mode": "key",
+                "provider": "zai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Z.AI (Standard API)",
+                "id": "apikey:zai-api",
+                "mode": "key",
+                "provider": "zai-api"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zeldoc",
+                "id": "apikey:zeldoc",
+                "mode": "key",
+                "provider": "zeldoc"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zenifra",
+                "id": "apikey:zenifra",
+                "mode": "key",
+                "provider": "zenifra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ZenMux",
+                "id": "apikey:zenmux",
+                "mode": "key",
+                "provider": "zenmux"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ZeroGPU",
+                "id": "apikey:zerogpu",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "zerogpu"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zhipu Coding Plan (智谱)",
+                "id": "apikey:zhipu-coding-plan",
+                "mode": "key",
+                "provider": "zhipu-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zhipu AI (Standard API)",
+                "id": "apikey:zhipuai",
+                "mode": "key",
+                "provider": "zhipuai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zro",
+                "id": "apikey:zro",
+                "mode": "key",
+                "provider": "zro"
+              },
+              {
+                "account_id": "none",
+                "device_option": true,
+                "display_name": "ChatGPT",
+                "id": "chatgpt:openai",
+                "mode": "browser",
+                "provider": "openai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GitHub Copilot",
+                "id": "copilot:github",
+                "mode": "device",
+                "provider": "github-copilot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Claude",
+                "id": "oauth:anthropic",
+                "mode": "browser",
+                "provider": "anthropic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Atlassian",
+                "id": "oauth:atlassian",
+                "mode": "browser",
+                "provider": "atlassian"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Canva",
+                "id": "oauth:canva",
+                "mode": "browser",
+                "provider": "canva"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Figma",
+                "id": "oauth:figma",
+                "mode": "browser",
+                "provider": "figma"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi",
+                "id": "oauth:kimi",
+                "mode": "device",
+                "provider": "kimi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Linear",
+                "id": "oauth:linear",
+                "mode": "browser",
+                "provider": "linear"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meta AI",
+                "id": "oauth:meta",
+                "mode": "device",
+                "provider": "meta"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Notion",
+                "id": "oauth:notion",
+                "mode": "browser",
+                "provider": "notion"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Stripe",
+                "id": "oauth:stripe",
+                "mode": "browser",
+                "provider": "stripe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Supabase",
+                "id": "oauth:supabase",
+                "mode": "browser",
+                "provider": "supabase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vercel",
+                "id": "oauth:vercel",
+                "mode": "browser",
+                "provider": "vercel"
+              },
+              {
+                "account_id": "none",
+                "device_option": true,
+                "display_name": "xAI Grok",
+                "id": "oauth:xai",
+                "mode": "browser",
+                "provider": "xai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "App Store Connect",
+                "fields": [
+                  {
+                    "kind": "text",
+                    "label": "Issuer ID",
+                    "max_bytes": 36,
+                    "name": "issuer_id"
+                  },
+                  {
+                    "kind": "text",
+                    "label": "Key ID",
+                    "max_bytes": 10,
+                    "name": "key_id"
+                  },
+                  {
+                    "kind": "file",
+                    "label": "Private key (.p8)",
+                    "max_bytes": 4096,
+                    "name": "private_key"
+                  }
+                ],
+                "id": "tokenkey:appstoreconnect",
+                "mode": "key",
+                "provider": "appstoreconnect"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "automatic": {
+      "params": {},
+      "reply": {
+        "body": {
+          "result": {
+            "gateway": {
+              "kinds": [
+                {
+                  "auth_header": "authorization",
+                  "auth_scheme": "bearer",
+                  "name": "LiteLLM"
+                },
+                {
+                  "auth_header": "x-portkey-api-key",
+                  "auth_scheme": "raw",
+                  "name": "Portkey"
+                },
+                {
+                  "auth_header": "cf-aig-authorization",
+                  "auth_scheme": "bearer",
+                  "name": "Cloudflare AI Gateway"
+                }
+              ],
+              "vendors": [
+                {
+                  "id": "anthropic",
+                  "name": "Anthropic"
+                },
+                {
+                  "id": "alibaba",
+                  "name": "Qwen (Alibaba)"
+                },
+                {
+                  "id": "deepseek",
+                  "name": "DeepSeek"
+                },
+                {
+                  "id": "google",
+                  "name": "Google"
+                },
+                {
+                  "id": "inception",
+                  "name": "Inception Labs"
+                },
+                {
+                  "id": "meta",
+                  "name": "Meta"
+                },
+                {
+                  "id": "minimax",
+                  "name": "MiniMax"
+                },
+                {
+                  "id": "mistral",
+                  "name": "Mistral AI"
+                },
+                {
+                  "id": "moonshotai",
+                  "name": "Moonshot AI"
+                },
+                {
+                  "id": "nvidia",
+                  "name": "NVIDIA"
+                },
+                {
+                  "id": "openai",
+                  "name": "OpenAI"
+                },
+                {
+                  "id": "perplexity",
+                  "name": "Perplexity"
+                },
+                {
+                  "id": "stepfun-ai",
+                  "name": "StepFun"
+                },
+                {
+                  "id": "xai",
+                  "name": "xAI"
+                },
+                {
+                  "id": "xiaomi",
+                  "name": "Xiaomi"
+                },
+                {
+                  "id": "zhipuai",
+                  "name": "Zhipu AI"
+                }
+              ]
+            },
+            "providers": [
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "302.AI",
+                "id": "apikey:302ai",
+                "mode": "key",
+                "provider": "302ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Abacus",
+                "id": "apikey:abacus",
+                "mode": "key",
+                "provider": "abacus"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AbliteratedLLM",
+                "id": "apikey:abliteratedllm",
+                "mode": "key",
+                "provider": "abliteratedllm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Abliteration",
+                "id": "apikey:abliteration",
+                "mode": "key",
+                "provider": "abliteration"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "above.dev",
+                "id": "apikey:above",
+                "mode": "key",
+                "provider": "above"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Adaption",
+                "id": "apikey:adaption",
+                "mode": "key",
+                "provider": "adaption"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Adzuki AI",
+                "id": "apikey:adzuki",
+                "mode": "key",
+                "provider": "adzuki"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AgentRouter",
+                "id": "apikey:agentrouter",
+                "mode": "key",
+                "provider": "agentrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Agnes AI",
+                "id": "apikey:agnes",
+                "mode": "key",
+                "provider": "agnes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI-ROUTER",
+                "id": "apikey:ai-router",
+                "mode": "key",
+                "provider": "ai-router"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI21 Labs",
+                "id": "apikey:ai21",
+                "mode": "key",
+                "provider": "ai21"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ai&",
+                "id": "apikey:aiand",
+                "mode": "key",
+                "provider": "aiand"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AIGROW",
+                "id": "apikey:aigrow",
+                "mode": "key",
+                "provider": "aigrow"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AIHubMix",
+                "id": "apikey:aihubmix",
+                "mode": "key",
+                "provider": "aihubmix"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI/ML API",
+                "id": "apikey:aimlapi",
+                "mode": "key",
+                "provider": "aimlapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ainetcafe",
+                "id": "apikey:ainetcafe",
+                "mode": "key",
+                "provider": "ainetcafe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI Power Grid",
+                "id": "apikey:aipg",
+                "mode": "key",
+                "provider": "aipg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AI Stupid Level",
+                "id": "apikey:aistupidlevel",
+                "mode": "key",
+                "provider": "aistupidlevel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Aixy",
+                "id": "apikey:aixy",
+                "mode": "key",
+                "provider": "aixy"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AKI.IO",
+                "id": "apikey:aki-io",
+                "mode": "key",
+                "provider": "aki-io"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba",
+                "id": "apikey:alibaba",
+                "mode": "key",
+                "provider": "alibaba"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba (China)",
+                "id": "apikey:alibaba-cn",
+                "mode": "key",
+                "provider": "alibaba-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Coding Plan",
+                "id": "apikey:alibaba-coding-plan",
+                "mode": "key",
+                "provider": "alibaba-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Coding Plan (China)",
+                "id": "apikey:alibaba-coding-plan-cn",
+                "mode": "key",
+                "provider": "alibaba-coding-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Token Plan",
+                "id": "apikey:alibaba-token-plan",
+                "mode": "key",
+                "provider": "alibaba-token-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Alibaba Token Plan (China)",
+                "id": "apikey:alibaba-token-plan-cn",
+                "mode": "key",
+                "provider": "alibaba-token-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ambient",
+                "id": "apikey:ambient",
+                "mode": "key",
+                "provider": "ambient"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AMD",
+                "id": "apikey:amd",
+                "mode": "key",
+                "provider": "amd"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AnonRouter",
+                "id": "apikey:anonrouter",
+                "mode": "key",
+                "provider": "anonrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Anthropic (API Key)",
+                "id": "apikey:anthropic",
+                "mode": "key",
+                "provider": "anthropic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AnyAPI",
+                "id": "apikey:anyapi",
+                "mode": "key",
+                "provider": "anyapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "APIKO",
+                "id": "apikey:apiko",
+                "mode": "key",
+                "provider": "apiko"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Arcee",
+                "id": "apikey:arcee",
+                "mode": "key",
+                "provider": "arcee"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Augure",
+                "id": "apikey:augure",
+                "mode": "key",
+                "provider": "augure"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Auriko",
+                "id": "apikey:auriko",
+                "mode": "key",
+                "provider": "auriko"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Autarcho",
+                "id": "apikey:autarcho",
+                "mode": "key",
+                "provider": "autarcho"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bailing",
+                "id": "apikey:bailing",
+                "mode": "key",
+                "provider": "bailing"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Baseten",
+                "id": "apikey:baseten",
+                "mode": "key",
+                "provider": "baseten"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bee by HEOSSI",
+                "id": "apikey:bee",
+                "mode": "key",
+                "provider": "bee"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Berget.AI",
+                "id": "apikey:berget",
+                "mode": "key",
+                "provider": "berget"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Blue Claw",
+                "id": "apikey:blueclaw",
+                "mode": "key",
+                "provider": "blueclaw"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bothub",
+                "id": "apikey:bothub",
+                "mode": "key",
+                "provider": "bothub"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Boundless",
+                "id": "apikey:boundless",
+                "mode": "key",
+                "provider": "boundless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Brave Search",
+                "id": "apikey:brave",
+                "mode": "key",
+                "provider": "brave"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Bumo Router",
+                "id": "apikey:bumo",
+                "mode": "key",
+                "provider": "bumo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "BytePlus ModelArk",
+                "id": "apikey:byteplus",
+                "mode": "key",
+                "provider": "byteplus"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cerebras",
+                "id": "apikey:cerebras",
+                "mode": "key",
+                "provider": "cerebras"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Charm Hyper",
+                "id": "apikey:charm-hyper",
+                "mode": "key",
+                "provider": "charm-hyper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "cheapaimodel",
+                "id": "apikey:cheapaimodel",
+                "mode": "key",
+                "provider": "cheapaimodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CheapestToken",
+                "id": "apikey:cheapest-token",
+                "mode": "key",
+                "provider": "cheapest-token"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "cheapllm.shop",
+                "id": "apikey:cheapllm",
+                "mode": "key",
+                "provider": "cheapllm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Chutes",
+                "id": "apikey:chutes",
+                "mode": "key",
+                "provider": "chutes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Claudinio",
+                "id": "apikey:claudinio",
+                "mode": "key",
+                "provider": "claudinio"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ClinePass",
+                "id": "apikey:cline-pass",
+                "mode": "key",
+                "provider": "cline-pass"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CloudCode.ONE",
+                "id": "apikey:cloudcode",
+                "mode": "key",
+                "provider": "cloudcode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CloudFerro Sherlock",
+                "id": "apikey:cloudferro-sherlock",
+                "mode": "key",
+                "provider": "cloudferro-sherlock"
+              },
+              {
+                "account_id": "required",
+                "device_option": false,
+                "display_name": "Cloudflare Workers AI",
+                "id": "apikey:cloudflare-workers-ai",
+                "mode": "key",
+                "provider": "cloudflare-workers-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cohere",
+                "id": "apikey:cohere",
+                "mode": "key",
+                "provider": "cohere"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Command Code",
+                "id": "apikey:commandcode",
+                "mode": "key",
+                "provider": "commandcode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Concentrate",
+                "id": "apikey:concentrate",
+                "mode": "key",
+                "provider": "concentrate"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Confidential AI",
+                "id": "apikey:confidential-ai",
+                "mode": "key",
+                "provider": "confidential-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CoralBricks",
+                "id": "apikey:coralbricks",
+                "mode": "key",
+                "provider": "coralbricks"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Cortecs",
+                "id": "apikey:cortecs",
+                "mode": "key",
+                "provider": "cortecs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CrossModel",
+                "id": "apikey:crossmodel",
+                "mode": "key",
+                "provider": "crossmodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Crusoe",
+                "id": "apikey:crusoe",
+                "mode": "key",
+                "provider": "crusoe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DaoXE",
+                "id": "apikey:daoxe",
+                "mode": "key",
+                "provider": "daoxe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Decision Models",
+                "id": "apikey:decisionmodels",
+                "mode": "key",
+                "provider": "decisionmodels"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DeepInfra",
+                "id": "apikey:deepinfra",
+                "mode": "key",
+                "provider": "deepinfra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DeepSeek",
+                "id": "apikey:deepseek",
+                "mode": "key",
+                "provider": "deepseek"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DInference",
+                "id": "apikey:dinference",
+                "mode": "key",
+                "provider": "dinference"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DotHoosh",
+                "id": "apikey:dothoosh",
+                "mode": "key",
+                "provider": "dothoosh"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Doubleword",
+                "id": "apikey:doubleword",
+                "mode": "key",
+                "provider": "doubleword"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "D.Run (China)",
+                "id": "apikey:drun",
+                "mode": "key",
+                "provider": "drun"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Echo",
+                "id": "apikey:echo",
+                "mode": "key",
+                "provider": "echo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Eden AI",
+                "id": "apikey:edenai",
+                "mode": "key",
+                "provider": "edenai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ElevenLabs",
+                "id": "apikey:elevenlabs",
+                "mode": "key",
+                "provider": "elevenlabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "EmpirioLabs AI",
+                "id": "apikey:empiriolabs",
+                "mode": "key",
+                "provider": "empiriolabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "engy",
+                "id": "apikey:engy",
+                "mode": "key",
+                "provider": "engy"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Entrim",
+                "id": "apikey:entrim",
+                "mode": "key",
+                "provider": "entrim"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "evroc",
+                "id": "apikey:evroc",
+                "mode": "key",
+                "provider": "evroc"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Exa",
+                "id": "apikey:exa",
+                "mode": "key",
+                "provider": "exa"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ezkielyna",
+                "id": "apikey:ezkielyna",
+                "mode": "key",
+                "provider": "ezkielyna"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FastRouter",
+                "id": "apikey:fastrouter",
+                "mode": "key",
+                "provider": "fastrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "50X",
+                "id": "apikey:fiftyx",
+                "mode": "key",
+                "provider": "fiftyx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Firecrawl",
+                "id": "apikey:firecrawl",
+                "mode": "key",
+                "provider": "firecrawl"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fire Pass (Fireworks subscription)",
+                "id": "apikey:firepass",
+                "mode": "key",
+                "provider": "firepass"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fireworks AI",
+                "id": "apikey:fireworks-ai",
+                "mode": "key",
+                "provider": "fireworks-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Fortytwo",
+                "id": "apikey:fortytwo",
+                "mode": "key",
+                "provider": "fortytwo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FreeModel",
+                "id": "apikey:freemodel",
+                "mode": "key",
+                "provider": "freemodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Frequency",
+                "id": "apikey:frequency",
+                "mode": "key",
+                "provider": "frequency"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Friendli",
+                "id": "apikey:friendli",
+                "mode": "key",
+                "provider": "friendli"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "FrogBot",
+                "id": "apikey:frogbot",
+                "mode": "key",
+                "provider": "frogbot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Gisoo",
+                "id": "apikey:gisoo",
+                "mode": "key",
+                "provider": "gisoo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GMI Cloud",
+                "id": "apikey:gmi-cloud",
+                "mode": "key",
+                "provider": "gmi-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Google AI Studio (API Key)",
+                "id": "apikey:google",
+                "mode": "key",
+                "provider": "google"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vertex (express mode)",
+                "id": "apikey:google-vertex",
+                "mode": "key",
+                "provider": "google-vertex"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GraphN",
+                "id": "apikey:graphn",
+                "mode": "key",
+                "provider": "graphn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GreenPT",
+                "id": "apikey:greenpt",
+                "mode": "key",
+                "provider": "greenpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Groq",
+                "id": "apikey:groq",
+                "mode": "key",
+                "provider": "groq"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Helicone",
+                "id": "apikey:helicone",
+                "mode": "key",
+                "provider": "helicone"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hopper",
+                "id": "apikey:hopper",
+                "mode": "key",
+                "provider": "hopper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hostinger Router",
+                "id": "apikey:hostinger-router",
+                "mode": "key",
+                "provider": "hostinger-router"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "HPC-AI",
+                "id": "apikey:hpc-ai",
+                "mode": "key",
+                "provider": "hpc-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Huawei Cloud MAAS",
+                "id": "apikey:huawei-maas",
+                "mode": "key",
+                "provider": "huawei-maas"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hubris",
+                "id": "apikey:hubris",
+                "mode": "key",
+                "provider": "hubris"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Hugging Face",
+                "id": "apikey:huggingface",
+                "mode": "key",
+                "provider": "huggingface"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Impossibl",
+                "id": "apikey:impossibl",
+                "mode": "key",
+                "provider": "impossibl"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inception (Mercury)",
+                "id": "apikey:inception",
+                "mode": "key",
+                "provider": "inception"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inceptron",
+                "id": "apikey:inceptron",
+                "mode": "key",
+                "provider": "inceptron"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inco",
+                "id": "apikey:inco",
+                "mode": "key",
+                "provider": "inco"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infer by Flow7",
+                "id": "apikey:infer",
+                "mode": "key",
+                "provider": "infer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "InferAll",
+                "id": "apikey:inferall",
+                "mode": "key",
+                "provider": "inferall"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference",
+                "id": "apikey:inference",
+                "mode": "key",
+                "provider": "inference"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference Cooperative",
+                "id": "apikey:inference-coop",
+                "mode": "key",
+                "provider": "inference-coop"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inference APIs",
+                "id": "apikey:inferenceapis",
+                "mode": "key",
+                "provider": "inferenceapis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Inferris",
+                "id": "apikey:inferris",
+                "mode": "key",
+                "provider": "inferris"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infersia",
+                "id": "apikey:infersia",
+                "mode": "key",
+                "provider": "infersia"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "InferX",
+                "id": "apikey:inferx",
+                "mode": "key",
+                "provider": "inferx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Infomaniak",
+                "id": "apikey:infomaniak",
+                "mode": "key",
+                "provider": "infomaniak"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "IO.NET",
+                "id": "apikey:io-net",
+                "mode": "key",
+                "provider": "io-net"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Isoquant",
+                "id": "apikey:isoquant",
+                "mode": "key",
+                "provider": "isoquant"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "IteraCompute",
+                "id": "apikey:iteracompute",
+                "mode": "key",
+                "provider": "iteracompute"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jalapeno Cloud",
+                "id": "apikey:jalapeno",
+                "mode": "key",
+                "provider": "jalapeno"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jiekou.AI",
+                "id": "apikey:jiekou",
+                "mode": "key",
+                "provider": "jiekou"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Jina AI",
+                "id": "apikey:jina",
+                "mode": "key",
+                "provider": "jina"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "JoinGonka",
+                "id": "apikey:joingonka",
+                "mode": "key",
+                "provider": "joingonka"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "JZSTOKEN",
+                "id": "apikey:jzstoken",
+                "mode": "key",
+                "provider": "jzstoken"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kagi",
+                "id": "apikey:kagi",
+                "mode": "key",
+                "provider": "kagi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Keln",
+                "id": "apikey:keln",
+                "mode": "key",
+                "provider": "keln"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kenari",
+                "id": "apikey:kenari",
+                "mode": "key",
+                "provider": "kenari"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kilo Gateway",
+                "id": "apikey:kilo",
+                "mode": "key",
+                "provider": "kilo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi For Coding (kimi.com)",
+                "id": "apikey:kimi-code-plan-cn",
+                "mode": "key",
+                "provider": "kimi-code-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi for Coding",
+                "id": "apikey:kimi-for-coding",
+                "mode": "key",
+                "provider": "kimi-for-coding"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kiro",
+                "id": "apikey:kiro",
+                "mode": "key",
+                "provider": "kiro"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kitani",
+                "id": "apikey:kitani",
+                "mode": "key",
+                "provider": "kitani"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Klavo AI",
+                "id": "apikey:klavo",
+                "mode": "key",
+                "provider": "klavo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kling AI",
+                "id": "apikey:klingai",
+                "mode": "key",
+                "provider": "klingai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "klokintegration.se",
+                "id": "apikey:klokintegration",
+                "mode": "key",
+                "provider": "klokintegration"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "KoRouter",
+                "id": "apikey:korouter",
+                "mode": "key",
+                "provider": "korouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kosmik Compute",
+                "id": "apikey:kosmik",
+                "mode": "key",
+                "provider": "kosmik"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kunavo",
+                "id": "apikey:kunavo",
+                "mode": "key",
+                "provider": "kunavo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Liquid Inference",
+                "id": "apikey:liquid",
+                "mode": "key",
+                "provider": "liquid"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LithosAI",
+                "id": "apikey:lithosai",
+                "mode": "key",
+                "provider": "lithosai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "DevPass (LLM Gateway)",
+                "id": "apikey:llmgateway",
+                "mode": "key",
+                "provider": "llmgateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LLM Gateway",
+                "id": "apikey:llmgateway-providers",
+                "mode": "key",
+                "provider": "llmgateway-providers"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LLMTR",
+                "id": "apikey:llmtr",
+                "mode": "key",
+                "provider": "llmtr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Logits",
+                "id": "apikey:logits",
+                "mode": "key",
+                "provider": "logits"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LongCat",
+                "id": "apikey:longcat",
+                "mode": "key",
+                "provider": "longcat"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LowRouter",
+                "id": "apikey:lowrouter",
+                "mode": "key",
+                "provider": "lowrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "LucidQuery",
+                "id": "apikey:lucidquery",
+                "mode": "key",
+                "provider": "lucidquery"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Lyceum",
+                "id": "apikey:lyceum",
+                "mode": "key",
+                "provider": "lyceum"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mallard AI",
+                "id": "apikey:mallard",
+                "mode": "key",
+                "provider": "mallard"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meganova",
+                "id": "apikey:meganova",
+                "mode": "key",
+                "provider": "meganova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Melious",
+                "id": "apikey:melious",
+                "mode": "key",
+                "provider": "melious"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "meraGPT",
+                "id": "apikey:meragpt",
+                "mode": "key",
+                "provider": "meragpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Merge Gateway",
+                "id": "apikey:merge-gateway",
+                "mode": "key",
+                "provider": "merge-gateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meta Model API",
+                "id": "apikey:meta",
+                "mode": "key",
+                "provider": "meta"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax (minimax.io)",
+                "id": "apikey:minimax",
+                "mode": "key",
+                "provider": "minimax"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax (minimax.cn)",
+                "id": "apikey:minimax-cn",
+                "mode": "key",
+                "provider": "minimax-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax Token Plan (International)",
+                "id": "apikey:minimax-code",
+                "mode": "key",
+                "provider": "minimax-code"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MiniMax Token Plan (China)",
+                "id": "apikey:minimax-code-cn",
+                "mode": "key",
+                "provider": "minimax-code-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mistral",
+                "id": "apikey:mistral",
+                "mode": "key",
+                "provider": "mistral"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Mixlayer",
+                "id": "apikey:mixlayer",
+                "mode": "key",
+                "provider": "mixlayer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moark",
+                "id": "apikey:moark",
+                "mode": "key",
+                "provider": "moark"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Model Oracle AI",
+                "id": "apikey:model-oracle-ai",
+                "mode": "key",
+                "provider": "model-oracle-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Modelis",
+                "id": "apikey:modelis",
+                "mode": "key",
+                "provider": "modelis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ModelScope",
+                "id": "apikey:modelscope",
+                "mode": "key",
+                "provider": "modelscope"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Modular",
+                "id": "apikey:modular",
+                "mode": "key",
+                "provider": "modular"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moneo",
+                "id": "apikey:moneo",
+                "mode": "key",
+                "provider": "moneo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moonshot",
+                "id": "apikey:moonshot",
+                "mode": "key",
+                "provider": "moonshot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Moonshot AI (China)",
+                "id": "apikey:moonshotai-cn",
+                "mode": "key",
+                "provider": "moonshotai-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Morph",
+                "id": "apikey:morph",
+                "mode": "key",
+                "provider": "morph"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Munito AI",
+                "id": "apikey:munito",
+                "mode": "key",
+                "provider": "munito"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Munito AI (EU)",
+                "id": "apikey:munito-eu",
+                "mode": "key",
+                "provider": "munito-eu"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NaN",
+                "id": "apikey:nan",
+                "mode": "key",
+                "provider": "nan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NanoGPT",
+                "id": "apikey:nanogpt",
+                "mode": "key",
+                "provider": "nanogpt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NEAR AI Cloud",
+                "id": "apikey:nearai",
+                "mode": "key",
+                "provider": "nearai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Nebius Token Factory",
+                "id": "apikey:nebius",
+                "mode": "key",
+                "provider": "nebius"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Neuralwatt",
+                "id": "apikey:neuralwatt",
+                "mode": "key",
+                "provider": "neuralwatt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Nodecode",
+                "id": "apikey:nodecode",
+                "mode": "key",
+                "provider": "nodecode"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "nokeep",
+                "id": "apikey:nokeep",
+                "mode": "key",
+                "provider": "nokeep"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Novita",
+                "id": "apikey:novita",
+                "mode": "key",
+                "provider": "novita"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "NVIDIA",
+                "id": "apikey:nvidia",
+                "mode": "key",
+                "provider": "nvidia"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Oathbreaker AI",
+                "id": "apikey:oathbreaker",
+                "mode": "key",
+                "provider": "oathbreaker"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Obscurify.ai",
+                "id": "apikey:obscurify",
+                "mode": "key",
+                "provider": "obscurify"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ofox",
+                "id": "apikey:ofox",
+                "mode": "key",
+                "provider": "ofox"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Ollama Cloud",
+                "id": "apikey:ollama-cloud",
+                "mode": "key",
+                "provider": "ollama-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenAI (API Key)",
+                "id": "apikey:openai",
+                "mode": "key",
+                "provider": "openai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenCode Go",
+                "id": "apikey:opencode-go",
+                "mode": "key",
+                "provider": "opencode-go"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenCode Zen",
+                "id": "apikey:opencode-zen",
+                "mode": "key",
+                "provider": "opencode-zen"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenRouter",
+                "id": "apikey:openrouter",
+                "mode": "key",
+                "provider": "openrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Opper",
+                "id": "apikey:opper",
+                "mode": "key",
+                "provider": "opper"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OrcaRouter",
+                "id": "apikey:orcarouter",
+                "mode": "key",
+                "provider": "orcarouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Outer Labs",
+                "id": "apikey:outerlabs",
+                "mode": "key",
+                "provider": "outerlabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OVHcloud AI Endpoints",
+                "id": "apikey:ovhcloud",
+                "mode": "key",
+                "provider": "ovhcloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Parallel",
+                "id": "apikey:parallel",
+                "mode": "key",
+                "provider": "parallel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ParalonCloud",
+                "id": "apikey:paraloncloud",
+                "mode": "key",
+                "provider": "paraloncloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pareto Inference",
+                "id": "apikey:pareto",
+                "mode": "key",
+                "provider": "pareto"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pendra",
+                "id": "apikey:pendra",
+                "mode": "key",
+                "provider": "pendra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Perplexity",
+                "id": "apikey:perplexity",
+                "mode": "key",
+                "provider": "perplexity"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Perplexity Agent",
+                "id": "apikey:perplexity-agent",
+                "mode": "key",
+                "provider": "perplexity-agent"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Phala",
+                "id": "apikey:phala",
+                "mode": "key",
+                "provider": "phala"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Phase Router",
+                "id": "apikey:phase",
+                "mode": "key",
+                "provider": "phase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Pioneer",
+                "id": "apikey:pioneer",
+                "mode": "key",
+                "provider": "pioneer"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Poe",
+                "id": "apikey:poe",
+                "mode": "key",
+                "provider": "poe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Poolside",
+                "id": "apikey:poolside",
+                "mode": "key",
+                "provider": "poolside"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Powerspring",
+                "id": "apikey:powerspring",
+                "mode": "key",
+                "provider": "powerspring"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "PrimaLabs",
+                "id": "apikey:primalabs",
+                "mode": "key",
+                "provider": "primalabs"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Prime Inference",
+                "id": "apikey:prime",
+                "mode": "key",
+                "provider": "prime"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Privatemode AI",
+                "id": "apikey:privatemode-ai",
+                "mode": "key",
+                "provider": "privatemode-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ProxyStacks Relay",
+                "id": "apikey:proxystacks",
+                "mode": "key",
+                "provider": "proxystacks"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qianfan",
+                "id": "apikey:qianfan",
+                "mode": "key",
+                "provider": "qianfan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qiniu",
+                "id": "apikey:qiniu-ai",
+                "mode": "key",
+                "provider": "qiniu-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Qwen Portal",
+                "id": "apikey:qwen-portal",
+                "mode": "key",
+                "provider": "qwen-portal"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Rayline",
+                "id": "apikey:rayline",
+                "mode": "key",
+                "provider": "rayline"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Reflection",
+                "id": "apikey:reflection",
+                "mode": "key",
+                "provider": "reflection"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Refuseless",
+                "id": "apikey:refuseless",
+                "mode": "key",
+                "provider": "refuseless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Regolo AI",
+                "id": "apikey:regolo-ai",
+                "mode": "key",
+                "provider": "regolo-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Requesty",
+                "id": "apikey:requesty",
+                "mode": "key",
+                "provider": "requesty"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "RuAPI",
+                "id": "apikey:ruapi",
+                "mode": "key",
+                "provider": "ruapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Runcrate",
+                "id": "apikey:runcrate",
+                "mode": "key",
+                "provider": "runcrate"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "RunInfra",
+                "id": "apikey:runinfra",
+                "mode": "key",
+                "provider": "runinfra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SAGG",
+                "id": "apikey:sagg",
+                "mode": "key",
+                "provider": "sagg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Sakana AI",
+                "id": "apikey:sakana",
+                "mode": "key",
+                "provider": "sakana"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SaladCloud AI Gateway",
+                "id": "apikey:salad-cloud",
+                "mode": "key",
+                "provider": "salad-cloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SambaNova",
+                "id": "apikey:sambanova",
+                "mode": "key",
+                "provider": "sambanova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SandBase",
+                "id": "apikey:sandbase",
+                "mode": "key",
+                "provider": "sandbase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Sarvam AI",
+                "id": "apikey:sarvam",
+                "mode": "key",
+                "provider": "sarvam"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Scaleway",
+                "id": "apikey:scaleway",
+                "mode": "key",
+                "provider": "scaleway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SearXNG",
+                "id": "apikey:searxng",
+                "mode": "key",
+                "provider": "searxng"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SenseNova (China)",
+                "id": "apikey:sensenova",
+                "mode": "key",
+                "provider": "sensenova"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SiliconFlow",
+                "id": "apikey:siliconflow",
+                "mode": "key",
+                "provider": "siliconflow"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SiliconFlow (China)",
+                "id": "apikey:siliconflow-cn",
+                "mode": "key",
+                "provider": "siliconflow-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SingularityAPI",
+                "id": "apikey:singularityapi-dev",
+                "mode": "key",
+                "provider": "singularityapi-dev"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SingularityAPI Reserved Lanes",
+                "id": "apikey:singularityapi-tech",
+                "mode": "key",
+                "provider": "singularityapi-tech"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SOKKAN Router",
+                "id": "apikey:sokkan",
+                "mode": "key",
+                "provider": "sokkan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SparrowCodes",
+                "id": "apikey:sparrowcodes",
+                "mode": "key",
+                "provider": "sparrowcodes"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "STACKIT",
+                "id": "apikey:stackit",
+                "mode": "key",
+                "provider": "stackit"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Standard Compute",
+                "id": "apikey:standardcompute",
+                "mode": "key",
+                "provider": "standardcompute"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "SteadyRouter",
+                "id": "apikey:steadyrouter",
+                "mode": "key",
+                "provider": "steadyrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun",
+                "id": "apikey:stepfun",
+                "mode": "key",
+                "provider": "stepfun"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun Step Plan (Global)",
+                "id": "apikey:stepfun-ai-step-plan",
+                "mode": "key",
+                "provider": "stepfun-ai-step-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun (China)",
+                "id": "apikey:stepfun-cn",
+                "mode": "key",
+                "provider": "stepfun-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "StepFun Step Plan (China)",
+                "id": "apikey:stepfun-step-plan",
+                "mode": "key",
+                "provider": "stepfun-step-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "stepping stone AG",
+                "id": "apikey:stepping-stone",
+                "mode": "key",
+                "provider": "stepping-stone"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Subconscious",
+                "id": "apikey:subconscious",
+                "mode": "key",
+                "provider": "subconscious"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "submodel",
+                "id": "apikey:submodel",
+                "mode": "key",
+                "provider": "submodel"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "superbot",
+                "id": "apikey:superbot-gg",
+                "mode": "key",
+                "provider": "superbot-gg"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Synthetic",
+                "id": "apikey:synthetic",
+                "mode": "key",
+                "provider": "synthetic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Synthorai",
+                "id": "apikey:synthorai",
+                "mode": "key",
+                "provider": "synthorai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tavily",
+                "id": "apikey:tavily",
+                "mode": "key",
+                "provider": "tavily"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TeamoRouter",
+                "id": "apikey:teamorouter",
+                "mode": "key",
+                "provider": "teamorouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tempr Gateway",
+                "id": "apikey:tempr",
+                "mode": "key",
+                "provider": "tempr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TensorX",
+                "id": "apikey:tensorx",
+                "mode": "key",
+                "provider": "tensorx"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "The Grid AI",
+                "id": "apikey:the-grid-ai",
+                "mode": "key",
+                "provider": "the-grid-ai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TheRouter",
+                "id": "apikey:therouter",
+                "mode": "key",
+                "provider": "therouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Thinking Machines",
+                "id": "apikey:thinkingmachines",
+                "mode": "key",
+                "provider": "thinkingmachines"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tinfoil",
+                "id": "apikey:tinfoil",
+                "mode": "key",
+                "provider": "tinfoil"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TinyFish",
+                "id": "apikey:tinyfish",
+                "mode": "key",
+                "provider": "tinyfish"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ToAPIs",
+                "id": "apikey:toapis",
+                "mode": "key",
+                "provider": "toapis"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Together AI",
+                "id": "apikey:together",
+                "mode": "key",
+                "provider": "together"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenGo",
+                "id": "apikey:tokengo",
+                "mode": "key",
+                "provider": "tokengo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Tokenify",
+                "id": "apikey:tokenify",
+                "mode": "key",
+                "provider": "tokenify"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenLab",
+                "id": "apikey:tokenlab",
+                "mode": "key",
+                "provider": "tokenlab"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TokenWatt",
+                "id": "apikey:tokenwatt",
+                "mode": "key",
+                "provider": "tokenwatt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TrustedRouter",
+                "id": "apikey:trustedrouter",
+                "mode": "key",
+                "provider": "trustedrouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TrustedTokens",
+                "id": "apikey:trustedtokens",
+                "mode": "key",
+                "provider": "trustedtokens"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Turion",
+                "id": "apikey:turion",
+                "mode": "key",
+                "provider": "turion"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "TypeSafe",
+                "id": "apikey:typesafe",
+                "mode": "key",
+                "provider": "typesafe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Umans AI Coding Plan",
+                "id": "apikey:umans",
+                "mode": "key",
+                "provider": "umans"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UncensuredAI",
+                "id": "apikey:uncensuredai",
+                "mode": "key",
+                "provider": "uncensuredai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UnoRouter",
+                "id": "apikey:unorouter",
+                "mode": "key",
+                "provider": "unorouter"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Unrestricted",
+                "id": "apikey:unrestricted",
+                "mode": "key",
+                "provider": "unrestricted"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "UplinkSwitch",
+                "id": "apikey:uplinkswitch",
+                "mode": "key",
+                "provider": "uplinkswitch"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Upstage",
+                "id": "apikey:upstage",
+                "mode": "key",
+                "provider": "upstage"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vancine",
+                "id": "apikey:vancine",
+                "mode": "key",
+                "provider": "vancine"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Venice",
+                "id": "apikey:venice",
+                "mode": "key",
+                "provider": "venice"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vercel AI Gateway",
+                "id": "apikey:vercel-ai-gateway",
+                "mode": "key",
+                "provider": "vercel-ai-gateway"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Verda",
+                "id": "apikey:verda",
+                "mode": "key",
+                "provider": "verda"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vivgrid",
+                "id": "apikey:vivgrid",
+                "mode": "key",
+                "provider": "vivgrid"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Volcengine Ark",
+                "id": "apikey:volcengine",
+                "mode": "key",
+                "provider": "volcengine"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Volcengine Ark Coding Plan",
+                "id": "apikey:volcengine-coding-plan",
+                "mode": "key",
+                "provider": "volcengine-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Voyage AI",
+                "id": "apikey:voyage",
+                "mode": "key",
+                "provider": "voyage"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vultr",
+                "id": "apikey:vultr",
+                "mode": "key",
+                "provider": "vultr"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wafer Serverless (pay-as-you-go)",
+                "id": "apikey:wafer-serverless",
+                "mode": "key",
+                "provider": "wafer-serverless"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wallaby",
+                "id": "apikey:wallaby",
+                "mode": "key",
+                "provider": "wallaby"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Wally",
+                "id": "apikey:wally",
+                "mode": "key",
+                "provider": "wally"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "CoreWeave",
+                "id": "apikey:wandb",
+                "mode": "key",
+                "provider": "wandb"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Watt Cloud",
+                "id": "apikey:watt",
+                "mode": "key",
+                "provider": "watt"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "xAI (API Key)",
+                "id": "apikey:xai",
+                "mode": "key",
+                "provider": "xai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi (Standard API)",
+                "id": "apikey:xiaomi",
+                "mode": "key",
+                "provider": "xiaomi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (Europe)",
+                "id": "apikey:xiaomi-token-plan-ams",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-ams"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (China)",
+                "id": "apikey:xiaomi-token-plan-cn",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-cn"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xiaomi Token Plan (Singapore)",
+                "id": "apikey:xiaomi-token-plan-sgp",
+                "mode": "key",
+                "provider": "xiaomi-token-plan-sgp"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Xpersona",
+                "id": "apikey:xpersona",
+                "mode": "key",
+                "provider": "xpersona"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "xxapi",
+                "id": "apikey:xxapi",
+                "mode": "key",
+                "provider": "xxapi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Yolo-Auto",
+                "id": "apikey:yolo-auto",
+                "mode": "key",
+                "provider": "yolo-auto"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Z.AI (GLM Coding Plan)",
+                "id": "apikey:zai",
+                "mode": "key",
+                "provider": "zai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Z.AI (Standard API)",
+                "id": "apikey:zai-api",
+                "mode": "key",
+                "provider": "zai-api"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zeldoc",
+                "id": "apikey:zeldoc",
+                "mode": "key",
+                "provider": "zeldoc"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zenifra",
+                "id": "apikey:zenifra",
+                "mode": "key",
+                "provider": "zenifra"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ZenMux",
+                "id": "apikey:zenmux",
+                "mode": "key",
+                "provider": "zenmux"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "ZeroGPU",
+                "id": "apikey:zerogpu",
+                "mode": "key",
+                "provider": "zerogpu"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zhipu Coding Plan (智谱)",
+                "id": "apikey:zhipu-coding-plan",
+                "mode": "key",
+                "provider": "zhipu-coding-plan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zhipu AI (Standard API)",
+                "id": "apikey:zhipuai",
+                "mode": "key",
+                "provider": "zhipuai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Zro",
+                "id": "apikey:zro",
+                "mode": "key",
+                "provider": "zro"
+              },
+              {
+                "account_id": "none",
+                "device_option": true,
+                "display_name": "ChatGPT",
+                "id": "chatgpt:openai",
+                "mode": "browser",
+                "provider": "openai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GitHub Copilot",
+                "id": "copilot:github",
+                "mode": "device",
+                "provider": "github-copilot"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Claude",
+                "id": "oauth:anthropic",
+                "mode": "browser",
+                "provider": "anthropic"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Atlassian",
+                "id": "oauth:atlassian",
+                "mode": "browser",
+                "provider": "atlassian"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Canva",
+                "id": "oauth:canva",
+                "mode": "browser",
+                "provider": "canva"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Figma",
+                "id": "oauth:figma",
+                "mode": "browser",
+                "provider": "figma"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimi",
+                "id": "oauth:kimi",
+                "mode": "device",
+                "provider": "kimi"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Linear",
+                "id": "oauth:linear",
+                "mode": "browser",
+                "provider": "linear"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Meta AI",
+                "id": "oauth:meta",
+                "mode": "device",
+                "provider": "meta"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Notion",
+                "id": "oauth:notion",
+                "mode": "browser",
+                "provider": "notion"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Stripe",
+                "id": "oauth:stripe",
+                "mode": "browser",
+                "provider": "stripe"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Supabase",
+                "id": "oauth:supabase",
+                "mode": "browser",
+                "provider": "supabase"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Vercel",
+                "id": "oauth:vercel",
+                "mode": "browser",
+                "provider": "vercel"
+              },
+              {
+                "account_id": "none",
+                "device_option": true,
+                "display_name": "xAI Grok",
+                "id": "oauth:xai",
+                "mode": "browser",
+                "provider": "xai"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "App Store Connect",
+                "fields": [
+                  {
+                    "kind": "text",
+                    "label": "Issuer ID",
+                    "max_bytes": 36,
+                    "name": "issuer_id"
+                  },
+                  {
+                    "kind": "text",
+                    "label": "Key ID",
+                    "max_bytes": 10,
+                    "name": "key_id"
+                  },
+                  {
+                    "kind": "file",
+                    "label": "Private key (.p8)",
+                    "max_bytes": 4096,
+                    "name": "private_key"
+                  }
+                ],
+                "id": "tokenkey:appstoreconnect",
+                "mode": "key",
+                "provider": "appstoreconnect"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "v": "ck-vault-safety-settings-samples/v1"
+}

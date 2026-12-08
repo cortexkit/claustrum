@@ -1,0 +1,141 @@
+{
+  "import": {
+    "daemon_running": {
+      "stdout": "",
+      "stderr": "error: the credentials daemon is running (holds the single-writer lease), and this verb has no route path — it can only run offline. Stop the daemon (ck module stop claustrum), run it, then start the daemon again. --subc will NOT help here.\n",
+      "exit_status": 3
+    },
+    "imported": {
+      "stdout": "imported <recovery-key-id>\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    "passkey_secret_required": {
+      "stdout": "",
+      "stderr": "refused: passkey_secret_required\n",
+      "exit_status": 29
+    },
+    "passkey_secret_unexpected": {
+      "stdout": "",
+      "stderr": "refused: passkey_secret_unexpected\n",
+      "exit_status": 30
+    },
+    "recovery_change_unfinished": {
+      "stdout": "",
+      "stderr": "recovery maintenance failed: fix space or permissions on recovery/ and restart the vault module\nrefused: recovery_change_unfinished\na recovery key change is unfinished: run ck auth recovery-key create --replace --discard-pending\n",
+      "exit_status": 26
+    },
+    "recovery_file_invalid": {
+      "stdout": "",
+      "stderr": "refused: recovery_file_invalid\n",
+      "exit_status": 14
+    },
+    "recovery_input_invalid": {
+      "stdout": "",
+      "stderr": "refused: recovery_input_invalid\n",
+      "exit_status": 13
+    },
+    "recovery_key_exists": {
+      "stdout": "",
+      "stderr": "refused: recovery_key_exists\n",
+      "exit_status": 11
+    },
+    "recovery_key_mismatch": {
+      "stdout": "",
+      "stderr": "refused: recovery_key_mismatch\n",
+      "exit_status": 15
+    },
+    "recovery_store_unreadable": {
+      "stdout": "",
+      "stderr": "refused: recovery_store_unreadable\n",
+      "exit_status": 18
+    },
+    "unchanged": {
+      "stdout": "unchanged <recovery-key-id>\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    "usage": {
+      "stdout": "",
+      "stderr": "error: --passkey-secret-stdin requires --recovery-file\n",
+      "exit_status": 1
+    }
+  },
+  "recover": {
+    "already_recovered": {
+      "stdout": "already_recovered <master-key-id>\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    "daemon_running": {
+      "stdout": "",
+      "stderr": "error: the credentials daemon is running (holds the single-writer lease), and this verb has no route path — it can only run offline. Stop the daemon (ck module stop claustrum), run it, then start the daemon again. --subc will NOT help here.\n",
+      "exit_status": 3
+    },
+    "key_store_occupied": {
+      "stdout": "",
+      "stderr": "refused: key_store_occupied\n",
+      "exit_status": 20
+    },
+    "key_store_unavailable": {
+      "stdout": "",
+      "stderr": "refused: key_store_unavailable\n",
+      "exit_status": 21
+    },
+    "passkey_secret_required": {
+      "stdout": "",
+      "stderr": "refused: passkey_secret_required\n",
+      "exit_status": 29
+    },
+    "passkey_secret_unexpected": {
+      "stdout": "",
+      "stderr": "refused: passkey_secret_unexpected\n",
+      "exit_status": 30
+    },
+    "recovered": {
+      "stdout": "recovered <master-key-id>\n",
+      "stderr": "",
+      "exit_status": 0
+    },
+    "recovered_replaced_earlier": {
+      "stdout": "recovered <master-key-id>\n",
+      "stderr": "recovery key id <recovery-key-id> is now kept by this vault\nthese words were replaced earlier; they now protect future copies too; run ck auth recovery-key create --replace if they may be exposed\n",
+      "exit_status": 0
+    },
+    "recovery_file_invalid": {
+      "stdout": "",
+      "stderr": "refused: recovery_file_invalid\n",
+      "exit_status": 14
+    },
+    "recovery_input_invalid": {
+      "stdout": "",
+      "stderr": "refused: recovery_input_invalid\n",
+      "exit_status": 13
+    },
+    "recovery_store_unreadable": {
+      "stdout": "",
+      "stderr": "refused: recovery_store_unreadable\n",
+      "exit_status": 18
+    },
+    "recovery_wrap_missing": {
+      "stdout": "",
+      "stderr": "refused: recovery_wrap_missing\n",
+      "exit_status": 16
+    },
+    "recovery_wrap_stale": {
+      "stdout": "",
+      "stderr": "refused: recovery_wrap_stale\n",
+      "exit_status": 17
+    },
+    "recovery_wrap_unreadable": {
+      "stdout": "",
+      "stderr": "refused: recovery_wrap_unreadable\n",
+      "exit_status": 28
+    },
+    "usage": {
+      "stdout": "",
+      "stderr": "error: --passkey-secret-stdin requires --recovery-file\n",
+      "exit_status": 1
+    }
+  }
+}

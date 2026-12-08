@@ -2818,7 +2818,10 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
 
 /// Platform data home, matching subc's `default_data_home` byte-for-byte so the
 /// derived vault directory is exactly the one the supervised daemon serves:
-/// `$XDG_DATA_HOME`, else the Windows roaming profile, else `~/.local/share`.
+/// `$XDG_DATA_HOME`, else on Windows `%LOCALAPPDATA%` (or `%USERPROFILE%\AppData\Local`),
+/// else `~/.local/share`. The roaming `%APPDATA%` is never used: the daemon stopped using
+/// it in subc-daemon 0.54.8, and a CLI that kept it would bootstrap a vault in a folder
+/// the daemon never opens.
 ///
 /// THAT BYTE-FOR-BYTE CLAIM IS TESTED. It spans two repositories, so no test's
 /// natural scope reaches it -- the exact shape that survives review because it reads
@@ -2834,7 +2837,7 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
 fn default_data_home() -> PathBuf {
     resolve_data_home_from(
         non_empty_env("XDG_DATA_HOME"),
-        non_empty_env("APPDATA"),
+        non_empty_env("LOCALAPPDATA"),
         non_empty_env("USERPROFILE"),
         non_empty_env("HOME"),
     )
@@ -2852,7 +2855,7 @@ fn default_data_home() -> PathBuf {
 /// that filtered first would assert nothing about it.
 fn resolve_data_home_from(
     xdg: Option<std::ffi::OsString>,
-    appdata: Option<std::ffi::OsString>,
+    local_appdata: Option<std::ffi::OsString>,
     userprofile: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> PathBuf {
@@ -2862,16 +2865,16 @@ fn resolve_data_home_from(
     }
     #[cfg(windows)]
     {
-        if let Some(v) = present(appdata) {
+        if let Some(v) = present(local_appdata) {
             return PathBuf::from(v);
         }
         if let Some(v) = present(userprofile) {
-            return PathBuf::from(v).join("AppData").join("Roaming");
+            return PathBuf::from(v).join("AppData").join("Local");
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = (&appdata, &userprofile);
+        let _ = (&local_appdata, &userprofile);
     }
     if let Some(v) = present(home) {
         return PathBuf::from(v).join(".local").join("share");
@@ -3574,7 +3577,7 @@ mod tests {
 
             let got = super::resolve_data_home_from(
                 var("XDG_DATA_HOME"),
-                var("APPDATA"),
+                var("LOCALAPPDATA"),
                 var("USERPROFILE"),
                 var("HOME"),
             );

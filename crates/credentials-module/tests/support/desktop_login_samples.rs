@@ -11,6 +11,9 @@ use crate::operator_op_tests::desktop_samples::{
 #[path = "vault_safety_samples.rs"]
 mod vault_safety_samples;
 
+#[path = "connect_media_samples.rs"]
+mod connect_media_samples;
+
 const KEY: &str = "fixture-private-api-key";
 const CODE: &str = "fixture-private-oauth-code";
 const KEY_ID: &str = "apikey:openai";

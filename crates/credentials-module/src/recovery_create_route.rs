@@ -488,6 +488,19 @@ mod tests {
         MasterKey::from_bytes([SEED; MASTER_KEY_LEN])
     }
 
+    fn wrap_path(dir: &Path, master: &MasterKey) -> PathBuf {
+        dir.join("recovery")
+            .join(format!("master-key.{}.wrapped", master.key_id().to_hex()))
+    }
+
+    fn damage_confirmed_row(dir: &Path) {
+        let conn = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+        assert_eq!(
+            overwrite_confirmed_recovery_envelope_for_test(&conn, b"damaged fixture").unwrap(),
+            1
+        );
+    }
+
     struct Rig {
         surface: Arc<ReadSurface>,
         admin: Arc<AdminSurface>,
@@ -601,9 +614,7 @@ mod tests {
                 &other,
             )
             .unwrap();
-            self.dir()
-                .join("recovery")
-                .join(format!("master-key.{}.wrapped", other.key_id().to_hex()))
+            wrap_path(self.dir(), &other)
         }
 
         fn assert_status(&self, id: Option<&str>, pending: bool) {
@@ -813,11 +824,7 @@ mod tests {
         );
 
         rig.seed_key();
-        overwrite_confirmed_recovery_envelope_for_test(
-            &rusqlite::Connection::open(rig.dir().join("store.db")).unwrap(),
-            b"damaged fixture",
-        )
-        .unwrap();
+        damage_confirmed_row(rig.dir());
         assert_refusal(
             prepare(json!({"replace":false})).await,
             "recovery_key_exists",
@@ -1241,18 +1248,7 @@ mod tests {
 
     #[tokio::test]
     async fn confirm_recheck_refusals_consume_the_request_without_staging() {
-        for (setup, code, class) in [
-            (
-                "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope",
-                "store_error",
-                "transient",
-            ),
-            (
-                "UPDATE vault_secrets SET envelope = x'00' WHERE name = 'recovery_key'",
-                "recovery_key_unreadable",
-                "permanent",
-            ),
-        ] {
+        for unreadable in [false, true] {
             let rig = Rig::new(ConfirmHooks {
                 after_stage: Some(Box::new(|_| panic!("must not stage"))),
                 ..Default::default()
@@ -1261,7 +1257,16 @@ mod tests {
             let obsolete = rig.obsolete_wrap();
             let mut prompts = rig.prompts();
             let prepared = rig.prepare(true, &mut prompts).await;
-            sql(rig.dir(), setup);
+            let (code, class) = if unreadable {
+                damage_confirmed_row(rig.dir());
+                ("recovery_key_unreadable", "permanent")
+            } else {
+                sql(
+                    rig.dir(),
+                    "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope",
+                );
+                ("store_error", "transient")
+            };
             assert_refusal(rig.confirm(&prepared).await, code, class);
             assert_refusal(rig.confirm(&prepared).await, "request_unknown", "permanent");
             rig.assert_status(Some(&old), false);
@@ -1287,7 +1292,6 @@ mod tests {
         sql(
             rig.dir(),
             "CREATE TRIGGER refuse_stage BEFORE INSERT ON vault_secrets
-            WHEN NEW.name = 'recovery_key_pending'
             BEGIN SELECT RAISE(ABORT, 'fixture rejects stage'); END",
         );
         assert_refusal(rig.confirm(&prepared).await, "store_error", "transient");
@@ -1375,8 +1379,7 @@ mod tests {
                     sql(
                         &dir,
                         "CREATE TRIGGER refuse_discard BEFORE DELETE ON vault_secrets
-                    WHEN OLD.name = 'recovery_key_pending'
-                    BEGIN SELECT RAISE(ABORT, 'fixture rejects discard'); END",
+                         BEGIN SELECT RAISE(ABORT, 'fixture rejects discard'); END",
                     );
                 })),
                 ..Default::default()
@@ -1582,11 +1585,10 @@ mod tests {
     #[tokio::test]
     async fn publish_error_before_rename_can_retry_and_commit() {
         let rig = Rig::hooked(|dir| {
-            let dir = dir.to_path_buf();
+            let destination = wrap_path(dir, &master_key());
             ConfirmHooks {
                 after_first_publish_error: Some(Box::new(move || {
-                    fs::remove_file(dir.join("recovery")).unwrap();
-                    fs::rename(dir.join("parked"), dir.join("recovery")).unwrap();
+                    fs::remove_dir(&destination).unwrap();
                 })),
                 before_heal: Some(no_heal()),
                 ..Default::default()
@@ -1596,8 +1598,10 @@ mod tests {
         let obsolete = rig.obsolete_wrap();
         let mut prompts = rig.prompts();
         let prepared = rig.prepare(true, &mut prompts).await;
-        fs::rename(rig.dir().join("recovery"), rig.dir().join("parked")).unwrap();
-        fs::write(rig.dir().join("recovery"), []).unwrap();
+        // A regular file cannot replace a directory, so publication fails before the rename.
+        let destination = wrap_path(rig.dir(), &master_key());
+        fs::remove_file(&destination).unwrap();
+        fs::create_dir(&destination).unwrap();
         assert_eq!(
             rig.confirm(&prepared).await,
             json!({"recovery_key_id": prepared["recovery_key_id"]})
@@ -1616,7 +1620,7 @@ mod tests {
                 ConfirmHooks {
                     after_stage: Some(Box::new(move |store| {
                         // Model another writer publishing its newer fence epoch on a
-                        // separate connection. The first rejected write sets the latch.
+                        // separate connection. The first rejected write sets the store's fenced-out state.
                         sql(
                             &dir,
                             "UPDATE cortexkit_fence SET epoch = epoch + 1 WHERE id = 0",

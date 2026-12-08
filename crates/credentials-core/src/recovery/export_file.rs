@@ -121,14 +121,22 @@ fn read_export(reader: impl Read) -> Result<ExportFile, RecoveryFileInvalid> {
         .take((FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| RecoveryFileInvalid)?;
-    let bytes: [u8; FILE_BYTES] = bytes.try_into().map_err(|_| RecoveryFileInvalid)?;
-    if &bytes[..TAG.len()] != TAG || bytes[TAG.len()..SALT_START] != PARAMETERS {
-        return Err(RecoveryFileInvalid);
-    }
-    Ok(ExportFile(bytes))
+    ExportFile::from_bytes(bytes)
 }
 
 impl ExportFile {
+    /// The tag at the start of a password-protected recovery file.
+    pub const EXPORT_FILE_TAG: &'static [u8; 22] = TAG;
+
+    /// Validate already-read bytes without a password.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, RecoveryFileInvalid> {
+        let bytes: [u8; FILE_BYTES] = bytes.try_into().map_err(|_| RecoveryFileInvalid)?;
+        if &bytes[..TAG.len()] != TAG || bytes[TAG.len()..SALT_START] != PARAMETERS {
+            return Err(RecoveryFileInvalid);
+        }
+        Ok(Self(bytes))
+    }
+
     /// Open a structurally valid export. Authentication failures do not distinguish
     /// an incorrect password from a changed salt, nonce or sealed key.
     pub fn open(&self, password: &Secret<String>) -> Result<RecoveryKey, RecoveryInputInvalid> {

@@ -4,6 +4,7 @@ use super::{
     descriptor_for, resolve_data_dir, resolver, store_path_in, CliError, EncryptedStore, FlagSpec,
     MasterKeyError, ParsedOptions, ResolverConfig, StoreError,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_store::{acquire_store_lease, open_sqlite};
 use credentials_core::{
     recovery::{
@@ -15,11 +16,12 @@ use credentials_core::{
     usable::open_store_read_only,
 };
 use recovery::{
-    ExportFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
+    ExportFile, PasskeyFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+    RecoveryRowError, PASSKEY_FILE_READ_CAP_BYTES, PASSKEY_FILE_TAG,
 };
 use std::{
     fs::{self, File},
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -50,6 +52,8 @@ pub(super) enum RecoveryRefusal {
     RecoveryChangeUnfinished = 26,
     ExportWriteFailed = 27,
     RecoveryWrapUnreadable = 28,
+    PasskeySecretRequired = 29,
+    PasskeySecretUnexpected = 30,
 }
 
 impl RecoveryRefusal {
@@ -74,6 +78,8 @@ impl RecoveryRefusal {
             Self::RecoveryChangeUnfinished => "recovery_change_unfinished",
             Self::ExportWriteFailed => "export_write_failed",
             Self::RecoveryWrapUnreadable => "recovery_wrap_unreadable",
+            Self::PasskeySecretRequired => "passkey_secret_required",
+            Self::PasskeySecretUnexpected => "passkey_secret_unexpected",
         }
     }
 }
@@ -94,7 +100,10 @@ pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
     match subcommand {
         "create" => (&[], &["--replace", "--discard-pending"]),
         "export" => (&["--to"], &[]),
-        "import" => (&["--expect-id", "--recovery-file"], &["--replace"]),
+        "import" => (
+            &["--expect-id", "--recovery-file"],
+            &["--replace", "--passkey-secret-stdin"],
+        ),
         _ => (&[], &[]),
     }
 }
@@ -108,11 +117,22 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
                 "--discard-pending requires --replace".into(),
             ))
         }
-        Some("create" | "export" | "import") => Ok(()),
+        Some("import") => guard_input_flags(options),
+        Some("create" | "export") => Ok(()),
         _ => Err(CliError::Usage(
             "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
         )),
     }
+}
+
+pub(super) fn guard_input_flags(options: &ParsedOptions) -> Result<(), CliError> {
+    if options.has_flag("--passkey-secret-stdin") && !options.values.contains_key("--recovery-file")
+    {
+        return Err(CliError::Usage(
+            "--passkey-secret-stdin requires --recovery-file".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn cmd_recovery_key(
@@ -132,12 +152,14 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
             "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\n\
-            \x20 --recovery-file <file> use a password-protected file instead of words\n\n\
+            \x20 --recovery-file <file> use a password or passkey file instead of words\n\
+            \x20 --passkey-secret-stdin read the passkey secret from stdin\n\n\
             NOTES\n\
             Stop the vault module before running this command. Point --data-dir at the\n\
             restored vault. Use --key-path for a key file instead of the OS key store.\n\n\
-            A terminal on stdin is required. Enter the words or file password at a\n\
-            hidden prompt.\n\n\
+            Enter words or the file password at a hidden prompt (terminal required).\n\
+            With a passkey file, use --passkey-secret-stdin to supply the app's output:\n\
+            43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
         }
         "recovery-key create" => {
@@ -160,11 +182,14 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         "recovery-key import" => {
             "ck auth recovery-key import --expect-id <32 hex> [flags]\n\n\
             \x20 --expect-id <32 hex>   key id from ck auth status on the first vault\n\
-            \x20 --recovery-file <file> use a password-protected file instead of words\n\
+            \x20 --recovery-file <file> use a password or passkey file instead of words\n\
+            \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
             \x20 --replace              allow replacing the kept recovery key\n\n\
             NOTES\n\
-            Stop the vault module before running this command. A vault and a terminal\n\
-            on stdin are required. Words or the file password are entered without echo.\n\n\
+            Stop the vault module before running this command. A vault is required.\n\
+            Enter words or the file password at a hidden prompt (terminal required).\n\
+            With a passkey file, use --passkey-secret-stdin to supply the app's output:\n\
+            43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
         }
         _ => {
@@ -249,13 +274,10 @@ fn preflight_recover(
     }
     require_existing_store(&data_dir)?;
     let preflight = RecoveryPreflight::open(&descriptor_for(&data_dir)).map_err(recover_error)?;
-    let file = options
-        .optional("--recovery-file")
-        .map(|path| recovery::read_export_file(Path::new(&path)))
-        .transpose()
-        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
-
-    let key = prompt(file)?;
+    let key = match recovery_input(options)? {
+        RecoveryInput::Prompt(file) => prompt(file)?,
+        RecoveryInput::Passkey(file) => open_passkey_input(&file)?,
+    };
     let verified = preflight.authenticate(key).map_err(recover_error)?;
     let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.key_id())
         .map_err(custody_error)?;
@@ -417,17 +439,23 @@ fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
     let (data_dir, store) = open_change_store(globals)?;
     let replace = options.has_flag("--replace");
     let change = preflight_change(&data_dir, replace, false)?;
-    let file = options
-        .optional("--recovery-file")
-        .map(|path| recovery::read_export_file(Path::new(&path)))
-        .transpose()
-        .map_err(|_| RecoveryRefusal::RecoveryFileInvalid)?;
-
-    let key = prompt_recovery_input(file)?;
-    let id = recovery::recovery_key_id(&key);
-    if !id.eq_ignore_ascii_case(&expected_id) {
-        return Err(RecoveryRefusal::RecoveryKeyMismatch.into());
-    }
+    let (key, id) = match recovery_input(options)? {
+        RecoveryInput::Prompt(file) => {
+            let key = prompt_recovery_input(file)?;
+            let id = recovery::recovery_key_id(&key);
+            if !id.eq_ignore_ascii_case(&expected_id) {
+                return Err(RecoveryRefusal::RecoveryKeyMismatch.into());
+            }
+            (key, id)
+        }
+        RecoveryInput::Passkey(file) => {
+            let id = file.header_id();
+            if !id.eq_ignore_ascii_case(&expected_id) {
+                return Err(RecoveryRefusal::RecoveryKeyMismatch.into());
+            }
+            (open_passkey_input(&file)?, id)
+        }
+    };
 
     if change.confirmed {
         match store.confirmed_recovery_key_matches(&key) {
@@ -611,6 +639,82 @@ fn write_import_receipt(outcome: &str, id: &str) -> Result<(), CliError> {
     writeln!(stdout, "{outcome} {id}")
         .and_then(|()| stdout.flush())
         .map_err(output_failed)
+}
+
+enum RecoveryInput {
+    Prompt(Option<ExportFile>),
+    Passkey(PasskeyFile),
+}
+
+fn recovery_input(options: &ParsedOptions) -> Result<RecoveryInput, CliError> {
+    let Some(path) = options.optional("--recovery-file") else {
+        return Ok(RecoveryInput::Prompt(None));
+    };
+    let path = Path::new(&path);
+    let invalid = RecoveryRefusal::RecoveryFileInvalid;
+    if !path.metadata().map_err(|_| invalid)?.is_file() {
+        return Err(invalid.into());
+    }
+    let mut bytes = Vec::with_capacity(PASSKEY_FILE_READ_CAP_BYTES);
+    File::open(path)
+        .map_err(|_| invalid)?
+        .take(PASSKEY_FILE_READ_CAP_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid)?;
+
+    let passkey_stdin = options.has_flag("--passkey-secret-stdin");
+    if bytes.starts_with(ExportFile::EXPORT_FILE_TAG) {
+        let file = ExportFile::from_bytes(bytes).map_err(|_| invalid)?;
+        if passkey_stdin {
+            return Err(RecoveryRefusal::PasskeySecretUnexpected.into());
+        }
+        Ok(RecoveryInput::Prompt(Some(file)))
+    } else if bytes.starts_with(PASSKEY_FILE_TAG) {
+        let file = PasskeyFile::from_bytes(bytes).map_err(|_| invalid)?;
+        if !passkey_stdin {
+            return Err(RecoveryRefusal::PasskeySecretRequired.into());
+        }
+        Ok(RecoveryInput::Passkey(file))
+    } else {
+        Err(invalid.into())
+    }
+}
+
+fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {
+    // Use the unbuffered handle so stdin does not read ahead of the cap or keep
+    // a copy of the encoded secret in its global buffer.
+    let stdin = io::stdin();
+    #[cfg(unix)]
+    let handle = std::os::fd::AsFd::as_fd(&stdin).try_clone_to_owned();
+    #[cfg(windows)]
+    let handle = std::os::windows::io::AsHandle::as_handle(&stdin).try_clone_to_owned();
+    let invalid = RecoveryRefusal::RecoveryInputInvalid;
+    let mut stdin = File::from(handle.map_err(|_| invalid)?);
+
+    const ENCODED_BYTES: usize = 43;
+    // The longest valid input ends in CRLF; one more byte detects a trailing byte.
+    let mut input = Secret::new([0; ENCODED_BYTES + 3]).into_inner();
+    let mut len = 0;
+    while len < input.len() {
+        match stdin.read(&mut input[len..]) {
+            Ok(0) => break,
+            Ok(count) => len += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(invalid.into()),
+        }
+    }
+    let encoded = match &input[..len] {
+        [encoded @ .., b'\r', b'\n'] | [encoded @ .., b'\n'] => encoded,
+        encoded => encoded,
+    };
+    let mut decoded = Secret::new([0; 32]).into_inner();
+    if encoded.len() != ENCODED_BYTES
+        || URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut_slice()) != Ok(decoded.len())
+    {
+        return Err(invalid.into());
+    }
+    file.open(&Secret::new(*decoded))
+        .map_err(|_| invalid.into())
 }
 
 fn prompt_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
@@ -1224,6 +1328,8 @@ mod tests {
             (RecoveryChangeUnfinished, "recovery_change_unfinished", 26),
             (ExportWriteFailed, "export_write_failed", 27),
             (RecoveryWrapUnreadable, "recovery_wrap_unreadable", 28),
+            (PasskeySecretRequired, "passkey_secret_required", 29),
+            (PasskeySecretUnexpected, "passkey_secret_unexpected", 30),
         ] {
             assert!(statuses.insert(refusal as u8));
             assert!(codes.insert(refusal.name()));

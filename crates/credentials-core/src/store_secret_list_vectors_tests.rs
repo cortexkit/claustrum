@@ -29,6 +29,7 @@ fn target(login: bool) -> UseTarget {
     } else {
         UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a".into(),

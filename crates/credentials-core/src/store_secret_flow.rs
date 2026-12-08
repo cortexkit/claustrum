@@ -538,6 +538,7 @@ mod v2_flow_tests {
             flow: v2_flow(),
             target: agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "x.test".into(),
                 port: 443,
                 path: "/repos/a".into(),

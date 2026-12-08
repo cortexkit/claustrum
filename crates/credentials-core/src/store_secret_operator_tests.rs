@@ -94,6 +94,7 @@ fn approve(store: &EncryptedStore, now: i64) -> Value {
         agent_id: Some("agent-A".into()),
         target: crate::agent_secret::UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a/issues/1".into(),
@@ -208,6 +209,7 @@ fn operator_put_defaults_to_bearer_and_the_record_releases() {
         agent_id: None,
         target: crate::agent_secret::UseTarget::ApiKey {
             scheme: "https".into(),
+            query: None,
             host: "x.test".into(),
             port: 443,
             path: "/repos/a".into(),

@@ -136,6 +136,7 @@ impl EncryptedStore {
             port,
             host,
             path,
+            ..
         } = &call.target
         else {
             return Err(SecretError::InvalidParams.into());

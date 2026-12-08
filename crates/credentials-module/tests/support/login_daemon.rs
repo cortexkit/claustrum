@@ -455,6 +455,7 @@ fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
                 },
                 target: UseTarget::ApiKey {
                     scheme: "https".into(),
+                    query: None,
                     port: 443,
                     host: hosts[0].into(),
                     path: "/apps".into(),

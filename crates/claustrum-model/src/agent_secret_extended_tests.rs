@@ -99,6 +99,7 @@ fn extended_scope_json_is_canonical_strict_and_uses_stored_grammar() {
     );
     assert!(UseTarget::ApiKey {
         scheme: "https".into(),
+        query: None,
         host: "a.github.io".into(),
         port: 443,
         path: "/".into()

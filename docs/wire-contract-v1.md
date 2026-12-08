@@ -2797,10 +2797,11 @@ Connection loss or no reply gives `home_unreachable` (`transient`), with no repl
 
 ### Forwarded agent secrets: `federation.secret_use`
 
-Request: `{"method":"federation.secret_use","params":{"aad":"<exact JSON string>","sender":"aft","call":{… §15 `secret.use` params, unchanged}}}`.
+Request: `{"method":"federation.secret_use","params":{"aad":"<exact JSON string>","sender":"aft","call":{… §15 `secret.use` params}}}`.
 `sender` is one of `aft`, `cerebellum` or `basal` and names the local sender the asking
-vault already admitted; `call` is that sender's `secret.use` params byte for byte. The
-kind is Query: callosum keeps no reply body, and the release in it is sealed. A query may
+vault already admitted; `call` is that sender's `secret.use` params, except that a named
+HTTP call's `target.query` is validated and removed before forwarding. The kind is Query:
+callosum keeps no reply body, and the release in it is sealed. A Query call may
 still write home state: the home commits the release receipt and its audit in the same
 `fenced_write` transaction that consumes a `once` grant (or marks first release) and
 writes the release audit, as `federation.remote_token` commits its issue audit.
@@ -3789,7 +3790,7 @@ only site logins; basal receives both kinds.
 * `stamp`: the `ScopeStamp` of the call being served, passed on exactly as subc delivered
   it on that call's route bind. The vault cannot verify it and trusts the two senders to
   relay it unchanged; it takes the asking scope from nowhere else.
-* `target`: for an API key `{scheme, host, port?, path}`, with `port` an integer that
+* `target`: for an API key `{scheme, host, port?, path, query?}`, with `port` an integer that
   defaults to 443; for a login `{origin}`, the frame's origin string.
 
 There is **no agent name parameter**. A sender holds no trusted human-readable name for
@@ -3828,14 +3829,22 @@ scheme's grammar is checked first (lowercase letters, digits, `+`, `-`, `.`; any
 is `invalid_params`), but another scheme or port is not a grammar error: it can never
 match, so it is answered as the uniform `not_found`. The host is lowercase ASCII
 (IDN as A-labels), with no trailing dot and no IP literal, and must equal the record's host.
-The path starts with `/` and holds only RFC 3986 pchar bytes and `/`. Senders strip the
-query and fragment before calling; a path with `?` or `#` is `invalid_params`. Refused,
-never normalised: a raw `\`, space, control byte or byte ≥ 0x80; a percent-escape (either
+The path starts with `/` and holds only RFC 3986 pchar bytes and `/`. Send the query
+separately as `target.query`, and omit the fragment; a path with `?` or `#` is
+`invalid_params`. Refused, never normalised: a raw `\`, space, control byte or byte ≥ 0x80; a percent-escape (either
 case) that decodes to `/`, `.`, `%`, `\`, `;`, a byte below 0x21 or a byte at or above
 0x7F; a segment whose part before the first `;` is `.` or `..`; an empty segment except
 one trailing `/`. A path matches a stored prefix when it equals it or starts with prefix +
 `/`, compared on raw bytes. A login origin is canonical `https://host` with port 443
 omitted, so `https://x.test:443` equals `https://x.test`.
+
+`target.query` is the raw query string without its leading `?`. Omit the field when
+there is no query. If present, it must be a string of 1–2,048 printable ASCII bytes
+(`0x21`–`0x7E`), with no `#` and no leading `?`. An empty string, `null`, any other
+invalid value, or a query on a login or local-program target is `invalid_params`.
+The query does not participate in secret coverage, approval or grant matching.
+The vault advertises `secret-use-query/v1` in its manifest to declare this support
+for HTTP `secret.use` targets, including the flow-run provider form.
 
 <!-- golden:use.request.api_key -->
 ```json
@@ -3953,8 +3962,8 @@ way, and only for an API key.
 
 Basal calls this once per secret an installed flow version needs, when the flow is
 installed. Request `{name, flow, target, methods?}`: `name` has the usual grammar, `flow` is
-the identity object above, `target` has the same shapes as `secret.use` (an API key
-`{scheme, host, port?, path}` or a login `{origin}`), and `methods` is required with an
+the identity object above, `target` is an API key `{scheme, host, port?, path}` or a login
+`{origin}`. A query is not allowed on an approval target. `methods` is required with an
 API-shaped target and forbidden with a login target. There is no `coverage`, no `stamp` and
 no agent name.
 
@@ -4088,16 +4097,19 @@ result is `provider_not_flow_usable`. An unbound grant is `needs_connect`; a rep
 is `credential_replaced` (all permanent). An unreplaced but inactive entry is
 `credential_unavailable` (transient).
 
-A `secret.use` HTTP target may carry a raw `query`, without the leading `?`. Only ASCII
-bytes `0x21`–`0x7e` except `#` are allowed. The empty string is distinct from absence; `null`,
-other bytes, or a query on a site-login target produce a transport `invalid_params` error.
-The query is never matched, stored or logged. A name call ignores it, and removes it when
-forwarded. A token-key release always narrows the token to one scope entry, `METHOD path`
-without a query or `METHOD path?query` when present (including a trailing `?` for the empty
-string). Over 512 bytes is `scope_invalid` (permanent); the mint limit is `rate_limited`
-(transient). The normal `agent_api_key` release carries the bare key or JWT in `key_b64url`,
-with `location` determined by the approved provider descriptor. Each successful release
-updates last use, and the first one audits `SecretFirstRelease` under the entry id.
+Both forms accept `target.query` on HTTP targets with the grammar above. Matching still
+uses the host, port, path and method, never the query. The query is not stored with the grant
+or written to the audit log. A static API-key release ignores it, and a named call removes
+it when forwarded. A token-key release narrows the JWT to
+one scope entry, `METHOD path` without a query or `METHOD path?query` when present, preserving
+the raw query byte for byte. The full entry, including the space and any `?query`, must be
+at most 512 bytes; a longer entry is `scope_invalid` (permanent). Token reuse is keyed by
+the full scope, so a different query does not reuse that token. The mint limit is
+`rate_limited` (transient). The normal `agent_api_key` release carries the bare key or JWT in
+`key_b64url`, with `location` determined by the approved provider descriptor. Each successful
+release updates last use, and the first one audits `SecretFirstRelease` under the entry id.
+See [the query release fixtures](../crates/credentials-module/tests/fixtures/connect-flow-v1/secret-use-query.json)
+for an agent API-key release and a token-key release with its decoded JWT scope.
 
 **Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,

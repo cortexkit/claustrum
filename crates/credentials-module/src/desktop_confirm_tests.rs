@@ -128,6 +128,7 @@ fn api_host() -> String {
 fn api_target() -> UseTarget {
     UseTarget::ApiKey {
         scheme: "https".into(),
+        query: None,
         host: api_host(),
         port: 443,
         path: "/".into(),
@@ -374,7 +375,9 @@ async fn flow_entry_release_provider_and_v1_grants_coexist_on_the_wire() {
     let released = rig.route(BASAL, "secret.use", provider.clone()).await;
     assert_eq!(result(&released), json!({"status":"released","kind":"agent_api_key","key_b64url":sc_b64(b"provider-fixture"),"location":"authorization_bearer"}));
     named["target"]["query"] = json!("");
-    assert_eq!(rig.route(BASAL, "secret.use", named.clone()).await.body, plain.body);
+    let empty_query = rig.route(BASAL, "secret.use", named.clone()).await;
+    assert_eq!(empty_query.header.ty, FrameType::Error);
+    assert_eq!(serde_json::from_slice::<Value>(&empty_query.body).unwrap()["code"], "invalid_params");
     named["target"]["query"] = json!("opaque=%2F");
     assert_eq!(rig.route(BASAL, "secret.use", named).await.body, plain.body);
 
@@ -1158,6 +1161,7 @@ async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
     }, "fixture").unwrap();
     let mut call = batch_flow_call(NAME, "one watcher", "install-one", UseTarget::ApiKey {
         scheme:"https".into(), host:host.into(), port:443, path:"/apps".into(),
+        query: None,
     });
     let request = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
     let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());

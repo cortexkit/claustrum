@@ -310,6 +310,7 @@ fn local_program_layouts_canonical_scope_and_utf8_round_trip() {
     .matches(scope));
     assert!(!UseTarget::ApiKey {
         scheme: "https".into(),
+        query: None,
         host: "a.test".into(),
         port: 443,
         path: "/".into()

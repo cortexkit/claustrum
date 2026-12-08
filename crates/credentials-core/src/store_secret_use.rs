@@ -1430,6 +1430,7 @@ mod v2_use_tests {
             agent_id: Some("agent-A".into()),
             target: agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "x.test".into(),
                 port: 443,
                 path: "/repos/a/canary-token".into(),
@@ -1580,6 +1581,7 @@ mod receipt_tests {
             agent_id: Some("agent-A".into()),
             target: agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "x.test".into(),
                 port: 443,
                 path: "/repos/a/canary-token".into(),

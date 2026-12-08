@@ -20,6 +20,7 @@ fn vault_target(value: &Value) -> UseTarget {
             host: value["host"].as_str().unwrap().into(),
             port: u16::try_from(value["port"].as_u64().unwrap()).unwrap(),
             path: value["path"].as_str().unwrap().into(),
+            query: None,
         }
     }
 }
@@ -31,6 +32,7 @@ fn rule_target(target: &UseTarget) -> RuleTarget<'_> {
             host,
             port,
             path,
+            ..
         } => RuleTarget::ApiKey {
             scheme,
             host,

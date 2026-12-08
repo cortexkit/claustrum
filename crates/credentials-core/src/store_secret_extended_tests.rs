@@ -76,12 +76,14 @@ fn extended_use_releases_for_any_rule_or_origin_and_survives_rotation_unchanged(
             vec![
                 agent_secret::UseTarget::ApiKey {
                     scheme: "https".into(),
+                    query: None,
                     host: "first.test".into(),
                     port: 443,
                     path: "/v1/items".into(),
                 },
                 agent_secret::UseTarget::ApiKey {
                     scheme: "https".into(),
+                    query: None,
                     host: "a.x.test".into(),
                     port: 443,
                     path: "/".into(),
@@ -110,6 +112,7 @@ fn extended_use_releases_for_any_rule_or_origin_and_survives_rotation_unchanged(
         let outside = if scope.kind() == "agent_api_key" {
             agent_secret::UseTarget::ApiKey {
                 scheme: "https".into(),
+                query: None,
                 host: "a.b.x.test".into(),
                 port: 443,
                 path: "/".into(),

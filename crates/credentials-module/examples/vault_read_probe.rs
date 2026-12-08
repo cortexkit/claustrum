@@ -28,8 +28,11 @@
 //! It deliberately does NOT print the credential payload bytes (only its length),
 //! so running it against a real credential does not splash the
 //! token across a terminal or log.
+//! On Unix, `--payload-out` hands the raw bytes to a separate pipe and refuses files and terminals.
 
 use std::{
+    fs::File,
+    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -53,6 +56,94 @@ fn required_path(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<
     args.next()
         .map(PathBuf::from)
         .ok_or_else(|| format!("{flag} needs a path"))
+}
+
+#[derive(Default)]
+struct PayloadOutArgs {
+    path: Option<PathBuf>,
+    other_mode: bool,
+}
+
+impl PayloadOutArgs {
+    fn parse_flag(
+        &mut self,
+        flag: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<bool, String> {
+        match flag {
+            "--payload-out" => {
+                self.path = Some(required_path(args, flag)?);
+                Ok(true)
+            }
+            // Only allow options that leave the request and reporting on the plain handle path.
+            "--subc" | "--as-module" | "--handle" | "--handle-file" | "--force-refresh"
+            | "--min-ttl-ms" => Ok(false),
+            _ => {
+                self.other_mode = true;
+                Ok(false)
+            }
+        }
+    }
+
+    fn destination(self, has_handle: bool) -> Result<Option<PathBuf>, String> {
+        if self.path.is_some() && (!has_handle || self.other_mode) {
+            return Err("--payload-out is only for a plain --handle or --handle-file read".into());
+        }
+        Ok(self.path)
+    }
+}
+
+#[cfg(unix)]
+fn open_payload_out(path: &Path) -> Result<File, String> {
+    use std::os::fd::AsFd;
+
+    open_payload_out_with_stdio(path, [std::io::stdout().as_fd(), std::io::stderr().as_fd()])
+}
+
+#[cfg(unix)]
+fn open_payload_out_with_stdio(
+    path: &Path,
+    stdio: [std::os::fd::BorrowedFd<'_>; 2],
+) -> Result<File, String> {
+    use std::{
+        fs::OpenOptions,
+        io::IsTerminal,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+    };
+
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("cannot open --payload-out {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot inspect --payload-out {}: {error}", path.display()))?;
+    if file.is_terminal() || !metadata.file_type().is_fifo() {
+        return Err(format!(
+            "--payload-out {} must be a pipe, not a file or terminal",
+            path.display()
+        ));
+    }
+
+    // A redirected stdout or stderr can also be a pipe, even through a different path.
+    for fd in stdio {
+        let stream = fd
+            .try_clone_to_owned()
+            .map(File::from)
+            .and_then(|file| file.metadata())
+            .map_err(|error| {
+                format!("cannot check --payload-out against stdout/stderr: {error}")
+            })?;
+        if (metadata.dev(), metadata.ino()) == (stream.dev(), stream.ino()) {
+            return Err("--payload-out must not point to stdout or stderr".into());
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_payload_out(_path: &Path) -> Result<File, String> {
+    Err("--payload-out is only supported on Unix".into())
 }
 
 fn secret_input(
@@ -84,7 +175,6 @@ fn secret_input(
 }
 
 fn write_secret_file(path: &Path, secret: &str) -> Result<(), String> {
-    use std::io::Write;
     #[cfg(unix)]
     let opened = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -141,6 +231,7 @@ Exercise credential and enrollment requests against a running vault.
   --as-module <id>             connect as this module
   --handle <handle>            credential handle (prefer --handle-file)
   --handle-file <path>         read the handle from a private file
+  --payload-out <path>         send plain handle read bytes to a Unix pipe
   --force-refresh              refresh the credential even if it is still fresh
   --describe                   show credential metadata instead of its value
   --min-ttl-ms <ms>            refresh if less than this lifetime remains
@@ -186,6 +277,7 @@ async fn main() {
     let mut subc: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut handle_file: Option<PathBuf> = None;
+    let mut payload_out_args = PayloadOutArgs::default();
     let mut force_refresh = false;
     let mut describe = false;
     let mut min_ttl_ms: Option<i64> = None;
@@ -212,7 +304,7 @@ async fn main() {
     let mut enrollment_token_out: Option<PathBuf> = None;
     let mut scoped_min_ttl_ms: Option<i64> = None;
     let mut sign_payload: Option<String> = None;
-    let mut sign_payload_bytes: Option<Vec<u8>> = None;
+    let mut sign_file: Option<PathBuf> = None;
     let mut public_key = false;
     let mut open_fields: Option<PathBuf> = None;
     let mut seal_fields: Option<PathBuf> = None;
@@ -224,6 +316,12 @@ async fn main() {
 
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if payload_out_args
+            .parse_flag(&arg, &mut args)
+            .unwrap_or_else(|error| argument_error(error))
+        {
+            continue;
+        }
         match arg.as_str() {
             "--subc" => subc = args.next().map(PathBuf::from),
             "--handle" => handle = args.next(),
@@ -364,7 +462,9 @@ async fn main() {
                 watch_scoped_secs = Some(
                     args.next()
                         .and_then(|value| value.parse::<u64>().ok())
-                        .expect("--watch-scoped needs a number of seconds"),
+                        .unwrap_or_else(|| {
+                            argument_error("--watch-scoped needs a number of seconds".into())
+                        }),
                 );
             }
             // Print each scoped reply as the exact JSON the daemon served, with the
@@ -408,9 +508,9 @@ async fn main() {
             // opens with — the approval would bind bytes H while the signature covers
             // something else, and both would look correct.
             "--sign-file" => {
-                let path = args.next().expect("--sign-file needs a path");
-                let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-                sign_payload_bytes = Some(bytes);
+                sign_file = Some(
+                    required_path(&mut args, &arg).unwrap_or_else(|error| argument_error(error)),
+                );
             }
             "--public-key" => public_key = true,
             "--open-fields" => open_fields = args.next().map(PathBuf::from),
@@ -432,6 +532,12 @@ async fn main() {
         }
     }
 
+    let payload_out_path = payload_out_args
+        .destination(handle.is_some() || handle_file.is_some())
+        .unwrap_or_else(|error| argument_error(error));
+    let sign_payload_bytes = sign_file.map(|path| {
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    });
     let subc = subc.unwrap_or_else(|| {
         eprintln!("vault_read_probe: --subc <connection-file> is required");
         std::process::exit(2);
@@ -499,6 +605,11 @@ async fn main() {
         );
         std::process::exit(2);
     }
+    let payload_out = payload_out_path
+        .as_deref()
+        .map(open_payload_out)
+        .transpose()
+        .unwrap_or_else(|error| argument_error(error));
     let conn = match connection_file::read(&subc) {
         Ok(conn) => conn,
         Err(err) => {
@@ -947,6 +1058,12 @@ async fn main() {
         min_ttl_ms,
     )
     .await;
+    if let Some(destination) = payload_out {
+        if let Err(error) = write_payload_out(destination, &body) {
+            eprintln!("vault_read_probe: {error}");
+            std::process::exit(1);
+        }
+    }
     report(&body, show_account_id, show_claims, describe);
     if let Some(model) = meta_cache.as_deref() {
         match served_payload(&body) {
@@ -1713,12 +1830,24 @@ fn served_payload(frame: &Frame) -> Option<Vec<u8>> {
         return None;
     }
     let value: Value = serde_json::from_slice(&frame.body).ok()?;
-    let arr = value.get("result")?.get("payload")?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|b| b.as_u64().map(|n| n as u8))
-            .collect(),
-    )
+    let result = value.get("result")?;
+    if result.get("error").is_some() {
+        return None;
+    }
+    result
+        .get("payload")?
+        .as_array()?
+        .iter()
+        .map(|byte| u8::try_from(byte.as_u64()?).ok())
+        .collect()
+}
+
+fn write_payload_out(mut destination: File, frame: &Frame) -> Result<(), String> {
+    let payload = served_payload(frame).ok_or("credential.get did not return a valid payload")?;
+    destination
+        .write_all(&payload)
+        .and_then(|()| destination.flush())
+        .map_err(|error| format!("cannot write --payload-out: {error}"))
 }
 
 /// Header names whose VALUES are printed. Everything else prints its name only, so a
@@ -2168,6 +2297,177 @@ mod tests {
                 serde_json::to_string(&reply).unwrap()
             );
             assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn payload_out_rejects_other_modes_and_requires_a_handle() {
+        use super::PayloadOutArgs;
+
+        let usage = "--payload-out is only for a plain --handle or --handle-file read";
+        for flag in [
+            "--describe",
+            "--wire",
+            "--status",
+            "--status-id",
+            "--scoped-id",
+            "--list-scoped",
+            "--watch-scoped",
+            "--show-account-id",
+            "--show-claims",
+            "--sign",
+            "--sign-file",
+            "--public-key",
+            "--open-fields",
+            "--seal-fields",
+            "--report-auth-failure",
+            "--enroll-propose",
+            "--enrollment-token-file",
+            "--meta-models",
+            "--meta-cache",
+            "--anthropic-headers",
+        ] {
+            let mut parsed = PayloadOutArgs::default();
+            assert!(!parsed.parse_flag(flag, &mut std::iter::empty()).unwrap());
+            assert!(parsed
+                .parse_flag("--payload-out", &mut std::iter::once("pipe".into()))
+                .unwrap());
+            assert_eq!(parsed.destination(true).unwrap_err(), usage, "{flag}");
+        }
+
+        let mut parsed = PayloadOutArgs::default();
+        assert_eq!(
+            parsed
+                .parse_flag("--payload-out", &mut std::iter::empty())
+                .unwrap_err(),
+            "--payload-out needs a path"
+        );
+        parsed
+            .parse_flag("--payload-out", &mut std::iter::once("pipe".into()))
+            .unwrap();
+        assert_eq!(parsed.destination(false).unwrap_err(), usage);
+    }
+
+    #[test]
+    fn payload_out_accepts_plain_handle_read_options() {
+        for handle_flag in ["--handle", "--handle-file"] {
+            let mut parsed = super::PayloadOutArgs::default();
+            for flag in [
+                "--subc",
+                "--as-module",
+                handle_flag,
+                "--force-refresh",
+                "--min-ttl-ms",
+            ] {
+                assert!(!parsed.parse_flag(flag, &mut std::iter::empty()).unwrap());
+            }
+            let mut paths = ["pipe".into(), "--subc".into()].into_iter();
+            assert!(parsed.parse_flag("--payload-out", &mut paths).unwrap());
+            assert_eq!(paths.next().as_deref(), Some("--subc"));
+            assert_eq!(parsed.destination(true).unwrap(), Some("pipe".into()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_out_refuses_files_directories_and_missing_paths() {
+        use super::open_payload_out;
+
+        let root = TestTempDir::new("probe-payload-out-paths");
+        let existing = root.join("existing");
+        std::fs::write(&existing, b"keep these bytes").unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&existing, &alias).unwrap();
+        for path in [&existing, &alias] {
+            assert!(open_payload_out(path)
+                .unwrap_err()
+                .contains("must be a pipe"));
+        }
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep these bytes");
+
+        let directory = root.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(open_payload_out(&directory).is_err());
+
+        let missing = root.join("missing");
+        assert!(open_payload_out(&missing)
+            .unwrap_err()
+            .contains("cannot open --payload-out"));
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_out_refuses_pipes_aliasing_stdout_or_stderr() {
+        use std::{
+            io::pipe,
+            os::fd::{AsFd, AsRawFd},
+            path::PathBuf,
+        };
+
+        let (_reader, writer) = pipe().unwrap();
+        let (_other_reader, other_writer) = pipe().unwrap();
+        let path = PathBuf::from(format!("/dev/fd/{}", writer.as_raw_fd()));
+        for stdio in [
+            [writer.as_fd(), other_writer.as_fd()],
+            [other_writer.as_fd(), writer.as_fd()],
+        ] {
+            assert_eq!(
+                super::open_payload_out_with_stdio(&path, stdio).unwrap_err(),
+                "--payload-out must not point to stdout or stderr"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_out_writes_exact_bytes_only_for_a_successful_read() {
+        use super::{open_payload_out, write_payload_out, Flags, Frame, FrameType, Priority};
+        use std::{
+            io::{pipe, Read},
+            os::fd::AsRawFd,
+            path::PathBuf,
+        };
+
+        let payload = br#"{"result":{"payload":[0,128,255,10,1]}}"#;
+        for (frame_type, body, expected) in [
+            (
+                FrameType::Response,
+                payload.as_slice(),
+                Some([0, 128, 255, 10, 1]),
+            ),
+            (FrameType::Error, payload.as_slice(), None),
+            (
+                FrameType::Response,
+                br#"{"result":{"error":"refused"}}"#.as_slice(),
+                None,
+            ),
+            (
+                FrameType::Response,
+                br#"{"result":{"payload":[0,256]}}"#.as_slice(),
+                None,
+            ),
+        ] {
+            let (mut reader, writer) = pipe().unwrap();
+            let path = PathBuf::from(format!("/dev/fd/{}", writer.as_raw_fd()));
+            let destination = open_payload_out(&path).unwrap();
+            let frame = Frame::build(
+                frame_type,
+                Flags::new(false, Priority::Interactive, false),
+                1,
+                1,
+                7,
+                body.to_vec(),
+            )
+            .unwrap();
+            assert_eq!(
+                write_payload_out(destination, &frame).is_ok(),
+                expected.is_some()
+            );
+            drop(writer);
+            let mut raw = Vec::new();
+            reader.read_to_end(&mut raw).unwrap();
+            assert_eq!(raw, expected.as_ref().map_or(&[][..], <[u8; 5]>::as_slice));
         }
     }
 

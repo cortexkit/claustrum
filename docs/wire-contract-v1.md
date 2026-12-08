@@ -123,6 +123,7 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
+`recovery.derived_key` uses the same refusal shape (§ 19a).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
 `invalid_params`/`permanent` (§ 20 and § 21). Desktop carrier refusals use the
@@ -7120,6 +7121,37 @@ against `ModuleSecretError` in both directions.
 | `corrupt` | `permanent` | The stored item is quarantined or failed to open. |
 | `vault_locked` | `transient` | The master key cannot be resolved or does not match the envelope. |
 | `store_error` | `transient` | A store transaction, audit append or quarantine failed. |
+
+## 19a. Engram's recovery-copy key (`recovery.derived_key`)
+
+`recovery.derived_key` is a `Mutate` operation because it appends an audit row.
+It uses the `module_secret.*` admission rules (§ 19) and additionally requires the
+route-bound principal to be `reserved:engram`. The route must have a caller
+attestation with claim `own`; the `first_party` mark is not required. The vault
+refuses any `handle` or `enrollment_token` parameter, even with a `null` value.
+Neither a grant nor a bearer can authorize the call. Admission runs before
+decoding the closed parameter object `{"purpose":"engram/recovery-copy/v1"}`.
+
+The success `Response` body is `{"result":{"key_b64url":...,"recovery_key_id":...}}`.
+`key_b64url` is the 32-byte Engram recovery-copy key (HKDF-SHA256 with no salt and
+the purpose as the info label), encoded as unpadded RFC 4648 § 5 base64url.
+`recovery_key_id` is the same 32-character lowercase hex id shown by `ck auth status`.
+The vault commits `recovery_derived_key_served` with actor `reserved:engram`, the
+recovery key id, and no alarm before building the success reply. It does not
+return the recovery words or the vault's master key.
+
+Refusals are `Response` bodies of the form `{"result":{"error":{"code":...,"class":...}}}`
+with no key or id fields. Checks run in the following order; an unfinished change
+blocks release even if there is no confirmed key.
+
+| code | class | meaning |
+|---|---|---|
+| `not_found` | `permanent` | The caller was not admitted, regardless of parameter validity. |
+| `invalid_params` | `permanent` | The parameter object did not decode, or the purpose was not `engram/recovery-copy/v1`. |
+| `recovery_change_unfinished` | `transient` | A pending recovery row exists; no audit row is appended. |
+| `no_recovery_key` | `permanent` | No confirmed recovery key is kept. |
+| `recovery_key_unreadable` | `permanent` | The confirmed recovery key did not open. |
+| `store_error` | `transient` | A store read failed, or the release audit row could not be appended or committed. |
 
 ## 20. `operator.op` — desktop vault operations
 

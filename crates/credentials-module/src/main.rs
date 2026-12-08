@@ -69,6 +69,7 @@ mod plan_warnings;
 mod plugin_reads;
 mod policy_token;
 mod read_surface;
+mod recovery_route;
 mod secret_phone;
 mod secret_use;
 #[cfg(test)]
@@ -245,6 +246,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("module_secret.get", "Read a module secret"),
     ("module_secret.delete", "Delete a module secret"),
     ("module_secret.list", "List module secrets"),
+    ("recovery.derived_key", "Get Engram's recovery-copy key"),
     ("auth.enroll_propose", "Ask to connect a plugin"),
     ("auth.enroll_poll", "Check a plugin connection"),
     ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -2447,6 +2449,10 @@ async fn dispatch_request(
             return send_route_result(writer, header, uniform_not_found()).await;
         }
     }
+    if let Some(request) = method.filter(|r| r.method == recovery_route::DERIVED_KEY) {
+        return recovery_route::serve(writer, header, surface.store(), &caller, &request.params)
+            .await;
+    }
     if let Some(request) = method.as_ref().filter(|r| manifest::is_op(&r.method)) {
         if !matches!(&caller, federation::RouteCaller::Principal(principal) if manifest::admitted(&request.method, principal.as_ref()))
         {
@@ -4064,6 +4070,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "module_secret.get".into(), description: Some("Return a saved secret to a CortexKit module that owns it.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "module_secret.delete".into(), description: Some("Delete a secret belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
                 description: Some("Start a plugin's request to use this vault.".to_string()),
@@ -4772,6 +4779,7 @@ mod tests {
             ("module_secret.get", "Read a module secret"),
             ("module_secret.delete", "Delete a module secret"),
             ("module_secret.list", "List module secrets"),
+            ("recovery.derived_key", "Get Engram's recovery-copy key"),
             ("auth.enroll_propose", "Ask to connect a plugin"),
             ("auth.enroll_poll", "Check a plugin connection"),
             ("auth.enroll_rotate", "Replace a plugin's access key"),

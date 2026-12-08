@@ -2048,6 +2048,13 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)?
     }
 
+    /// Check for an unfinished change without opening the pending envelope.
+    pub fn has_pending_recovery_key(&self) -> Result<bool, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| Ok(recovery::has_pending_recovery_key(conn)))
+            .map_err(StoreOpError::from)?
+    }
+
     /// Read the confirmed recovery key using the master key that opened this store.
     pub fn read_confirmed_recovery_key(
         &self,

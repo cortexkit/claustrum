@@ -386,11 +386,16 @@ mod tests {
         sync::{Barrier, Mutex},
     };
 
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    };
     use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
     use credentials_core::{
         admin_auth::AdminMacKey,
+        fleet::RECORD_KEY_ID,
         key::{MasterKey, MASTER_KEY_LEN},
+        record::{CredentialKind, VaultRecord},
         recovery::{
             derive_engram_key, inject_wrap_file_fault, inject_wrap_file_fault_after,
             overwrite_confirmed_recovery_envelope_for_test, read_status, read_words,
@@ -404,11 +409,18 @@ mod tests {
         session::OperatorConfirmReply,
         Frame, FrameType, Principal, PROTOCOL_VERSION,
     };
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::{mpsc, oneshot, watch};
 
     use crate::{
-        assert_operator_carrier_required, control_flags, handle_frame, health_report_with_usage,
-        tests::tmp_surface_with_store, uniform_not_found, Egress, ModuleControlResponse,
+        assert_operator_carrier_required, control_flags,
+        federation::{
+            hub::{stand_in::StandIn, Hub, HubError, HubEvent, RECOVERY_KEY},
+            hub_recovery_key,
+        },
+        handle_frame, health_report_with_usage,
+        hub_tasks::AbortOnDrop,
+        tests::tmp_surface_with_store,
+        uniform_not_found, Egress, ModuleControlResponse,
     };
 
     const DESKTOP: u16 = 1;
@@ -800,6 +812,73 @@ mod tests {
             .find(|row| row.op == "recovery_key_created")
             .unwrap();
         assert_eq!(created.actor, "operator_app:alfonso-desktop");
+    }
+
+    #[tokio::test]
+    async fn confirm_replies_before_hub_publication_and_the_publisher_retries_after_failure() {
+        const OWN_BOX: &str = "11111111111111111111111111111111";
+        let rig = Rig::new(ConfirmHooks::default());
+        let old_id = rig.seed_key();
+        let der = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(der.as_ref())
+        );
+        rig.store
+            .create(
+                RECORD_KEY_ID,
+                &VaultRecord::new_static(
+                    CredentialKind::SigningKey,
+                    "test",
+                    pem.into_bytes(),
+                    None,
+                ),
+            )
+            .unwrap();
+
+        let hub = StandIn::new();
+        let (_resets, reset_rx) = watch::channel(());
+        let publisher = hub.client(OWN_BOX);
+        let _task = AbortOnDrop(tokio::spawn(hub_recovery_key::publish(
+            Arc::clone(&rig.store),
+            Arc::new(publisher),
+            reset_rx,
+        )));
+        let peer = hub.client("22222222222222222222222222222222");
+        let wait_for_id = async |id: String| {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut events = peer.watch_bucket(RECOVERY_KEY).await.unwrap();
+                loop {
+                    if let HubEvent::Entry(entry) = events.next().await.unwrap().unwrap() {
+                        let envelope: Value = serde_json::from_slice(&entry.value).unwrap();
+                        let body: Value =
+                            serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+                        if body["recovery_key_id"] == id {
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("the hub did not receive the confirmed fingerprint");
+        };
+        wait_for_id(old_id).await;
+
+        let mut delayed = hub.delay_next_write(RECOVERY_KEY, OWN_BOX);
+        let prepared = rig.prepare(true, &mut rig.prompts()).await;
+        assert_eq!(
+            rig.confirm(&prepared).await,
+            json!({"recovery_key_id": prepared["recovery_key_id"]})
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), delayed.wait_parked())
+            .await
+            .expect("the publisher did not send the replacement fingerprint");
+        hub.set_online(false);
+        assert_eq!(delayed.deliver().await, Err(HubError::Unavailable));
+
+        hub.set_online(true);
+        wait_for_id(prepared["recovery_key_id"].as_str().unwrap().to_owned()).await;
     }
 
     #[tokio::test]

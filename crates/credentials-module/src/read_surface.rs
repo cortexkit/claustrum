@@ -5482,10 +5482,9 @@ mod error_class_tests {
         // A code table may list invalid_params (the agent-secrets table does, to show
         // its full refusal set), but only as a transport Error. A row presenting it as
         // an in-result code with a class would tell consumers to branch on it there.
-        // The exceptions are the module-secret table and the desktop sections
-        // (`operator.op` and `login.*`): those operations really do answer
-        // invalid_params in the result (contract section 1a names them), and their
-        // tables are pinned against the live code by their own sample tests.
+        // The exceptions are the listed module-secret, recovery and desktop tables:
+        // section 1a documents that those operations return invalid_params inside
+        // the result, and their wire tests exercise that response shape.
         let section = |start: &str| {
             doc.split(start)
                 .nth(1)
@@ -5494,6 +5493,7 @@ mod error_class_tests {
         };
         let in_result_tables = [
             section("### Module-secret refusals"),
+            section("## 19a. Engram's recovery-copy key"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
         ];

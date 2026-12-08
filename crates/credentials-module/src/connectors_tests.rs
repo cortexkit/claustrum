@@ -1295,6 +1295,7 @@ mod connectors_contract {
                 | OP_ADMIN_OP
                 // The trusted desktop is admitted by the daemon's signed-app stamp, not a grant.
                 | OP_OPERATOR_OP
+                | crate::recovery_passkey_route::PREPARE
                 | "gateway.create"
                 | "apikey.create"
                 | "key.create"

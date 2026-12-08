@@ -154,6 +154,7 @@ fn with_hooks(mut rig: Rig, mut hooks: TestHooks) -> Rig {
             ..LoginSessions::default()
         },
         Default::default(),
+        Default::default(),
     ));
     rig
 }

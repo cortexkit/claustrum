@@ -14,4 +14,4 @@ Never edit: re-copy from source and re-run the test.
 
 | file | source | commit | sha256 |
 |---|---|---|---|
-| `data_home_resolution.json` | `cortexkit/subconscious` `crates/subc-core/tests/golden/` | `c5084e40` | `0390a2734f3e4ca9f853f23839e017b774b0319b9f47a39fa7dd44e47d436d09` |
+| `data_home_resolution.json` | `cortexkit/subconscious` `crates/subc-daemon/tests/golden/` | `631140034` | `7375cf056990f12692dc0e4cdf41a11adcec0c0b1e1e5aa92eefaed6ab502d6c` |

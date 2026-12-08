@@ -983,7 +983,7 @@ async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_witho
             b"fixture entry".to_vec(),
             &[],
             &[],
-            credentials_core::store::TokenKeyWriteMode::Create,
+            credentials_core::store::TokenKeyWriteMode::Create { media: None },
             "fixture",
         )
         .unwrap();

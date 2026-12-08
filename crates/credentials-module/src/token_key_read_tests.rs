@@ -34,10 +34,11 @@ fn put(store: &EncryptedStore, replace: bool) -> String {
             field_set(),
             &[],
             &["connector".into()],
-            if replace { TokenKeyWriteMode::Replace } else { TokenKeyWriteMode::Create },
+            if replace { TokenKeyWriteMode::Replace } else { TokenKeyWriteMode::Create { media: None } },
             "fixture",
         )
         .unwrap()
+        .0
 }
 
 fn grant(store: &EncryptedStore, principal: &str, operation: GrantOperation) {

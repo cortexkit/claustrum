@@ -104,6 +104,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
             policy_derive: matches!(op, AdminOpBody::AgentPolicyDerive { .. }),
         });
     }
+    op.check_store_mode().map_err(AdminApplyError::Store)?;
     op.check_github_app_companion()
         .map_err(AdminApplyError::Store)
 }
@@ -2276,6 +2277,77 @@ mod tests {
         let meta = r.store.meta(id).unwrap();
         assert_eq!(meta.categories, ["test-category"]);
         assert_eq!(meta.record_version, 1);
+    }
+
+    #[tokio::test]
+    async fn media_admin_refuses_wrong_versions_and_noncreate_modes_before_writing() {
+        use credentials_core::admin_ops::StoreMode;
+        use credentials_core::settings::SafetySettings;
+        let r = rig(13);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .record_safety_raises(SafetySettings::STRICT)
+            .unwrap();
+        let id = "apikey:elevenlabs";
+        let before = r.store.audit_tip().unwrap();
+        for (v, mode, refusal) in [
+            (
+                1,
+                StoreMode::Create,
+                Some("unsupported admin op schema version/variant pairing 1"),
+            ),
+            (
+                3,
+                StoreMode::Create,
+                Some("unsupported admin op schema version/variant pairing 3"),
+            ),
+            (
+                2,
+                StoreMode::ReplaceUnconditional,
+                Some("invalid_params/permanent"),
+            ),
+            (
+                2,
+                StoreMode::ReplaceCas {
+                    expected_hash_hex: "00".repeat(32),
+                },
+                Some("invalid_params/permanent"),
+            ),
+            (2, StoreMode::Create, None),
+        ] {
+            let op = AdminOpBody::StoreWithMediaChoice {
+                v,
+                id: id.into(),
+                record: Box::new(VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "operator",
+                    b"fixture-key".to_vec(),
+                    None,
+                )),
+                audit_op: credentials_core::admin_ops::AdminAuditOp::Put,
+                mode,
+                media: false,
+            };
+            let body = String::from_utf8(op.to_bytes().unwrap()).unwrap();
+            let encoded: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(encoded["op"], "admin.store_with_media_choice");
+            assert_eq!(encoded["v"], v);
+            assert_eq!(encoded["media"], false);
+            let (tag, _) = challenge_and_sign(&r, 5, &body);
+            let outcome = r.admin.execute(5, body.as_bytes(), &tag).await;
+            if let Some(prefix) = refusal {
+                assert!(
+                    matches!(outcome, AdminOutcome::Refused(message) if message.starts_with(prefix))
+                );
+                assert!(matches!(r.store.meta(id), Err(StoreOpError::NotFound)));
+                assert_eq!(r.store.audit_tip().unwrap(), before);
+            } else {
+                assert!(
+                    matches!(outcome, AdminOutcome::Ok(reply) if reply == serde_json::json!({"stored":true,"media_dropped":true}))
+                );
+                assert!(r.store.meta(id).unwrap().categories.is_empty());
+            }
+        }
     }
 
     #[tokio::test]

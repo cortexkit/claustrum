@@ -3591,6 +3591,8 @@ the record, provider ids, categories, tombstone and any binding for `connect_ref
 in one fenced transaction. It audits `Put` with actor `fed-phone:<fingerprint>`
 and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
+With media keys set to `ask`, a deposited key isn't added to the voice-and-media
+group; add it in Settings.
 
 #### `connect.describe`
 

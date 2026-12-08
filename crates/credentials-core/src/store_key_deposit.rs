@@ -250,6 +250,7 @@ impl EncryptedStore {
             .collect::<Vec<_>>();
         categories.sort_unstable();
         categories.dedup();
+        crate::settings::MediaKeysForNewKeys::filter_defaults(tx, &mut categories, None)?;
         match self.insert_prepared_record_in_tx(tx, &id, &record, now, Some(&categories))? {
             Ok(()) => {}
             Err(StoreOpError::AlreadyExists) => return Ok(Ok(permanent("exists"))),
@@ -295,6 +296,74 @@ impl EncryptedStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_phone_deposit_uses_recorded_choice_with_no_wire_change() {
+        use crate::settings::{MediaKeysForNewKeys, SafetySettings};
+        const FINGERPRINT: &str = "00000000000000000000000000000011";
+        const MEMBER: &str = "fed-computer:00000000000000000000000000000011";
+        let (_root, store) = crate::store::taxonomy_tests::rig("phone-media-choice", 57);
+        store.ensure_secret_deposit_key().unwrap();
+        store
+            .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+            .unwrap();
+        let sender = crate::kem::generate_key().unwrap();
+        let (sender_pub, _) = crate::kem::public_half(&sender).unwrap();
+        let vault_pub = store.secret_deposit_public_key().unwrap().public_key;
+        for (setting, label, deposit_id, expected) in [
+            (
+                MediaKeysForNewKeys::Automatic,
+                "auto",
+                "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+                &["media-provider"][..],
+            ),
+            (
+                MediaKeysForNewKeys::Ask,
+                "ask",
+                "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+                &[][..],
+            ),
+        ] {
+            store
+                .record_safety_raises(SafetySettings {
+                    media_keys_for_new_keys: setting,
+                    ..SafetySettings::default()
+                })
+                .unwrap();
+            let mut envelope = KeyDepositEnvelope {
+                deposit_id: deposit_id.into(),
+                member_id: MEMBER.into(),
+                provider: "elevenlabs".into(),
+                label: Some(label.into()),
+                connect_ref: None,
+                enc: vec![],
+                ciphertext: vec![],
+            };
+            let (enc, ciphertext) = crate::kem::seal_auth(
+                &sender,
+                &vault_pub,
+                br#"{"key":"fixture-key"}"#,
+                KEY_DEPOSIT_INFO,
+                &envelope.aad(),
+            )
+            .unwrap();
+            envelope.enc = enc;
+            envelope.ciphertext = ciphertext;
+            let request = KeyDeposit::prepare(envelope, crate::catalog::PROVIDER_CATALOG).unwrap();
+            let reply = store
+                .fenced_write(|tx| {
+                    store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000)
+                })
+                .unwrap()
+                .unwrap();
+            let id = format!("apikey:elevenlabs:{label}");
+            assert_eq!(
+                reply,
+                json!({"id":id,"incarnation":store.credential_incarnation(&id).unwrap()})
+            );
+            assert_eq!(store.categories(&id).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn key_deposit_info_aad_and_plaintext_match_independent_hex_vectors() {

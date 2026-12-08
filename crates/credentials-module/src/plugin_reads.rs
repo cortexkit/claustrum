@@ -69,7 +69,7 @@ pub(crate) async fn serve(
         .await;
     }
     let body = if method == OP_LOGIN_PROVIDERS {
-        crate::login_daemon::providers()
+        crate::login_daemon::providers_for_store(Arc::clone(surface.store())).await
     } else {
         let store = Arc::clone(surface.store());
         // The access-request clock, so recorded samples can fix the time; it is the

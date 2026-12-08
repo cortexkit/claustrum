@@ -2,12 +2,16 @@
 
 use super::*;
 use crate::catalog::ProviderCatalog;
+use crate::settings::MediaKeysForNewKeys;
 
 pub enum TokenKeyWriteMode<'a> {
-    Create,
+    Create {
+        media: Option<bool>,
+    },
     Connect {
         catalog: ProviderCatalog<'a>,
         reference: &'a str,
+        media: Option<bool>,
     },
     Replace,
 }
@@ -31,9 +35,9 @@ pub(super) fn refuse_token_key_deposit_wire(
 }
 
 impl EncryptedStore {
-    /// Store the provider-validated field set and catalog metadata, returning the
-    /// new incarnation. Replace requires an existing token key and never preserves
-    /// the old incarnation. Neither write stores a token or a refresh adapter.
+    /// Store the provider-validated field set and return the new incarnation and
+    /// whether media was dropped from the create defaults. A replacement keeps the
+    /// record's current categories, but never its old incarnation.
     pub fn store_token_key_audited(
         &self,
         id: &str,
@@ -42,7 +46,7 @@ impl EncryptedStore {
         categories: &[String],
         mode: TokenKeyWriteMode<'_>,
         actor: &str,
-    ) -> Result<String, StoreOpError> {
+    ) -> Result<(String, bool), StoreOpError> {
         if !id.starts_with("tokenkey:") {
             return Err(StoreOpError::TokenKeyWriteReserved);
         }
@@ -77,16 +81,24 @@ impl EncryptedStore {
             &self.audit_key,
             record.payload.expose(),
         ));
-        let incarnation = self.fenced_write_or_refuse(|tx| {
+        let created = self.fenced_write_or_refuse(|tx| {
             let now = now_ms();
-            if replace {
-                if let Err(error) = self.replace_token_key_in_tx(tx, id, &mut record, &categories, now)? {
-                    return Ok(Err(error));
+            let media_dropped = match mode {
+                TokenKeyWriteMode::Replace => {
+                    if let Err(error) = self.replace_token_key_in_tx(tx, id, &mut record, now)? {
+                        return Ok(Err(error));
+                    }
+                    tx.execute("DELETE FROM credential_provider_ids WHERE credential_id = ?1", [id])?;
+                    false
                 }
-                tx.execute("DELETE FROM credential_provider_ids WHERE credential_id = ?1", [id])?;
-            } else if let Err(error) = self.insert_prepared_record_in_tx(tx, id, &record, now, Some(&categories))? {
-                return Ok(Err(error));
-            }
+                TokenKeyWriteMode::Create { media } | TokenKeyWriteMode::Connect { media, .. } => {
+                    let dropped = MediaKeysForNewKeys::filter_defaults(tx, &mut categories, media)?;
+                    if let Err(error) = self.insert_prepared_record_in_tx(tx, id, &record, now, Some(&categories))? {
+                        return Ok(Err(error));
+                    }
+                    dropped
+                }
+            };
             for provider_id in provider_ids {
                 tx.execute(
                     "INSERT INTO credential_provider_ids (credential_id, provider_id) VALUES (?1, ?2)",
@@ -100,7 +112,7 @@ impl EncryptedStore {
                 actor: actor.to_owned(),
                 alarm: None,
             })?;
-            if let TokenKeyWriteMode::Connect { catalog, reference } = mode {
+            if let TokenKeyWriteMode::Connect { catalog, reference, .. } = mode {
                 self.bind_created_flow_entry_in_tx(tx, catalog, id, reference, actor)?;
             }
             let incarnation = tx.query_row(
@@ -108,12 +120,12 @@ impl EncryptedStore {
                 [id],
                 |row| row.get(0),
             )?;
-            Ok(Ok(incarnation))
+            Ok(Ok((incarnation, media_dropped)))
         })?;
         if replace {
             self.prune_token_key_runtime(id);
         }
-        Ok(incarnation)
+        Ok(created)
     }
 
     fn replace_token_key_in_tx(
@@ -121,7 +133,6 @@ impl EncryptedStore {
         tx: &rusqlite::Transaction<'_>,
         id: &str,
         record: &mut VaultRecord,
-        categories: &[String],
         now: i64,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         let current: Option<(i64, Vec<u8>)> = tx
@@ -157,16 +168,6 @@ impl EncryptedStore {
         write_token_end_tx(tx, id, record)?;
         clear_intent_tx(tx, id)?;
         delete_local_condition_tx(tx, id)?;
-        tx.execute(
-            "DELETE FROM credential_categories WHERE credential_id = ?1",
-            [id],
-        )?;
-        for category in categories {
-            tx.execute(
-                "INSERT INTO credential_categories (credential_id, category) VALUES (?1, ?2)",
-                rusqlite::params![id, category],
-            )?;
-        }
         bump_grants_generation_tx(tx)?;
         Ok(Ok(()))
     }

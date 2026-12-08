@@ -1637,10 +1637,7 @@ impl EncryptedStore {
                 if gateway::has_settings(tx, &credential_id)? {
                     continue;
                 }
-                let defaults: BTreeSet<String> =
-                    crate::catalog::category_defaults(&credential_id)
-                        .into_iter()
-                        .collect();
+                let mut defaults = crate::catalog::category_defaults(&credential_id);
                 if defaults.is_empty() || credential_id.contains('|') {
                     continue;
                 }
@@ -1651,7 +1648,14 @@ impl EncryptedStore {
                     .query_map(rusqlite::params![&credential_id], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<BTreeSet<_>>>()?;
                 drop(categories_stmt);
-                if (!force && !current.is_empty()) || current == defaults {
+                if !force && !current.is_empty() {
+                    continue;
+                }
+                if !force {
+                    crate::settings::MediaKeysForNewKeys::filter_defaults(tx, &mut defaults, None)?;
+                }
+                let defaults: BTreeSet<_> = defaults.into_iter().collect();
+                if current == defaults {
                     continue;
                 }
                 // Refuse before the first write if this would strip a category some grant

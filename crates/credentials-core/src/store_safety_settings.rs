@@ -17,6 +17,24 @@ impl MediaKeysForNewKeys {
             read_setting(conn, MEDIA_KEYS_FOR_NEW_KEYS)?.as_deref(),
         ))
     }
+
+    /// Apply the recorded choice to default groups only. For a write, `conn` is
+    /// the deposit's own transaction, never the advisory settings cache.
+    pub(crate) fn filter_defaults(
+        conn: &Connection,
+        categories: &mut Vec<String>,
+        media: Option<bool>,
+    ) -> rusqlite::Result<bool> {
+        let group = crate::catalog::CredentialCategory::MediaProvider.as_str();
+        if categories.iter().any(|category| category == group)
+            && Self::read(conn)? == Self::Ask
+            && media != Some(true)
+        {
+            categories.retain(|category| category != group);
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 impl TerminalWidening {

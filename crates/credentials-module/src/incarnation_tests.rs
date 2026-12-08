@@ -48,7 +48,7 @@ fn assert_not_found(answer: read_surface::GetOutcome) {
 async fn invalid_token_key_fields_never_become_an_ordinary_handle_or_scoped_payload() {
     let (surface, _admin, store) = scoped_rig(188);
     let id = "tokenkey:appstoreconnect";
-    store.store_token_key_audited(id, b"inert field set".to_vec(), &[], &["connector".into()], TokenKeyWriteMode::Create, "test").unwrap();
+    store.store_token_key_audited(id, b"inert field set".to_vec(), &[], &["connector".into()], TokenKeyWriteMode::Create { media: None }, "test").unwrap();
     store.create_read_grant_audited("reserved", "entorhinal", SelectorKind::Category,
         "connector", GrantOperation::Read, AuditCtx::admin(AuditOp::GrantCreate)).unwrap();
 

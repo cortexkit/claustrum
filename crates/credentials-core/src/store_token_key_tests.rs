@@ -16,18 +16,20 @@ fn write(store: &EncryptedStore, replace: bool) -> Result<String, StoreOpError> 
     } else {
         (FIELDS, "fixture-provider", "connector")
     };
-    store.store_token_key_audited(
-        ID,
-        fields.to_vec(),
-        &[provider.into()],
-        &[category.into()],
-        if replace {
-            TokenKeyWriteMode::Replace
-        } else {
-            TokenKeyWriteMode::Create
-        },
-        "conn-7",
-    )
+    store
+        .store_token_key_audited(
+            ID,
+            fields.to_vec(),
+            &[provider.into()],
+            &[category.into()],
+            if replace {
+                TokenKeyWriteMode::Replace
+            } else {
+                TokenKeyWriteMode::Create { media: None }
+            },
+            "conn-7",
+        )
+        .map(|(incarnation, _)| incarnation)
 }
 
 fn seed_cached_row(store: &EncryptedStore, incarnation: &str) {
@@ -77,7 +79,7 @@ fn token_key_create_and_replace_commit_metadata_and_exactly_one_audit_row_each()
     assert_ne!(first, second);
     let meta = store.meta(ID).unwrap();
     assert_eq!(meta.incarnation, Some(second));
-    assert_eq!(meta.categories, ["new-category"]);
+    assert_eq!(meta.categories, ["connector"]);
     assert_eq!(meta.provider_ids, ["replacement"]);
     assert_eq!(meta.record_version, 2);
     assert_eq!(meta.state, RecordState::Active);

@@ -44,11 +44,12 @@ fn insert(store: &EncryptedStore, id: &str, replace: bool) -> String {
             if replace {
                 TokenKeyWriteMode::Replace
             } else {
-                TokenKeyWriteMode::Create
+                TokenKeyWriteMode::Create { media: None }
             },
             "fixture",
         )
         .unwrap()
+        .0
 }
 
 fn request<'a>(id: &'a str, incarnation: &'a str) -> TokenKeyReadRequest<'a> {

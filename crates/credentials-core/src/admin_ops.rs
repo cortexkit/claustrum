@@ -213,6 +213,16 @@ pub enum AdminOpBody {
         audit_op: AdminAuditOp,
         mode: StoreMode,
     },
+    /// An older vault must refuse the choice rather than silently using its defaults.
+    #[serde(rename = "admin.store_with_media_choice")]
+    StoreWithMediaChoice {
+        v: u32,
+        id: String,
+        record: Box<VaultRecord>,
+        audit_op: AdminAuditOp,
+        mode: StoreMode,
+        media: bool,
+    },
     /// Use a separate discriminator so an older daemon cannot silently use defaults.
     #[serde(rename = "admin.store_with_categories")]
     StoreWithCategories {
@@ -763,6 +773,22 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("audit_op", audit_op)
                 .field("mode", mode)
                 .finish(),
+            AdminOpBody::StoreWithMediaChoice {
+                v,
+                id,
+                audit_op,
+                mode,
+                media,
+                ..
+            } => f
+                .debug_struct("StoreWithMediaChoice")
+                .field("v", v)
+                .field("id", id)
+                .field("record", &"<redacted>")
+                .field("audit_op", audit_op)
+                .field("mode", mode)
+                .field("media", media)
+                .finish(),
             AdminOpBody::StoreWithCategories {
                 v,
                 id,
@@ -1222,6 +1248,7 @@ impl AdminOpBody {
         match self {
             AdminOpBody::SshKeyAgentAllow { v, .. } | AdminOpBody::SshKeyAgentDeny { v, .. } => *v,
             AdminOpBody::Store { v, .. }
+            | AdminOpBody::StoreWithMediaChoice { v, .. }
             | AdminOpBody::StoreWithCategories { v, .. }
             | AdminOpBody::GatewayCreate { v, .. }
             | AdminOpBody::ProviderSet { v, .. }
@@ -1347,6 +1374,7 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
+            | AdminOpBody::StoreWithMediaChoice { .. }
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1438,6 +1466,7 @@ impl AdminOpBody {
                 credential_id: id, ..
             }
             | AdminOpBody::Store { id, .. }
+            | AdminOpBody::StoreWithMediaChoice { id, .. }
             | AdminOpBody::StoreWithCategories { id, .. }
             | AdminOpBody::GatewayCreate { id, .. }
             | AdminOpBody::OperatorSign { id, .. }
@@ -1545,6 +1574,16 @@ impl AdminOpBody {
         }
     }
 
+    pub fn check_store_mode(&self) -> Result<(), StoreOpError> {
+        if matches!(self, Self::StoreWithMediaChoice { mode, .. } if !matches!(mode, StoreMode::Create))
+        {
+            return Err(StoreOpError::Encode(
+                "invalid_params: a media choice is only valid for a create".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Check before dispatch, including operations that never reach the synchronous applier.
     pub fn check_github_app_companion(&self) -> Result<(), StoreOpError> {
         if let Some(id) = self.lock_id() {
@@ -1592,6 +1631,7 @@ impl AdminOpBody {
             AdminOpBody::ProviderSet { .. } => "admin.provider_set",
             AdminOpBody::ProviderRemove { .. } => "admin.provider_remove",
             AdminOpBody::Store { .. } => "admin.store",
+            AdminOpBody::StoreWithMediaChoice { .. } => "admin.store_with_media_choice",
             AdminOpBody::StoreWithCategories { .. } => "admin.store_with_categories",
             AdminOpBody::GatewayCreate { .. } => "admin.gateway_create",
             AdminOpBody::StoreWithIdentityPolicy { .. } => "admin.store_with_identity_policy",
@@ -1665,6 +1705,7 @@ impl AdminOpBody {
         match self {
             AdminOpBody::SshKeyAgentAllow { .. } | AdminOpBody::SshKeyAgentDeny { .. } => false,
             AdminOpBody::Store { .. }
+            | AdminOpBody::StoreWithMediaChoice { .. }
             | AdminOpBody::StoreWithCategories { .. }
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderSet { .. }
@@ -1829,8 +1870,8 @@ impl AdminAuditOp {
 /// in what a given op actually does. Returns a small non-secret JSON result (e.g. a
 /// freshly minted handle, or a revoked count).
 ///
-/// The schema version is validated by the caller (the module refuses an unknown
-/// version before dispatch); this function assumes a v1 body.
+/// Local application checks the variant's schema version even when the caller has
+/// not already checked it at the wire boundary.
 pub fn apply(
     store: &EncryptedStore,
     op: AdminOpBody,
@@ -1851,6 +1892,38 @@ pub fn apply_with_deposit_identity(
     Ok((result, identity))
 }
 
+fn apply_store(
+    store: &EncryptedStore,
+    id: &str,
+    record: &VaultRecord,
+    ctx: AuditCtx<'_>,
+    mode: StoreMode,
+    media: Option<bool>,
+    deposit_identity: &mut Option<crate::record::RecordIdentity>,
+) -> Result<serde_json::Value, StoreOpError> {
+    crate::store::refuse_token_key_deposit(id, record.kind)?;
+    crate::store::validate_deposit_credential_id(id)?;
+    match mode {
+        StoreMode::Create => {
+            let (identity, media_dropped) =
+                store.create_audited_with_identity(id, record, ctx, media)?;
+            *deposit_identity = Some(identity);
+            if media_dropped {
+                return Ok(serde_json::json!({"stored": true, "media_dropped": true}));
+            }
+        }
+        StoreMode::ReplaceUnconditional => {
+            *deposit_identity = Some(store.overwrite_audited_with_identity(id, record, true, ctx)?);
+        }
+        StoreMode::ReplaceCas { expected_hash_hex } => {
+            let expected = decode_hash32(&expected_hash_hex)
+                .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
+            store.overwrite_cas_audited(id, record, &expected, ctx)?;
+        }
+    }
+    Ok(serde_json::json!({"stored": true}))
+}
+
 fn apply_inner(
     store: &EncryptedStore,
     op: AdminOpBody,
@@ -1863,6 +1936,7 @@ fn apply_inner(
             op.schema_version()
         )));
     }
+    op.check_store_mode()?;
     op.check_github_app_companion()?;
     // The federation ops that need an awaited outbound call (a peer key lookup, a home
     // fetch, a delivery) cannot run here: `apply` is synchronous and runs wherever a
@@ -2171,33 +2245,37 @@ fn apply_inner(
             )?;
             Ok(serde_json::json!({ "stored": true }))
         }
+        AdminOpBody::StoreWithMediaChoice {
+            id,
+            record,
+            audit_op,
+            mode,
+            media,
+            ..
+        } => apply_store(
+            store,
+            &id,
+            &record,
+            AuditCtx::route_admin(audit_op.to_audit_op(), actor),
+            mode,
+            Some(media),
+            deposit_identity,
+        ),
         AdminOpBody::Store {
             id,
             record,
             audit_op,
             mode,
             ..
-        } => {
-            crate::store::refuse_token_key_deposit(&id, record.kind)?;
-            crate::store::validate_deposit_credential_id(&id)?;
-            let ctx = AuditCtx::route_admin(audit_op.to_audit_op(), actor);
-            match mode {
-                StoreMode::Create => {
-                    *deposit_identity =
-                        Some(store.create_audited_with_identity(&id, &record, ctx)?);
-                }
-                StoreMode::ReplaceUnconditional => {
-                    *deposit_identity =
-                        Some(store.overwrite_audited_with_identity(&id, &record, true, ctx)?);
-                }
-                StoreMode::ReplaceCas { expected_hash_hex } => {
-                    let expected = decode_hash32(&expected_hash_hex)
-                        .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
-                    store.overwrite_cas_audited(&id, &record, &expected, ctx)?
-                }
-            }
-            Ok(serde_json::json!({ "stored": true }))
-        }
+        } => apply_store(
+            store,
+            &id,
+            &record,
+            AuditCtx::route_admin(audit_op.to_audit_op(), actor),
+            mode,
+            None,
+            deposit_identity,
+        ),
         AdminOpBody::StoreWithCategories {
             id,
             record,
@@ -3691,6 +3769,19 @@ mod admin_schema_v2_tests {
                     mode: StoreMode::Create,
                 },
                 v1,
+                Some("id"),
+            ),
+            (
+                "StoreWithMediaChoice",
+                AdminOpBody::StoreWithMediaChoice {
+                    v: v2,
+                    id: "id".into(),
+                    record: record(),
+                    audit_op: AdminAuditOp::Put,
+                    mode: StoreMode::Create,
+                    media: false,
+                },
+                v2,
                 Some("id"),
             ),
             (

@@ -3366,6 +3366,27 @@ fn an_accept_that_fails_part_way_writes_nothing() {
 }
 
 #[test]
+fn media_setting_does_not_change_categories_on_an_incoming_copy() {
+    let (_root, store) = rig("federation-accept-media", 234);
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let mut incoming = new_incoming(HOME, TRANSFER_ID, 7);
+    incoming.categories = vec!["media-provider".into(), "ops-secrets".into()];
+    store.insert_incoming_transfer(&incoming).unwrap();
+    let mut accepted = acceptance(TRANSFER_ID, 7, vec![]);
+    accepted.categories = incoming.categories;
+    assert_eq!(
+        store.accept_incoming_transfer_audited(&accepted).unwrap(),
+        crate::federation::TransferAcceptOutcome::Accepted { record_version: 1 }
+    );
+    assert_eq!(
+        store.categories("apikey:openai").unwrap(),
+        ["media-provider", "ops-secrets"]
+    );
+}
+
+#[test]
 fn incoming_transfer_refuses_agent_ssh_without_writing() {
     let (_root, store) = rig("federation-accept-ssh", 234);
     store

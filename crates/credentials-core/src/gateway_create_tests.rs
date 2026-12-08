@@ -51,6 +51,21 @@ fn valid_op() -> AdminOpBody {
 }
 
 #[test]
+fn media_setting_does_not_change_gateway_creation() {
+    let (_root, store) = rig("gateway-media-choice", 204);
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let reply = apply(&store, valid_op(), "operator:test").unwrap();
+    assert_eq!(reply, serde_json::json!({"stored":true}));
+    assert_eq!(store.categories(ID).unwrap(), ["llm-gateway"]);
+    assert_eq!(
+        store.gateway_settings(ID).unwrap().unwrap().settings,
+        settings()
+    );
+}
+
+#[test]
 fn gateway_create_refuses_incoming_agent_ssh_without_writing() {
     let (_root, store) = rig("gateway-ssh", 204);
     let before = state(&store);

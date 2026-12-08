@@ -651,6 +651,126 @@ fn tmp_store(seed: u8) -> (TestTempDir, EncryptedStore) {
 }
 
 #[test]
+fn safety_settings_store_distinguishes_absent_unknown_and_failed_reads() {
+    use crate::settings::SafetySettings;
+    let (_root, store) = tmp_store(7);
+    assert_eq!(
+        store.with_raw_conn(SafetySettings::read).unwrap(),
+        SafetySettings::default()
+    );
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES
+         ('media_keys_for_new_keys', 'unknown', 0), ('terminal_widening', 'unknown', 0);",
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store.with_raw_conn(SafetySettings::read).unwrap(),
+        SafetySettings::STRICT
+    );
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch("ALTER TABLE settings RENAME TO hidden_settings")
+        })
+        .unwrap();
+    assert!(store.with_raw_conn(SafetySettings::read).is_err());
+    assert!(store
+        .record_safety_raises(SafetySettings::default())
+        .is_err());
+}
+
+#[test]
+fn safety_settings_one_failed_reload_does_not_cache_the_strict_fallback() {
+    use crate::settings::{SafetySettings, TerminalWidening};
+    let (_root, store) = tmp_store(7);
+    store.with_raw_writer_mut(|conn| conn.execute_batch(
+        "INSERT INTO settings (name, value, updated_at_ms) VALUES ('terminal_widening', 'approve', 0)"
+    )).unwrap();
+    assert_eq!(
+        store.advisory_safety_settings().terminal_widening,
+        TerminalWidening::Approve
+    );
+
+    // Hide the changed value for just the reload. An advisory read must find the
+    // new value once the table is readable again, without another delivery.
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch(
+                "UPDATE settings SET value = 'allowed' WHERE name = 'terminal_widening';
+         ALTER TABLE settings RENAME TO hidden_settings;",
+            )
+        })
+        .unwrap();
+    store.reload_safety_settings();
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch("ALTER TABLE hidden_settings RENAME TO settings")
+        })
+        .unwrap();
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::default());
+
+    // The recovered read has filled the cache again. A new failed reload clears it;
+    // an advisory read that also fails is strict only for that particular use.
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch("ALTER TABLE settings RENAME TO hidden_settings")
+        })
+        .unwrap();
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::default());
+    store.reload_safety_settings();
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::STRICT);
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch("ALTER TABLE hidden_settings RENAME TO settings")
+        })
+        .unwrap();
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::default());
+}
+
+#[test]
+fn safety_settings_raises_are_recorded_only_on_change_and_survive_reopen() {
+    use crate::settings::SafetySettings;
+    let (root, store) = tmp_store(7);
+    let rows = |store: &EncryptedStore| {
+        store.with_raw_conn(|conn| conn.query_row(
+            "SELECT COUNT(*) FROM settings WHERE name IN ('media_keys_for_new_keys', 'terminal_widening')",
+            [], |row| row.get::<_, i64>(0),
+        )).unwrap()
+    };
+    let lowerings = store
+        .record_safety_raises(SafetySettings::default())
+        .unwrap();
+    store.record_safety_lowerings(lowerings).unwrap();
+    assert_eq!(rows(&store), 0);
+    store.record_safety_raises(SafetySettings::STRICT).unwrap();
+    assert_eq!(rows(&store), 2);
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::STRICT);
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_rewrite BEFORE UPDATE ON settings
+         BEGIN SELECT RAISE(FAIL, 'unchanged rows must not be rewritten'); END;",
+            )
+        })
+        .unwrap();
+    let lowerings = store.record_safety_raises(SafetySettings::STRICT).unwrap();
+    store.record_safety_lowerings(lowerings).unwrap();
+
+    // The raise phase defers lowerings. A failed lowering write cannot replace
+    // the advisory copy or change the values on the next open.
+    let lowerings = store
+        .record_safety_raises(SafetySettings::default())
+        .unwrap();
+    assert!(store.record_safety_lowerings(lowerings).is_err());
+    assert_eq!(store.advisory_safety_settings(), SafetySettings::STRICT);
+    drop(store);
+    let reopened = store_at(&root.join("store.db"), 7);
+    assert_eq!(reopened.advisory_safety_settings(), SafetySettings::STRICT);
+}
+
+#[test]
 fn linked_sqlite_has_wal_reset_fix() {
     let (_root, store) = tmp_store(7);
     let version: String = store

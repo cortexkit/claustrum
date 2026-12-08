@@ -58,6 +58,7 @@ pub use claustrum_model::record;
 pub use claustrum_providers::refresh_adapters;
 pub mod resolver;
 pub use claustrum_model::secret;
+pub mod settings;
 pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

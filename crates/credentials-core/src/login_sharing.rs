@@ -47,50 +47,16 @@ impl Resolution {
 struct Config {
     #[serde(default = "enabled")]
     login_sharing: bool,
+    // The legacy file may contain these members, but only a daemon-approved
+    // view can change their recorded values.
+    #[serde(rename = "media_keys_for_new_keys")]
+    _media_keys_for_new_keys: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "terminal_widening")]
+    _terminal_widening: Option<serde::de::IgnoredAny>,
 }
 
 fn enabled() -> bool {
     true
-}
-
-pub fn schema() -> serde_json::Value {
-    serde_json::json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Credential Vault",
-        "type": "object", "unevaluatedProperties": false,
-        "properties": {"login_sharing": {
-            "type": "boolean", "default": true,
-            "title": "Share logins with paired computers",
-            "description": "Turn off to stop sharing this computer's logins and remove the logins it received from your other computers.",
-            "x-ck-apply": "live", "x-ck-layers": ["user"],
-            // An everyday on/off choice, so the Settings page shows it at its
-            // simplest level.
-            "x-ck-level": "simple",
-            // Sharing travels between computers through Connected Devices, so
-            // without it this setting does nothing. Apps use this to say why.
-            "x-ck-requires": ["connected-devices/v1"]
-        }}
-    })
-}
-
-/// Review immutable user bytes without consulting the filesystem or process state.
-pub fn review_input(input: &Input) -> Result<subc_config::ReviewedTuple, subc_config::Refusal> {
-    use subc_config::{Layer, LayerValue, Refusal, RefusalCode, Schema, ValidationContext};
-    let invalid = || Refusal::new(RefusalCode::ValueInvalid, "/login_sharing", None);
-    let layers = match input {
-        Input::Missing => vec![],
-        Input::Unreadable(_) => return Err(invalid()),
-        Input::Bytes(bytes) => {
-            let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-            let json = subc_jsonc::jsonc_to_json(text).map_err(|_| invalid())?;
-            // Keep the resolver's duplicate-field rejection; a generic JSON value
-            // would silently discard all but the final occurrence before review.
-            serde_json::from_str::<Config>(&json).map_err(|_| invalid())?;
-            let value = serde_json::from_str(&json).map_err(|_| invalid())?;
-            vec![LayerValue::new(Layer::User, value)]
-        }
-    };
-    Schema::new(schema())?.review_tuple(&layers, &ValidationContext::new(crate::MODULE_ID, None))
 }
 
 /// Reasons contain only a location or a fixed error category, never input text.
@@ -132,6 +98,10 @@ mod tests {
         (r#"{"login_sharing":true}"#, true),
         (r#"{"login_sharing":false}"#, false),
         (
+            r#"{"login_sharing":false,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#,
+            false,
+        ),
+        (
             "{/* comment */\n\"login_sharing\": false, // comment\n}",
             false,
         ),
@@ -172,6 +142,16 @@ mod tests {
     }
 
     #[test]
+    fn login_sharing_legacy_reader_ignores_unapproved_safety_values() {
+        let input = Input::Bytes(
+            br#"{"login_sharing":false,"media_keys_for_new_keys":42,"terminal_widening":null}"#
+                .to_vec(),
+        );
+        assert_eq!(resolve(&input), Resolution::File(false));
+        assert!(crate::settings::review_input(&input).is_err());
+    }
+
+    #[test]
     fn login_sharing_schema_and_resolver_agree_on_the_same_inputs() {
         let inputs = VALID
             .iter()
@@ -187,7 +167,10 @@ mod tests {
                 Input::Bytes(vec![0xff]),
             ]);
         for input in inputs {
-            match (resolve(&input).value(), review_input(&input)) {
+            match (
+                resolve(&input).value(),
+                crate::settings::review_input(&input),
+            ) {
                 (Some(value), Ok(tuple)) => assert_eq!(tuple.effective["login_sharing"], value),
                 (None, Err(_)) => {}
                 other => panic!("resolver/schema disagree: {other:?}"),

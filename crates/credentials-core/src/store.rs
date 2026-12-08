@@ -1351,6 +1351,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
     policy_token_memo: policy_token::ParsedPolicyMemo,
@@ -1805,7 +1806,10 @@ mod plan_tier_store_tests;
 
 #[path = "store_federation.rs"]
 mod federation_store;
+#[path = "store_safety_settings.rs"]
+mod safety_settings;
 pub use federation_store::{HubLoginApply, HubLoginApplyMode, LearnSelfMemberOutcome};
+pub use safety_settings::SafetyLowerings;
 
 #[cfg(test)]
 #[path = "store_federation_tests.rs"]
@@ -1993,6 +1997,7 @@ impl EncryptedStore {
         let encrypted = EncryptedStore {
             store,
             writes: tokio::sync::watch::channel(()).0,
+            safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
             fixture_root: std::sync::OnceLock::new(),
             mapping_gates: Mutex::new(gates),

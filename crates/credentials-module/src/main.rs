@@ -829,8 +829,12 @@ where
         .iter()
         .any(|cap| cap == subc_protocol::config::CONFIG_GATE_CAPABILITY)
     {
-        let (gate, mut ready, task) =
-            config_gate::Gate::start(login_sharing, config_path, egress.control.clone());
+        let (gate, mut ready, task) = config_gate::Gate::start(
+            login_sharing,
+            Arc::clone(surface.store()),
+            config_path,
+            egress.control.clone(),
+        );
         let guard = AbortOnDrop(task);
         // Keep reading config replies, reviews and probes during startup, but do not
         // expose routes or start federation until the first delivery has settled.
@@ -853,6 +857,7 @@ where
     } else {
         // Older daemons do not deliver configuration: only this branch reads and
         // polls the file. Gate refusals must never fall back to unapproved bytes.
+        tracing::warn!(target: "federation", "daemon does not support config.gate; recorded safety settings retained");
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;

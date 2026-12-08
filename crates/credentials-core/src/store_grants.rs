@@ -14,7 +14,7 @@ fn enrolled_name(conn: &rusqlite::Connection, token: &str) -> rusqlite::Result<O
     Ok(enrollment::find_live_enrollment_by_hash(conn, &hash)?.map(|(_, name, _)| name))
 }
 
-fn exact_only_key(id: &str) -> bool {
+pub(super) fn exact_only_key(id: &str) -> bool {
     crate::federation::is_bus_key_id(id) || crate::federation::is_bus_seal_key_id(id)
 }
 

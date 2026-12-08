@@ -17,6 +17,7 @@
 
 pub mod admin_auth;
 pub mod admin_ops;
+pub use store::admin_widening;
 pub mod agent_policy;
 pub use claustrum_model::agent_secret;
 pub use claustrum_providers::apns;

@@ -148,7 +148,7 @@ impl EncryptedStore {
     }
 }
 
-fn settings_ref_sets_from_conn(
+pub(super) fn settings_ref_sets_from_conn(
     conn: &rusqlite::Connection,
 ) -> rusqlite::Result<SettingsRefListing> {
     let mut listing = SettingsRefListing::default();

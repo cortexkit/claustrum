@@ -67,6 +67,8 @@ mod migrations;
 #[path = "store_enrollment.rs"]
 mod enrollment;
 
+#[path = "admin_widening.rs"]
+pub mod admin_widening;
 #[path = "store_grants.rs"]
 mod grants;
 

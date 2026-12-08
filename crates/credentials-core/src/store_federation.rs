@@ -2849,7 +2849,9 @@ fn vault_sharing_diff<'a>(
     (created, revoked)
 }
 
-fn member_grants_conn(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MemberGrant>> {
+pub(super) fn member_grants_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<MemberGrant>> {
     let version = read_schema_version(conn)?;
     if version < MEMBER_GRANTS_SCHEMA_VERSION {
         return Ok(Vec::new());

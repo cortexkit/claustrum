@@ -14,8 +14,16 @@ const ENGRAM_RECOVERY_COPY_INFO: &[u8] = b"engram/recovery-copy/v1";
 
 /// Return the non-secret recovery key id as 32 lowercase hex characters.
 pub fn recovery_key_id(key: &RecoveryKey) -> String {
+    recovery_key_id_hex(&recovery_key_id_bytes(key))
+}
+
+pub(crate) fn recovery_key_id_bytes(key: &RecoveryKey) -> [u8; 16] {
     let mut id = [0; 16];
     expand(key, RECOVERY_KEY_ID_INFO, &mut id);
+    id
+}
+
+pub(super) fn recovery_key_id_hex(id: &[u8; 16]) -> String {
     let mut hex = String::with_capacity(id.len() * 2);
     for byte in id {
         let _ = write!(hex, "{byte:02x}");

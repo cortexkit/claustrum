@@ -9,6 +9,7 @@ mod bip39_english;
 mod derive;
 mod export_file;
 mod heal;
+mod passkey_file;
 pub mod recover;
 mod rotate;
 mod rows;
@@ -29,6 +30,11 @@ pub use export_file::{
     read_export_file, seal_export_file, ExportFile, ExportSealError, RecoveryFileInvalid,
 };
 pub use heal::{heal_recovery, RecoveryHealError};
+pub use passkey_file::{
+    read_passkey_file, seal_passkey_file, validate_passkey_credential_id, PasskeyFile,
+    PasskeySealError, PASSKEY_CREDENTIAL_ID_MAX_BYTES, PASSKEY_FILE_READ_CAP_BYTES,
+    PASSKEY_FILE_TAG, PASSKEY_RP_ID,
+};
 pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
 pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
 pub use rows::{

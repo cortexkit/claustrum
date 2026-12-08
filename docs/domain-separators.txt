@@ -55,6 +55,8 @@ crates/credentials-core/src/recovery/derive.rs claustrum/master-key-wrap/v1 clau
 crates/credentials-core/src/recovery/derive.rs claustrum/recovery-key-id/v1 claustrum/recovery-key-id/v1
 crates/credentials-core/src/recovery/derive.rs engram/recovery-copy/v1 engram/recovery-copy/v1
 crates/credentials-core/src/recovery/export_file.rs ck-recovery-export/v1\n ck-recovery-export/v1\n
+crates/credentials-core/src/recovery/passkey_file.rs ck-recovery-passkey/v1\n ck-recovery-passkey/v1\n
+crates/credentials-core/src/recovery/passkey_file.rs claustrum/passkey-recovery/v1 claustrum/passkey-recovery/v1
 crates/credentials-core/src/recovery/wrap_file.rs ck-recovery-wrap/v1\n ck-recovery-wrap/v1\n
 crates/credentials-core/src/signing.rs TLS\x201.3,\x20server\x20CertificateVerify\0 TLS\x201.3,\x20server\x20CertificateVerify\0
 crates/credentials-core/src/store.rs cortexkit-credentials/refresh-token-hash/v1 cortexkit-credentials/refresh-token-hash/v1

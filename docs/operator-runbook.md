@@ -877,6 +877,8 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs the computer's check. |
 
+The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait for your approval" at Careful and Locked.
+
 Change these user settings through setup or the Safety level picker, or use the
 [daemon's config approval workflow](#keep-this-computers-vault-separate). The vault
 records the values the daemon delivers through its config gate; it never reads these

@@ -441,13 +441,21 @@ const MEDIA_SCHEMA: &str = concat!(
     r#"{"default":"automatic","description":"Choose whether a new provider key joins the voice-and-media "#,
     r#"group at once or asks first; keys you already have keep their groups.","enum":["automatic","ask"],"#,
     r#""title":"Voice and media keys","type":"string","x-ck-apply":"live","x-ck-bound":"raise_only","#,
-    r#""x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"]}"#,
+    r#""x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"],"x-ck-safety":{"#,
+    r#""balanced":{"line":"New provider keys can pay for voice and media","value":"automatic"},"#,
+    r#""careful":{"line":"New provider keys can pay for voice and media","value":"automatic"},"#,
+    r#""locked":{"line":"Each new provider key asks before it pays for voice and media","value":"ask"},"#,
+    r#""open":{"line":"New provider keys can pay for voice and media","value":"automatic"}}}"#,
 );
 const TERMINAL_SCHEMA: &str = concat!(
     r#"{"default":"allowed","description":"Choose whether ck auth changes that give something new access "#,
     r#"apply at once or wait for this computer's check.","enum":["allowed","approve"],"#,
     r#""title":"Approval for ck auth changes that widen access","type":"string","x-ck-apply":"live","#,
-    r#""x-ck-bound":"raise_only","x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"]}"#,
+    r#""x-ck-bound":"raise_only","x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"],"x-ck-safety":{"#,
+    r#""balanced":{"line":"Access changes from ck auth apply at once","value":"allowed"},"#,
+    r#""careful":{"line":"Access changes from ck auth wait for your approval","value":"approve"},"#,
+    r#""locked":{"line":"Access changes from ck auth wait for your approval","value":"approve"},"#,
+    r#""open":{"line":"Access changes from ck auth apply at once","value":"allowed"}}}"#,
 );
 
 #[test]

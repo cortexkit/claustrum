@@ -95,14 +95,26 @@ pub fn schema() -> Value {
                 "title": "Voice and media keys",
                 "description": "Choose whether a new provider key joins the voice-and-media group at once or asks first; keys you already have keep their groups.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["automatic", "ask"],
-                "x-ck-apply": "live", "x-ck-layers": ["user"]
+                "x-ck-apply": "live", "x-ck-layers": ["user"],
+                "x-ck-safety": {
+                    "open": {"value": "automatic", "line": "New provider keys can pay for voice and media"},
+                    "balanced": {"value": "automatic", "line": "New provider keys can pay for voice and media"},
+                    "careful": {"value": "automatic", "line": "New provider keys can pay for voice and media"},
+                    "locked": {"value": "ask", "line": "Each new provider key asks before it pays for voice and media"}
+                }
             },
             "terminal_widening": {
                 "type": "string", "enum": ["allowed", "approve"], "default": "allowed",
                 "title": "Approval for ck auth changes that widen access",
                 "description": "Choose whether ck auth changes that give something new access apply at once or wait for this computer's check.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["allowed", "approve"],
-                "x-ck-apply": "live", "x-ck-layers": ["user"]
+                "x-ck-apply": "live", "x-ck-layers": ["user"],
+                "x-ck-safety": {
+                    "open": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
+                    "balanced": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
+                    "careful": {"value": "approve", "line": "Access changes from ck auth wait for your approval"},
+                    "locked": {"value": "approve", "line": "Access changes from ck auth wait for your approval"}
+                }
             }
         }
     })
@@ -155,4 +167,59 @@ pub fn review_input(input: &Input) -> Result<ReviewedTuple, Refusal> {
         }
     };
     Schema::new(schema())?.review_tuple(&layers, &ValidationContext::new(crate::MODULE_ID, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The Safety level picker drives both settings through the per-level marks,
+    // so each level must name a value the setting itself accepts, and the levels
+    // must never step back down the setting's own strictness order.
+    #[test]
+    fn safety_marks_use_known_values_and_never_step_down() {
+        let schema = schema();
+        for name in [MEDIA_KEYS_FOR_NEW_KEYS, TERMINAL_WIDENING] {
+            let setting = &schema["properties"][name];
+            let ordering: Vec<String> =
+                serde_json::from_value(setting["x-ck-ordering"].clone()).unwrap();
+            let safety = setting["x-ck-safety"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{name} has no x-ck-safety marks"));
+            let mut levels: Vec<&str> = safety.keys().map(String::as_str).collect();
+            levels.sort_unstable();
+            assert_eq!(
+                levels,
+                vec!["balanced", "careful", "locked", "open"],
+                "{name} must mark exactly the four safety levels",
+            );
+            let rank = |value: &str| {
+                ordering
+                    .iter()
+                    .position(|member| member == value)
+                    .unwrap_or_else(|| panic!("{name} marks an unknown value {value:?}"))
+            };
+            let mut previous = 0;
+            for level in ["open", "balanced", "careful", "locked"] {
+                let marked = &safety[level];
+                let value = marked["value"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}/{level} has no string value"));
+                assert!(
+                    setting["enum"]
+                        .as_array()
+                        .expect("{name} has no enum")
+                        .iter()
+                        .any(|member| member.as_str() == Some(value)),
+                    "{name}/{level} value {value:?} is not a member of the setting enum",
+                );
+                let here = rank(value);
+                assert!(
+                    here >= previous,
+                    "{name}/{level} value {value:?} steps down the x-ck-ordering",
+                );
+                previous = here;
+            }
+        }
+    }
 }

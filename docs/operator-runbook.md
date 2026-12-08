@@ -1297,6 +1297,12 @@ ck auth usable       # which credentials can still serve or refresh
 None of these prints a secret. They read the running daemon when one is up and fall back to
 the store directly when it is not.
 
+For scripts, `ck auth status --json` prints one object on stdout: `status`, `serving`,
+`total`, `safety` (with `media_keys_for_new_keys` and `terminal_widening`),
+`recovery_key_id` (32 lowercase hex characters, or `null`),
+`recovery_change_pending` (a boolean), and `recovery_wrap` (`ok`, `missing`,
+or `unreadable` when a recovery key is kept, otherwise `null`).
+
 `status` reports the same health the supervisor probes:
 
 | status | meaning | what to do |

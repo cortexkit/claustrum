@@ -36,7 +36,7 @@ pub use rows::{
     PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,
     RecoveryTransaction,
 };
-pub use status::status_lines;
+pub use status::{read_status, status_lines, RecoveryStatus, RecoveryWrapStatus};
 pub use words::{encode_words, read_words, RecoveryInputInvalid};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

@@ -1261,8 +1261,13 @@ mod connectors_contract {
                 "policy.approve_action" | "access.approve" => None,
                 crate::recovery_passkey_route::SEAL
                 | crate::recovery_create_route::PREPARE
-                | crate::recovery_create_route::CONFIRM => {
+                | crate::recovery_create_route::CONFIRM
+                | crate::recovery_status_route::DISCARD => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
+                    None
+                }
+                crate::recovery_status_route::STATUS => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
                     None
                 }
                 OP_SIGN => Some((GrantOperation::Sign, "credential_id (not handle)", false)),

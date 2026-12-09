@@ -19,7 +19,7 @@ mod vectors_test;
 mod words;
 mod wrap_file;
 
-use crate::{secret::Secret, store::EncryptedStore, usable, MasterKey};
+use crate::{secret::Secret, MasterKey};
 use chacha20poly1305::{aead::AeadInPlace, KeyInit, Tag, XChaCha20Poly1305};
 use claustrum_model::key::KeyId;
 use std::{fs, io, path::Path};
@@ -37,15 +37,19 @@ pub use passkey_file::{
 };
 pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
 pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
+pub(crate) use rows::confirmed_recovery_key_state;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use rows::overwrite_confirmed_recovery_envelope_for_test;
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
-    PendingRecoveryKey, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryRowError,
-    RecoveryTransaction,
+    ConfirmedRecoveryKeyState, PendingRecoveryKey, RecoveryAudit, RecoveryChange,
+    RecoveryChangeActor, RecoveryRowError, RecoveryTransaction,
 };
-pub use status::{read_status, status_lines, RecoveryStatus, RecoveryWrapStatus};
+pub(crate) use status::read_status_with_context;
+pub use status::{
+    read_status, read_status_with_fleet, status_lines, RecoveryStatus, RecoveryWrapStatus,
+};
 pub use words::{encode_words, read_words, RecoveryInputInvalid};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -80,24 +84,6 @@ pub fn generate_recovery_key() -> Result<RecoveryKey, getrandom::Error> {
     let mut bytes = Zeroizing::new([0; ENTROPY_BYTES]);
     getrandom::getrandom(bytes.as_mut_slice())?;
     Ok(Secret::new(*bytes))
-}
-
-pub(crate) fn repair_pending_change(
-    data_dir: &Path,
-    store: &EncryptedStore,
-    master_key: &MasterKey,
-) -> io::Result<()> {
-    let conn = usable::open_store_read_only(&data_dir.join("store.db"))
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    match read_recovery_key(&conn, master_key) {
-        Ok(Some(confirmed)) => write_wrap_file(data_dir, &confirmed, master_key)?,
-        Ok(None) | Err(RecoveryRowError::Unreadable) => (),
-        Err(error) => return Err(io::Error::other(error)),
-    }
-    // If repair is interrupted before this commit, the confirmed words must already open the wrap.
-    store
-        .discard_pending_recovery_key()
-        .map_err(io::Error::other)
 }
 
 /// Remove obsolete named wraps after a replacement commits. Leave unrelated files alone.

@@ -13,6 +13,7 @@ mod terminal_cli;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
+    audit::AuditOp,
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     recovery::{
         self, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapRead,
@@ -189,9 +190,17 @@ impl Vault {
         }
     }
 
-    fn assert_changes(&self, expected: &[(&str, &RecoveryKey)]) {
-        let changes: Vec<_> = read_audit_read_only(&self.db(), None)
+    fn assert_changes(&self, expected: &[(&str, &RecoveryKey)], expected_discard: bool) {
+        let (discards, others): (Vec<_>, Vec<_>) = read_audit_read_only(&self.db(), None)
             .unwrap()
+            .into_iter()
+            .partition(|row| row.op == AuditOp::RecoveryKeyChangeDiscarded.as_str());
+        assert_eq!(discards.len(), usize::from(expected_discard));
+        for discard in discards {
+            assert_eq!(discard.actor, "offline-cli");
+            assert!(discard.payload_hash.is_none());
+        }
+        let changes: Vec<_> = others
             .into_iter()
             .filter(|row| row.op.starts_with("recovery_key_"))
             .map(|row| (row.op, row.payload_hash.unwrap()))
@@ -564,7 +573,13 @@ fn exercise_cut(name: &str, cut: Cut) {
             Some(&a)
         }
     };
-    original.assert_changes(&before);
+    let discarded = matches!(
+        cut,
+        Cut::Discard {
+            pending_deleted: true
+        }
+    );
+    original.assert_changes(&before, discarded);
     let mut after = before;
     if let Some(change) = completed_change {
         if !matches!(cut, Cut::Change(_, ChangeCut::Confirmed)) {
@@ -584,7 +599,7 @@ fn exercise_cut(name: &str, cut: Cut) {
         assert_confirmed(&copy, Some(kept));
         // An import after wrap publish must be recorded as imported on the copy
         // too, not as a first create just because its confirmed row was absent.
-        copy.assert_changes(&after);
+        copy.assert_changes(&after, discarded);
         assert_contents(&copy);
     } else {
         let output = copy.command(&["recover"]).output().unwrap();
@@ -629,7 +644,7 @@ fn exercise_cut(name: &str, cut: Cut) {
             "the repaired original still accepts B"
         );
     }
-    original.assert_changes(&after);
+    original.assert_changes(&after, discarded);
     assert_contents(&original);
 
     let status = original.command(&["status"]).output().unwrap();

@@ -76,6 +76,7 @@ mod recovery_create_route;
 mod recovery_create_table;
 mod recovery_passkey_route;
 mod recovery_route;
+mod recovery_status_route;
 mod secret_phone;
 mod secret_use;
 #[cfg(test)]
@@ -267,6 +268,11 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     (recovery_passkey_route::SEAL, "Make a passkey recovery file"),
     (recovery_create_route::PREPARE, "Prepare a recovery key"),
     (recovery_create_route::CONFIRM, "Keep a recovery key"),
+    (recovery_status_route::STATUS, "Show recovery key status"),
+    (
+        recovery_status_route::DISCARD,
+        "Discard unfinished recovery key change",
+    ),
     ("auth.enroll_propose", "Ask to connect a plugin"),
     ("auth.enroll_poll", "Check a plugin connection"),
     ("auth.enroll_rotate", "Replace a plugin's access key"),
@@ -1746,6 +1752,8 @@ async fn handle_frame(
                         | recovery_passkey_route::SEAL
                         | recovery_create_route::PREPARE
                         | recovery_create_route::CONFIRM
+                        | recovery_status_route::STATUS
+                        | recovery_status_route::DISCARD
                 ) || github_installations::is_picker_op(&r.method)
             }) {
                 let bind =
@@ -2351,6 +2359,8 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_passkey_route::SEAL
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
+                | recovery_status_route::STATUS
+                | recovery_status_route::DISCARD
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2869,6 +2879,11 @@ async fn serve_operator(
         recovery_create_route::prepare(surface, routes, header, bind, admin, &params).await
     } else if method == recovery_create_route::CONFIRM {
         recovery_create_route::confirm(surface, routes, header, bind, admin, &params).await
+    } else if matches!(
+        method.as_str(),
+        recovery_status_route::STATUS | recovery_status_route::DISCARD
+    ) {
+        recovery_status_route::serve(&method, surface, routes, header, bind, admin, &params).await
     } else {
         access_request::serve(
             &method,
@@ -4190,6 +4205,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_confirm".into(), description: Some("Keep a prepared recovery key in this vault.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
                 description: Some("Start a plugin's request to use this vault.".to_string()),
@@ -4920,6 +4937,11 @@ mod tests {
             ("recovery.passkey_seal", "Make a passkey recovery file"),
             ("recovery.key_create_prepare", "Prepare a recovery key"),
             ("recovery.key_create_confirm", "Keep a recovery key"),
+            ("recovery.status", "Show recovery key status"),
+            (
+                "recovery.key_change_discard",
+                "Discard unfinished recovery key change",
+            ),
             ("auth.enroll_propose", "Ask to connect a plugin"),
             ("auth.enroll_poll", "Check a plugin connection"),
             ("auth.enroll_rotate", "Replace a plugin's access key"),

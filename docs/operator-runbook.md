@@ -1517,6 +1517,7 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |
+| `recovery_key_change_discarded` | Discard an unfinished recovery-key change without keeping a new key. The pending deletion and audit row commit together; the actor is the repairing CLI or `operator_app:alfonso-desktop`. |
 | `refresh_commit` | Commit new tokens from a vault-owned refresh. |
 | `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |
@@ -1853,9 +1854,9 @@ matches their id; discard them only if this post-restart status reports
 be read, keep waiting; if the change is still pending after restart, use the
 terminal repair below. That repair voids the words from the desktop attempt.
 
-On Linux and Windows, or to replace an unreadable key on any platform, use
-`ck auth recovery-key create` in a terminal. Add `--replace` when replacing a
-kept key. The phone cannot create or replace a key.
+Where desktop approval is unavailable, use `ck auth recovery-key create` in a
+terminal. Add `--replace` when replacing a kept key, including an unreadable
+one. The phone cannot create or replace a key.
 
 **When running `ck auth recover` or a `ck auth recovery-key` subcommand (`create`,
 `export`, `import`) yourself, stop the `claustrum` vault module in the supervisor first.**
@@ -1884,6 +1885,10 @@ module again and run `ck auth recovery-key create --replace --discard-pending` a
 that vault. The command discards the unfinished change, restoring the wrap for the
 previously confirmed key if it can, then starts a new replacement. Save the new words
 and confirm `done` as for `create`.
+
+The Alfonso desktop app can make both repairs with the vault running: discard
+an unfinished change without creating a key, or replace a kept key that the
+vault cannot open. Both repairs require this computer's confirmation.
 
 `export` writes a new file outside the vault data directory, in an existing parent
 directory. It won't overwrite a file. Enter a strong passphrase of at least 12 characters

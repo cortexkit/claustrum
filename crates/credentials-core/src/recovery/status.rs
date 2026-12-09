@@ -1,11 +1,19 @@
-use super::{has_pending_recovery_key, has_recovery_key, read_wrap_file, WrapRead};
-use crate::{audit::AuditOp, usable};
+use super::{
+    has_pending_recovery_key, has_recovery_key, read_recovery_key, read_wrap_file, recovery_key_id,
+    RecoveryRowError, WrapRead,
+};
+use crate::{audit::AuditOp, federation::is_lower_hex_16_bytes, usable, MasterKey};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::{io, path::Path};
 
 pub struct RecoveryStatus {
     pub key_id: Option<String>,
     pub change_pending: bool,
     pub wrap: Option<RecoveryWrapStatus>,
+    pub unreadable: bool,
+    pub kept_at_ms: Option<i64>,
+    pub fleet_key_id: Option<String>,
+    pub fleet_key_conflict: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -28,41 +36,54 @@ impl RecoveryWrapStatus {
 
 /// Read the recovery portion of status from plaintext only, without key access or a lease.
 pub fn read_status(data_dir: &Path) -> io::Result<RecoveryStatus> {
+    read_status_with_fleet(data_dir, (None, false))
+}
+
+/// Read plaintext recovery status and include any fleet information supplied by the live module.
+pub fn read_status_with_fleet(
+    data_dir: &Path,
+    fleet: (Option<&str>, bool),
+) -> io::Result<RecoveryStatus> {
+    read_status_with_context(data_dir, fleet, None)
+}
+
+pub(crate) fn read_status_with_context(
+    data_dir: &Path,
+    (fleet_key_id, fleet_key_conflict): (Option<&str>, bool),
+    master_key: Option<&MasterKey>,
+) -> io::Result<RecoveryStatus> {
     let mut conn = usable::open_store_read_only(&data_dir.join("store.db"))
         .map_err(|error| io::Error::other(error.to_string()))?;
-    // Read the row flags and audit id in one snapshot so a concurrent confirmation
+    // Read the key state and audit in one snapshot so a concurrent confirmation
     // cannot make status pair the new confirmed row with an older audit id.
     let read = conn.transaction().map_err(io::Error::other)?;
     let confirmed = has_recovery_key(&read).map_err(io::Error::other)?;
     let change_pending = has_pending_recovery_key(&read).map_err(io::Error::other)?;
-    let key_id = if confirmed {
-        let id: String = read
-            .query_row(
-                "SELECT payload_hash FROM audit_log WHERE op IN (?1, ?2, ?3) \
-                 ORDER BY seq DESC LIMIT 1",
-                [
-                    AuditOp::RecoveryKeyCreated.as_str(),
-                    AuditOp::RecoveryKeyReplaced.as_str(),
-                    AuditOp::RecoveryKeyImported.as_str(),
-                ],
-                |row| row.get(0),
-            )
-            .map_err(io::Error::other)?;
-        if id.len() != 32
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+    let (key_id, kept_at_ms, unreadable) = if let Some(master_key) = master_key {
+        match read_recovery_key(&read, master_key) {
+            Ok(Some(key)) => {
+                let id = recovery_key_id(&key);
+                let kept_at = kept_audit(&read, Some(&id), |row| row.get(1))?;
+                (Some(id), kept_at, false)
+            }
+            Ok(None) => (None, None, false),
+            Err(RecoveryRowError::Unreadable) => (None, None, true),
+            Err(error) => return Err(io::Error::other(error)),
+        }
+    } else if confirmed {
+        let id: String = kept_audit(&read, None, |row| row.get(0))?
+            .ok_or_else(|| io::Error::other(rusqlite::Error::QueryReturnedNoRows))?;
+        if !is_lower_hex_16_bytes(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid recovery key id",
             ));
         }
-        Some(id)
+        (Some(id), None, false)
     } else {
-        None
+        (None, None, false)
     };
-    let wrap = confirmed.then(|| {
+    let wrap = (master_key.is_none() && confirmed).then(|| {
         // Status checks the structure and public header id, not whether the wrap opens.
         let key_id = usable::read_db_key_id_read_only(&read);
         match key_id.map(|id| read_wrap_file(data_dir, id)) {
@@ -77,7 +98,35 @@ pub fn read_status(data_dir: &Path) -> io::Result<RecoveryStatus> {
         key_id,
         change_pending,
         wrap,
+        unreadable,
+        kept_at_ms,
+        fleet_key_id: fleet_key_id
+            .filter(|id| !fleet_key_conflict && is_lower_hex_16_bytes(id))
+            .map(str::to_owned),
+        fleet_key_conflict,
     })
+}
+
+fn kept_audit<T>(
+    conn: &Connection,
+    current_id: Option<&str>,
+    decode: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> io::Result<Option<T>> {
+    // The keyless CLI needs the last kept id, not the timestamp. A live read
+    // can report the time only for the specific key it opened.
+    conn.query_row(
+        "SELECT payload_hash, ts_ms FROM audit_log WHERE op IN (?1, ?2, ?3) \
+         AND (?4 IS NULL OR payload_hash = ?4) ORDER BY seq DESC LIMIT 1",
+        params![
+            AuditOp::RecoveryKeyCreated.as_str(),
+            AuditOp::RecoveryKeyReplaced.as_str(),
+            AuditOp::RecoveryKeyImported.as_str(),
+            current_id,
+        ],
+        decode,
+    )
+    .optional()
+    .map_err(io::Error::other)
 }
 
 impl RecoveryStatus {

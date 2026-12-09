@@ -9,7 +9,7 @@ use std::{
 use credentials_core::{
     recovery::{
         encode_words, generate_recovery_key, has_recovery_key, prune_other_wraps, recovery_key_id,
-        RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
+        RecoveryChange, RecoveryChangeActor, RecoveryKey,
     },
     store::EncryptedStore,
     usable::open_store_read_only,
@@ -22,7 +22,7 @@ use crate::{
     admin_surface::AdminSurface,
     blocking_task, desktop_confirm, operator_admission,
     read_surface::ReadSurface,
-    recovery_create_table::{CreateRequest, CREATE_REQUEST_LIFETIME_LIMIT_MS},
+    recovery_create_table::{CreateRequest, RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
     RouteEpochs,
 };
 
@@ -32,20 +32,20 @@ pub(crate) const NO_KEY_DETAIL: &str = "no recovery key kept: run ck auth recove
 const ACTOR: RecoveryChangeActor = RecoveryChangeActor::AlfonsoDesktop;
 
 #[derive(Debug, PartialEq, Eq)]
-enum Refusal {
+pub(crate) enum Refusal {
     InvalidParams,
     RequestUnknown,
     KeyMismatch,
     Unfinished,
     KeyExists,
     NoRecoveryKey,
-    Unreadable,
+    NoRecoveryChange,
     KeyChanged,
     Store,
 }
 
 impl Refusal {
-    fn body(self) -> Value {
+    pub(crate) fn body(self) -> Value {
         let (code, class) = match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
             Self::RequestUnknown => ("request_unknown", "permanent"),
@@ -53,7 +53,7 @@ impl Refusal {
             Self::Unfinished => ("recovery_change_unfinished", "transient"),
             Self::KeyExists => ("recovery_key_exists", "permanent"),
             Self::NoRecoveryKey => ("no_recovery_key", "permanent"),
-            Self::Unreadable => ("recovery_key_unreadable", "permanent"),
+            Self::NoRecoveryChange => ("no_recovery_change", "permanent"),
             Self::KeyChanged => ("recovery_key_changed", "permanent"),
             Self::Store => ("store_error", "transient"),
         };
@@ -107,10 +107,10 @@ pub(crate) async fn prepare(
     };
 
     bind.while_live(&routes.0, || ())?;
-    let summary = if replace {
-        "Replace this vault's recovery key"
-    } else {
-        "Create a recovery key for this vault"
+    let summary = match &baseline {
+        RecoveryBaseline::NoKey => "Create a recovery key for this vault",
+        RecoveryBaseline::Readable(_) => "Replace this vault's recovery key",
+        RecoveryBaseline::Unreadable(_) => "Replace this vault's unreadable recovery key",
     };
     let prompt = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
     if let Err(refusal) =
@@ -120,7 +120,7 @@ pub(crate) async fn prepare(
     }
 
     let checked = blocking_task(move || {
-        check_baseline(&store, baseline.as_deref())?;
+        check_baseline(&store, &baseline)?;
         let key = generate_recovery_key().map_err(|_| Refusal::Store)?;
         Ok((baseline, key))
     })
@@ -148,15 +148,17 @@ fn preflight(
     store: &EncryptedStore,
     data_dir: &Path,
     replace: bool,
-) -> Result<Option<String>, Refusal> {
+) -> Result<RecoveryBaseline, Refusal> {
     require_no_pending(store)?;
     if replace {
-        let id = confirmed_id(store)?.ok_or(Refusal::NoRecoveryKey)?;
-        Ok(Some(id))
+        match confirmed_baseline(store)? {
+            RecoveryBaseline::NoKey => Err(Refusal::NoRecoveryKey),
+            baseline => Ok(baseline),
+        }
     } else if confirmed_exists(data_dir)? {
         Err(Refusal::KeyExists)
     } else {
-        Ok(None)
+        Ok(RecoveryBaseline::NoKey)
     }
 }
 
@@ -164,7 +166,7 @@ fn prepare_reply(
     routes: &RouteEpochs,
     key: RecoveryKey,
     replace: bool,
-    baseline: Option<String>,
+    baseline: RecoveryBaseline,
 ) -> Result<Value, Refusal> {
     let mut id = [0; 16];
     SystemRandom::new()
@@ -198,19 +200,15 @@ fn require_no_pending(store: &EncryptedStore) -> Result<(), Refusal> {
     }
 }
 
-fn confirmed_id(store: &EncryptedStore) -> Result<Option<String>, Refusal> {
+fn confirmed_baseline(store: &EncryptedStore) -> Result<RecoveryBaseline, Refusal> {
     store
-        .read_confirmed_recovery_key()
-        .map_err(|error| match error {
-            RecoveryRowError::Unreadable => Refusal::Unreadable,
-            _ => Refusal::Store,
-        })
-        .map(|key| key.as_ref().map(recovery_key_id))
+        .confirmed_recovery_key_state()
+        .map_err(|_| Refusal::Store)
 }
 
-fn check_baseline(store: &EncryptedStore, baseline: Option<&str>) -> Result<(), Refusal> {
+fn check_baseline(store: &EncryptedStore, baseline: &RecoveryBaseline) -> Result<(), Refusal> {
     require_no_pending(store)?;
-    if confirmed_id(store)?.as_deref() != baseline {
+    if &confirmed_baseline(store)? != baseline {
         return Err(Refusal::KeyChanged);
     }
     Ok(())
@@ -277,7 +275,7 @@ pub(crate) async fn confirm(
     )
 }
 
-fn require_lease(store: &EncryptedStore) -> Result<(), Refusal> {
+pub(crate) fn require_lease(store: &EncryptedStore) -> Result<(), Refusal> {
     if store.is_fenced_out() {
         Err(Refusal::Unfinished)
     } else {
@@ -294,7 +292,7 @@ fn keep_key(
 ) -> Result<(), Refusal> {
     let store = surface.store();
     require_lease(store)?;
-    if let Err(refusal) = check_baseline(store, request.baseline.as_deref()) {
+    if let Err(refusal) = check_baseline(store, &request.baseline) {
         require_lease(store)?;
         return Err(refusal);
     }
@@ -362,9 +360,11 @@ fn stage_and_commit(
         // Heal can keep or discard the pending row and then fail checking the kept wrap.
         // Only a conclusive read can tell the caller it is safe to discard the words.
         require_no_pending(store).map_err(|_| Refusal::Unfinished)?;
-        let kept = confirmed_id(store).map_err(|_| Refusal::Unfinished)?;
+        let kept = store
+            .read_confirmed_recovery_key()
+            .map_err(|_| Refusal::Unfinished)?;
         require_lease(store)?;
-        if kept.as_deref() != Some(id) {
+        if kept.as_ref().map(recovery_key_id).as_deref() != Some(id) {
             return Err(Refusal::Store);
         }
     }
@@ -379,6 +379,10 @@ fn stage_and_commit(
 
 #[cfg(test)]
 mod tests {
+    mod status_tests {
+        include!("../tests/support/recovery_status.rs");
+    }
+
     use super::*;
     use std::{
         fs,
@@ -506,9 +510,13 @@ mod tests {
     }
 
     fn damage_confirmed_row(dir: &Path) {
+        overwrite_confirmed_row(dir, b"damaged fixture");
+    }
+
+    fn overwrite_confirmed_row(dir: &Path, envelope: &[u8]) {
         let conn = rusqlite::Connection::open(dir.join("store.db")).unwrap();
         assert_eq!(
-            overwrite_confirmed_recovery_envelope_for_test(&conn, b"damaged fixture").unwrap(),
+            overwrite_confirmed_recovery_envelope_for_test(&conn, envelope).unwrap(),
             1
         );
     }
@@ -882,7 +890,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_checks_admission_then_params_pending_existence_and_readability() {
+    async fn prepare_checks_admission_then_params_pending_and_existence() {
         let rig = Rig::new(ConfirmHooks::default());
         rig.bind(2, 1, None);
         let unstamped = reply(
@@ -909,12 +917,6 @@ mod tests {
             "recovery_key_exists",
             "permanent",
         );
-        assert_refusal(
-            prepare(json!({"replace":true})).await,
-            "recovery_key_unreadable",
-            "permanent",
-        );
-
         sql(
             rig.dir(),
             "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope",
@@ -945,6 +947,98 @@ mod tests {
                 "recovery_change_unfinished",
                 "transient",
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn replace_an_unreadable_key_publishes_and_keeps_a_new_key() {
+        use crate::recovery_status_route::STATUS;
+
+        let rig = Rig::new(ConfirmHooks {
+            after_stage: Some(Box::new(|store| {
+                assert!(store.has_pending_recovery_key().unwrap())
+            })),
+            ..Default::default()
+        });
+        let old = rig.seed_key();
+        damage_confirmed_row(rig.dir());
+        let status =
+            || async { result(rig.dispatch(STATUS, DESKTOP, 1, json!({})).await, 1).await };
+        assert_eq!(status().await["recovery_key_unreadable"], true);
+
+        let mut prompts = rig.prompts();
+        let mut replies = rig
+            .dispatch(PREPARE, DESKTOP, 1, json!({"replace":true}))
+            .await;
+        approve(
+            expect_prompt(
+                &mut prompts,
+                &mut replies,
+                "Replace this vault's unreadable recovery key",
+                1,
+            )
+            .await,
+        );
+        let mut prepared = result(replies, 1).await;
+        let key = opened_key(&mut prepared);
+        let id = recovery_key_id(&key);
+        assert_ne!(id, old);
+        assert_eq!(rig.confirm(&prepared).await, json!({"recovery_key_id": id}));
+        assert_wrap_opens(&rig, &key);
+        let audit = rig.store.read_audit(None).unwrap();
+        let replaced = audit
+            .iter()
+            .find(|row| row.op == "recovery_key_replaced")
+            .unwrap();
+        assert_eq!(replaced.actor, "operator_app:alfonso-desktop");
+        assert_eq!(replaced.payload_hash.as_deref(), Some(id.as_str()));
+        let report = status().await;
+        assert_eq!(report["recovery_key_id"], id);
+        assert_eq!(report["recovery_key_unreadable"], false);
+        assert_eq!(report["recovery_change_pending"], false);
+        assert_eq!(report["kept_at_ms"], replaced.ts_ms);
+    }
+
+    #[tokio::test]
+    async fn unreadable_replacement_checks_its_digest_after_approval_and_at_confirm() {
+        for change_during_approval in [true, false] {
+            let rig = Rig::new(ConfirmHooks::default());
+            rig.seed_key();
+            damage_confirmed_row(rig.dir());
+            let mut prompts = rig.prompts();
+            let mut replies = rig
+                .dispatch(PREPARE, DESKTOP, 1, json!({"replace":true}))
+                .await;
+            let answer = expect_prompt(
+                &mut prompts,
+                &mut replies,
+                "Replace this vault's unreadable recovery key",
+                1,
+            )
+            .await;
+            let change = || overwrite_confirmed_row(rig.dir(), b"differently damaged fixture");
+            let before = rig.store.audit_tip().unwrap();
+            if change_during_approval {
+                change();
+                approve(answer);
+                assert_refusal(
+                    result(replies, 1).await,
+                    "recovery_key_changed",
+                    "permanent",
+                );
+            } else {
+                approve(answer);
+                let prepared = result(replies, 1).await;
+                assert!(confirm_ids(&params(&prepared)).is_some());
+                change();
+                assert_refusal(
+                    rig.confirm(&prepared).await,
+                    "recovery_key_changed",
+                    "permanent",
+                );
+            }
+            assert!(!rig.store.has_pending_recovery_key().unwrap());
+            assert_eq!(rig.store.audit_tip().unwrap(), before);
         }
     }
 
@@ -1338,7 +1432,7 @@ mod tests {
             let prepared = rig.prepare(true, &mut prompts).await;
             let (code, class) = if unreadable {
                 damage_confirmed_row(rig.dir());
-                ("recovery_key_unreadable", "permanent")
+                ("recovery_key_changed", "permanent")
             } else {
                 sql(
                     rig.dir(),

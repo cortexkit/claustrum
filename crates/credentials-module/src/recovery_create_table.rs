@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use credentials_core::recovery::ConfirmedRecoveryKeyState as RecoveryBaseline;
 use credentials_core::recovery::RecoveryKey;
 use tokio::sync::watch;
 
@@ -14,7 +15,7 @@ const CREATE_REQUESTS_MAX: usize = 4;
 pub(crate) struct CreateRequest {
     pub(crate) key: RecoveryKey,
     pub(crate) replace: bool,
-    pub(crate) baseline: Option<String>,
+    pub(crate) baseline: RecoveryBaseline,
     #[cfg(test)]
     lifetime: std::sync::Arc<()>,
 }
@@ -90,7 +91,7 @@ impl CreateRequests {
         id: String,
         key: RecoveryKey,
         replace: bool,
-        baseline: Option<String>,
+        baseline: RecoveryBaseline,
     ) -> Result<(), DuplicateRequestId> {
         let (prepared_at, mut entries) = self.lock_open();
         if entries.iter().any(|entry| entry.id == id) {
@@ -173,7 +174,12 @@ mod tests {
 
     fn add(requests: &CreateRequests, id: &str) {
         requests
-            .insert(id.into(), RecoveryKey::new([42; 32]), false, None)
+            .insert(
+                id.into(),
+                RecoveryKey::new([42; 32]),
+                false,
+                RecoveryBaseline::NoKey,
+            )
             .unwrap();
     }
 
@@ -261,7 +267,12 @@ mod tests {
         }
         let first = lifetime(&requests, "first");
         assert_eq!(
-            requests.insert("fourth".into(), RecoveryKey::new([43; 32]), false, None),
+            requests.insert(
+                "fourth".into(),
+                RecoveryKey::new([43; 32]),
+                false,
+                RecoveryBaseline::NoKey
+            ),
             Err(DuplicateRequestId)
         );
         assert_eq!(open_ids(&requests), ["first", "second", "third", "fourth"]);
@@ -279,7 +290,7 @@ mod tests {
                 "request".into(),
                 RecoveryKey::new([87; 32]),
                 true,
-                Some("previous-key-id".into()),
+                RecoveryBaseline::Readable("previous-key-id".into()),
             )
             .unwrap();
         let result = std::thread::scope(|scope| {
@@ -297,7 +308,7 @@ mod tests {
         assert!(claimed.next().is_none());
         assert!(request.key.expose() == &[87; 32]);
         assert!(request.replace);
-        assert_eq!(request.baseline.as_deref(), Some("previous-key-id"));
+        assert!(request.baseline == RecoveryBaseline::Readable("previous-key-id".into()));
         assert!(open_ids(&requests).is_empty());
     }
 
@@ -308,7 +319,9 @@ mod tests {
         let words = encode_words(&key);
         let decimal = format!("{:?}", key.expose());
         let hex = format!("{:x?}", key.expose());
-        requests.insert("id".into(), key, false, None).unwrap();
+        requests
+            .insert("id".into(), key, false, RecoveryBaseline::NoKey)
+            .unwrap();
         let entry_debug = format!("{:?}", requests.lock().front().unwrap());
         for debug in [
             format!("{requests:?}"),

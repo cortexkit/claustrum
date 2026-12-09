@@ -127,6 +127,8 @@ pub enum AuditOp {
     RecoveryKeyCreated,
     /// The vault changed its kept recovery key.
     RecoveryKeyReplaced,
+    /// An operator discarded an unfinished recovery change. No new key was kept.
+    RecoveryKeyChangeDiscarded,
     /// A sealed recovery key was released for publication.
     RecoveryKeyExported,
     /// A recovery key was sealed for a passkey file, whether or not the file was delivered.
@@ -350,6 +352,7 @@ impl AuditOp {
             AuditOp::RotateMasterKey => "rotate_master_key",
             AuditOp::RecoveryKeyCreated => "recovery_key_created",
             AuditOp::RecoveryKeyReplaced => "recovery_key_replaced",
+            AuditOp::RecoveryKeyChangeDiscarded => "recovery_key_change_discarded",
             AuditOp::RecoveryKeyExported => "recovery_key_exported",
             AuditOp::RecoveryKeyPasskeyExported => "recovery_key_passkey_exported",
             AuditOp::RecoveryKeyImported => "recovery_key_imported",
@@ -1145,6 +1148,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::RotateMasterKey => AuditOp::RotateMasterKey.as_str(),
                 AuditOp::RecoveryKeyCreated => AuditOp::RecoveryKeyCreated.as_str(),
                 AuditOp::RecoveryKeyReplaced => AuditOp::RecoveryKeyReplaced.as_str(),
+                AuditOp::RecoveryKeyChangeDiscarded => AuditOp::RecoveryKeyChangeDiscarded.as_str(),
                 AuditOp::RecoveryKeyExported => AuditOp::RecoveryKeyExported.as_str(),
                 AuditOp::RecoveryKeyPasskeyExported => AuditOp::RecoveryKeyPasskeyExported.as_str(),
                 AuditOp::RecoveryKeyImported => AuditOp::RecoveryKeyImported.as_str(),

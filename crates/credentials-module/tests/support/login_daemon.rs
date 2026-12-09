@@ -1411,9 +1411,13 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
         (path, "error=access_denied&state=wrong"),
         ("/other", valid.as_str()),
     ] {
-        assert!(browser_callback(port, path, query)
-            .await
-            .starts_with("HTTP/1.1 400"));
+        let response = browser_callback(port, path, query).await;
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(response.contains("<h1>This sign-in didn't come through</h1>"));
+        assert!(response.contains("Go back to the Alfonso app and start the sign-in again."));
+        assert!(!response.contains("inert-code"));
+        assert!(!response.contains("access_denied"));
+        assert!(!response.contains(&state));
         assert!(watched.try_recv().is_err());
     }
     let result = call(
@@ -1423,9 +1427,23 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
     )
     .await;
     error(&result, "callback_invalid", "permanent");
-    assert!(browser_callback(port, path, &valid)
-        .await
-        .starts_with("HTTP/1.1 200"));
+    let response = browser_callback(port, path, &valid).await;
+    let (headers, page) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200"));
+    assert!(headers
+        .lines()
+        .any(|h| h == "Content-Type: text/html; charset=utf-8"));
+    assert!(headers.lines().any(|h| h == "Connection: close"));
+    assert!(headers.lines().any(|h| h == "Cache-Control: no-store"));
+    let length = headers
+        .lines()
+        .find_map(|h| h.strip_prefix("Content-Length: "))
+        .unwrap();
+    assert_eq!(length.parse::<usize>().unwrap(), page.len());
+    assert!(page.contains("<h1>You can close this tab</h1>"));
+    assert!(page.contains("CortexKit is finishing your sign-in. The Alfonso app shows the result."));
+    assert!(!page.contains("inert-code"));
+    assert!(!page.contains(&state));
     watch_event(&mut watched, 31, done()).await;
     watch_end(&mut watched, 31).await;
     error(

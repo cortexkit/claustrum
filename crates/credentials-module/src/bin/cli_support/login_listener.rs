@@ -18,6 +18,7 @@
 //! - State is checked before acknowledging receipt. The terminal reports the
 //!   outcome of the exchange and the deposit.
 
+use super::login_shared::browser_page::{self, ReturnTo};
 use super::login_shared::{classify_callback, read_request_target, CallbackInput, InvalidCallback};
 pub use super::login_shared::{loopback_bind_addr, redirect_path as callback_path};
 use credentials_core::oauth_login::Callback;
@@ -206,15 +207,9 @@ impl ManifestListener {
                     "/start" => write_response_async(&mut stream, &page).await,
                     MANIFEST_CALLBACK_PATH => {
                         let result = manifest_callback_code(query, expected_state);
-                        let (status, body) = if result.is_ok() {
-                            ("200 OK", "Callback received. Return to the terminal.")
-                        } else {
-                            (
-                                "400 Bad Request",
-                                "Callback refused. Return to the terminal.",
-                            )
-                        };
-                        write_response_async(&mut stream, &manifest_http_response(status, body))
+                        let (status, body) =
+                            browser_page::callback(result.is_ok(), ReturnTo::Terminal);
+                        write_response_async(&mut stream, &manifest_http_response(status, &body))
                             .await;
                         return result;
                     }
@@ -303,45 +298,18 @@ fn wait_for_fragment(
                 )
                 .is_ok()
                 {
-                    write_token_response(&mut stream, true);
+                    write_browser_response(&mut stream, true);
                     return Some(form);
                 }
             }
         }
-        write_token_response(&mut stream, false);
+        write_browser_response(&mut stream, false);
     }
     None
 }
 
-/// Serve only local JavaScript: the browser owns the fragment and posts it back to
-/// the same loopback listener, so the access token never appears in a GET request.
 fn write_fragment_bootstrap(stream: &mut TcpStream) {
-    let body = "<!doctype html><meta charset=\"utf-8\"><title>CortexKit · login</title><script>\
-const fields=new URLSearchParams(location.hash.slice(1));\
-fetch('/auth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:fields.toString()})\
- .then(r=>{if(!r.ok)throw Error();document.body.textContent='Callback received. Return to the terminal.';})\
-.catch(()=>document.body.textContent='Return to the terminal and paste the URL from the address bar.');</script>\
-<p>Completing authentication…</p>";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
-}
-
-fn write_token_response(stream: &mut TcpStream, ok: bool) {
-    let (status, body) = if ok {
-        ("200 OK", "Callback received. Return to the terminal.")
-    } else {
-        ("400 Bad Request", "bad request")
-    };
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.write_all(browser_page::fragment_bootstrap_response().as_bytes());
     let _ = stream.flush();
 }
 
@@ -443,51 +411,54 @@ pub fn validated_callback(raw: &str, expected_state: &str) -> Result<Callback, &
     }
 }
 
-/// Write a small self-contained success/failure page so the browser shows a clean
-/// result instead of a raw connection or a hanging request. Styled (dark, centered
-/// card) because this page is the visible end of every login; no external loads.
 fn write_browser_response(stream: &mut TcpStream, ok: bool) {
     let _ = stream.write_all(browser_response(ok).as_bytes());
     let _ = stream.flush();
 }
 
 fn browser_response(ok: bool) -> String {
-    let status = if ok { "200 OK" } else { "400 Bad Request" };
-    let (title, detail, mark) = if ok {
-        (
-            "Callback received",
-            "Return to the terminal to see whether the login completed.",
-            "\u{2713}",
-        )
-    } else {
-        (
-            "Could not read the login response",
-            "Return to the terminal and paste the URL from the address bar instead.",
-            "!",
-        )
-    };
-    let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>CortexKit \u{b7} login</title>\
-         <style>body{{margin:0;display:flex;align-items:center;justify-content:center;\
-         min-height:100vh;background:#101014;color:#e8e8ea;font-family:-apple-system,system-ui,sans-serif}}\
-         .card{{text-align:center;padding:48px 56px;border:1px solid #2a2a31;border-radius:12px;background:#17171c}}\
-         .mark{{width:64px;height:64px;line-height:64px;margin:0 auto 24px;border-radius:50%;\
-         background:#1e2b1e;color:#7fbf7f;font-size:32px}}h1{{font-size:22px;font-weight:600;margin:0 0 12px}}\
-         p{{margin:0;color:#9a9aa2;font-size:15px}}</style></head><body>\
-         <div class=\"card\"><div class=\"mark\">{mark}</div><h1>{title}</h1><p>{detail}</p></div>\
-         </body></html>"
-    );
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{}",
-        body.len(),
-        body
-    )
+    browser_page::response(ok, ReturnTo::TerminalWithPaste)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn html_body<'a>(response: &'a str, status: &str) -> &'a str {
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            headers.lines().next().unwrap(),
+            format!("HTTP/1.1 {status}")
+        );
+        assert!(headers
+            .lines()
+            .any(|h| h == "Content-Type: text/html; charset=utf-8"));
+        assert!(headers.lines().any(|h| h == "Connection: close"));
+        assert!(headers.lines().any(|h| h == "Cache-Control: no-store"));
+        let length = headers
+            .lines()
+            .find_map(|h| h.strip_prefix("Content-Length: "))
+            .unwrap();
+        assert_eq!(length.parse::<usize>().unwrap(), body.len());
+        body
+    }
+
+    #[test]
+    fn browser_callback_page_has_light_and_dark_palettes_and_no_external_loads() {
+        let response = browser_response(true);
+        let body = html_body(&response, "200 OK");
+        let (default_style, dark_style) = body
+            .split_once("@media (prefers-color-scheme: dark)")
+            .unwrap();
+        assert!(default_style.contains("--background: #f5f6f8"));
+        assert!(dark_style.contains("--background: #101014"));
+        assert!(body.contains(r#"<meta name="color-scheme" content="light dark">"#));
+        assert!(body.contains(r#"<meta name="viewport""#));
+        assert!(body.contains("<title>CortexKit · sign-in</title>"));
+        assert!(!body.contains("http://"));
+        assert!(!body.contains("https://"));
+        assert!(!body.contains("<script"));
+    }
 
     #[test]
     fn loopback_redirects_bind_the_redirect_host() {
@@ -541,8 +512,13 @@ mod tests {
             .expect("captured query");
         assert_eq!(query, "code=abc123&state=xyz789");
         let resp = client.join().unwrap();
-        assert!(resp.contains("200 OK"), "browser got a page: {resp}");
-        assert!(resp.contains("Callback received"));
+        let body = html_body(&resp, "200 OK");
+        assert!(body.contains("<h1>You can close this tab</h1>"));
+        assert!(
+            body.contains("CortexKit is finishing your sign-in. The terminal shows the result.")
+        );
+        assert!(!body.contains("abc123"));
+        assert!(!body.contains("xyz789"));
     }
 
     #[test]
@@ -571,17 +547,46 @@ mod tests {
             .unwrap()
             .into_async()
             .unwrap();
-        for (state, accepted) in [("stale", false), ("current", true)] {
+        for (query, accepted) in [
+            ("code=inert-code&state=stale-state", false),
+            ("error=inert-provider-error&state=current-state", false),
+            ("code=inert-code&state=current-state", true),
+        ] {
             let mut browser = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
                 .await
                 .unwrap();
-            browser.write_all(format!("GET /auth/callback?code=fixture&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
-            let result = receive_code(&listener, "/auth/callback", "current").await;
+            browser
+                .write_all(
+                    format!("GET /auth/callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let result = receive_code(&listener, "/auth/callback", "current-state").await;
             let mut page = String::new();
             browser.read_to_string(&mut page).await.unwrap();
             assert!(!page.contains("Authentication successful"));
             assert_eq!(matches!(result, Ok(Some(_))), accepted);
-            assert_eq!(page.contains("Callback received"), accepted);
+            let body = html_body(
+                &page,
+                if accepted {
+                    "200 OK"
+                } else {
+                    "400 Bad Request"
+                },
+            );
+            assert_eq!(body.contains("<h1>You can close this tab</h1>"), accepted);
+            assert_eq!(
+                body.contains("<h1>This sign-in didn't come through</h1>"),
+                !accepted
+            );
+            assert_eq!(
+                body.contains("Go back to the terminal and paste this tab's address there."),
+                !accepted
+            );
+            for (_, value) in query.split('&').map(|pair| pair.split_once('=').unwrap()) {
+                assert!(!body.contains(value));
+            }
         }
     }
 
@@ -595,10 +600,17 @@ mod tests {
                 b"GET /auth/callback#access_token=secret HTTP/1.1\r\nHost: localhost\r\n\r\n",
             )
             .unwrap();
-            let mut page = String::new();
-            get.read_to_string(&mut page).unwrap();
+            let mut response = String::new();
+            get.read_to_string(&mut response).unwrap();
+            let page = html_body(&response, "200 OK");
             assert!(page.contains("location.hash"));
             assert!(page.contains("/auth/token"));
+            assert!(page.contains(r#"<h1 id="finishing">Finishing sign-in…</h1>"#));
+            assert!(page.contains(r#"<div id="accepted" hidden>"#));
+            assert!(page.contains(r#"<div id="refused" hidden>"#));
+            assert!(page.contains("<h1>You can close this tab</h1>"));
+            assert!(page.contains("Go back to the terminal and paste this tab's address there."));
+            assert!(!page.contains("secret"));
 
             let mut favicon = TcpStream::connect(addr).unwrap();
             favicon
@@ -615,13 +627,58 @@ mod tests {
             .unwrap();
             let mut response = String::new();
             post.read_to_string(&mut response).unwrap();
-            assert!(response.contains("200 OK"));
+            let page = html_body(&response, "200 OK");
+            assert!(page.contains("<h1>You can close this tab</h1>"));
+            assert!(!page.contains("secret"));
         });
         let posted = listener
             .wait("http://localhost/auth/callback", "state")
             .expect("fragment POST captured");
         assert_eq!(posted, "access_token=secret&expires_in=3600&state=state");
         client.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn manifest_callback_page_sends_a_refused_browser_back_to_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (state, accepted) in [("current-state", true), ("stale-state", false)] {
+            let manifest_listener = ManifestListener::bind().unwrap();
+            let addr = manifest_listener.0.local_addr().unwrap();
+            let (_paster, pasted) = tokio::sync::mpsc::channel(1);
+            let manifest = serde_json::Value::Null;
+            let (result, response) = tokio::join!(
+                manifest_listener.wait("unused", &manifest, "current-state", pasted),
+                async {
+                    let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    browser.write_all(format!("GET {MANIFEST_CALLBACK_PATH}?code=inert-code&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+                    let mut response = String::new();
+                    browser.read_to_string(&mut response).await.unwrap();
+                    response
+                }
+            );
+            assert_eq!(result.is_ok(), accepted);
+            let body = html_body(
+                &response,
+                if accepted {
+                    "200 OK"
+                } else {
+                    "400 Bad Request"
+                },
+            );
+            assert_eq!(body.contains("<h1>You can close this tab</h1>"), accepted);
+            assert_eq!(
+                body.contains("<h1>This sign-in didn't come through</h1>"),
+                !accepted
+            );
+            assert_eq!(
+                body.contains("Go back to the terminal and start the sign-in again."),
+                !accepted
+            );
+            assert!(!body.contains("paste"));
+            assert!(!body.contains("inert-code"));
+            assert!(!body.contains(state));
+        }
     }
 }
 

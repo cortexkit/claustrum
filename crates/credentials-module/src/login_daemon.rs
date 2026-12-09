@@ -40,6 +40,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
+use crate::login_shared::browser_page::{self, ReturnTo};
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{store_refusal, while_live, OperatorBind};
 use crate::token_key_create;
@@ -1599,17 +1600,8 @@ async fn listen(
 }
 
 async fn answer_browser(mut stream: TcpStream, accepted: bool) {
-    // Both responses are fixed and fit in a single socket write. Never reflect a code,
-    // state, or provider error in a browser page.
-    let (status, body) = if accepted {
-        ("200 OK", "Callback received. Return to the desktop app.\n")
-    } else {
-        (
-            "400 Bad Request",
-            "Invalid callback. Return to the desktop app.\n",
-        )
-    };
-    let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    // Reply without waiting for sign-in to finish. `write_all` handles short writes.
+    let response = browser_page::response(accepted, ReturnTo::Alfonso);
     let _ = stream.write_all(response.as_bytes()).await;
 }
 

@@ -1,4 +1,4 @@
-//! Provider exchanges and deposit sequencing shared by the daemon and the CLI.
+//! Browser replies, provider exchanges and deposit sequencing shared by the daemon and the CLI.
 
 use std::{borrow::Cow, net::SocketAddr, path::Path};
 
@@ -561,6 +561,123 @@ pub(crate) async fn read_request_target(
     .await
     .ok()
     .flatten()
+}
+
+pub(crate) mod browser_page {
+    pub(crate) enum ReturnTo {
+        Terminal,
+        TerminalWithPaste,
+        #[allow(dead_code, reason = "only the daemon answers Alfonso sign-ins")]
+        Alfonso,
+    }
+
+    const PAGE_START: &str = r#"<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CortexKit · sign-in</title>
+<style>
+:root {
+    --background: #f5f6f8; --text: #23252a; --detail: #4b505b;
+    --card: #fff; --border: #dde0e5; --mark: #e6f3e7; --mark-text: #286637;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --background: #101014; --text: #e8e8ea; --detail: #9a9aa2;
+        --card: #17171c; --border: #2a2a31; --mark: #1e2b1e; --mark-text: #7fbf7f;
+    }
+}
+body {
+    box-sizing: border-box; margin: 0; padding: 16px; min-height: 100vh;
+    display: grid; place-items: center; background: var(--background); color: var(--text);
+    font-family: system-ui, sans-serif;
+}
+.card {
+    text-align: center; padding: 40px clamp(24px, 8vw, 56px); border-radius: 12px;
+    background: var(--card); border: 1px solid var(--border);
+}
+.mark {
+    width: 64px; height: 64px; line-height: 64px; margin: 0 auto 24px; border-radius: 50%;
+    background: var(--mark); color: var(--mark-text); font-size: 32px;
+}
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
+p { margin: 0; color: var(--detail); font-size: 15px; }
+</style></head><body><main class="card">"#;
+
+    // Keep the text fixed: never reflect a code, state, or provider error in a browser page.
+    fn message(accepted: bool, return_to: ReturnTo) -> String {
+        let (mark, heading) = if accepted {
+            ("✓", "You can close this tab")
+        } else {
+            ("!", "This sign-in didn't come through")
+        };
+        let detail = match (accepted, return_to) {
+            (true, ReturnTo::Terminal | ReturnTo::TerminalWithPaste) => {
+                "CortexKit is finishing your sign-in. The terminal shows the result."
+            }
+            (true, ReturnTo::Alfonso) => {
+                "CortexKit is finishing your sign-in. The Alfonso app shows the result."
+            }
+            (false, ReturnTo::Terminal) => "Go back to the terminal and start the sign-in again.",
+            (false, ReturnTo::TerminalWithPaste) => {
+                "Go back to the terminal and paste this tab's address there."
+            }
+            (false, ReturnTo::Alfonso) => "Go back to the Alfonso app and start the sign-in again.",
+        };
+        format!(
+            r#"<div class="mark" aria-hidden="true">{mark}</div><h1>{heading}</h1><p>{detail}</p>"#
+        )
+    }
+
+    pub(crate) fn callback(accepted: bool, return_to: ReturnTo) -> (&'static str, String) {
+        let status = if accepted {
+            "200 OK"
+        } else {
+            "400 Bad Request"
+        };
+        (status, page(&message(accepted, return_to)))
+    }
+
+    pub(crate) fn response(accepted: bool, return_to: ReturnTo) -> String {
+        let (status, body) = callback(accepted, return_to);
+        http_response(status, &body)
+    }
+
+    /// The browser posts its fragment to the same loopback listener without putting
+    /// the access token in a GET request. The script only reveals fixed messages.
+    pub(crate) fn fragment_bootstrap_response() -> String {
+        let accepted = message(true, ReturnTo::TerminalWithPaste);
+        let refused = message(false, ReturnTo::TerminalWithPaste);
+        let content = format!(
+            r#"<h1 id="finishing">Finishing sign-in…</h1>
+<div id="accepted" hidden>{accepted}</div>
+<div id="refused" hidden>{refused}</div>
+<script>
+const fields = new URLSearchParams(location.hash.slice(1));
+function showResult(id) {{
+    document.getElementById('finishing').hidden = true;
+    document.getElementById(id).hidden = false;
+}}
+fetch('/auth/token', {{method: 'POST', headers: {{'Content-Type': 'application/x-www-form-urlencoded'}}, body: fields.toString()}})
+    .then(response => showResult(response.ok ? 'accepted' : 'refused'))
+    .catch(() => showResult('refused'));
+</script>"#
+        );
+        http_response("200 OK", &page(&content))
+    }
+
+    fn page(content: &str) -> String {
+        format!("{PAGE_START}{content}</main></body></html>")
+    }
+
+    fn http_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
+            body.len(),
+        )
+    }
 }
 
 pub(crate) async fn exchange_code(

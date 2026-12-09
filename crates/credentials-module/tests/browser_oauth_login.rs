@@ -509,7 +509,8 @@ fn browser_callback_wins_without_waiting_for_stdin_to_close() {
     browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut page = String::new();
     browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("Callback received"));
+    assert!(page.contains("<h1>You can close this tab</h1>"));
+    assert!(page.contains("CortexKit is finishing your sign-in. The terminal shows the result."));
     assert!(!page.contains("Authentication successful"));
     // Keep the stdin writer alive until the child exits. EOF cannot rescue the race.
     assert!(login.stdin.is_some());
@@ -541,6 +542,8 @@ fn provider_denial_keeps_cli_listener_and_paste_live() {
     let mut page = String::new();
     browser.read_to_string(&mut page).unwrap();
     assert!(page.contains("400 Bad Request"));
+    assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
+    assert!(page.contains("Go back to the terminal and paste this tab's address there."));
 
     let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
     write!(
@@ -551,7 +554,7 @@ fn provider_denial_keeps_cli_listener_and_paste_live() {
     browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut page = String::new();
     browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("Callback received"));
+    assert!(page.contains("<h1>You can close this tab</h1>"));
     let output = login.finish(true);
     assert_eq!(output.matches(PARSE_MESSAGE).count(), 2);
     assert_eq!(server.join().unwrap()["code"], "after-denial");
@@ -681,7 +684,7 @@ fn anthropic_cli_requests_one_year_on_both_redirects() {
             socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
             let mut page = String::new();
             socket.read_to_string(&mut page).unwrap();
-            assert!(page.contains("Callback received"));
+            assert!(page.contains("<h1>You can close this tab</h1>"));
         } else {
             assert_eq!(redirect, format!("{}/code", fixture.origin));
             login.paste(&format!("fixture-code#{state}"));

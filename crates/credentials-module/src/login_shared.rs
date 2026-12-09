@@ -564,13 +564,6 @@ pub(crate) async fn read_request_target(
 }
 
 pub(crate) mod browser_page {
-    pub(crate) enum ReturnTo {
-        Terminal,
-        TerminalWithPaste,
-        #[allow(dead_code, reason = "only the daemon answers Alfonso sign-ins")]
-        Alfonso,
-    }
-
     const PAGE_START: &str = r#"<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -609,49 +602,43 @@ p { margin: 0; color: var(--detail); font-size: 15px; }
 </style></head><body><main class="card">"#;
 
     // Keep the text fixed: never reflect a code, state, or provider error in a browser page.
-    fn message(accepted: bool, return_to: ReturnTo) -> String {
+    // One wording for every caller: the same page ends sign-ins started from the
+    // terminal and from the Alfonso app, so it names neither.
+    fn message(accepted: bool) -> String {
         let (mark, class, heading) = if accepted {
             ("✓", "mark", "You can close this tab")
         } else {
             ("!", "mark refused", "This sign-in didn't come through")
         };
-        let detail = match (accepted, return_to) {
-            (true, ReturnTo::Terminal | ReturnTo::TerminalWithPaste) => {
-                "CortexKit is finishing your sign-in. The terminal shows the result."
-            }
-            (true, ReturnTo::Alfonso) => {
-                "CortexKit is finishing your sign-in. The Alfonso app shows the result."
-            }
-            (false, ReturnTo::Terminal) => "Go back to the terminal and start the sign-in again.",
-            (false, ReturnTo::TerminalWithPaste) => {
-                "Go back to the terminal and paste this tab's address there."
-            }
-            (false, ReturnTo::Alfonso) => "Go back to the Alfonso app and start the sign-in again.",
+        let detail = if accepted {
+            "CortexKit is finishing your sign-in."
+        } else {
+            "Go back to CortexKit and start the sign-in again."
         };
         format!(
             r#"<div class="{class}" aria-hidden="true">{mark}</div><h1>{heading}</h1><p>{detail}</p>"#
         )
     }
 
-    pub(crate) fn callback(accepted: bool, return_to: ReturnTo) -> (&'static str, String) {
+    pub(crate) fn callback(accepted: bool) -> (&'static str, String) {
         let status = if accepted {
             "200 OK"
         } else {
             "400 Bad Request"
         };
-        (status, page(&message(accepted, return_to)))
+        (status, page(&message(accepted)))
     }
 
-    pub(crate) fn response(accepted: bool, return_to: ReturnTo) -> String {
-        let (status, body) = callback(accepted, return_to);
+    pub(crate) fn response(accepted: bool) -> String {
+        let (status, body) = callback(accepted);
         http_response(status, &body)
     }
 
     /// The browser posts its fragment to the same loopback listener without putting
     /// the access token in a GET request. The script only reveals fixed messages.
     pub(crate) fn fragment_bootstrap_response() -> String {
-        let accepted = message(true, ReturnTo::TerminalWithPaste);
-        let refused = message(false, ReturnTo::TerminalWithPaste);
+        let accepted = message(true);
+        let refused = message(false);
         let content = format!(
             r#"<h1 id="finishing">Finishing sign-in…</h1>
 <div id="accepted" hidden>{accepted}</div>

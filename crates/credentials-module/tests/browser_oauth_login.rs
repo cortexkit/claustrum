@@ -513,7 +513,7 @@ fn browser_callback_wins_without_waiting_for_stdin_to_close() {
     let mut page = String::new();
     browser.read_to_string(&mut page).unwrap();
     assert!(page.contains("<h1>You can close this tab</h1>"));
-    assert!(page.contains("CortexKit is finishing your sign-in. The terminal shows the result."));
+    assert!(page.contains("CortexKit is finishing your sign-in."));
     assert!(!page.contains("Authentication successful"));
     // Keep the stdin writer alive until the child exits. EOF cannot rescue the race.
     assert!(login.stdin.is_some());
@@ -546,7 +546,7 @@ fn provider_denial_keeps_cli_listener_and_paste_live() {
     browser.read_to_string(&mut page).unwrap();
     assert!(page.contains("400 Bad Request"));
     assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
-    assert!(page.contains("Go back to the terminal and paste this tab's address there."));
+    assert!(page.contains("Go back to CortexKit and start the sign-in again."));
 
     let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
     write!(

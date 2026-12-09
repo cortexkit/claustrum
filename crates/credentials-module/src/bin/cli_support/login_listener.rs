@@ -18,7 +18,7 @@
 //! - State is checked before acknowledging receipt. The terminal reports the
 //!   outcome of the exchange and the deposit.
 
-use super::login_shared::browser_page::{self, ReturnTo};
+use super::login_shared::browser_page;
 use super::login_shared::{classify_callback, read_request_target, CallbackInput, InvalidCallback};
 pub use super::login_shared::{loopback_bind_addr, redirect_path as callback_path};
 use credentials_core::oauth_login::Callback;
@@ -207,8 +207,7 @@ impl ManifestListener {
                     "/start" => write_response_async(&mut stream, &page).await,
                     MANIFEST_CALLBACK_PATH => {
                         let result = manifest_callback_code(query, expected_state);
-                        let (status, body) =
-                            browser_page::callback(result.is_ok(), ReturnTo::Terminal);
+                        let (status, body) = browser_page::callback(result.is_ok());
                         write_response_async(&mut stream, &manifest_http_response(status, &body))
                             .await;
                         return result;
@@ -417,7 +416,7 @@ fn write_browser_response(stream: &mut TcpStream, ok: bool) {
 }
 
 fn browser_response(ok: bool) -> String {
-    browser_page::response(ok, ReturnTo::TerminalWithPaste)
+    browser_page::response(ok)
 }
 
 #[cfg(test)]
@@ -514,9 +513,7 @@ mod tests {
         let resp = client.join().unwrap();
         let body = html_body(&resp, "200 OK");
         assert!(body.contains("<h1>You can close this tab</h1>"));
-        assert!(
-            body.contains("CortexKit is finishing your sign-in. The terminal shows the result.")
-        );
+        assert!(body.contains("CortexKit is finishing your sign-in."));
         assert!(!body.contains("abc123"));
         assert!(!body.contains("xyz789"));
     }
@@ -581,7 +578,7 @@ mod tests {
                 !accepted
             );
             assert_eq!(
-                body.contains("Go back to the terminal and paste this tab's address there."),
+                body.contains("Go back to CortexKit and start the sign-in again."),
                 !accepted
             );
             for (_, value) in query.split('&').map(|pair| pair.split_once('=').unwrap()) {
@@ -609,7 +606,7 @@ mod tests {
             assert!(page.contains(r#"<div id="accepted" hidden>"#));
             assert!(page.contains(r#"<div id="refused" hidden>"#));
             assert!(page.contains("<h1>You can close this tab</h1>"));
-            assert!(page.contains("Go back to the terminal and paste this tab's address there."));
+            assert!(page.contains("Go back to CortexKit and start the sign-in again."));
             assert!(!page.contains("secret"));
 
             let mut favicon = TcpStream::connect(addr).unwrap();
@@ -672,7 +669,7 @@ mod tests {
                 !accepted
             );
             assert_eq!(
-                body.contains("Go back to the terminal and start the sign-in again."),
+                body.contains("Go back to CortexKit and start the sign-in again."),
                 !accepted
             );
             assert!(!body.contains("paste"));

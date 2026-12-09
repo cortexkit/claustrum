@@ -1414,7 +1414,7 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
         let response = browser_callback(port, path, query).await;
         assert!(response.starts_with("HTTP/1.1 400"));
         assert!(response.contains("<h1>This sign-in didn't come through</h1>"));
-        assert!(response.contains("Go back to the Alfonso app and start the sign-in again."));
+        assert!(response.contains("Go back to CortexKit and start the sign-in again."));
         assert!(!response.contains("inert-code"));
         assert!(!response.contains("access_denied"));
         assert!(!response.contains(&state));
@@ -1441,7 +1441,7 @@ async fn the_listener_ignores_invalid_inputs_and_shares_the_atomic_claim() {
         .unwrap();
     assert_eq!(length.parse::<usize>().unwrap(), page.len());
     assert!(page.contains("<h1>You can close this tab</h1>"));
-    assert!(page.contains("CortexKit is finishing your sign-in. The Alfonso app shows the result."));
+    assert!(page.contains("CortexKit is finishing your sign-in."));
     assert!(!page.contains("inert-code"));
     assert!(!page.contains(&state));
     watch_event(&mut watched, 31, done()).await;

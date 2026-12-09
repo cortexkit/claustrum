@@ -40,7 +40,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
-use crate::login_shared::browser_page::{self, ReturnTo};
+use crate::login_shared::browser_page;
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{store_refusal, while_live, OperatorBind};
 use crate::token_key_create;
@@ -1601,7 +1601,7 @@ async fn listen(
 
 async fn answer_browser(mut stream: TcpStream, accepted: bool) {
     // Reply without waiting for sign-in to finish. `write_all` handles short writes.
-    let response = browser_page::response(accepted, ReturnTo::Alfonso);
+    let response = browser_page::response(accepted);
     let _ = stream.write_all(response.as_bytes()).await;
 }
 

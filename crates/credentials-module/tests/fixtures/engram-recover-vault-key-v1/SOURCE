@@ -1,0 +1,15 @@
+Vendored from Engram (repository engram), tag engram-recover-vault-key-v1,
+commit ed9e727dd31516c4b1677a3f95930ce6e04113f2. Files are byte copies of:
+  engram-module/contract-samples/engram-recover-vault-key-v1/* -> engram-recover-vault-key-v1/
+  engram-module/contract-samples/engram-backup-app-v5/*        -> engram-backup-app-v5/
+  SCHEMAS.stage2.md                                            -> SCHEMAS.stage2.md
+All identities in them are synthetic. Do not edit; re-vendor from a newer Engram tag instead.
+
+sha256:
+af4956c5d511f950573cbf58c1ade53e51fc9dd2c82035c8d2ca4c72a48e84e0  ./SCHEMAS.stage2.md
+2b713121906ae826df1550b26b0bb318be9c8cc10515b4b634daec76cfc9e667  ./engram-backup-app-v5/SHA256SUMS
+152ccaa800ccbce4e0f9cccc64504a3e79c65a8784e337e65943dc50577a56c0  ./engram-backup-app-v5/replies.json
+acaf2152a50392a5b43850bc8ae01a00787fb2eb9bff6103aa0c10cc494d55d3  ./engram-recover-vault-key-v1/README.md
+fb68cca7d684cc45eb4bc624300b699d4ce2f873946250668f2c1ec20147275b  ./engram-recover-vault-key-v1/restore-run-windows.json
+a58587c9ab79e9cc4440be8080fdd2d79d08918e0fa06ad3d6693cb21ce0e3ff  ./engram-recover-vault-key-v1/restore-run.json
+eb7578e11cdb90fcbbbe627b6a75193060f4b68e0cf54d57507bb4a345821f90  ./engram-recover-vault-key-v1/samples.json

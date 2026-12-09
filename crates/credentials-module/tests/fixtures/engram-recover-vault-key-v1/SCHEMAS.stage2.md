@@ -1,0 +1,1028 @@
+# Stage-2 management operation schemas
+
+All requests are `{ "method": string, "params": object }` on the module
+management route. Responses are `{ "result": object }`; a rejected request
+is a typed route error. Hex strings are lowercase and fixed-width.
+
+All management and `session-door` replies are capped at
+**4,194,283 serialized JSON body bytes**, including `result` wrappers and JSON
+escaping, to fit a 4 MiB daemon frame with its 21-byte header. An oversized
+success or error is replaced with the typed error `response_too_large`, with
+`detail.cap` and `detail.serializedBytes`. No lists or payloads are silently
+truncated. This is a reply refusal, not rollback: a mutating operation may
+already have completed. Narrow a query (for example by session or generation,
+or a smaller page) before retrying; do not blindly repeat a mutation.
+
+## Operator approval
+
+Destructive and secret-bearing management requests require a fresh approval
+from the person at the machine through the daemon's operator confirmation.
+Arguments are validated before confirmation, and a refusal never enters the
+operation.
+`confirm:true` and confirmation phrases remain required where documented;
+they do not replace operator presence. Callers must allow **at least 300 s**
+for a gated call (the confirmation exchange alone may take 290 s).
+
+The daemon uses Touch ID on macOS, Windows Hello (or a secure-desktop
+credential prompt) on Windows, and polkit on Linux. Engram sends the operation
+summary to the daemon and uses its confirmation result. When the daemon
+cannot ask for operator presence, the method refuses with
+`operator_presence_unavailable` and a `detail.daemonCode` such as
+`no_presence`. An older daemon that does not advertise `operator.confirm`
+refuses with `operator_confirm_failed` and `detail.daemonCode`
+`unsupported_control_frame`.
+
+The manifest's `confirm_operations` lists `engram.quota_set`,
+`engram.generation_retirement_backfill`, `session.park_repair`, `backup.pause`,
+and `backup.resume`. For these
+routine requests, Engram adds `"kind":"operation"` and `"operation":"<method>"`
+to `operator.confirm`; the daemon skips the prompt only on trusted routes from
+CortexKit's Alfonso desktop app (`alfonso-desktop`). For `engram.quota_set`,
+Engram sends those fields only when an authenticated cloud read shows the
+requested limit is strictly higher, and the call can then only submit a signed
+quota raise. A quota lowering, an unchanged or unknown quota, and other gated
+requests omit those fields and still require a prompt even in the desktop app.
+The terminal and agent shells cannot skip prompts.
+
+Gated methods: `engram.purge`, `engram.backup_wipe`, `engram.unenroll`, `engram.retention_set`,
+`engram.release_entry_floors`,
+`engram.quota_set`, `engram.enroll`, `engram.recover`,
+`engram.recovery_confirm` (legacy), `engram.recovery_move` when a move is needed,
+`engram.revoke`, `engram.enroll_approve`,
+`engram.enroll_complete` when installing `approveBlob`,
+`engram.export_generation`, `engram.generation_retirement_backfill`,
+`restore.run` except `dryRun:true`, `restore.unit`, `session.force_take`,
+`session.park_repair`, `backup.pause`, `backup.resume`, `restore.start`,
+`export.start`, and `backup.delete_restore_points` on a real call with a
+nonempty plan to confirm. Read-only status, capture, verify, ordinary backups
+and coordinated session writes/handoff do not require presence.
+
+`engram.backup_wipe` accepts optional boolean `fresh` (default `false`), plus
+`workerUrl` and an optional `accountJwt`. The first call durably
+records its signed wipe act before sending it. Without a local journal, a
+default call may start only the first clean start of an unready account. A
+ready account refuses with `backup_wipe_fresh_required`; a running wipe is
+joined without signing another act. The join intent is durable while the
+cloud wipe runs, and is bound to the verified act after completion.
+Calls without `fresh` resume
+that same act, including local clearing and control-chain synchronization;
+after completion they return its recorded result without another cloud wipe.
+One call waits up to ten minutes for the cloud wipe; a longer wipe finishes on
+a later call. When the resume finds this device already has a publication
+head on the wiped account, it records the wipe complete without clearing local
+backup state, which now describes that publication.
+`fresh:true` explicitly requests another destructive wipe and still requires
+operator confirmation. It refuses while any phase of the recorded wipe is
+incomplete. A ready cloud account alone never requests a fresh wipe. While a
+recorded wipe is incomplete, captures still stage, but publication and session
+uploads wait (`publish_backup_wipe_pending`, not a capture failure).
+
+An enrolled device needs no account JWT for `engram.backup_wipe`,
+`engram.purge`, `engram.retention_set`, `engram.release_entry_floors`,
+`backup.delete_restore_points`, or `engram.quota_set` (raising or lowering):
+each sends a record signed by this device, under this device's own worker
+token, and reads `/chain` with that token. Account credentials are
+never read from disk: settings supply `workerUrl` alone, including for session
+renewal and uploads. Enrollment (`engram.enroll`), unsigned quota changes and
+total-loss recovery (`engram.recover`) take a fresh `accountJwt` in the call.
+Cloud enrollment without it refuses with `account_jwt_required`. Cloud
+enrollment also requires a Credential Vault recovery key (`recovery_key_missing`
+otherwise), seals a format-2 recovery copy and returns no code. `localOnly:true`
+enrolls without an account token or cloud recovery copy. Local-only enrollment
+without a vault recovery key retains the format-1 fallback for compatibility.
+
+A removed device cannot mint its own worker token. To erase that device's
+local enrollment without purging the live account, call `engram.unenroll`
+with `confirmPhrase:"delete my local engram enrollment"`, a fresh
+`accountJwt`, and the configured Worker (or an explicit `workerUrl`). Before
+confirmation Engram verifies matching account history, including that the
+device was enrolled and is no longer active. Without a usable sign-in or if
+the device is still active, the refusal is `account_still_live`. This proof is
+not needed when the local enrollment already records that the account was
+purged or the call is finishing local key erasure. Engram records the account
+and keyset before deleting secrets so a later call can finish that erasure.
+
+| Refusal code | Meaning |
+| --- | --- |
+| `operator_declined` | The person declined, the daemon withdrew the request, or decline backoff refused it. |
+| `operator_presence_unavailable` | Presence could not be established, the connection/deadline failed, the reply was malformed, or the daemon returned an unknown code. |
+| `operator_confirm_failed` | The daemon lacks `operator.confirm`, rejected the summary, or does not permit this module/caller route to request confirmation. |
+
+These errors include `detail.daemonCode` with the daemon's refusal code (or
+a local diagnostic such as `unsupported_control_frame` for an older daemon).
+Every failure refuses the operation. Approval authorizes only that one
+in-flight operation: legacy recovery-code redisplays and idempotent sets ask again,
+and no approval is cached. One operation asks once: a call without `fresh`
+that resumes this device's recorded, unfinished `engram.backup_wipe`, and an
+`engram.purge` call that resumes this device's recorded purge, ask nothing,
+because the person already approved that exact recorded act and the resume
+sends no new one. A fresh operation asks again. Long or unsafe summaries
+are refused with `invalid_request`, never truncated. Caller-provided values
+are quoted and control, invisible and non-ASCII characters are escaped.
+
+## Join completion
+
+`engram.enroll_complete` with an `approveBlob` verifies the approval against
+the live control chain before installing it. If the approval is out of date,
+the request stays pending. Ask the approver to run `engram.enroll_approve`
+again for the same challenge, then retry completion with the new `approveBlob`.
+
+| Refusal code | Meaning |
+| --- | --- |
+| `approval_out_of_date` | The approval does not provide a backup key for every committed epoch. No enrollment is installed. |
+
+`engram.enroll_approve` can refuse `enrollment_conflict` when verified history
+shows that another record took the confirmed roster add's place. Engram then
+retires the displaced approval intent; start a new challenge and compare its
+new short code. In contrast, an out-of-date approval can be replaced with a
+fresh approval blob for the same challenge. An ambiguous append does not prove
+the intent can be retired; follow the returned message.
+
+## Worker roster and recovery appends
+
+`POST /a/:id/roster` takes an enrolled device's worker token and appends only
+`RosterAdd`, `RosterRevoke`, `KeyRotate`, `RosterRekey` and `RecoveryRenew`. A recovery-authority
+signature does not authorize a `RecoveryReset` on this route. Send the reset
+to `POST /a/:id/recovery` with the account JWT, then use `/roster` with the
+bootstrap device's worker token to append a `RosterRekey`.
+
+`RecoveryRenew` changes only the recovery authority and the current copy
+locator. Its active roster signer names a different locator, the current key
+epoch (`wrapper_epoch`), and the BLAKE3 ciphertext hash (`new_wrapper_ct_hash`)
+of a stored format-2 copy. A refusal leaves the prior copy in place; a commit
+retires and refunds it. All active roster computers must report control reader
+2 or later; an older, unreported or unbound reader blocks the append. The record
+uses ordinary capacity, not the recovery or rotation reserve.
+
+| HTTP | Refusal code | Meaning |
+| --- | --- | --- |
+| 403 | `record_kind_not_allowed` | `/roster` does not accept `RecoveryReset` or `GcPlan`; recovery resets require the account JWT on `/recovery`. |
+| 409 | `control_chain_full` | The append has no eligible slot. The last eight of 4,096 slots are reserved for resets, rekeys, and rotations finishing a revoke by the same active signer. A reset needs two free slots; if a reset awaits confirmation, only a rekey of a pending bootstrap key can take the final slot. The refused append does not change the chain or roster. |
+| 409 | `readers_not_ready` | An active computer does not yet report a reader that understands `RecoveryRenew`. |
+
+## Removing a computer and recovery
+
+By default, `engram.revoke` uploads the next epoch's recovery copy before it
+appends the revoke, so the key rotation that follows never waits for a free copy slot.
+The rotation's own upload is then a byte-identical retry. When the rotation
+commits, the Worker deletes recovery copies that no current control record
+names and refunds their bytes, clamping at zero and logging any mismatch.
+Rotation seals format 2 under the vault's recovery key and returns no code. On
+an unmoved account, approving a vault-key rotation also moves backup recovery;
+the old backup code stops working when rotation commits. Only when an unmoved
+account has no vault recovery key does rotation retain format 1 and return a
+replacement legacy code. `declineRotation:true` removes the device without
+changing the keys or recovery copy. A successful reply for that choice
+includes `revoked:true`, `rotationDeclined:true` and `complete:true`; the
+removed device may still hold the old keys. A retry of a recorded revoke uses
+the choice saved in its journal, even if the request supplies a different one.
+An installed legacy rotation that still awaits confirmation reports
+`rotation:"landed"`, `complete:false` and `recoveryConfirmationRequired:true`.
+`engram.recovery_confirm` takes `recoveryCode` only for pending legacy state;
+new flows do not call it.
+
+`engram.recovery_move` asks the computer's check once the reader gate is open
+and this vault has a recovery key. It uses `RecoveryRenew`, so the backup keys,
+key epoch and roster do not change. If another computer already moved the
+account, it returns `moved:true` without another prompt. A format-1 copy does
+not renew silently. For format 2, the startup and daily checks renew only
+when this computer's vault key changed from the key that matched the copy.
+
+`engram.recover` takes `accountId`, `accountJwt` and exactly one of `derivedKey`
+(32 bytes, unpadded base64url) or `recoveryCode` (unmoved format 1 only).
+`workerUrl` defaults to the managed setting. After the computer's check it
+opens the verified chain's current copy, appends the reset and rekey, and
+returns `complete:true` only after installing this computer's operational
+key. If the reply is lost, retry with the same input. It never stores the
+derived key. See the [vault recovery samples](engram-module/contract-samples/engram-recover-vault-key-v1/README.md).
+
+| Refusal code | Operation | Meaning |
+| --- | --- | --- |
+| `recovery_copy_limit` | `engram.revoke` | The account has no free recovery copy slot (the Worker answered `wrapper_count_limit`). The revoke was not appended and its journal entry is dropped, so nothing is left half done. |
+| `wrapper_count_limit` | recovery copy upload | The Worker's typed refusal for a recovery copy PUT when the account already holds the maximum number of copies. |
+| `recovery_input_mismatch` | `engram.recover` | The credential kind does not match the current copy's format. Nothing is written. |
+| `recovery_key_wrong` | `engram.recover` | The supplied credential did not open the current copy. Nothing is written. |
+| `recovery_epoch_advanced` | `engram.recover` | Another computer changed the account keys while recovery ran. Recovery stops before it installs older keys under the newer roster. Add this computer from that computer through normal enrollment; the unfinished recovery entry can be removed from there. |
+| `recovery_reset_conflict` | `engram.recover` | Another record occupied the sequence saved for the proposed reset, or the reset landed but its bootstrap device is no longer active. If verified history proves the proposed reset did not land and another record took its place, Engram can retire its saved reset request. An ambiguous read is not proof. |
+
+## Retired entry floors
+
+`engram.retained_entries {}` lists active cloud floors for entries that no
+longer appear in **their capturing device's** newest published generation.
+It includes other devices on the account; every floor of a removed device is
+retired. No operator confirmation or account JWT is needed. Optional
+`workerUrl` overrides the configured Worker for this call.
+
+The response is `{entries, sizeNote}`. Each entry has `entryId`, `device`
+(capturing device pseudonym), `deviceStatus` (`thisDevice`, `enrolledDevice`,
+or `removedDevice`), `rank`, `capturedAtMs` (Unix milliseconds), `objectCount`,
+and `logicalBytes`. The daemon authenticates the generation's encrypted
+manifest and reads the selected entry: `objectCount` counts distinct objects
+directly referenced by its items (not indirect support), and `logicalBytes`
+is the sum of item lengths before compression. Neither measures stored bytes;
+shared objects may make the space actually freed smaller.
+
+`engram.release_entry_floors {entries:[{device, entryId, rank}]}` releases
+exactly the listed floors. Use the device, entry ID and rank from the list.
+The selectors must be nonempty and unique by device and entry ID; one act
+allows at most 1,024 selectors. Optional `workerUrl` works as above. A live entry refuses with
+`floor_entry_live`; a missing, already released or changed floor refuses with
+`floor_rank_stale`. A refusal does not release any floors. The daemon asks
+once for operator confirmation summarizing the number of selected entries and
+their total logical size. It groups by device status and includes module names
+when they fit; it does not list exact entry IDs or device pseudonyms. The
+initiating UI should show the full selection before asking for confirmation.
+Engram then submits a single device-signed `ReleaseEntryFloors` act
+under its own worker token. The Worker checks that each entry is still retired
+in the same transaction that applies the act.
+
+The response is `{released, logicalBytes, sizeNote, deletionNote}`. `released`
+contains the approved entry rows. Release removes only the floor. Unreferenced
+objects are deleted only after the normal retention and deletion grace; other
+references can continue to keep an object.
+
+## Engram settings
+
+Engram's user settings file is `cortexkit/engram.jsonc` under one config-home
+ladder: `$XDG_CONFIG_HOME`; then, on Windows only, `%APPDATA%` or
+`%USERPROFILE%\AppData\Roaming`; then `$HOME/.config`. Empty variables count as
+unset. The daemon refuses a relative managed declaration path with
+`path_invalid`, and Engram reports that the settings need attention. All
+settings apply live; none are workspace or project settings. Engram uses the
+daemon's settings snapshot and applies new deliveries without a restart. On
+older daemons that do not support settings delivery, Engram reads the file
+once at startup.
+
+Startup converts a recognized old file in place before sending the daemon
+declaration or reading the file on an older daemon. Conversion preserves comments,
+replaces the old `restoreKinds` map with an array, and removes retired keys.
+It saves the original bytes owner-only in Engram's module data directory with
+a UTC-stamped `engram.jsonc.pre-settings-conversion-*` name. Replacement is
+atomic and keeps the user file's permissions. An unrecognized or unwritable
+file is left alone and reported in health without preventing startup.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `workerUrl` | `""` | No cloud target when empty; clearing it does not unenroll the device or waive session lease requirements. Use HTTPS, or HTTP with exactly `localhost`, `127.0.0.1` or `[::1]`. Queries and fragments are refused; trailing slashes are removed when used. |
+| `meteredUploadOptin` | `false` | Allow scheduled uploads on metered networks. |
+| `restoreKinds` | `[]` | Ordered array of `{ "kind": "session", "participants": [{ "module": "broca", "paths": ["wal/{id}.wal"], "source": "wal/{id}.wal" }] }` entries. Kind names are unique and nonempty, participants are nonempty and run in order, and each module name is nonempty. `paths` and `source` may be omitted; templates must be relative without traversal. |
+
+Managed settings refuse unknown keys, `null`, and the old map form of
+`restoreKinds`. The fallback still accepts that map and warns that `jwtPath`
+is ignored and the token file can be deleted. `workspaceRoots` was replaced by
+tracked `.engram` files; neither retired key belongs in the managed document.
+An invalid delivery is reported by Engram without replacing the last usable
+settings. The daemon reports invalid edits it does not deliver.
+
+## Restore replies and refusals
+
+After vault-key recovery, `ck auth recover` calls `restore.run` with
+`privateTarget:true`, `targetRoot` and `paths` selecting the vault's entries.
+The caller supplies an existing empty directory outside the vault's data root.
+It must be owned by the daemon user, have mode exactly 0700, and not be a symlink.
+Engram pins the directory by descriptor and verifies all selected files before
+reporting success. `dryRun:true` previews without writing the target and does
+not ask for confirmation. An unsafe target refuses `restore_target_unsafe`;
+an unfinished recovery rekey refuses `restore_recovery_pending`. Windows
+does not support private targets and refuses `unsupported`.
+
+A successful `restore.run` reply lists the committed entry IDs in `restored`.
+If undo retirement fails after a commit, the entry is still in `restored` and
+also appears in `cleanupPending` (an array of entry IDs). This field is absent
+when every entry's retirement succeeded. Startup recovery retries the cleanup;
+the restored entry does not need to be installed again.
+
+On Windows, `target_unsupported_reparse_point` refuses a plan containing a
+reparse point that is not a link, such as a cloud-file placeholder. The error
+names the node in `detail.path`.
+
+### `target_in_use`
+
+Another program holds a restore target open in a way that forbids deleting
+or renaming it (a Windows sharing conflict). The error carries `detail.path`,
+the target that is in use, and means that target is unchanged. Close what
+holds it open and call the method again; there is no automatic retry and no
+resume.
+
+- `restore.run` installs entries one after another, each committed before the
+  next starts. The refused entry's live target is unchanged, entries committed
+  earlier in the same call stay committed and are listed in the message, and
+  later entries are not installed. Before the reply, the prepared temporary
+  trees of every entry that had not begun installing are removed, so a retry
+  is a fresh `restore.run` that prepares again (use `paths` to name only the
+  entries still to restore). If a sharing conflict appears during the swap
+  itself, the entry is first rolled back to its original and its prepared tree
+  is removed; if that rollback fails, the reply is `restore_failed` instead and
+  boot recovery finishes it.
+  A permission failure (access denied) keeps its existing error code unless
+  probing the target again finds it held open.
+- `restore.unit` never installs into a live target itself; the owners import
+  from a private handoff tree. It returns `target_in_use` only when the
+  handoff tree left by an earlier attempt of the same run cannot be removed
+  because an owner still holds it open; `detail.path` names that tree.
+  Nothing has been materialized or imported by the refused call, and owners
+  that already imported in earlier attempts keep their import and are listed
+  in the message. A handoff tree that cannot be removed after an owner's
+  import returns `cleanup_failed`, as before.
+
+### `cloud_read_error` and `local_read_error`
+
+`restore.run` and `restore.unit` return these codes when an object they need
+(an index piece, page-map object or data object) could not be read: a cloud
+transport, auth or restore-pin failure is `cloud_read_error`, and a local
+staging I/O failure is `local_read_error`. The backup is not known to be
+damaged. `detail.object` names the object (32 hex) and `detail.retryable` is
+`true`: run the same call again once the source is reachable. A
+`restore.run` refused this way has changed no live target. A `restore.unit`
+refused this way keeps the run pending with the outcomes already recorded, so
+a retry with the same `runId` (or none) resumes it.
+
+An object that no source holds, or whose bytes fail authentication, is still
+reported as damage: `object_corrupt` for index pieces, `restore_failed` from
+`restore.run` and `materialization_failed` from `restore.unit` for data
+objects. `restore_failed` mentions the target parent only when writing the
+scratch tree beside the target failed.
+
+## What capture does not record
+
+Capture does not record every kind of file metadata on any OS:
+
+- Access-control lists, owner and group, extended attributes and extended ACLs
+  are not captured, and alternate data streams are not captured on any OS: a
+  Windows file carrying a zone marker or a class id is stored as its unnamed
+  stream only. Neither loss is detected per item or reported by name.
+- Windows records no executable bit: a captured file is `0o444` when it is
+  read-only and `0o644` otherwise, and a restored file is only as writable as
+  its recorded owner-write bit says.
+
+## Private data on Windows
+
+Engram's data directory, its per-run `staging`, `restore`, `restore-backups`
+and `restore-unconsented` directories, the target-local restore scratch
+directories, the keystore, exports, `records/`, the session read cache and
+the `restore.unit` handoff tree are created owner-only: owned by the current
+user with a protected DACL that grants only that user. At startup engram
+reapplies that DACL to each of them that an older version left wider and
+logs each changed path. It never follows a symlink, junction or mount point
+and never descends into restored payload or moved-aside originals. An entry
+it cannot repair makes keystore load refuse, so `backup.status` and health
+report it in `keystoreError` with the path and the remedy.
+
+Windows gaps of restore:
+
+- Moved-aside originals (the undo tree, `restore-backups` and
+  `restore-unconsented`) keep their own DACL, so they stay readable by exactly
+  the principals that could read them before the restore.
+- A symlink item is restored as a placeholder file and reported, never as a
+  real link.
+- An entry holding a name Windows cannot hold (an alternate data stream, a
+  reserved device name, a trailing dot or space, or one of `<>:"|?*`) cannot
+  be restored on Windows, and there is no per-item exclusion: restore the other
+  entries with the `paths` filter. Capture of such a name on Windows is skipped
+  and reported as unrepresentable, never read under a normalized name.
+- A restore whose prepared parent and live target share no volume identity (a
+  UNC path, an SMB share, a mapped network drive or a `subst` drive) is
+  refused, because same-volume cannot be proven there.
+- Capture treats every reparse point as a link. Files that are reparse points
+  for another reason, such as OneDrive or other cloud-storage placeholders,
+  are skipped and never followed or read; the capture report does not list
+  them.
+- Windows restores under paths longer than about 248 characters fail until
+  the shared library supports long paths.
+
+## Session lifecycle
+
+### `session.admit`
+
+Request: `{ "sessionRef": "<32 hex>", "walBytes"?: "<hex>",
+"stream"?: string, "fromOffset"?: u64 }`. With no `walBytes` the call polls
+the writer. The operator stream defaults to `host` and cannot use a label
+starting with `reserved:`. When appending, an omitted `fromOffset` uses the
+stream's current end.
+
+Response:
+`{ "sessionRef": "<32 hex>", "classification": { "term": u64,
+"baseTokenHash": "<64 hex>", "cloudDurable": bool },
+"durableWatermark": u64|null, "tokenSeq": u64, "admittedWalSeq": u64|null,
+"stream": string, "durableOffset": u64, "writerUpload": object }`.
+The classification is committed before the response is sent. `admittedWalSeq`
+identifies an appended record and is null on a poll. `durableOffset` is the
+local end. `writerUpload` reports upload progress, deferral or an `error`
+separately from local admission. Do not append again to retry an upload.
+
+The separate `session-door` internal service uses
+`session.admit {sessionRef, fromOffset, bytes}` (hex payload) and
+`session.read {sessionRef, fromOffset, limit, cutId?}` (raw-byte limit).
+Both are capped at **1,048,576 raw bytes (1 MiB)** per call, independent of
+the caller's stream label. Oversized calls return `record_too_large` with
+`detail.cap: 1048576`; admission checks before decoding. This wire cap leaves
+room for doubled hex bytes and JSON fields in the daemon's 4 MiB frame,
+separately from the writer's 3 MiB stored-record ceiling including framing.
+See `SESSION_WRITER_CONTRACT.md`, "Participant door", for the full contract.
+
+### `session.read`
+
+Management request: `{ "sessionRef": "<32 hex>", "stream"?: string }`.
+Response: `{sessionRef, durableOffsets, records: [{stream, offset, walBytes}]}`
+from the authenticated cloud copy. The optional stream filter applies only
+to the records; `durableOffsets` describes all streams in the copy.
+
+### `session.stop_eval`
+
+Request: `{ "sessionRef": "<32 hex>" }`
+
+Response: `{ "sessionRef": "<32 hex>", "evaluated": true,
+"leaseState": string }`.
+
+### `session.seed_fence`
+
+Request: `{ "sessionRef": "<32 hex>", "tokenFenceEpoch": u64 }`
+
+Response: `{ "sessionRef": "<32 hex>", "fenceEpoch": u64,
+"cloudTerm": u64 }`.
+
+### `session.status`
+
+Request: `{}` or `{ "sessionRef": "<32 hex>" }`
+
+Response: `{ "sessions": [{ "sessionRef": "<32 hex>", "leaseState":
+string, "pubOk": string, "term": u64, "tokenLastSeq": u64,
+"tokenLastHash": "<64 hex>"|null, "durableWatermark": u64|null,
+"ackThroughSeq": u64, "acquireId": "<32 hex>"|null }] }`.
+
+### `session.register`
+
+Request: `{ "sessionRef": "<32 hex>" }`
+
+Response: `{ "sessionRef": "<32 hex>", "registered": true,
+"publication": "local_registered" }`.
+
+### `session.handoff`
+
+Request: `{ "sessionRef": "<32 hex>" }`
+
+Response: `{ "sessionRef": "<32 hex>", "leaseState": "handoff",
+"finalFoldRequired": true }`.
+
+### `session.force_take`
+
+Request: `{ "sessionRef": "<32 hex>", "confirm": true }`
+
+Without a cloud target the response is `{ "sessionRef": "<32 hex>",
+"leaseState": "takeover_verify", "acquireId": "<32 hex>", "force": true,
+"publication": "pending_cloud_takeover" }`. With a usable target, the
+operation runs takeover verification and replies `{ "sessionRef": "<32 hex>",
+"leaseState": string, "term": u64, "force": true }` with the resulting
+local lease state and no `acquireId`.
+`confirm` must be exactly boolean `true`.
+
+### `session.park_repair`
+
+Request: `{ "sessionRef": "<32 hex>", "retryGeneration": u64 }` or
+`{ "sessionRef": "<32 hex>", "abandon": true }`
+
+Response: `{ "sessionRef": "<32 hex>", "leaseState": string,
+"retryGeneration": u64|null, "abandoned": bool }`.
+
+### `session.fork_publish`
+
+Request: `{ "sessionRef": "<32 hex>", "baseTokenHash": "<64 hex>" }`
+
+Response: `{ "sessionRef": "<32 hex>", "forkSessionRef": "<32 hex>",
+"forkNonce": "<32 hex>", "registered": bool,
+"publication": string }`. The nonce is stored before any publication side
+ effect, so retrying the same base returns the same identity.
+
+## Root gossip
+
+### `engram.roots`
+
+Request: `{}` to read the persisted root set, or
+`{ "peerRoots": "<hex encoded canonical root set>" }` to validate a peer
+set monotonically before returning local roots.
+
+Response: `{ "version": 1, "encoded": "<hex>", "live": [{ "sessionRef":
+"<32 hex>", "tokenHash": "<64 hex>", "tokenSeq": u64 }], "retired":
+[{ "sessionRef": "<32 hex>", "terminalHeaderHash": "<64 hex>",
+"terminalTokenSeq": u64 }] }`. The retired-root representation is retained
+for compatibility; this build never creates retired-root entries, so newly
+computed local roots list only live sessions.
+The canonical 48-byte form is the 32-byte
+header hash, eight zero bytes, and the terminal sequence as a big-endian u64.
+A regression or continuation past a retired root returns
+`root_equivocation`.
+
+
+## Cloud backup publication
+
+`v3.reserve` accepts at most 32 source generations, each identified by a
+distinct `(device, rank)` pair. The Worker checks the count before checking for
+duplicates, and checks both before looking up any generation. For a new
+reservation, each source must be `Retained`; only its retention metadata is
+read. Source closures are read at commit, when reuse is checked.
+
+| HTTP | v3 refusal | Meaning |
+| --- | --- | --- |
+| `400` | `too_many_sources` | The reservation names more than 32 sources. |
+| `400` | `duplicate_source` | The same `(device, rank)` appears more than once. |
+| `409` | `source_not_retained` | A source is missing or is no longer retained. |
+
+An exact `v3.commit` replay still returns `head_cas_committed` with the
+original manifest id and rank after the reservation has been pruned, as long
+as the generation records the matching commit hash. Without the reservation,
+a non-matching commit still returns `claim_expired`.
+
+## `backup.status` signals
+
+`backup.status` reports `signals`, the scheduler's most recent power and
+network sample. It is `null` before the first sample, which happens on the
+scheduler's first tick; otherwise it is:
+
+```json
+{ "sampledAt": <unix seconds>,
+  "power": { "value": "ac" | "battery" | "unknown", "source": "<provider>" },
+  "networkCost": { "value": "unmetered" | "metered" | "unknown", "source": "<provider>" } }
+```
+
+The status call reads the stored sample and never probes; a probe can block
+for its whole timeout, and a status read must not wait on one.
+
+| OS | `power.source` | `networkCost.source` |
+| --- | --- | --- |
+| macOS | `pmset` (unknown when it fails, times out or is unparsable) | `none` |
+| Linux | `power_supply_class` (unknown when unreadable or empty) | `networkmanager` (unknown when busctl fails, or `Metered` is 0 or malformed) |
+| Windows | `GetSystemPowerStatus` (unknown on `ACLineStatus` 255 or an API failure) | `NetworkInformation` (metered for fixed or variable cost or roaming; unknown without an Internet profile or network-cost determination) |
+
+`source` names the provider the OS attempted, whatever the outcome; `none`
+appears only where the OS has no provider, and then `value` is always
+`unknown`. An unknown network class is still treated as unmetered for
+uploading, so a missing answer never stops a scheduled upload on its own.
+
+## Exporting a generation
+
+`engram.export_generation {generationSeq, dir, workerUrl?, accountJwt?, device?}`
+exports this device's generation to a new directory and requires operator
+confirmation. `workerUrl` can override the configured Worker; the device can
+use its own worker token without an account JWT. Success is `{objects, bytes,
+missing, wrapperEpoch, wrapperSource}` with an empty `missing` array. The
+export contains encrypted objects, secret-free enrollment state and an
+encrypted recovery copy. `wrapperSource` is `cloud` when using the recovery
+copy named by the verified current account history, or `localFallback` when
+cloud access is unavailable and a local copy covers the selected generation.
+`wrapperEpoch` identifies that copy, not the generation's epoch. A credential
+refusal is not a reason to fall back. `export_incomplete` means the output
+directory was retained for inspection but is not a complete export.
+
+## Backup app (`engram-backup-app-v5`)
+
+The [v5 reply samples](engram-module/contract-samples/engram-backup-app-v5/replies.json)
+are the complete current set of management frame bodies generated by the
+production handlers against a local Worker. The historical [v1 samples](engram-module/contract-samples/engram-backup-app-v1/replies.json),
+[v2 samples](engram-module/contract-samples/engram-backup-app-v2/replies.json),
+[v3 samples](engram-module/contract-samples/engram-backup-app-v3/replies.json), and
+[v4 samples](engram-module/contract-samples/engram-backup-app-v4/replies.json)
+are frozen and pinned by hash. Request parameters are described below. Samples are keyed by
+scenario and label the `method`, frame type (`response`, `error`, `stream_data`,
+or `stream_end`), and `reply` body. IDs, local paths, the hostname, cursors and
+wall-clock timestamps use fixture values in the recorded bodies; they are not
+inputs to replay against a live account. Quota scenarios also record the
+request parameters in `request`.
+
+After installing the local Worker runtime, run the sample test to compare
+fresh replies byte-for-byte with the checked-in v4 JSON and verify the sample
+checksums. To regenerate the current set, set `ENGRAM_BACKUP_APP_SAMPLE_OUTPUT`
+to an absolute path to a new file and run the same test. Review the output
+before replacing the current `replies.json` and updating its `SHA256SUMS` with
+`shasum -a 256 replies.json > SHA256SUMS` in its directory. Do not regenerate v1–v3.
+
+```sh
+cargo test --locked -p engram-module --bin ck-engram -- backup_app_contract_samples_match_production_replies
+```
+
+On new replies, unknown or inapplicable members are omitted, not `null`,
+except where a field explicitly uses `null` (such as `deletableReason`).
+Times such as `startedAt`, `until`, and `fullBy` are Unix epoch milliseconds;
+byte sizes and counts are integers and `etaSeconds` is in seconds. A computer
+is a 32-character hex pseudonym; a generation is a positive per-computer
+number. The new API uses `computer` and `generation` except where start
+operations take the legacy parameters described below. Existing replies,
+including `backup.status`, retain their legacy time units and nullable
+members. So does a synchronous reply embedded in a terminal job's `result`.
+
+**Paging.** `backup.list`, `backup.browse`, and `backup.history` take optional
+`cursor` and `limit` (default 50, range 1–100). Success is `{items, nextCursor?}`.
+Pass the opaque cursor back with the same query parameters, including the
+limit. A malformed cursor or one from a different query refuses
+`invalid_cursor`. These are keyset positions, not row offsets.
+
+**Request keys.** `backup.pause`, `backup.resume`, `backup.delete_restore_points`,
+`restore.start`, `restore.cancel`, `export.start`, and `export.cancel` require a
+`requestKey` string of 1–128 characters; missing or invalid keys refuse `invalid_request`.
+Records are local to the account and scoped to the operation and key (7 days,
+at most 1,000). A matching repeat gets the first recorded answer, including a
+recorded refusal, without repeating the action. In-flight duplicates wait for
+the first call. Using the same key with changed parameters refuses
+`request_key_reused`. Use a new key for a new attempt; a committed pause
+replayed after a resume does not pause again. Start records its key and job
+together before replying. An operator confirmation refusal does not record an
+action result.
+
+### Overview, usage, and progress
+
+- **`backup.overview {}`** returns `state`. The first applicable state wins:
+  `backing_up` while a capture or upload runs (including a manual one while
+  paused); `failing` for a degraded backup check; `out_of_credit` for a prepaid
+  account that ran out of credit; `paused` for an active local pause;
+  `behind` when no backup has published in the last 36 hours; otherwise
+  `up_to_date`. `failing` has `code` and `sentence` from backup health, while
+  `paused` has `code: "paused"` and a plain pause sentence. `out_of_credit` has
+  `code: "out_of_credit"` and a notice (not a health error) with the deletion
+  date in local time. If the cloud has already deleted the backups, the notice
+  gives the deletion date until this computer next publishes successfully.
+  `paused: {until?}`
+  can also accompany other states. `lastBackupAt` is the latest local
+  publication, if any. `nextBackupAt` is the projected next capture and is
+  omitted while paused, out of credit, or failing. `usedBytes`, `limitBytes` and `fullBy` are
+  available only after a successful cloud usage read for this account, and
+  `fullBy` only when the forecast can compute it. A usage reading less than
+  ten minutes old can be reused. `progress` is present while backing up.
+  `recoveryKey` is `{set:true, id}` for a format-2 recovery copy, with its
+  32-character lowercase hexadecimal id from the current copy's frame.
+  Format 1 and local-only accounts report `{set:false, id:null}`. If the
+  cached frame cannot be read or does not match the recovery copy identified
+  by the last verified control chain, the member is omitted. Offline, the last
+  verified value still applies when the cache matches. `recoveryMove` can
+  accompany a format-1 cloud copy and reports whether it can be resealed with
+  the vault's recovery key (`ready`, `waiting`, or `declined`); `waitingFor`
+  names blocking computers when known.
+  `credit` mirrors account status when present: `{mode, state, sinceMs,
+  deleteAfterMs, deletedForCreditAtMs?, neverFunded?}`. `mode` is `not_billed` or `prepaid`;
+  its `state` is `ok` or `out_of_credit`. The grace period dates are integer
+  milliseconds or `null` (both `null` when state is `ok`).
+  `neverFunded: true` appears only for exhausted prepaid accounts that have
+  never had credit. Their overview and health say “Your CortexKit account has
+  no credit yet. Add credit to start backing up.” Enabling cloud backup then
+  refuses `credit_exhausted` with “Your CortexKit account has no credit yet.
+  Add credit to turn on cloud backup.” Other credit-exhaustion replies omit the marker.
+- **`backup.overview_watch {}`** uses a management subscription like
+  `session.offsets_watch`. The first `StreamData` body is the current overview
+  object without a `result` wrapper; further events send the changed object.
+  Progress events are rate-limited, with capture boundaries delivered
+  separately. Cloud usage has its own ten-minute refresh cadence, not one
+  read per event. Send `Cancel` on the subscription correlation to end it
+  with `StreamEnd {}`. The watch does not keep sending an old account's data
+  when enrollment changes.
+- **`backup.usage {}`** returns `usedBytes`, `limitBytes`, plus the available
+  top-level registers `liveBytes`, `deletingBytes`, `claimedBytes` (pending
+  claim bytes), `abandonedKeptBytes`, and `recoveryCopyBytes` (wrapper bytes).
+  The registers need not sum to `usedBytes`. `forecast` has signed
+  `bytesPerDay` and optional `fullBy`. It uses the earliest and latest samples
+  of the trailing seven UTC days (one sample per day, retained for 90 days),
+  rounding the daily growth down. When already full, `fullBy` is the last
+  reading's time; otherwise it is that time plus the whole days of positive
+  growth needed to reach the limit, rounded up. Growth of zero or less has no
+  `fullBy` unless already full. With too few samples, `forecast` is absent and
+  `forecastUnavailable` is `too_few_samples`. There is no scheduled-deletion
+  adjustment or free-up schedule.
+- **`backup.status` additions.** `progress` is `{phase: "idle"}` when inactive.
+  Active `phase` is `reading`, `uploading`, or `finishing`, with `startedAt`
+  and the applicable counters: `entriesDone`, `entriesTotal`, `bytesUploaded`,
+  `bytesToUpload`, `objectsUploaded`, `objectsToUpload`, `etaSeconds`. Publish
+  totals are wire bytes and objects in the upload plan; retries do not count
+   twice. `recoveryKey` has the same shape as in overview; an unenrolled
+   computer reports `{set:false, id:null}` and an unreadable keystore omits the
+   member. The additions do not change legacy `enrolled`, `skippedEntries`,
+  `lastVerify`, `capturedUnix`, or `lastPublishUnix`.
+
+### Restore points and computers
+
+- **`backup.list {computer?, cursor?, limit?}`** returns restore points in
+  Worker key order (computer, then generation ascending), optionally filtered
+  to a computer. Each row has `computer`, `thisComputer`, `generation`,
+  `capturedAt`, `state`, `deletable`, and `deletableReason`. A deletable row
+  has `deletableReason:null`. Otherwise the reason is `newest`, `in_use`,
+  `holds_last_copy`, or `removing`; `not_available` means the Worker did not
+  report deletion eligibility. Use `deletable`, not `state`, for selection.
+  `retained` maps to `kept`, `quarantined` to `restorable_until`, and both
+  `retired` and `removing` to `removing` (no longer restorable). Removed rows
+  are not listed. `restorableUntil` requires a quarantined row and a deadline
+  or quarantine time from the Worker. `objects` and `newBytes` are present
+  when known (local data can also supply `newBytes` for matching own rows).
+  `sizeBytes` is the full logical data size (the sum of the entry sizes from
+  `backup.browse`, excluding tombstones), not the bytes newly uploaded. New
+  publications record it at commit; older rows and rows from older Workers
+  omit it. Listing does not download the manifest or its pieces to fill it in.
+  Own rows can add `stagedBytes`, `uploadedBytes`, `entries`, `kind`
+  (`scheduled` or `manual`), and `covers` (entry IDs). `covers:[]` means no
+  entries, not unknown. Old data and other computers' rows omit unavailable
+  local members.
+- **`backup.browse {generation, computer?, entry?, path?, cursor?, limit?}`**
+  defaults to this computer. Without `entry`, rows have `entry`, `kind`
+  (`module_database`, `folder`, `repo`, or `settings`), `size`, `items` (count),
+  and `restoreOptions`. With `entry`, the rows describe immediate children of
+  the entry root or of a relative `/`-separated `path`, in name byte order:
+  `name`, `kind` (`file`, `folder`, or `symlink`), `restoreOptions`, and `size`
+  for files. `modifiedAt` is omitted because the signed index does not carry
+  modification times.
+  Browsing uses the published index, not staging or file content.
+- **`restoreOptions`** refer to the entry or child in the row.
+  Each is `{kind, title, overwrites, operation, params}`. The `to_folder`
+  recipe calls `restore.start` with `{device: computer, generation,
+  paths:[entry], targetRoot:"<chosen>"}`. `to_original` omits `targetRoot` and
+  is offered for a repo in a bound checkout on this computer. `into_module`,
+  offered for compatible local entries whose owner participates in a
+  configured restore kind, invokes synchronous `restore.unit` with `{kind,
+  id:"<chosen>", device: computer, generation}`; `overwrites` names the
+  participants. Substitute the chosen destination or unit id, and add a fresh
+  `requestKey` when calling `restore.start`. Child rows use the selector
+  `<entry ID>/<relative child path>` and never offer `into_module`. Both
+  `restore.start` and `restore.run` resolve the longest matching entry ID;
+  an unmatched entry or child is refused. A child file restore only writes
+  that file. A folder restore mirrors the chosen subtree, including removing
+  files added within it since capture, subject to overwrite consent. Siblings
+  outside the selected path are untouched. A link inside a restore point is
+  restored with its folder, not on its own; its `restoreOptions` is empty.
+- **`backup.computers {}`** returns `{items}` from the locally verified roster.
+  Each row has `computer` and `thisComputer`, plus `addedAt` when the signed
+  addition time is known. Any row can have an optional `name` (up to 64 Unicode
+  scalar values). Each enrolled computer seals its own OS name with a key
+  derived from the account backup key. Other computers open it locally when
+  they hold that key epoch. When no name is available, `name` is omitted and
+  the app can fall back to `addedAt`. `lastBackupAt`, `lastGeneration`,
+  `restorePoints` (kept count), and `state` come from local data or a bounded
+  cloud read for peer computers. Unknown summaries are
+  omitted. For a known summary, `state` is `up_to_date` if the last backup
+  is under 36 hours old, otherwise `behind` (including no backup).
+
+### Changing the quota
+
+**`engram.quota_set {quotaBytes}`** sets the account's data quota. A raise or
+an allowed lower returns `{ok:true, quotaBytes, detail}`. A lower that would
+leave the account over quota refuses `quota_below_used`, with
+`detail: {usedBytes, quotaBytes}`. `quotaBytes` is the proposed limit, not the
+unchanged current limit. Older Workers may omit either detail member.
+
+### Deleting restore points
+
+**`backup.delete_restore_points {computer, generations?, olderThan?, dryRun?, viewDigest?, requestKey}`**
+takes exactly one selector. `generations` must contain 1–256 distinct positive
+generation numbers. `olderThan` selects rows whose `capturedAt` is strictly
+before the given Unix epoch millisecond timestamp. It selects the oldest 256
+deletable rows, with ties broken by generation, and counts any further
+deletable rows in `remaining`.
+
+Success is `{computer, delete: [{generation, manifestId, newBytes?}], keep:
+[{generation, reason}], remaining, freesAboutBytes?}`. `keep` lists the
+selected rows that cannot be deleted, using their deletion blocker as the
+reason. An explicit generation missing from the list has reason `changed`.
+`freesAboutBytes` is an estimate (display it as “about X GB”): the sum of
+`newBytes` for the selected `delete` rows, omitted if any value is unknown.
+Storage is reclaimed later by the sweep, not by this call.
+
+- Preview with `dryRun:true`, which does not prompt or sign a record. The
+  preview adds `viewDigest`, a 64-character lowercase
+  hex string binding the account and the exact computer, generation, and
+  manifest ID pairs in `delete`. Show those pairs for approval, then send the
+  same selector and digest with a new `requestKey` and `dryRun:false` (the
+  default). Treat the digest as opaque.
+- A real call with explicit `generations` refuses if any of them would be
+  kept. With `olderThan`, it skips the `keep` rows. If there is nothing to
+  delete it returns `deleted:false` without a prompt or control record.
+- A nonempty real call requires the preview digest and prompts for presence
+  even on trusted desktop routes. The presence prompt summarizes the
+  selection; the daemon signs one `DeleteGenerations` record with the exact
+  pairs and rechecks them before posting. Before returning `deleted:true`,
+  it verifies and reconciles the new control head so `backup.list` can report
+  the points as removing at once. `landed_unreconciled` means the deletion
+  landed but that local sync failed.
+  The act is all or nothing. Retry a lost reply with the same `requestKey`
+  and parameters to get the first answer without signing a second deletion.
+  For a new attempt after a rank refusal, preview again with a new key.
+
+The verified control chain records which points were deleted. A subsequent
+restore (`restore.run`, including dry run, `restore.unit`, or `restore.start`),
+export (`engram.export_generation` or `export.start`), or `backup.verify` of
+such a point refuses `restore_point_deleted` even after retention has purged
+the row. This preflight does not cancel already running reads on other
+computers.
+
+Once an account has used `DeleteGenerations`, rolling the Worker back to a
+build that cannot decode the act, or enrolling or downgrading an Engram client
+to such a build, is unsupported. See [the signed act and rank check order](DESTRUCTIVE_AUTH.md#deletegenerations-act-and-refusals).
+
+### Restore and export jobs
+
+- **`restore.start`** takes `requestKey` and the `restore.run` parameters,
+  including `device?`, `generation?`, `paths?`, `entry?`, `targetRoot?`,
+  `overwrite?`, `keepBackup?`, and the optional cloud target override
+  (`workerUrl?`, `accountJwt?`). `device` is the computer from the backup
+  reads. Specify `generation` when restoring another computer's point.
+  `dryRun:true` refuses `invalid_request`; preview through `restore.run`
+  instead.
+- **`export.start {requestKey, generationSeq, dir, device?, workerUrl?, accountJwt?}`**
+  takes the `engram.export_generation` parameters: use the restore point's
+  `generation` as `generationSeq`. Only local generations may be exported;
+  another computer's point refuses `device_not_local`. `dir` must be a new
+  directory outside module staging.
+- Both starts validate the request and perform operator confirmation before
+  starting a job. Success is `{jobId}` (a 32-character hex string), not a
+  completion result. Only one job may hold the shared run slot. A competing
+  job start refuses `busy` with the active `detail.jobId` when applicable;
+  a synchronous run can cause the same guard refusal without a job id.
+- **`restore.status {jobId}`** and **`export.status {jobId}`** return `phase`,
+  `startedAt`, `bytesDone`, and `objectsDone`. Known totals are `bytesTotal`
+  and `objectsTotal`; `etaSeconds` is optional. Totals refer to unique planned
+  wire objects, including objects satisfied locally. Phases are `planning`,
+  `downloading`, `installing` (restore only), `done`, `failed`, and `cancelled`.
+  A successful job's `result` is the unchanged `restore.run` or
+  `engram.export_generation` result. A failed job has `refusal: {code, detail}`
+  instead. A restore recovered to completion after restart can report `done`
+  with `recovered:true` and no `result`. Jobs are account-scoped and kept for
+  at most 7 days and at most 20 jobs. A restart before install records
+  `interrupted_by_restart`; during restore install the journal determines the
+  final status, including the refusal code if recovery fails.
+- **`restore.cancel {jobId, requestKey}`** and **`export.cancel {jobId,
+  requestKey}`** return the current status. Cancellation is cooperative at
+  object boundaries; an accepted response may still show the active phase.
+  Restore cancellation cannot interrupt install; once the installing journal
+  step is recorded, it refuses `restore_installing`. Export cancellation
+  removes the unfinished output directory when cleanup succeeds. Its
+  terminal `cancelled` status includes `detail.message` about cleanup. A
+  cancel on a terminal job returns that status unchanged.
+- **`job.watch {jobId}`** takes a management subscription frame. It emits the
+  current status directly in `StreamData`, then changed status (nonterminal
+  progress at most once per second). A terminal event is always sent before
+  `StreamEnd {}`, including when the job was already terminal at open. A
+  subscriber can also send `Cancel` to close just the watch. Unknown or
+  expired jobs refuse `unknown_job` in status, cancel, and watch. The typed
+  status/cancel methods also refuse that code for the other job kind.
+
+### Pause, schedule, and run history
+
+- **`backup.pause {requestKey, until?}`** returns `{paused:{until?}}`.
+  Omit `until` to pause until resumed; a given time must be in the next 30 days
+  or the request refuses `invalid_request`. A pause survives restart and
+  blocks scheduled captures, staged uploads and scheduled verification, but
+  does not stop work already running or block a manual `backup.run`. The
+  scheduler clears an expired pause on its next sample. Re-pausing retains
+  the original pause start. Health reports the local-time pause sentence and
+  degrades after seven days with the number of days paused.
+- **`backup.resume {requestKey}`** clears the pause and returns `{}`.
+  Pause and resume use routine confirmation; terminal requests still prompt.
+- **`backupHour`** is an optional live-reloaded setting (integer 0–23 in local
+  time). Without it, use the normal 24-hour cadence. With it, a full capture
+  becomes due at the first sample in that hour once at least 12 hours have
+  passed since the last full capture, or at the next sample after 36 hours
+  even on a skipped-DST day. Existing safety gates stay in effect.
+- **`backup.history {cursor?, limit?}`** lists the latest 100 runs of this
+  computer, newest first by start time and row id. Rows have `startedAt`,
+  `endedAt`, `trigger` (`scheduled`, `manual`, `retry`, or `skipped`),
+  `outcome` (`published`, `staged`, `skipped`, or `failed`), `bytesUploaded`,
+  and `objectsUploaded`, with `generation`, `code`, and `reason` when known.
+  A staged run and its later upload are separate rows; identical consecutive
+  skips can extend one row. Not-due or paused scheduler samples and samples
+  waiting on the run guard are not runs.
+
+### Refusal and health codes
+
+Refused requests use an error frame with `code`, `message`, and a `detail`
+object. Use the code for branching and the message or sentence for display.
+Read refusals may have an empty `detail`. A terminal failure reported by a
+job is a status with `refusal: {code, detail}`, not a failed status request.
+
+| Code | Where it applies |
+| --- | --- |
+| `invalid_request` | Invalid parameters, including a bad page limit, request key, job id, restore start with `dryRun:true`, an out-of-range pause time, or a watch without a subscription frame or available correlation. |
+| `invalid_cursor` | `backup.list`, `backup.browse`, or `backup.history`: invalid cursor or mismatched query. |
+| `not_enrolled` | No enrollment; on overview watch this can refuse the open. An already-open overview watch waits for enrollment instead of replaying the previous account's value. |
+| `no_storage`, `store_error` | Required local storage is unavailable or a local read/write failed. |
+| `cloud_config_invalid`, `publish_cloud_not_configured`, `cloud_read_error` | Invalid cloud settings, absent Worker configuration, or failed usage/generation reads. Overview reports cloud configuration problems as a failing value. An unreadable keystore also yields a failing overview; usage then returns `{}`. Missing peer summaries do not by themselves refuse `backup.computers`. |
+| `not_found`, `objects_unavailable`, `object_corrupt`, `browse_signer_unverified` | Browse could not find a restorable generation, fetch a needed object, validate the index, or verify its signer, respectively. Key and keystore failures keep their existing classifications. |
+| `browse_path_not_found`, `browse_not_directory` | Browse could not resolve an entry/directory path (including a path to a file), or was asked for children of a database entry. |
+| `request_key_reused` | Same operation and key, different parameters. |
+| `restore_point_changed` | DeleteGenerations: the point is missing or no longer matches the preview. `detail` is `{ranks: [{generation, reason}, ...]}`; the triggering reason is `changed`. |
+| `restore_point_deleted` | DeleteGenerations: the point is already Removing. `detail` is `{ranks: [{generation, reason}, ...]}`; the triggering reason is `removing`. A restore, export, or verify refused because of a signed deletion has no `detail.ranks`. |
+| `restore_point_is_newest` | DeleteGenerations: the point is the computer's head. `detail` is `{ranks: [{generation, reason}, ...]}`; the triggering reason is `newest`. |
+| `restore_point_in_use` | DeleteGenerations: a restore pin, open upload reservation, or local restore, export, or verify protects the point, or the reservation scan cannot rule out a source. `detail` is `{ranks: [{generation, reason}, ...]}`; the triggering reason is `in_use`. |
+| `restore_point_holds_last_copy` | DeleteGenerations: the point holds an active entry floor. `detail` is `{ranks: [{generation, reason}, ...]}`; the triggering reason is `holds_last_copy`. |
+| `delete_not_supported_by_all_computers` | DeleteGenerations: at least one active computer has not reported a control-chain decoder version (`controlReader`), or its latest signed device-auth report gives a value below `1`, the first version that decodes the act. `detail` is `{computers: [hex pseudonym, ...]}`. |
+| `generation_required`, `restore_paths_unmatched` | Restore of another computer's point without a generation, or a requested restore path that matches no entry or item. |
+| `device_not_local`, `export_failed`, `export_cloud_not_configured` | Export from another computer, invalid/failed export (e.g. unknown generation or existing destination), or no cloud configured for export. |
+| `busy`, `restore_recovery_pending` | Start could not take the run slot or cannot run until restore recovery is resolved. `detail.jobId` is present when a job for this account holds the slot. |
+| `operator_declined`, `operator_presence_unavailable`, `operator_confirm_failed` | Confirmation was declined, presence could not be obtained, or confirmation failed. Pause/resume also report `detail.daemonCode` when confirmation refuses. |
+| `unknown_job` | Unknown, expired, wrong-account, or wrong-kind job id. |
+| `restore_installing` | Restore cancellation is too late to interrupt installation. |
+| `interrupted_by_restart` | Terminal job refusal when restart interrupted work before install. Other background refusals keep the existing restore/export classifications (for example `target_in_use`, `restore_failed`, or `export_incomplete`). |
+| `internal_error`, `response_too_large` | Request or delivery failed internally, or the encoded body exceeds the common reply cap. |
+
+When ranks fail different checks, `detail.ranks` can contain different reasons
+in one refusal. The code names the highest-priority failure: `changed`,
+`removing`, `newest`, `in_use`, then `holds_last_copy`.
+
+Overview health codes are distinct from request refusals. `paused` is the
+only code in a `paused` state; it also appears with `failing` after a long
+pause degrades health. `failing` copies the selected health code and plain
+sentence. Named health codes include `cloud_config_invalid`,
+`publish_cloud_not_configured`, `restore_recovery_pending`,
+`keystore_unreadable`, `keys_unavailable`, `keystore_vault_conflict`,
+`keys_missing`, `keys_out_of_date`, `capture_halted`, `paused`,
+`publish_stale`, `verify_failed`, `store_failed`, and
+`backup_health_degraded`. Publish and capture failures can instead retain
+their classified codes, such as `publish_storage_ceiling_exceeded`,
+`publish_cloud_unreachable`, `publish_cloud_publish_terminal`,
+`stale_publication_base`, or `capture_failed`. The set is open: display the
+supplied `sentence` even if the app does not recognize the code.
+
+### Backup-app gap coverage
+
+The numbers match the internal **Backup and Restore in the app** gap list
+(`.cortexkit/internal-docs/designs/backup-app-gaps.md`). Each row describes
+the user need and the API that covers it.
+
+| Backup-app gap and user need | Current contract |
+| --- | --- |
+| 1–2: storage and forecast | `backup.usage`, `backup.overview`, `backup.overview_watch`; no free-up schedule or deletion-adjusted forecast. |
+| 3: restore-point list | `backup.list`; total size and entry count for other computers' points are deferred. |
+| 4: browse a restore point | `backup.browse`; child restore is out of scope. |
+| 5: restore progress | `restore.start`, `restore.status`, `restore.cancel`, `job.watch`; `restore.unit` remains synchronous. |
+| 6: backup progress | `backup.status.progress`, `backup.overview`, `backup.overview_watch`; `backup.run` is unchanged. |
+| 7–8: pause and schedule | `backup.pause`, `backup.resume`, the `backupHour` setting, and overview/watch pause and schedule state. |
+| 9: included/skipped | Existing `backup.status` fields; no new members for this gap. |
+| 10: run history | `backup.history` (up to 100 rows). |
+| 12: delete restore points | `backup.delete_restore_points`; preview, confirm, then delete eligible restore points. |
+| 14: computers | `backup.computers` with optional names for all computers; last backup size for other computers is deferred. |
+| 16: export progress | `export.start`, `export.status`, `export.cancel`, `job.watch`. |
+| 17: recovery key status | `recoveryKey` in `backup.status` and overview/watch reports the key id from the current recovery copy. |
+
+## Agent archives
+
+These management operations require a local operator route whose bind carries
+the daemon's `operator_app` stamp for `alfonso-desktop`. An unstamped local
+route or a stamp for another app is refused with `operator_carrier_required`
+before the operation runs. Relayed requests still receive `caller_forbidden`.
+Archive IDs are 32 lowercase hex digits. The archive folder is
+excluded from cloud backup, so use the read and import operations to make
+and transfer a separate copy. See the [v1 reply samples](contract-samples/engram-archive-v1/)
+and [archive refusals](SESSION_WRITER_CONTRACT.md#archive-management-refusals).
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `archive.ticket` | `{purpose: "archive", password}` or `{purpose: "restore", archiveId, password}` | `{ticket}` when saving; `{ticket, label}` when restoring |
+| `archive.list` | `{}` | `{protection, archives: [{archiveId, createdAt, size, protection, spent, locked, label?, reason?}]}` |
+| `archive.read` | `{archiveId, offset, length}` | `{bytes, totalSize, sha256}` |
+| `archive.import_begin` | `{callerKey, size}` | `{uploadId}` |
+| `archive.import_append` | `{uploadId, offset, bytes}` | `{landed}` |
+| `archive.import_status` | `{uploadId}` | `{landed, size, state}` |
+| `archive.import_commit` | `{uploadId, sha256}` | `{archiveId}` |
+| `archive.delete` | `{archiveId}` | `{}` |
+
+An archive ticket is a bearer secret (64 lowercase hex digits). It binds on
+its first admitted cut, expires after 15 minutes unused and is dropped when
+the cut releases or aborts, or when Engram restarts. A computer with backup
+uses account keys to save an archive and cannot request a password archive
+ticket. A restore ticket is for a specific password archive and returns the
+decrypted label `{agentId, name, computerName, avatarFingerprint?,
+participants: [{module, format}]}`. Supplying the wrong password refuses
+`archive_unreadable` with `detail.reason: "password"`.
+
+In `archive.list`, the envelope's `protection` is the kind this computer
+would write (`account_keys` or `password`). Rows are ordered by `createdAt`
+(Unix milliseconds) descending and then by `archiveId` ascending. Only a
+published archive has a row. A readable account-key row has `locked: false`
+and `label`; a locked row has no label and a `reason` of `password`,
+`protection_unavailable`, `account` or `damaged`. Missing files and size
+mismatches list as `damaged`. Listing checks the header and, for an unlocked
+row, its manifest; it does not verify stream frames. `spent` marks a prior
+restore acceptance, not a prohibition on restoring again.
+
+Offsets and lengths count raw bytes; `bytes` is lowercase hex. A read returns
+at most 1 MiB per call, clamps at the file end and returns empty `bytes` for
+`offset == totalSize`. An offset past the end or a length above the cap is
+invalid. Check the reassembled file against `sha256` (64 lowercase hex digits
+over the entire ciphertext file).
+
+Begin an import with a caller-chosen idempotency key and the full byte size.
+Repeating that key and size returns the same `uploadId` (32 lowercase hex
+digits); changing the size refuses `id_reused`. Append up to 1 MiB of raw bytes
+per call. Appending at `landed` or overlapping with matching bytes can extend
+the landed prefix; an exact replay does not duplicate bytes. Status reports
+`open`, `publishing` or `committed`. Commit verifies the declared size,
+ciphertext hash and header, then publishes the file. For a `publishing` or
+`committed` upload, the commit retry must use the saved hash; a different hash
+refuses `invalid_request` with `detail.reason:"digest"`. A matching commit
+resumes publication if needed or returns the recorded archive ID without
+publishing again. To repair a missing or damaged published file, begin a new
+upload with a new caller key and the original ciphertext. An identical
+re-import repairs the file even when the damage did not change its size, and
+keeps the existing record and `spent` flag. A different file under the same
+archive ID refuses `id_reused`. Idle open uploads expire after 24 hours; committed
+uploads do not expire. Delete refuses `archive_in_use` while a write or restore
+still references the archive and the agent move or archive operation using it
+(its cut) has not been aborted or released.
+
+## Agent identity and records
+
+Entorhinal stores its identity log and records in the shared hub. Engram no
+longer exposes `agent-sync`, `identity_log.*`, `record.*` or checkout-claim
+methods, and the Worker does not route them. The [session-door and cut
+contracts](AGENT_SYNC.md#the-transport-engram-provides) still apply.

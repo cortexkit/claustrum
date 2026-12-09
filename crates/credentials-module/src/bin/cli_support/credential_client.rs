@@ -81,9 +81,14 @@ async fn get_online_async(
     let stream = route_client::connect(connection_file)
         .await
         .map_err(|e| CredentialReadError::Transport(format!("connect: {e}")))?;
-    let mut route = route_client::open_route(stream, "ck-auth", "opencode-read")
-        .await
-        .map_err(|e| CredentialReadError::Transport(format!("route.open: {e}")))?;
+    let mut route = route_client::open_route(
+        stream,
+        credentials_core::MODULE_ID,
+        "ck-auth",
+        "opencode-read",
+    )
+    .await
+    .map_err(|e| CredentialReadError::Transport(format!("route.open: {e}")))?;
     let frame = route_client::route_request(
         route.channel,
         route.epoch,

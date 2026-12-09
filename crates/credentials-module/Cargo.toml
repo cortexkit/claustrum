@@ -44,6 +44,18 @@ name = "route_open_identity"
 path = "tests/route_open_identity.rs"
 harness = false
 
+[[test]]
+name = "ckdev-engram-fixture-digests"
+path = "tests/engram_fixture_digests.rs"
+
+[[test]]
+name = "ckdev-recover-from-backup"
+path = "tests/recover_from_backup.rs"
+
+[[test]]
+name = "ckdev-recover-from-backup-refusals"
+path = "tests/recover_from_backup_refusals.rs"
+
 [features]
 default = []
 test-support = ["credentials-core/test-support"]

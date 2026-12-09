@@ -379,6 +379,36 @@ fn derive_transport_key(
     Ok(Secret::new(*transport_key))
 }
 
+/// Build a phone payload for daemon tests without linking the phone's crypto
+/// dependencies into the daemon.
+#[cfg(feature = "test-support")]
+pub fn seal_payload_for_test(
+    kem_public: &[u8],
+    statement_hash: &[u8; 32],
+    credential_id: Vec<u8>,
+    nonce: &[u8; NONCE_BYTES],
+    prf_output: &Secret<[u8; ENTROPY_BYTES]>,
+) -> Result<SealPayload, TransportInvalid> {
+    let public =
+        kem::EncapsulationKey::new(&kem::ML_KEM_768, kem_public).map_err(|_| TransportInvalid)?;
+    let (ciphertext, shared) = public.encapsulate().map_err(|_| TransportInvalid)?;
+    let key = derive_transport_key(shared.as_ref(), statement_hash)?;
+    drop(shared);
+    let aad = [statement_hash.as_slice(), credential_id.as_slice()].concat();
+    let sealed = super::seal_secret(&key, nonce, &aad, prf_output.expose());
+    let mut sealed_prf = [0; SEALED_PRF_BYTES];
+    sealed_prf[..NONCE_BYTES].copy_from_slice(nonce);
+    sealed_prf[NONCE_BYTES..].copy_from_slice(&sealed);
+    Ok(SealPayload {
+        credential_id,
+        kem_ciphertext: ciphertext
+            .as_ref()
+            .try_into()
+            .map_err(|_| TransportInvalid)?,
+        sealed_prf,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

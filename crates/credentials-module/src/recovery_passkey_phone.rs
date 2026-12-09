@@ -8,12 +8,19 @@ use std::{
 };
 
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
-use credentials_core::recovery::passkey_phone::{
-    statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload, Statement,
-    REQUEST_LIFETIME_MS,
+use credentials_core::{
+    agent_secret::SecretError,
+    recovery::passkey_phone::{
+        statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload, Statement,
+        REQUEST_LIFETIME_MS,
+    },
+    store::EncryptedStore,
 };
 use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{json, Value};
 use tokio::{sync::Notify, time::Instant as OpDeadline};
+
+use crate::{recovery_passkey_route as passkey_file, RouteEpochs};
 
 const PHONE_FILINGS_MAX: usize = 4;
 const PHONE_OPEN_MAX: usize = 4;
@@ -32,8 +39,6 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    // Used by recovery.passkey_seal_phone and the admin phone request and status ops.
-    #[allow(dead_code)]
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Busy => "request_busy",
@@ -42,6 +47,94 @@ impl Refusal {
             Self::CardUnavailable => "card_unavailable",
             Self::ApprovalInvalid => "approval_invalid",
             Self::StoreError => "store_error",
+        }
+    }
+
+    fn body(self) -> Value {
+        let class = match self {
+            Self::Unknown | Self::ApprovalInvalid => "permanent",
+            Self::Busy | Self::InProgress | Self::CardUnavailable | Self::StoreError => "transient",
+        };
+        json!({"error": {"code": self.code(), "class": class}})
+    }
+}
+
+pub(crate) async fn seal(
+    store: Arc<EncryptedStore>,
+    routes: &Arc<RouteEpochs>,
+    fingerprint: &str,
+    params: SealParams,
+    approval_key: Vec<u8>,
+    clock: impl FnOnce() -> i64,
+) -> Result<Value, Value> {
+    let envelope = Envelope::verify_for_replay(&params, &approval_key, fingerprint)
+        .map_err(SecretError::body)?;
+    envelope
+        .check_payload(&params.payload)
+        .map_err(SecretError::body)?;
+    match routes
+        .phone_requests()
+        .claim(&envelope, params, clock())
+        .map_err(Refusal::body)?
+    {
+        Claim::Replay(reply) => {
+            serde_json::from_slice(&reply).map_err(|_| Refusal::StoreError.body())
+        }
+        Claim::Started(claim, material) => {
+            let routes = Arc::clone(routes);
+            let actor = format!("fed-phone:{fingerprint}");
+            // The blocking task owns the claim, so dropping the route cannot lose
+            // the reply after an export commits. The guard also covers unwinding.
+            tokio::task::spawn_blocking(move || {
+                complete_seal(&store, &routes, &actor, claim, material)
+            })
+            .await
+            .map_err(|_| Refusal::StoreError.body())?
+        }
+    }
+}
+
+fn complete_seal(
+    store: &EncryptedStore,
+    routes: &RouteEpochs,
+    actor: &str,
+    claim: ClaimGuard,
+    material: ClaimMaterial,
+) -> Result<Value, Value> {
+    let prf_output = match material
+        .key
+        .open(&material.statement_sha256, &material.payload)
+    {
+        Ok(prf_output) => prf_output,
+        Err(_) => {
+            claim.fail("transport_invalid");
+            return Err(json!({"error": {"code": "transport_invalid", "class": "permanent"}}));
+        }
+    };
+    let result = (|| {
+        let _lock = routes
+            .recovery_change_lock()
+            .lock()
+            .map_err(|_| passkey_file::Refusal::Store)?;
+        let key = passkey_file::read_matching_key(store, &material.recovery_key_id)?;
+        passkey_file::seal_and_record(
+            store,
+            actor,
+            &material.recovery_key_id,
+            &material.prf_input,
+            material.payload.credential_id(),
+            &prf_output,
+            &key,
+        )
+    })();
+    match result {
+        Ok(reply) => {
+            claim.save(reply.to_string().into_bytes());
+            Ok(reply)
+        }
+        Err(refusal) => {
+            claim.fail(refusal.code());
+            Err(refusal.body())
         }
     }
 }
@@ -347,8 +440,6 @@ impl PhoneRequests {
         filed
     }
 
-    // Used by recovery.passkey_seal_phone after verifying the envelope and payload.
-    #[allow(dead_code)]
     pub(crate) fn claim(
         self: &Arc<Self>,
         envelope: &Envelope,
@@ -529,15 +620,11 @@ impl Drop for Filing {
     }
 }
 
-// Used by recovery.passkey_seal_phone to distinguish a new claim from a replay.
-#[allow(dead_code)]
 pub(crate) enum Claim {
     Started(ClaimGuard, ClaimMaterial),
     Replay(Vec<u8>),
 }
 
-// Used by recovery.passkey_seal_phone to decapsulate and seal outside the table lock.
-#[allow(dead_code)]
 pub(crate) struct ClaimMaterial {
     pub(crate) key: DecapsulationKey,
     pub(crate) prf_input: [u8; 32],
@@ -553,14 +640,10 @@ pub(crate) struct ClaimGuard {
 }
 
 impl ClaimGuard {
-    // Used by recovery.passkey_seal_phone after the export and its audit row commit.
-    #[allow(dead_code)]
     pub(crate) fn save(mut self, reply: Vec<u8>) {
         self.finish(Outcome::Saved(reply));
     }
 
-    // Used by recovery.passkey_seal_phone on a refusal after the claim.
-    #[allow(dead_code)]
     pub(crate) fn fail(mut self, code: &'static str) {
         self.finish(Outcome::Failed(code));
     }

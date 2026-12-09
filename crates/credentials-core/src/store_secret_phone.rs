@@ -462,6 +462,54 @@ impl EncryptedStore {
         list(tx)
     }
 
+    /// Read the approval key for a paired phone without recording an observation.
+    /// Check the deadline after acquiring the connection, and never disclose the
+    /// vault's home to an unpaired caller.
+    pub fn secret_phone_approval_key(
+        &self,
+        fingerprint: &str,
+        pairing: Option<&str>,
+        before_deadline: impl FnOnce() -> bool,
+    ) -> Result<Vec<u8>, Value> {
+        self.store
+            .with_conn(|conn| {
+                if !before_deadline() {
+                    return Ok(Err(SecretError::PairingUnavailable.body()));
+                }
+                let Some(pairing) = pairing else {
+                    return Ok(Err(SecretError::PhoneNotRegistered.body()));
+                };
+                let read = conn.unchecked_transaction()?;
+                if let Some(refusal) = super::operator::secret_home_role_conn(&read).phone_deposit_refusal() {
+                    return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
+                }
+                let key = read.query_row(
+                    "SELECT approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
+                    rusqlite::params![fingerprint, pairing],
+                    |row| row.get(0),
+                ).optional()?;
+                Ok(key.ok_or_else(|| SecretError::PhoneNotRegistered.body()))
+            })
+            .map_err(|_| SecretError::StoreError.body())?
+    }
+
+    /// Test whether a current Callosum pairing has registered its phone keys.
+    pub fn secret_phone_keys_registered(
+        &self,
+        fingerprint: &str,
+        pairing: &str,
+    ) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2)",
+                    rusqlite::params![fingerprint, pairing],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| SecretError::StoreError)
+    }
+
     /// The admission predicate is checked after obtaining the serializing write transaction.
     /// Once admitted, no asynchronous deadline can cancel a partially committed operation.
     pub fn secret_phone_operation(

@@ -266,6 +266,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         "Prepare a passkey recovery file",
     ),
     (recovery_passkey_route::SEAL, "Make a passkey recovery file"),
+    (
+        secret_phone::OP_PASSKEY_SEAL_PHONE,
+        "Make a phone passkey recovery file",
+    ),
     (recovery_create_route::PREPARE, "Prepare a recovery key"),
     (recovery_create_route::CONFIRM, "Keep a recovery key"),
     ("auth.enroll_propose", "Ask to connect a plugin"),
@@ -2749,9 +2753,39 @@ async fn dispatch_request(
                 )
                 .await;
             };
-            let answer = admin
-                .serve_phone(&phone, &request.method, &request.params)
-                .await;
+            let answer = if request.method == secret_phone::OP_PASSKEY_SEAL_PHONE {
+                let store = surface.store();
+                let fingerprint = phone.fingerprint.as_str();
+                secret_phone::serve_with_passkey(
+                    Arc::clone(store),
+                    admin.home().outbound(),
+                    fingerprint,
+                    phone.peer_build.as_deref(),
+                    &request.method,
+                    &request.params,
+                    Some(Box::new(|params, key, clock| {
+                        Box::pin(async move {
+                            let reply = recovery_passkey_phone::seal(
+                                Arc::clone(store),
+                                routes,
+                                fingerprint,
+                                params,
+                                key,
+                                clock,
+                            )
+                            .await;
+                            secret_phone::PhoneAnswer::Reply(
+                                reply.unwrap_or_else(|refusal| refusal),
+                            )
+                        })
+                    })),
+                )
+                .await
+            } else {
+                admin
+                    .serve_phone(&phone, &request.method, &request.params)
+                    .await
+            };
             send_phone_answer(writer, header, answer).await
         }
     }
@@ -4121,6 +4155,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.approve".into(), description: Some("Allow an agent or automation to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve_batch".into(), description: Some("Approve several vault permissions with one desktop confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on a paired phone.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the GitHub commands and repositories agents' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
@@ -4923,6 +4958,10 @@ mod tests {
                 "Prepare a passkey recovery file",
             ),
             ("recovery.passkey_seal", "Make a passkey recovery file"),
+            (
+                "recovery.passkey_seal_phone",
+                "Make a phone passkey recovery file",
+            ),
             ("recovery.key_create_prepare", "Prepare a recovery key"),
             ("recovery.key_create_confirm", "Keep a recovery key"),
             ("auth.enroll_propose", "Ask to connect a plugin"),
@@ -8444,6 +8483,543 @@ mod tests {
         json!({"devices":[{"class":"phone","fingerprint":fp,"pairing_id":"pair-A"}]})
     }
 
+    mod phone_passkey_route_tests {
+        use super::*;
+        use crate::{
+            operator_op_tests::Rig,
+            recovery_passkey_phone::{Settlement, Status},
+            secret_phone::{BROKER_ACTION_TEST_CLOCK_MS, OP_PASSKEY_SEAL_PHONE as SEAL},
+        };
+        use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+        use credentials_core::{
+            agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS,
+            recovery::{
+                overwrite_confirmed_recovery_envelope_for_test,
+                passkey_phone::{seal_payload_for_test, statement_sha256, SealParams, Statement},
+                recovery_key_id, PasskeyFile, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+            },
+            secret::Secret,
+            AuditEntry,
+        };
+        use federation_fixture_support::{
+            wait_for_signal, Reply, SharedCallosumStandIn, TARGET_MODULE,
+        };
+        use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+        use serde_json::Value;
+
+        const PHONE: u16 = 7; // The channel used by Rig::request.
+        const NOW: i64 = 1_800_000_000_000;
+        const PRF_OUTPUT: [u8; 32] = [19; 32];
+        const CREDENTIAL_ID: &[u8] = &[1, 0, 3];
+
+        struct PhoneRig {
+            rig: Rig,
+            signer: SigningKey,
+            stand: SharedCallosumStandIn,
+            _root: TestTempDir,
+        }
+
+        struct Card {
+            statement: Statement,
+            bytes: Vec<u8>,
+            id: String,
+            params: Value,
+        }
+
+        impl PhoneRig {
+            async fn new() -> Self {
+                let rig = Rig::new(vec![]);
+                let root = federation_fixture_support::temp_root("phone-passkey-route");
+                let stand = SharedCallosumStandIn::start(&root).await;
+                let client = federation::OutboundClient::for_daemon(
+                    stand.connection_file(),
+                    "claustrum",
+                    Some("phone-passkey-route"),
+                );
+                assert!(rig.admin.home().attach_outbound(client));
+                set_member_mapping(&rig.store, true);
+                rig.store
+                    .set_secret_phone_mapping_audited(
+                        true,
+                        AuditCtx::admin(AuditOp::SecretPhoneGateSet),
+                    )
+                    .unwrap();
+                let fixture = Self {
+                    rig,
+                    signer: SigningKey::from_bytes((&[7; 32]).into()).unwrap(),
+                    stand,
+                    _root: root,
+                };
+                fixture.bind(Some(json!("production"))).await;
+                fixture.pair(Some("phone-passkey-pair"));
+                let (ty, _, body) = unpack(fixture.rig.request("secret.phone_keys_register", json!({
+                    "deposit_pub": sc_hex(&[7; 32]),
+                    "approval_pub": sc_hex(fixture.signer.verifying_key().to_encoded_point(false).as_bytes()),
+                })).await);
+                assert_eq!(
+                    (ty, body),
+                    (FrameType::Response, json!({"status":"stored"}))
+                );
+                fixture
+            }
+
+            async fn bind(&self, build: Option<Value>) {
+                phone_attestation_bind(
+                    &self.rig.surface,
+                    &self.rig.admin,
+                    &self.rig.routes,
+                    PHONE,
+                    1,
+                    build,
+                )
+                .await;
+            }
+
+            fn pair(&self, id: Option<&str>) {
+                self.stand.set_pairing(&format!("fed-phone:{SC_FP}"), id);
+            }
+
+            fn install_key(&self, change: RecoveryChange, entropy: [u8; 32]) -> String {
+                let key = RecoveryKey::new(entropy);
+                self.rig.store.stage_recovery_key(change, &key).unwrap();
+                self.rig
+                    .store
+                    .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+                    .unwrap();
+                recovery_key_id(&key)
+            }
+
+            fn card(&self, key_id: String) -> Card {
+                let deadline = tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE;
+                let filing = self
+                    .rig
+                    .routes
+                    .phone_requests()
+                    .insert(key_id, MEMBER_HARNESS, NOW, deadline)
+                    .unwrap();
+                let bytes = BASE64_URL_SAFE_NO_PAD
+                    .decode(&filing.statement_b64url)
+                    .unwrap();
+                let statement = Statement::decode(&filing.statement_b64url).unwrap();
+                let id = format!("card-{}", statement.request_id);
+                filing.complete(Some(id.clone()), deadline).unwrap();
+                let payload = seal_payload_for_test(
+                    &BASE64_URL_SAFE_NO_PAD
+                        .decode(&statement.kem_public_b64url)
+                        .unwrap(),
+                    &statement_sha256(&bytes),
+                    CREDENTIAL_ID.to_vec(),
+                    &[3; 24],
+                    &Secret::new(PRF_OUTPUT),
+                )
+                .unwrap();
+                let params = json!({
+                    "envelope_b64url": "AA", "signature_b64url": "AA",
+                    "credential_id_b64url": sc_b64(payload.credential_id()),
+                    "kem_ciphertext_b64url": sc_b64(payload.kem_ciphertext()),
+                    "sealed_prf_b64url": sc_b64(payload.sealed_prf()),
+                });
+                Card {
+                    statement,
+                    bytes,
+                    id,
+                    params,
+                }
+            }
+
+            fn sign(
+                &self,
+                card: &Card,
+                params: Value,
+                issued: i64,
+                edit: impl FnOnce(&mut Value),
+            ) -> Value {
+                let payload_hash = SealParams::parse(&params).unwrap().payload.sha256();
+                let mut envelope = json!({
+                    "v": "ck-vault-recovery-passkey-envelope/v1", "decision": "allow",
+                    "device_fingerprint": SC_FP, "request_id": card.statement.request_id,
+                    "statement_sha256": sc_hex(&statement_sha256(&card.bytes)),
+                    "payload_sha256": sc_hex(&payload_hash), "issued_at_ms": issued,
+                });
+                edit(&mut envelope);
+                let envelope = serde_json::to_vec(&envelope).unwrap();
+                let signature: Signature = self.signer.sign(&envelope);
+                let mut params = params;
+                params["envelope_b64url"] = json!(sc_b64(&envelope));
+                params["signature_b64url"] = json!(sc_b64(signature.to_der().as_bytes()));
+                params
+            }
+
+            async fn send(&self, params: Value, now: i64) -> (FrameType, Vec<u8>, Value) {
+                let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+                let reply = self.rig.request(SEAL, params).await;
+                BROKER_ACTION_TEST_CLOCK_MS.set(old);
+                unpack(reply)
+            }
+
+            fn status(&self, card: &Card) -> Status {
+                self.rig
+                    .routes
+                    .phone_requests()
+                    .status(&card.statement.request_id)
+                    .unwrap()
+            }
+
+            fn exports(&self) -> Vec<AuditEntry> {
+                self.rig
+                    .store
+                    .read_audit(None)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| row.op == "recovery_key_passkey_exported")
+                    .collect()
+            }
+        }
+
+        fn unpack(frame: Frame) -> (FrameType, Vec<u8>, Value) {
+            let body: Value = serde_json::from_slice(&frame.body).unwrap();
+            let result = if frame.header.ty == FrameType::Response {
+                body["result"].clone()
+            } else {
+                body
+            };
+            (frame.header.ty, frame.body, result)
+        }
+
+        fn refused(reply: (FrameType, Vec<u8>, Value), code: &str, class: &str) {
+            assert_eq!(reply.0, FrameType::Response);
+            assert_eq!(reply.2, json!({"error": {"code": code, "class": class}}));
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_admission_refuses_in_order_before_claim() {
+            let phone = PhoneRig::new().await;
+            let card = phone.card(phone.install_key(RecoveryChange::Created, [42; 32]));
+            let observation = || -> (String, i64) {
+                phone.rig.db().query_row(
+                    "SELECT pairing_id, observed_at_ms FROM secret_phone_observations WHERE fingerprint=?1",
+                    [SC_FP],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).unwrap()
+            };
+            let before = observation();
+            let bearer = json!({"enrollment_token": "fixture"});
+            phone.bind(None).await;
+            refused(
+                phone.send(bearer.clone(), NOW).await,
+                "phone_not_attested",
+                "permanent",
+            );
+            phone.bind(Some(json!("production"))).await;
+            let lookup = "callosum.paired_devices_read";
+            phone.stand.answer(
+                TARGET_MODULE,
+                lookup,
+                Reply::Permanent("fed_not_exposed".into()),
+            );
+            for params in [bearer, json!({}), json!({"handle":"fixture"})] {
+                let (ty, _, body) = phone.send(params, NOW).await;
+                assert_eq!(ty, FrameType::Error);
+                assert_eq!(body["code"], "invalid_params");
+            }
+            refused(
+                phone.send(card.params.clone(), NOW).await,
+                "pairing_unavailable",
+                "transient",
+            );
+            phone.stand.forget_answers();
+
+            let store = &phone.rig.store;
+            store
+                .set_federation_self_member_audited(
+                    SC_MEMBER,
+                    AuditCtx::admin(AuditOp::FederationSelfSet),
+                )
+                .unwrap();
+            store
+                .set_secret_home_audited(
+                    Some(PHONE_TEST_HOME),
+                    AuditCtx::admin(AuditOp::SecretHomeSet),
+                )
+                .unwrap();
+            phone.pair(None);
+            refused(
+                phone.send(card.params.clone(), NOW).await,
+                "phone_not_registered",
+                "permanent",
+            );
+            phone.pair(Some("different-current-pairing"));
+            let (_, _, role) = phone.send(card.params.clone(), NOW).await;
+            assert_eq!(
+                role,
+                json!({"error": {"code":"secret_home_elsewhere", "class":"permanent", "remedy_member":PHONE_TEST_HOME}})
+            );
+            store
+                .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
+                .unwrap();
+            refused(
+                phone.send(card.params.clone(), NOW).await,
+                "phone_not_registered",
+                "permanent",
+            );
+            phone.pair(Some("phone-passkey-pair"));
+            refused(
+                phone.send(card.params.clone(), NOW).await,
+                "approval_invalid",
+                "permanent",
+            );
+            let mut bad_signature = phone.sign(&card, card.params.clone(), NOW, |_| {});
+            bad_signature["signature_b64url"] = json!("AA");
+            refused(
+                phone.send(bad_signature, NOW).await,
+                "approval_invalid",
+                "permanent",
+            );
+            assert_eq!(phone.status(&card), Status::Pending);
+            assert!(phone.exports().is_empty());
+            assert_eq!(observation(), before);
+
+            phone.rig.bind_desktop().await;
+            let reply = phone.rig.request(SEAL, card.params).await;
+            assert_eq!(reply.header.ty, FrameType::Response);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&reply.body).unwrap(),
+                uniform_not_found()
+            );
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_issue_window_rejections_leave_pending_and_absence_beats_time() {
+            let phone = PhoneRig::new().await;
+            let key_id = phone.install_key(RecoveryChange::Created, [42; 32]);
+            let card = phone.card(key_id.clone());
+            let skew = SECRET_ISSUE_SKEW_LIMIT_MS;
+            for (issued, now) in [
+                (NOW, NOW + skew + 1),
+                (NOW - 1, NOW),
+                (
+                    card.statement.expires_at_ms as i64,
+                    card.statement.expires_at_ms as i64,
+                ),
+            ] {
+                let signed = phone.sign(&card, card.params.clone(), issued, |_| {});
+                refused(
+                    phone.send(signed, now).await,
+                    "approval_invalid",
+                    "permanent",
+                );
+                assert_eq!(phone.status(&card), Status::Pending);
+            }
+            let unknown = phone.sign(&card, card.params.clone(), NOW, |envelope| {
+                envelope["request_id"] = json!("0123456789abcdef0123456789abcdef");
+            });
+            refused(
+                phone.send(unknown, NOW + skew + 1).await,
+                "request_unknown",
+                "permanent",
+            );
+            assert!(phone.exports().is_empty());
+            let signed = phone.sign(&card, card.params.clone(), NOW, |_| {});
+            let result = phone.send(signed, NOW + skew).await;
+            assert_eq!(result.2["recovery_key_id"], key_id);
+            assert_eq!(phone.status(&card), Status::Saved);
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_replay_and_in_progress_ignore_skew_and_export_only_once() {
+            let phone = PhoneRig::new().await;
+            let key_id = phone.install_key(RecoveryChange::Created, [42; 32]);
+            let card = phone.card(key_id.clone());
+            let routes = Arc::clone(&phone.rig.routes);
+            let requests = routes.phone_requests();
+            wait_for_signal(requests.wake().notified()).await; // The filed card.
+            let (held, holding) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel();
+            let lock = Arc::clone(&routes);
+            let locked = tokio::task::spawn_blocking(move || {
+                let _guard = lock.recovery_change_lock().lock().unwrap();
+                held.send(()).unwrap();
+                let _ = released.blocking_recv();
+            });
+            wait_for_signal(holding).await.unwrap();
+            let params = phone.sign(&card, card.params.clone(), NOW, |_| {});
+            let stale = NOW + SECRET_ISSUE_SKEW_LIMIT_MS + 1;
+            let first = phone.send(params.clone(), NOW);
+            let duplicate = async {
+                wait_for_signal(requests.wake().notified()).await; // The phone claimed the card.
+                assert_eq!(phone.status(&card), Status::Sealing);
+                refused(
+                    phone.send(params.clone(), stale).await,
+                    "request_in_progress",
+                    "transient",
+                );
+                let different = phone.sign(&card, card.params.clone(), NOW + 1, |_| {});
+                refused(
+                    phone.send(different, stale).await,
+                    "request_unknown",
+                    "permanent",
+                );
+                assert!(phone.exports().is_empty());
+                release.send(()).unwrap();
+            };
+            let ((ty, bytes, result), ()) = tokio::join!(first, duplicate);
+            locked.await.unwrap();
+            assert_eq!(ty, FrameType::Response);
+            assert_eq!(result["recovery_key_id"], key_id);
+            assert_eq!(phone.status(&card), Status::Saved);
+            let file = PasskeyFile::from_bytes(
+                BASE64_URL_SAFE_NO_PAD
+                    .decode(result["file_b64url"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(file.credential_id(), CREDENTIAL_ID);
+            assert_eq!(
+                file.prf_input().as_slice(),
+                BASE64_URL_SAFE_NO_PAD
+                    .decode(card.statement.prf_input_b64url)
+                    .unwrap()
+            );
+            assert_eq!(
+                recovery_key_id(&file.open(&Secret::new(PRF_OUTPUT)).unwrap()),
+                key_id
+            );
+            assert_eq!(phone.send(params, stale).await.1, bytes);
+            let audit = phone.exports();
+            assert_eq!(audit.len(), 1);
+            assert_eq!(audit[0].actor, format!("fed-phone:{SC_FP}"));
+            assert_eq!(phone.rig.store.verify_audit_chain().unwrap(), None);
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_tamper_checks_precede_claim_and_transport_failure_is_final() {
+            let phone = PhoneRig::new().await;
+            let key_id = phone.install_key(RecoveryChange::Created, [42; 32]);
+            for field in [
+                "credential_id_b64url",
+                "kem_ciphertext_b64url",
+                "sealed_prf_b64url",
+            ] {
+                let card = phone.card(key_id.clone());
+                let mut wrong_hash = "ab".repeat(32);
+                if wrong_hash == sc_hex(&statement_sha256(&card.bytes)) {
+                    wrong_hash = "ba".repeat(32);
+                }
+                let wrong_statement = phone.sign(&card, card.params.clone(), NOW, |envelope| {
+                    envelope["statement_sha256"] = json!(wrong_hash);
+                });
+                refused(
+                    phone.send(wrong_statement, NOW).await,
+                    "approval_invalid",
+                    "permanent",
+                );
+                let mut changed = BASE64_URL_SAFE_NO_PAD
+                    .decode(card.params[field].as_str().unwrap())
+                    .unwrap();
+                changed[0] ^= 1;
+
+                let mut signed = phone.sign(&card, card.params.clone(), NOW, |_| {});
+                signed[field] = json!(sc_b64(&changed));
+                refused(
+                    phone.send(signed, NOW).await,
+                    "approval_invalid",
+                    "permanent",
+                );
+                assert_eq!(phone.status(&card), Status::Pending);
+
+                let mut tampered = card.params.clone();
+                tampered[field] = json!(sc_b64(&changed));
+                let resigned = phone.sign(&card, tampered, NOW, |_| {});
+                refused(
+                    phone.send(resigned.clone(), NOW).await,
+                    "transport_invalid",
+                    "permanent",
+                );
+                assert_eq!(phone.status(&card), Status::Failed("transport_invalid"));
+                refused(
+                    phone.send(resigned, NOW).await,
+                    "request_unknown",
+                    "permanent",
+                );
+            }
+            assert!(phone.exports().is_empty());
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_declined_and_expired_cards_cannot_be_sealed() {
+            let phone = PhoneRig::new().await;
+            let key_id = phone.install_key(RecoveryChange::Created, [42; 32]);
+            let declined = phone.card(key_id.clone());
+            let expired = phone.card(key_id);
+            phone.rig.routes.phone_requests().apply_settlements([
+                Settlement::Declined(&declined.bytes),
+                Settlement::Tombstone(&expired.id),
+            ]);
+            assert_eq!(phone.status(&declined), Status::Declined);
+            assert_eq!(phone.status(&expired), Status::Expired);
+            for card in [declined, expired] {
+                let params = phone.sign(&card, card.params.clone(), NOW, |_| {});
+                refused(
+                    phone.send(params, NOW).await,
+                    "request_unknown",
+                    "permanent",
+                );
+            }
+            assert!(phone.exports().is_empty());
+        }
+
+        #[tokio::test]
+        async fn phone_passkey_recovery_row_and_audit_refusals_end_the_claim() {
+            type Fault = (&'static str, &'static str, fn(&PhoneRig));
+            let faults: [Fault; 6] = [
+                ("recovery_change_unfinished", "transient", |phone| {
+                    phone
+                        .rig
+                        .store
+                        .stage_recovery_key(RecoveryChange::Replaced, &RecoveryKey::new([43; 32]))
+                        .unwrap();
+                }),
+                ("no_recovery_key", "permanent", |phone| {
+                    phone
+                        .rig
+                        .db()
+                        .execute("DELETE FROM vault_secrets", [])
+                        .unwrap();
+                }),
+                ("recovery_key_changed", "permanent", |phone| {
+                    phone.install_key(RecoveryChange::Replaced, [43; 32]);
+                }),
+                ("recovery_key_unreadable", "permanent", |phone| {
+                    assert_eq!(
+                        overwrite_confirmed_recovery_envelope_for_test(&phone.rig.db(), &[0])
+                            .unwrap(),
+                        1
+                    );
+                }),
+                ("store_error", "transient", |phone| {
+                    phone.rig.db().execute("ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope", []).unwrap();
+                }),
+                ("store_error", "transient", |phone| {
+                    phone.rig.db().execute_batch("CREATE TRIGGER reject_export BEFORE INSERT ON audit_log BEGIN SELECT RAISE(FAIL, 'test audit refusal'); END").unwrap();
+                }),
+            ];
+            for (code, class, fault) in faults {
+                let phone = PhoneRig::new().await;
+                let card = phone.card(phone.install_key(RecoveryChange::Created, [42; 32]));
+                fault(&phone);
+                let params = phone.sign(&card, card.params.clone(), NOW, |_| {});
+                refused(phone.send(params.clone(), NOW).await, code, class);
+                assert_eq!(phone.status(&card), Status::Failed(code));
+                refused(
+                    phone.send(params, NOW).await,
+                    "request_unknown",
+                    "permanent",
+                );
+                assert!(phone.exports().is_empty());
+            }
+        }
+    }
+
     /// `method` on `store`'s phone channel for phone `fp`, with callosum's pairing lookup
     /// answering `lookup` (`None` is no answer).
     async fn phone_on(
@@ -8516,6 +9092,16 @@ mod tests {
             (
                 secret_phone::OP_ACCESS_APPROVE,
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
+            ),
+            (
+                secret_phone::OP_PASSKEY_SEAL_PHONE,
+                json!({
+                    "envelope_b64url": sc_b64(b"envelope"),
+                    "signature_b64url": sc_b64(b"signature"),
+                    "credential_id_b64url": sc_b64(b"credential"),
+                    "kem_ciphertext_b64url": sc_b64(&[0; 1088]),
+                    "sealed_prf_b64url": sc_b64(&[0; 72]),
+                }),
             ),
             ("secret.list", json!({})),
             ("secret.delete", json!({"name": deposit["name"].clone()})),

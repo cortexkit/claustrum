@@ -1,9 +1,10 @@
-//! The isolated phone channel: grammar, an uncached pairing lookup, then one write.
+//! The isolated phone channel: grammar and an uncached pairing lookup before dispatch.
 use crate::federation::{self, Lookup, OutboundClient};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{self, SecretError, SecretScope},
     catalog::PROVIDER_CATALOG,
+    recovery::passkey_phone::SealParams,
     store::{
         flow_entries::valid_connect_ref, EncryptedStore, KeyDeposit, KeyDepositEnvelope,
         PhoneDeposit, PhoneOperation,
@@ -13,6 +14,8 @@ use credentials_core::{
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
+    future::Future,
+    pin::Pin,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -24,6 +27,7 @@ pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
 pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
 pub(crate) const OP_APPROVE_ACTION: &str = "policy.approve_action";
 pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
+pub(crate) const OP_PASSKEY_SEAL_PHONE: &str = "recovery.passkey_seal_phone";
 pub(crate) const LIST_OP: &str = "secret.list";
 pub(crate) const DELETE_OP: &str = "secret.delete";
 pub(crate) const KEY_DEPOSIT_OP: &str = "key.deposit";
@@ -32,7 +36,7 @@ pub(crate) const OP_CONNECT_DESCRIBE: &str = "connect.describe";
 const MAX_DESCRIBED_PROVIDERS: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 12] = [
+pub const PHONE_OPS: [&str; 13] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
@@ -42,6 +46,7 @@ pub const PHONE_OPS: [&str; 12] = [
     "manifest.approve",
     OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
+    OP_PASSKEY_SEAL_PHONE,
     LIST_OP,
     DELETE_OP,
     "secret.revoke_grant",
@@ -53,13 +58,14 @@ pub fn is_phone_op(method: &str) -> bool {
 
 /// These operations establish phone signing authority or act on it. Delete's
 /// statement request is gated too, so an untrusted build cannot create pending work.
-pub const ATTESTED_PHONE_OPS: [&str; 6] = [
+pub const ATTESTED_PHONE_OPS: [&str; 7] = [
     "secret.phone_keys_register",
     "secret.approve",
     DELETE_OP,
     "manifest.approve",
     OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
+    OP_PASSKEY_SEAL_PHONE,
 ];
 
 /// The phone and trusted desktop query that says where this account's agent secrets
@@ -189,6 +195,31 @@ pub async fn serve(
     method: &str,
     params: &Value,
 ) -> PhoneAnswer {
+    serve_with_passkey(store, client, fingerprint, peer_build, method, params, None).await
+}
+
+type PasskeySealClock = Box<dyn FnOnce() -> i64 + Send>;
+
+// The probe library shares admission but does not have the daemon's route state.
+pub(crate) type PasskeySealContinuation<'a> = Box<
+    dyn FnOnce(
+            SealParams,
+            Vec<u8>,
+            PasskeySealClock,
+        ) -> Pin<Box<dyn Future<Output = PhoneAnswer> + Send + 'a>>
+        + Send
+        + 'a,
+>;
+
+pub(crate) async fn serve_with_passkey(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
+) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
     serve_with_pairing(
         store,
@@ -202,6 +233,7 @@ pub async fn serve(
                 federation::callosum_lookup(client, "callosum.paired_devices_read", deadline).await;
             federation::lookup_paired_device(&reply, &format!("fed-phone:{fingerprint}"))
         },
+        passkey_seal,
     )
     .await
 }
@@ -327,6 +359,9 @@ pub(crate) async fn serve_with_lookup(
                 None => Lookup::Unavailable,
             }
         },
+        Some(Box::new(|_, _, _| {
+            Box::pin(async { answer(Err(SecretError::NotFound)) })
+        })),
     )
     .await
 }
@@ -340,7 +375,11 @@ async fn serve_with_pairing(
     params: &Value,
     deadline: tokio::time::Instant,
     pairing: impl std::future::Future<Output = Lookup<String>>,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
 ) -> PhoneAnswer {
+    if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
+        return answer(Err(SecretError::NotFound));
+    }
     if ATTESTED_PHONE_OPS.contains(&method) && peer_build != Some("production") {
         return answer(Err(if method == OP_APPROVE_ACTION {
             SecretError::NotFound
@@ -361,7 +400,8 @@ async fn serve_with_pairing(
         Ok(op) => op,
         Err(reply) => return reply,
     };
-    let pairing = if matches!(op, PhoneOperation::DepositKeys) {
+    let pairing = if matches!(&op, RoutedOperation::Store(op) if matches!(**op, PhoneOperation::DepositKeys))
+    {
         None
     } else {
         match tokio::time::timeout_at(deadline, pairing).await {
@@ -378,6 +418,7 @@ async fn serve_with_pairing(
         method,
         OP_APPROVE_ACTION
             | OP_ACCESS_APPROVE
+            | OP_PASSKEY_SEAL_PHONE
             | LIST_OP
             | DELETE_OP
             | KEY_DEPOSIT_OP
@@ -389,6 +430,24 @@ async fn serve_with_pairing(
             broker_clock()
         } else {
             wall_now_ms()
+        }
+    };
+    let op = match op {
+        RoutedOperation::Store(op) => *op,
+        RoutedOperation::Passkey(params) => {
+            let Some(seal) = passkey_seal else {
+                return answer(Err(SecretError::NotFound));
+            };
+            return continue_passkey_seal(
+                store,
+                fingerprint,
+                pairing,
+                deadline,
+                *params,
+                Box::new(clock),
+                seal,
+            )
+            .await;
         }
     };
     let now = clock();
@@ -423,6 +482,29 @@ async fn serve_with_pairing(
             }
         }
         (_, result) => answer_for_method(method, result),
+    }
+}
+
+async fn continue_passkey_seal(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    pairing: Option<String>,
+    deadline: tokio::time::Instant,
+    params: SealParams,
+    clock: PasskeySealClock,
+    seal: PasskeySealContinuation<'_>,
+) -> PhoneAnswer {
+    let phone = fingerprint.to_owned();
+    let approval_key = tokio::task::spawn_blocking(move || {
+        store.secret_phone_approval_key(&phone, pairing.as_deref(), || {
+            before_deadline(tokio::time::Instant::now(), deadline)
+        })
+    })
+    .await;
+    match approval_key {
+        Ok(Ok(key)) => seal(params, key, clock).await,
+        Ok(Err(refusal)) => PhoneAnswer::Reply(refusal),
+        Err(_) => answer(Err(SecretError::StoreError)),
     }
 }
 
@@ -518,14 +600,25 @@ pub(crate) fn parse_connect_describe(params: &Value) -> Result<Vec<String>, Secr
     Ok(ids.into_iter().map(str::to_owned).collect())
 }
 
-fn parse_phone_operation(method: &str, params: &Value) -> Result<PhoneOperation, PhoneAnswer> {
-    if method == KEY_DEPOSIT_OP {
-        let envelope = parse_key_deposit(params).map_err(|error| answer(Err(error)))?;
-        KeyDeposit::prepare(envelope, PROVIDER_CATALOG)
-            .map(PhoneOperation::KeyDeposit)
-            .map_err(PhoneAnswer::Reply)
-    } else {
-        parse(method, params).map_err(|error| answer(Err(error)))
+enum RoutedOperation {
+    Store(Box<PhoneOperation>),
+    Passkey(Box<SealParams>),
+}
+
+fn parse_phone_operation(method: &str, params: &Value) -> Result<RoutedOperation, PhoneAnswer> {
+    let params_error = |error| answer(Err(error));
+    let store_op = |op| RoutedOperation::Store(Box::new(op));
+    match method {
+        OP_PASSKEY_SEAL_PHONE => SealParams::parse(params)
+            .map(|params| RoutedOperation::Passkey(Box::new(params)))
+            .map_err(params_error),
+        KEY_DEPOSIT_OP => {
+            let envelope = parse_key_deposit(params).map_err(params_error)?;
+            KeyDeposit::prepare(envelope, PROVIDER_CATALOG)
+                .map(|deposit| store_op(PhoneOperation::KeyDeposit(deposit)))
+                .map_err(PhoneAnswer::Reply)
+        }
+        _ => parse(method, params).map(store_op).map_err(params_error),
     }
 }
 

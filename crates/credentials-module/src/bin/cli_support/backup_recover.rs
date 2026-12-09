@@ -1,0 +1,1124 @@
+//! Preflight an Engram vault recovery and select the restore point.
+
+use crate::{recovery_cli::RecoveryRefusal, CliError, ParsedOptions};
+
+pub(crate) fn cmd_recover(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    platform_gate(cfg!(any(target_os = "linux", target_os = "macos")))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        crate::tokio_block_on(supported::run(globals, options))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (globals, options);
+        unreachable!("backup recovery platform gate refused")
+    }
+}
+
+fn platform_gate(supported: bool) -> Result<(), CliError> {
+    if supported {
+        Ok(())
+    } else {
+        Err(RecoveryRefusal::BackupRestoreUnsupported
+            .with_detail("private restore isn't available on Windows yet; use macOS or Linux"))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod supported {
+    use std::{
+        fs::{self, DirBuilder},
+        io::ErrorKind,
+        os::unix::fs::DirBuilderExt,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::{
+        recovery::{derive_engram_key, RecoveryKey},
+        secret::Secret,
+        MODULE_ID,
+    };
+    use serde::{de::DeserializeOwned, Deserialize, Serialize};
+    use serde_json::{json, Value};
+    use tokio::net::TcpStream;
+
+    use super::{CliError, ParsedOptions, RecoveryRefusal};
+    use crate::{
+        cli_support::backup_account_file::{read_account_file, BackupAccount},
+        discover_subc_connection_file, recovery_cli, resolve_data_dir,
+        route_client::{self, ManagementCallError, ManagementRoute},
+        ApprovalRefusal,
+    };
+
+    const ENGRAM_MODULE_ID: &str = "engram";
+    const BACKUP_READ_MAX_WAIT: Duration = Duration::from_secs(60);
+    const BACKUP_APPROVAL_MAX_WAIT: Duration = Duration::from_secs(600);
+    const BACKUP_LIST_PAGE_LIMIT: usize = 100;
+    const BACKUP_MAX_LIST_PAGES: usize = 20;
+    const BACKUP_MAX_BROWSES: usize = 5;
+    const STORE_ENTRY: &str = "claustrum/store";
+    const RECOVERY_ENTRY: &str = "claustrum/recovery";
+    const OPTIONAL_ENTRIES: [&str; 2] = ["claustrum/signed-payloads", "claustrum/signed-envelopes"];
+
+    pub(crate) struct PreparedBackup {
+        pub(crate) data_dir: PathBuf,
+        pub(crate) key_path: Option<PathBuf>,
+        pub(crate) key: RecoveryKey,
+        pub(crate) route: ManagementRoute,
+        pub(crate) candidate: Candidate,
+    }
+
+    pub(crate) async fn run(
+        globals: &ParsedOptions,
+        options: &ParsedOptions,
+    ) -> Result<(), CliError> {
+        let PreparedBackup {
+            data_dir,
+            key_path,
+            key,
+            route,
+            candidate,
+        } = prepare(globals, options).await?;
+        // Restore and assemble.
+        drop((data_dir, key_path, key, route, candidate.entries));
+        Err(RecoveryRefusal::BackupRestoreFailed
+            .with_detail("the restore step isn't in this build"))
+    }
+
+    pub(crate) async fn prepare(
+        globals: &ParsedOptions,
+        options: &ParsedOptions,
+    ) -> Result<PreparedBackup, CliError> {
+        let computer = options.optional("--computer");
+        if computer.as_deref().is_some_and(|id| !is_computer_id(id)) {
+            return Err(CliError::Usage(
+                "--computer must be exactly 32 lowercase hex characters".into(),
+            ));
+        }
+        recovery_cli::guard_input_flags(options)?;
+        let account_file = options.required("--account-file")?;
+
+        let data_dir = std::path::absolute(resolve_data_dir(globals).0)
+            .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+        let key_path = globals.optional("--key-path").map(PathBuf::from);
+        if let Some(path) = key_path.as_deref() {
+            recovery_cli::check_key_path(&data_dir, path)?;
+        }
+        check_destination(&data_dir)?;
+
+        let account = read_account_file(Path::new(&account_file)).map_err(|code| {
+            code.with_detail(
+                "use the private file written by ck account human-token --output <file>",
+            )
+        })?;
+        let stream = connect_checked(globals).await?;
+        let key = recovery_cli::read_recovery_key(options)?;
+        let mut route = ManagementRoute::open(stream, ENGRAM_MODULE_ID)
+            .await
+            .map_err(recovery_call_failure)?;
+        recover_engram(&mut route, account, &key).await?;
+        let candidate = choose_backup(&mut route, computer.as_deref()).await?;
+
+        Ok(PreparedBackup {
+            data_dir,
+            key_path,
+            key,
+            route,
+            candidate,
+        })
+    }
+
+    fn is_computer_id(id: &str) -> bool {
+        id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    fn check_destination(data_dir: &Path) -> Result<(), CliError> {
+        let Some(parent) = data_dir.parent().filter(|_| data_dir.file_name().is_some()) else {
+            return Err(RecoveryRefusal::BackupVaultExists
+                .with_detail("use a destination with a parent and a file name"));
+        };
+        match fs::symlink_metadata(data_dir) {
+            Ok(_) => {
+                let path = posix_quote(data_dir);
+                let detail = if fs::symlink_metadata(data_dir.join("store.db")).is_ok() {
+                    format!("a vault already exists; use ck auth recover --data-dir {path}")
+                } else {
+                    format!("the destination {path} already exists; move it aside and rerun")
+                };
+                return Err(RecoveryRefusal::BackupVaultExists.with_detail(detail));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(_) => {
+                return Err(RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
+                    "could not inspect the destination {}",
+                    posix_quote(data_dir)
+                )));
+            }
+        }
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|_| {
+                RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
+                    "could not create the destination's parent {}",
+                    posix_quote(parent)
+                ))
+            })
+    }
+
+    fn posix_quote(path: &Path) -> String {
+        format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+    }
+
+    async fn connect_checked(globals: &ParsedOptions) -> Result<TcpStream, CliError> {
+        fn unreachable_daemon() -> CliError {
+            engram_unavailable("the CortexKit daemon isn't reachable")
+        }
+        let connection_file = globals
+            .optional("--subc")
+            .map(PathBuf::from)
+            .or_else(discover_subc_connection_file)
+            .ok_or_else(unreachable_daemon)?;
+        let mut stream = route_client::connect(&connection_file)
+            .await
+            .map_err(|_| unreachable_daemon())?;
+        check_catalog(&mut stream).await?;
+        Ok(stream)
+    }
+
+    async fn check_catalog(stream: &mut TcpStream) -> Result<(), CliError> {
+        fn catalog_unavailable(_: String) -> CliError {
+            engram_unavailable("could not read the CortexKit module catalog")
+        }
+        if route_client::catalog_has_running_module(stream, MODULE_ID)
+            .await
+            .map_err(catalog_unavailable)?
+        {
+            return Err(CliError::DaemonRunning {
+                route_path_exists: false,
+            });
+        }
+        if !route_client::catalog_has_running_module(stream, ENGRAM_MODULE_ID)
+            .await
+            .map_err(catalog_unavailable)?
+        {
+            return Err(engram_unavailable("the Engram module isn't running"));
+        }
+        Ok(())
+    }
+
+    fn engram_unavailable(detail: &'static str) -> CliError {
+        RecoveryRefusal::BackupEngramUnavailable.with_detail(detail)
+    }
+
+    async fn recover_engram(
+        route: &mut ManagementRoute,
+        account: BackupAccount,
+        key: &RecoveryKey,
+    ) -> Result<(), CliError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params<'a> {
+            account_id: &'a str,
+            account_jwt: &'a Secret<String>,
+            derived_key: &'a Secret<String>,
+        }
+
+        let derived = derive_engram_key(key);
+        let encoded = Secret::new(URL_SAFE_NO_PAD.encode(derived.expose()));
+        let result = route
+            .call(
+                "engram.recover",
+                Params {
+                    account_id: &account.account_id,
+                    account_jwt: &account.jwt,
+                    derived_key: &encoded,
+                },
+                BACKUP_APPROVAL_MAX_WAIT,
+            )
+            .await;
+        let reply = result.map_err(|error| match error {
+            ManagementCallError::Refused { code }
+                if code.contains(account.jwt.expose()) || code.contains(encoded.expose()) =>
+            {
+                RecoveryRefusal::BackupRestoreFailed
+                    .with_detail("Engram refused the recovery request")
+            }
+            other => recovery_call_failure(other),
+        })?;
+        if reply["result"]["complete"].as_bool() != Some(true) {
+            return Err(RecoveryRefusal::BackupRestoreFailed
+                .with_detail("Engram did not confirm recovery is complete"));
+        }
+        Ok(())
+    }
+
+    fn recovery_call_failure(error: ManagementCallError) -> CliError {
+        match error {
+            ManagementCallError::Unavailable => {
+                engram_unavailable("could not send the request to Engram")
+            }
+            ManagementCallError::Indeterminate => RecoveryRefusal::BackupOutcomeUnknown
+                .with_detail("Engram may have completed the request; rerun the same command"),
+            ManagementCallError::Refused { code } => match code.as_str() {
+                "recovery_key_wrong" | "recovery_input_mismatch" => {
+                    RecoveryRefusal::RecoveryInputInvalid.into()
+                }
+                code if code.starts_with("account_jwt") => {
+                    RecoveryRefusal::BackupAccountFileInvalid.with_detail(
+                        "mint a fresh 15-minute token with ck account human-token --output <file>",
+                    )
+                }
+                _ => approval_detail(&code)
+                    .map(|detail| RecoveryRefusal::BackupDeclined.with_detail(detail))
+                    .unwrap_or_else(|| backup_refused(&code)),
+            },
+        }
+    }
+
+    fn approval_detail(code: &str) -> Option<&'static str> {
+        let message = match code {
+            "approval_declined" => "approval_declined/permanent",
+            "approval_stale" => "approval_stale/transient",
+            "approval_unavailable" => "approval_unavailable/transient",
+            message => message,
+        };
+        match CliError::route_approval_refusal(message) {
+            Some(CliError::Approval(ApprovalRefusal::Declined)) => {
+                Some("this computer's check was declined")
+            }
+            Some(CliError::Approval(ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_))) => {
+                Some("this computer's check wasn't answered")
+            }
+            _ => None,
+        }
+    }
+
+    fn backup_refused(code: &str) -> CliError {
+        // Fallback error messages are not protocol codes and may contain operator input.
+        let detail = if !code.is_empty()
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'/'))
+        {
+            format!("Engram refused the request: {code}")
+        } else {
+            "Engram refused the request".into()
+        };
+        RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
+    }
+
+    #[derive(Deserialize)]
+    struct BackupReply<T> {
+        result: T,
+    }
+
+    async fn read_backup<T: DeserializeOwned>(
+        route: &mut ManagementRoute,
+        method: &str,
+        params: Value,
+    ) -> Result<T, CliError> {
+        let reply = route
+            .call(method, params, BACKUP_READ_MAX_WAIT)
+            .await
+            .map_err(|error| match error {
+                ManagementCallError::Refused { code } => backup_refused(&code),
+                ManagementCallError::Unavailable | ManagementCallError::Indeterminate => {
+                    engram_unavailable("could not read a backup reply from Engram")
+                }
+            })?;
+        let decoded: BackupReply<T> = serde_json::from_value(reply)
+            .map_err(|_| engram_unavailable("Engram returned a malformed backup reply"))?;
+        Ok(decoded.result)
+    }
+
+    #[derive(Deserialize)]
+    struct Items<T> {
+        items: Vec<T>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Computer {
+        computer: String,
+        name: Option<String>,
+        this_computer: bool,
+        restore_points: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PointPage {
+        items: Vec<Point>,
+        next_cursor: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Point {
+        generation: u64,
+        captured_at: i64,
+        state: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Entry {
+        entry: String,
+    }
+
+    pub(crate) struct Candidate {
+        pub(crate) computer: String,
+        pub(crate) generation: u64,
+        pub(crate) entries: Vec<&'static str>,
+        name: Option<String>,
+        captured_at: i64,
+    }
+
+    impl Candidate {
+        fn operator_line(&self) -> String {
+            let name = match self.name.as_deref() {
+                Some(name) if !name.is_empty() => Value::String(name.into()).to_string(),
+                _ => "-".into(),
+            };
+            format!(
+                "{} {name} generation={} captured={}",
+                self.computer, self.generation, self.captured_at
+            )
+        }
+    }
+
+    async fn choose_backup(
+        route: &mut ManagementRoute,
+        selected: Option<&str>,
+    ) -> Result<Candidate, CliError> {
+        let computers: Items<Computer> = read_backup(route, "backup.computers", json!({})).await?;
+        let mut candidates = Vec::new();
+        for computer in computers.items {
+            if !is_computer_id(&computer.computer) {
+                return Err(engram_unavailable("Engram returned an invalid computer id"));
+            }
+            if computer.this_computer
+                || computer.restore_points == 0
+                || selected.is_some_and(|id| id != computer.computer)
+            {
+                continue;
+            }
+            if let Some(candidate) = candidate_for(route, computer).await? {
+                if selected.is_some() {
+                    return Ok(candidate);
+                }
+                candidates.push(candidate);
+            }
+        }
+        match candidates.len() {
+            0 => Err(RecoveryRefusal::BackupVaultNotFound.with_detail(
+                "no restorable backup contains both the vault store and its recovery files",
+            )),
+            1 => Ok(candidates.remove(0)),
+            _ => {
+                candidates.sort_unstable_by(|a, b| a.computer.cmp(&b.computer));
+                let mut detail = String::from("use --computer to select a backup computer");
+                for candidate in candidates {
+                    detail.push('\n');
+                    detail.push_str(&candidate.operator_line());
+                }
+                Err(RecoveryRefusal::BackupComputerAmbiguous.with_detail(detail))
+            }
+        }
+    }
+
+    async fn candidate_for(
+        route: &mut ManagementRoute,
+        computer: Computer,
+    ) -> Result<Option<Candidate>, CliError> {
+        let mut points = list_points(route, &computer.computer).await?;
+        points.sort_unstable_by_key(|point| std::cmp::Reverse(point.generation));
+        for point in points.into_iter().take(BACKUP_MAX_BROWSES) {
+            let browse: Items<Entry> = read_backup(
+                route,
+                "backup.browse",
+                json!({
+                    "computer": computer.computer, "generation": point.generation,
+                }),
+            )
+            .await?;
+            let has = |entry| browse.items.iter().any(|item| item.entry == entry);
+            if has(STORE_ENTRY) && has(RECOVERY_ENTRY) {
+                let mut entries = vec![STORE_ENTRY, RECOVERY_ENTRY];
+                entries.extend(OPTIONAL_ENTRIES.into_iter().filter(|entry| has(*entry)));
+                return Ok(Some(Candidate {
+                    computer: computer.computer,
+                    generation: point.generation,
+                    entries,
+                    name: computer.name,
+                    captured_at: point.captured_at,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn list_points(
+        route: &mut ManagementRoute,
+        computer: &str,
+    ) -> Result<Vec<Point>, CliError> {
+        let mut points = Vec::new();
+        let mut cursor = None::<String>;
+        for _ in 0..BACKUP_MAX_LIST_PAGES {
+            let mut params = json!({ "computer": computer, "limit": BACKUP_LIST_PAGE_LIMIT });
+            if let Some(cursor) = cursor.take() {
+                params["cursor"] = cursor.into();
+            }
+            let page: PointPage = read_backup(route, "backup.list", params).await?;
+            if page.items.len() > BACKUP_LIST_PAGE_LIMIT {
+                return Err(engram_unavailable(
+                    "Engram returned more restore points than requested",
+                ));
+            }
+            points.extend(
+                page.items
+                    .into_iter()
+                    .filter(|point| matches!(point.state.as_str(), "kept" | "restorable_until")),
+            );
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(points);
+            }
+        }
+        Err(RecoveryRefusal::BackupRestoreFailed.with_detail("backup_list_too_long"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::route_client::tests::{
+            assert_closed_without_frame, loopback_streams, opened_management_route, read_request,
+            reply,
+        };
+        use credentials_core::test_support::TestTempDir;
+        use std::{
+            os::unix::fs::{symlink, PermissionsExt},
+            process::ExitCode,
+        };
+        use subc_protocol::FrameType;
+
+        const FIRST: &str = "00000000000000000000000000000001";
+        const SECOND: &str = "22222222222222222222222222222222";
+        const BACKUP_SAMPLES: &str = include_str!(
+            "../../../tests/fixtures/engram-recover-vault-key-v1/engram-backup-app-v5/replies.json"
+        );
+        const RECOVERY_SAMPLES: &str = include_str!(
+            "../../../tests/fixtures/engram-recover-vault-key-v1/engram-recover-vault-key-v1/samples.json"
+        );
+
+        fn sample(samples: &str, name: &str) -> Value {
+            let samples: Value = serde_json::from_str(samples).unwrap();
+            let reply = &samples["samples"][name]["reply"];
+            assert!(reply.is_object());
+            reply.clone()
+        }
+
+        fn refusal<T>(result: Result<T, CliError>, exit: u8, detail: &str) -> String {
+            let error = result.err().expect("expected a refusal");
+            let message = error.to_string();
+            assert_eq!(error.exit_code(), ExitCode::from(exit), "{message}");
+            assert!(message.contains(detail), "{message}");
+            message
+        }
+
+        fn run_cli(args: &[&str]) -> Result<(), CliError> {
+            crate::run_args(args.iter().map(|arg| (*arg).into()).collect())
+        }
+
+        #[test]
+        fn backup_preflight_checks_flags_key_path_destination_and_account_before_input() {
+            let scratch = TestTempDir::new("backup-recover-preflight");
+            let data_dir = scratch.path().join("vaults/new");
+            let key_path = data_dir.join("operator-key");
+            let data_dir_arg = data_dir.to_str().unwrap();
+            let mut args = vec![
+                "recover",
+                "--from-backup",
+                "--data-dir",
+                data_dir_arg,
+                "--account-file",
+                "missing",
+                "--recovery-file",
+                "not-read",
+            ];
+            for id in [
+                "2222222222222222222222222222222",
+                "A2222222222222222222222222222222",
+                "2222222222222222222222222222222g",
+            ] {
+                let mut invalid = args.clone();
+                invalid.extend(["--computer", id]);
+                refusal(run_cli(&invalid), 1, "32 lowercase hex");
+                assert!(!data_dir.parent().unwrap().exists());
+            }
+            args.extend(["--key-path", key_path.to_str().unwrap()]);
+            assert!(matches!(run_cli(&args), Err(CliError::MasterKey(_))));
+            assert!(!data_dir.parent().unwrap().exists());
+
+            args.truncate(args.len() - 2);
+            fs::create_dir_all(&data_dir).unwrap();
+            refusal(run_cli(&args), 32, "move it aside");
+            assert!(data_dir.read_dir().unwrap().next().is_none());
+            fs::remove_dir(&data_dir).unwrap();
+            refusal(run_cli(&args), 34, "backup_account_file_invalid");
+            assert!(!data_dir.exists());
+            refusal(
+                run_cli(&["recover", "--computer", SECOND]),
+                1,
+                "requires --from-backup",
+            );
+            refusal(
+                run_cli(&["recover", "--from-backup", "--passkey-secret-stdin"]),
+                1,
+                "requires --recovery-file",
+            );
+        }
+
+        #[test]
+        fn backup_destination_refuses_existing_names_and_makes_only_private_parents() {
+            let scratch = TestTempDir::new("backup-recover-destination");
+            refusal(
+                check_destination(Path::new("/")),
+                32,
+                "parent and a file name",
+            );
+            refusal(
+                check_destination(&scratch.path().join("missing/..")),
+                32,
+                "parent and a file name",
+            );
+            assert!(!scratch.path().join("missing").exists());
+
+            let vault = scratch.path().join("one/two/o'vault");
+            check_destination(&vault).unwrap();
+            assert!(!vault.exists());
+            for parent in ["one", "one/two"] {
+                assert_eq!(
+                    fs::metadata(scratch.path().join(parent))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o700
+                );
+            }
+            symlink(scratch.path().join("missing"), &vault).unwrap();
+            refusal(check_destination(&vault), 32, "move it aside");
+            assert!(fs::symlink_metadata(&vault).unwrap().is_symlink());
+            fs::remove_file(&vault).unwrap();
+            fs::write(&vault, []).unwrap();
+            refusal(check_destination(&vault), 32, "move it aside");
+            fs::remove_file(&vault).unwrap();
+            fs::create_dir(&vault).unwrap();
+            refusal(check_destination(&vault), 32, "move it aside");
+            fs::write(vault.join("store.db"), []).unwrap();
+            refusal(
+                check_destination(&vault),
+                32,
+                &format!("ck auth recover --data-dir {}", posix_quote(&vault)),
+            );
+            assert!(posix_quote(&vault).ends_with("o'\\''vault'"));
+        }
+
+        #[tokio::test]
+        async fn backup_catalog_errors_and_stopped_modules_are_distinct_from_claustrum_running() {
+            for (frames, exit, detail) in [
+                (
+                    vec![(
+                        FrameType::Error,
+                        json!({"modules":[{"module_id":"engram"}]}),
+                    )],
+                    33,
+                    "catalog",
+                ),
+                (
+                    vec![(FrameType::Response, json!({"modules":{}}))],
+                    33,
+                    "catalog",
+                ),
+                (
+                    vec![
+                        (
+                            FrameType::Response,
+                            json!({"modules":[{"module_id":"engram","state":"stopped"}]})
+                        );
+                        2
+                    ],
+                    33,
+                    "Engram module isn't running",
+                ),
+                (
+                    vec![(
+                        FrameType::Response,
+                        json!({"modules":[{"module_id":"claustrum","state":"running"}]}),
+                    )],
+                    3,
+                    "ck module stop claustrum",
+                ),
+            ] {
+                let (mut client, mut server) = loopback_streams().await;
+                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                    for (ty, body) in frames {
+                        let request = read_request(&mut server, 0, 0).await;
+                        assert_eq!(
+                            serde_json::from_slice::<Value>(&request.body).unwrap(),
+                            json!({"op":"catalog.list"})
+                        );
+                        reply(
+                            &mut server,
+                            &request,
+                            ty,
+                            &serde_json::to_vec(&body).unwrap(),
+                        )
+                        .await;
+                    }
+                });
+                refusal(result, exit, detail);
+            }
+            let tmp = TestTempDir::new("backup-recover-catalog");
+            let globals = crate::parse_invocation(vec![
+                "recover".into(),
+                "--subc".into(),
+                tmp.path().join("missing").to_str().unwrap().into(),
+            ])
+            .unwrap()
+            .globals;
+            refusal(
+                connect_checked(&globals).await,
+                33,
+                "the CortexKit daemon isn't reachable",
+            );
+        }
+
+        #[tokio::test]
+        async fn backup_engram_recover_sends_only_the_sample_fields_and_checks_completion() {
+            let success = sample(RECOVERY_SAMPLES, "success");
+            let wrong_key = sample(RECOVERY_SAMPLES, "recovery_key_wrong");
+            let wrong_kind = sample(RECOVERY_SAMPLES, "recovery_input_mismatch");
+            let jwt_required = sample(RECOVERY_SAMPLES, "account_jwt_required");
+            for (frame, expected) in [
+                (Some((FrameType::Response, success)), None),
+                (
+                    Some((FrameType::Response, json!({"result":{"complete":false}}))),
+                    Some((39, "did not confirm")),
+                ),
+                (
+                    Some((FrameType::Error, wrong_key)),
+                    Some((13, "recovery_input_invalid")),
+                ),
+                (
+                    Some((FrameType::Error, wrong_kind)),
+                    Some((13, "recovery_input_invalid")),
+                ),
+                (
+                    Some((FrameType::Error, jwt_required)),
+                    Some((34, "fresh 15-minute token")),
+                ),
+                (
+                    Some((FrameType::Error, json!({"code":"account_jwt_expired"}))),
+                    Some((34, "fresh 15-minute token")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"message":"approval_declined/permanent"}),
+                    )),
+                    Some((35, "was declined")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"message":"approval_unavailable/transient: reason=provider_error"}),
+                    )),
+                    Some((35, "wasn't answered")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"message":"approval_stale/transient"}),
+                    )),
+                    Some((35, "wasn't answered")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"approval_declined/permanent"}),
+                    )),
+                    Some((35, "was declined")),
+                ),
+                (
+                    Some((FrameType::Error, json!({"code":"recover:refused/explicit"}))),
+                    Some((39, "recover:refused/explicit")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        sample(RECOVERY_SAMPLES, "wrapper_missing"),
+                    )),
+                    Some((39, "wrapper_missing")),
+                ),
+                (None, Some((36, "rerun the same command"))),
+            ] {
+                let (mut route, mut server) = opened_management_route().await;
+                let key = RecoveryKey::new([7; 32]);
+                let peer_key = &key;
+                let jwt = Secret::new("test.jwt.signature".into());
+                let account = BackupAccount {
+                    account_id: FIRST.into(),
+                    jwt: jwt.clone(),
+                };
+                let (result, ()) =
+                    tokio::join!(recover_engram(&mut route, account, &key), async move {
+                        let request = read_request(&mut server, 7, 3).await;
+                        let body: Value = serde_json::from_slice(&request.body).unwrap();
+                        assert_eq!(body["method"], "engram.recover");
+                        assert_eq!(body["params"].as_object().unwrap().len(), 3);
+                        assert_eq!(body["params"]["accountId"], FIRST);
+                        assert!(body["params"]["accountJwt"].as_str() == Some(jwt.expose()));
+                        let encoded = body["params"]["derivedKey"].as_str().unwrap();
+                        let decoded = Secret::new(URL_SAFE_NO_PAD.decode(encoded).unwrap());
+                        assert!(
+                            decoded.expose().as_slice() == derive_engram_key(peer_key).expose()
+                        );
+                        if let Some((ty, body)) = frame {
+                            reply(
+                                &mut server,
+                                &request,
+                                ty,
+                                &serde_json::to_vec(&body).unwrap(),
+                            )
+                            .await;
+                        }
+                    });
+                if let Some((exit, text)) = expected {
+                    refusal(result, exit, text);
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+
+        async fn respond(
+            server: &mut TcpStream,
+            method: &str,
+            params: Value,
+            ty: FrameType,
+            response: Value,
+        ) {
+            let request = read_request(server, 7, 3).await;
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body, json!({"method":method,"params":params}));
+            reply(
+                server,
+                &request,
+                ty,
+                &serde_json::to_vec(&response).unwrap(),
+            )
+            .await;
+        }
+
+        fn point(generation: u64, state: &str) -> Value {
+            let mut point = sample(BACKUP_SAMPLES, "restore-points")["result"]["items"][0].clone();
+            point["generation"] = generation.into();
+            point["state"] = state.into();
+            point
+        }
+
+        fn computers() -> Value {
+            sample(BACKUP_SAMPLES, "computers-with-names")
+        }
+
+        fn browse_with_vault() -> Value {
+            let mut response = sample(BACKUP_SAMPLES, "browse-entries");
+            let items = response["result"]["items"].as_array_mut().unwrap();
+            let sample = items.pop().unwrap();
+            for entry in [
+                "claustrum/recovery",
+                "claustrum/signed-envelopes",
+                "claustrum/logs",
+                "claustrum/store",
+            ] {
+                let mut item = sample.clone();
+                item["entry"] = entry.into();
+                items.push(item);
+            }
+            response
+        }
+
+        #[tokio::test]
+        async fn backup_list_requests_100_and_refuses_101_items() {
+            let point = point(7, "kept");
+            for count in [100, 101] {
+                let (mut route, mut server) = opened_management_route().await;
+                let (result, ()) = tokio::join!(
+                    list_points(&mut route, FIRST),
+                    respond(
+                        &mut server,
+                        "backup.list",
+                        json!({"computer":FIRST,"limit":100}),
+                        FrameType::Response,
+                        json!({"result":{"items":vec![point.clone(); count]}}),
+                    )
+                );
+                if count == 100 {
+                    assert_eq!(result.unwrap().len(), 100);
+                } else {
+                    refusal(result, 33, "more restore points than requested");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn backup_list_accepts_20_pages_and_refuses_21() {
+            for has_more in [false, true] {
+                let (mut route, mut server) = opened_management_route().await;
+                let (result, ()) =
+                    tokio::join!(async move { list_points(&mut route, FIRST).await }, async {
+                        for page in 1..=20 {
+                            let mut params = json!({"computer":FIRST,"limit":100});
+                            if page > 1 {
+                                params["cursor"] = format!("page-{page}").into();
+                            }
+                            let mut result = json!({"items":[]});
+                            if page < 20 || has_more {
+                                result["nextCursor"] = format!("page-{}", page + 1).into();
+                            }
+                            respond(
+                                &mut server,
+                                "backup.list",
+                                params,
+                                FrameType::Response,
+                                json!({"result":result}),
+                            )
+                            .await;
+                        }
+                        assert_closed_without_frame(&mut server).await;
+                    });
+                if has_more {
+                    refusal(result, 39, "backup_list_too_long");
+                } else {
+                    assert!(result.unwrap().is_empty());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn backup_selection_browses_the_fifth_point_but_not_the_sixth() {
+            for fifth_restorable in [true, false] {
+                let (mut route, mut server) = opened_management_route().await;
+                let (result, ()) = tokio::join!(
+                    async move { choose_backup(&mut route, Some(SECOND)).await },
+                    async {
+                        let mut computers = computers();
+                        computers["result"]["items"][1]["restorePoints"] = 8.into();
+                        respond(
+                            &mut server,
+                            "backup.computers",
+                            json!({}),
+                            FrameType::Response,
+                            computers,
+                        )
+                        .await;
+                        respond(&mut server, "backup.list", json!({"computer":SECOND,"limit":100}),
+                        FrameType::Response, json!({"result":{"items":[point(1,"kept"),point(2,"restorable_until"),point(3,"kept"),point(4,"removing"),point(5,"kept")],"nextCursor":"opaque"}})).await;
+                        respond(&mut server, "backup.list", json!({"computer":SECOND,"limit":100,"cursor":"opaque"}),
+                        FrameType::Response, json!({"result":{"items":[point(6,"kept"),point(7,"kept"),point(8,"removing")]}})).await;
+                        for generation in [7, 6, 5, 3, 2] {
+                            let response = if fifth_restorable && generation == 2 {
+                                browse_with_vault()
+                            } else {
+                                sample(BACKUP_SAMPLES, "browse-entries")
+                            };
+                            respond(
+                                &mut server,
+                                "backup.browse",
+                                json!({"computer":SECOND,"generation":generation}),
+                                FrameType::Response,
+                                response,
+                            )
+                            .await;
+                        }
+                        assert_closed_without_frame(&mut server).await;
+                    }
+                );
+                if fifth_restorable {
+                    let candidate = result.unwrap();
+                    assert_eq!(candidate.generation, 2);
+                    assert_eq!(
+                        candidate.entries,
+                        [
+                            "claustrum/store",
+                            "claustrum/recovery",
+                            "claustrum/signed-envelopes"
+                        ]
+                    );
+                } else {
+                    refusal(result, 38, "backup_vault_not_found");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn backup_selection_prints_ambiguous_computers_in_id_order_with_escaped_names() {
+            let (mut route, mut server) = opened_management_route().await;
+            let (result, ()) = tokio::join!(choose_backup(&mut route, None), async {
+                let mut computers = computers();
+                let items = computers["result"]["items"].as_array_mut().unwrap();
+                items[0]["thisComputer"] = false.into();
+                items[0]["name"] = "\"Other\" Mac\n".into();
+                items[1]["restorePoints"] = 1.into();
+                items[1]["name"] = "".into();
+                items.swap(0, 1);
+                respond(
+                    &mut server,
+                    "backup.computers",
+                    json!({}),
+                    FrameType::Response,
+                    computers,
+                )
+                .await;
+                for id in [SECOND, FIRST] {
+                    respond(
+                        &mut server,
+                        "backup.list",
+                        json!({"computer":id,"limit":100}),
+                        FrameType::Response,
+                        json!({"result":{"items":[point(2,"kept")]}}),
+                    )
+                    .await;
+                    respond(
+                        &mut server,
+                        "backup.browse",
+                        json!({"computer":id,"generation":2}),
+                        FrameType::Response,
+                        browse_with_vault(),
+                    )
+                    .await;
+                }
+            });
+            let text = refusal(result, 37, "backup_computer_ambiguous");
+            let lines: Vec<&str> = text.lines().skip(2).collect();
+            assert_eq!(
+                lines,
+                [
+                    r#"00000000000000000000000000000001 "\"Other\" Mac\n" generation=2 captured=1800000000000"#,
+                    "22222222222222222222222222222222 - generation=2 captured=1800000000000",
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn backup_read_failure_distinguishes_refusal_from_a_missing_or_malformed_reply() {
+            for (response, exit, detail) in [
+                (
+                    Some((
+                        FrameType::Error,
+                        sample(BACKUP_SAMPLES, "browse-missing-path"),
+                    )),
+                    39,
+                    "browse_path_not_found",
+                ),
+                (
+                    Some((FrameType::Response, json!({"result":{"items":{}}}))),
+                    33,
+                    "malformed backup reply",
+                ),
+                (None, 33, "could not read a backup reply"),
+            ] {
+                let (mut route, mut server) = opened_management_route().await;
+                let (result, ()) = tokio::join!(
+                    read_backup::<Items<Entry>>(
+                        &mut route,
+                        "backup.browse",
+                        json!({"computer":FIRST,"generation":1})
+                    ),
+                    async move {
+                        if let Some((ty, body)) = response {
+                            respond(
+                                &mut server,
+                                "backup.browse",
+                                json!({"computer":FIRST,"generation":1}),
+                                ty,
+                                body,
+                            )
+                            .await;
+                        } else {
+                            read_request(&mut server, 7, 3).await;
+                        }
+                    }
+                );
+                refusal(result, exit, detail);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn backup_rpc_deadlines_accept_before_and_timeout_after() {
+            for (timeout, bound_ms) in [
+                (BACKUP_READ_MAX_WAIT, 60_000),
+                (BACKUP_APPROVAL_MAX_WAIT, 600_000),
+            ] {
+                for (delay, accepted) in [(bound_ms - 1, true), (bound_ms + 1, false)] {
+                    let (mut client, mut server) = tokio::io::duplex(512);
+                    let (result, ()) = tokio::join!(
+                        route_client::read_route_response_with_timeout(
+                            &mut client,
+                            7,
+                            3,
+                            5,
+                            timeout
+                        ),
+                        async {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            let frame = subc_protocol::Frame::build(
+                                FrameType::Response,
+                                subc_protocol::Flags::new(
+                                    false,
+                                    subc_protocol::Priority::Interactive,
+                                    false,
+                                ),
+                                7,
+                                3,
+                                5,
+                                b"{}".to_vec(),
+                            )
+                            .unwrap();
+                            subc_transport::write_frame(&mut server, &frame)
+                                .await
+                                .unwrap();
+                        },
+                    );
+                    assert_eq!(result.is_ok(), accepted);
+                    if !accepted {
+                        assert_eq!(result.unwrap_err(), "response timed out");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_platform_gate_has_the_windows_refusal() {
+        assert!(platform_gate(true).is_ok());
+        let error = platform_gate(false).unwrap_err();
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(31));
+        let message = error.to_string();
+        assert!(message.contains("backup_restore_unsupported"));
+        assert!(message.contains("private restore isn't available on Windows"));
+    }
+}

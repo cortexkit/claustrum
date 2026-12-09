@@ -258,7 +258,7 @@ enum CliError {
     MasterKey(MasterKeyError),
     Recovery {
         code: RecoveryRefusal,
-        detail: Option<&'static str>,
+        detail: Option<std::borrow::Cow<'static, str>>,
     },
     Store(StoreOpError),
     StoreOpen(StoreError),
@@ -451,14 +451,13 @@ impl std::error::Error for CliError {}
 impl From<RecoveryRotationError> for CliError {
     fn from(error: RecoveryRotationError) -> Self {
         match error {
-            RecoveryRotationError::KeyUnreadable { pending } => Self::Recovery {
-                code: RecoveryRefusal::RecoveryKeyUnreadable,
-                detail: Some(if pending {
+            RecoveryRotationError::KeyUnreadable { pending } => {
+                RecoveryRefusal::RecoveryKeyUnreadable.with_detail(if pending {
                     recovery_cli::UNFINISHED_REPAIR
                 } else {
                     "the kept recovery key is unreadable: run ck auth recovery-key create --replace"
-                }),
-            },
+                })
+            }
             RecoveryRotationError::Custody(error) => Self::MasterKey(error),
             RecoveryRotationError::Store(error) => Self::Store(error),
             other => Self::Io(other.to_string()),
@@ -580,6 +579,9 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         return recovery_cli::cmd_recovery_key(&args, &globals, &options);
     }
     if command == "recover" {
+        if options.has_flag("--from-backup") {
+            return cli_support::backup_recover::cmd_recover(&globals, &options);
+        }
         return recovery_cli::cmd_recover(&globals, &options);
     }
     let global = resolve_globals(&globals)?;
@@ -772,7 +774,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         ],
         "audit" => &["--limit"],
         "events" => &["--limit"],
-        "recover" => &["--recovery-file"],
+        "recover" => &["--recovery-file", "--account-file", "--computer"],
         "transfer" => &["--self", "--id", "--to", "--resume", "--from"],
         "remote" => &["--id", "--home"],
         "member" => &["--member", "--operation", "--id", "--category"],
@@ -799,7 +801,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "recover" => &["--passkey-secret-stdin"],
+        "recover" => &["--passkey-secret-stdin", "--from-backup"],
         _ => &[],
     };
     (value_flags, bool_flags)
@@ -1064,7 +1066,14 @@ fn scan_verb_args(
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
-            "recover" => recovery_cli::guard_input_flags(&options)?,
+            "recover" if !options.has_flag("--from-backup") => {
+                for flag in ["--account-file", "--computer"] {
+                    if options.values.contains_key(flag) {
+                        return Err(CliError::Usage(format!("{flag} requires --from-backup")));
+                    }
+                }
+                recovery_cli::guard_input_flags(&options)?;
+            }
             _ => (),
         }
     }

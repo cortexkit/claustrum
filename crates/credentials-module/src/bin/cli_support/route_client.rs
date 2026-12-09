@@ -1,6 +1,7 @@
 use std::{path::Path, time::Duration};
 
 use credentials_core::MODULE_ID;
+use serde::Serialize;
 use serde_json::{json, Value};
 use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget};
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
@@ -45,7 +46,7 @@ pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> 
 }
 
 /// A failed or malformed catalog read is not evidence that a module is absent.
-#[allow(dead_code, reason = "used by the backup recovery command")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub async fn catalog_has_running_module(
     stream: &mut TcpStream,
     module_id: &str,
@@ -151,7 +152,7 @@ pub async fn open_route(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by the backup recovery command")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub enum ManagementCallError {
     /// The request reached the daemon or module, which explicitly refused it.
     Refused { code: String },
@@ -161,13 +162,13 @@ pub enum ManagementCallError {
     Unavailable,
 }
 
-#[allow(dead_code, reason = "used by the backup recovery command")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub struct ManagementRoute {
     route: Option<OpenRoute>,
     next_corr: u64,
 }
 
-#[allow(dead_code, reason = "used by the backup recovery command")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 impl ManagementRoute {
     pub async fn open(stream: TcpStream, module_id: &str) -> Result<Self, ManagementCallError> {
         let route = open_route(stream, module_id, "ck-auth", "recover")
@@ -185,7 +186,7 @@ impl ManagementRoute {
     pub async fn call(
         &mut self,
         method: &str,
-        params: Value,
+        params: impl Serialize,
         timeout: Duration,
     ) -> Result<Value, ManagementCallError> {
         let route = self
@@ -196,13 +197,15 @@ impl ManagementRoute {
         self.next_corr = corr
             .checked_add(1)
             .ok_or(ManagementCallError::Unavailable)?;
-        let frame = route_request(
-            route.channel,
-            route.epoch,
-            corr,
-            json!({ "method": method, "params": params }),
-        );
-        if write_frame(&mut route.stream, &frame).await.is_err() {
+        #[derive(Serialize)]
+        struct Call<'a, P> {
+            method: &'a str,
+            params: P,
+        }
+        let frame = route_request(route.channel, route.epoch, corr, Call { method, params });
+        let written = write_frame(&mut route.stream, &frame).await;
+        drop(frame);
+        if written.is_err() {
             self.route = None;
             return Err(ManagementCallError::Unavailable);
         }
@@ -251,7 +254,7 @@ pub fn control_request(corr: u64, body: Value) -> Frame {
     .expect("valid control frame")
 }
 
-pub fn route_request(channel: u16, epoch: u32, corr: u64, body: Value) -> Frame {
+pub fn route_request(channel: u16, epoch: u32, corr: u64, body: impl Serialize) -> Frame {
     Frame::build(
         FrameType::Request,
         Flags::new(false, Priority::Interactive, false),
@@ -316,11 +319,11 @@ pub fn error_reason(body: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
-    async fn loopback_streams() -> (TcpStream, TcpStream) {
+    pub(crate) async fn loopback_streams() -> (TcpStream, TcpStream) {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -331,7 +334,7 @@ mod tests {
         (client.unwrap(), accepted.unwrap().0)
     }
 
-    async fn read_request(stream: &mut TcpStream, channel: u16, epoch: u32) -> Frame {
+    pub(crate) async fn read_request(stream: &mut TcpStream, channel: u16, epoch: u32) -> Frame {
         let frame = tokio::time::timeout(RPC_TIMEOUT, read_frame(stream))
             .await
             .expect("request timed out")
@@ -342,7 +345,7 @@ mod tests {
         frame
     }
 
-    async fn reply(stream: &mut TcpStream, request: &Frame, ty: FrameType, body: &[u8]) {
+    pub(crate) async fn reply(stream: &mut TcpStream, request: &Frame, ty: FrameType, body: &[u8]) {
         let frame = Frame::build(
             ty,
             Flags::new(false, Priority::Interactive, false),
@@ -355,7 +358,7 @@ mod tests {
         write_frame(stream, &frame).await.unwrap();
     }
 
-    async fn assert_closed_without_frame(stream: &mut TcpStream) {
+    pub(crate) async fn assert_closed_without_frame(stream: &mut TcpStream) {
         assert!(tokio::time::timeout(RPC_TIMEOUT, read_frame(stream))
             .await
             .expect("connection did not close")
@@ -494,7 +497,7 @@ mod tests {
         (route, server)
     }
 
-    async fn opened_management_route() -> (ManagementRoute, TcpStream) {
+    pub(crate) async fn opened_management_route() -> (ManagementRoute, TcpStream) {
         let (route, server) = management_open(
             FrameType::Response,
             br#"{"route_channel":7,"route_epoch":3}"#,
@@ -675,6 +678,8 @@ mod tests {
             },
         );
         assert_eq!(result.unwrap(), Err(ManagementCallError::Indeterminate));
+        // Socket EOF arrives in real time, so a paused clock can fire the watchdog first.
+        tokio::time::resume();
         assert_closed_without_frame(&mut server).await;
         assert_eq!(
             route.call("engram.recover", json!({}), RPC_TIMEOUT).await,

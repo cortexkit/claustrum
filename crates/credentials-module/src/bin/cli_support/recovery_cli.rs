@@ -33,7 +33,7 @@ const MAX_RECOVERY_STDIN_BYTES: usize = 4096;
 /// Stable CLI statuses, independent of the order in which commands use them.
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
-#[allow(dead_code)] // The Engram restore flow does not emit its reserved statuses yet.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) enum RecoveryRefusal {
     NeedsTerminal = 10,
     RecoveryKeyExists = 11,
@@ -68,6 +68,13 @@ pub(super) enum RecoveryRefusal {
 }
 
 impl RecoveryRefusal {
+    pub(super) fn with_detail(self, detail: impl Into<std::borrow::Cow<'static, str>>) -> CliError {
+        CliError::Recovery {
+            code: self,
+            detail: Some(detail.into()),
+        }
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::NeedsTerminal => "needs_terminal",
@@ -109,7 +116,7 @@ impl From<RecoveryRefusal> for CliError {
         Self::Recovery {
             code,
             detail: match code {
-                RecoveryRefusal::RecoveryChangeUnfinished => Some(UNFINISHED_REPAIR),
+                RecoveryRefusal::RecoveryChangeUnfinished => Some(UNFINISHED_REPAIR.into()),
                 _ => None,
             },
         }
@@ -197,6 +204,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\n\
+            \x20 --from-backup         recover a vault from Engram\n\
+            \x20 --account-file <file> read the private account token for --from-backup\n\
+            \x20 --computer <32 hex>   select the computer whose backup to restore\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\n\
             NOTES\n\
@@ -340,12 +350,24 @@ fn preflight_recover(
     preflight_recover_at(
         &data_dir,
         key_path.as_deref(),
-        || match recovery_input(options)? {
-            RecoveryInput::WordsOrPassword(file) => prompt(file),
-            RecoveryInput::Passkey(file) => open_passkey_input(&file),
-        },
+        || read_recovery_key_with_prompt(options, prompt),
         inspect_custody,
     )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn read_recovery_key(options: &ParsedOptions) -> Result<RecoveryKey, CliError> {
+    read_recovery_key_with_prompt(options, prompt_recovery_input)
+}
+
+fn read_recovery_key_with_prompt(
+    options: &ParsedOptions,
+    prompt: impl FnOnce(Option<ExportFile>) -> Result<RecoveryKey, CliError>,
+) -> Result<RecoveryKey, CliError> {
+    match recovery_input(options)? {
+        RecoveryInput::WordsOrPassword(file) => prompt(file),
+        RecoveryInput::Passkey(file) => open_passkey_input(&file),
+    }
 }
 
 /// Open the existing store before asking for the key. The caller must have
@@ -440,13 +462,11 @@ pub(super) fn open_offline(
     // Closing the shared SQLite writer may checkpoint the existing write-ahead
     // log, moving committed pages without changing their logical contents.
     let sqlite = open_sqlite(&descriptor).map_err(offline_open_error)?;
-    let db_key =
-        EncryptedStore::recovery_store_key_id(&sqlite).map_err(|_| CliError::Recovery {
-            code: RecoveryRefusal::RecoveryStoreUnreadable,
-            detail: Some(
-                "if the store needs migration, start the vault once, then stop it and retry",
-            ),
-        })?;
+    let db_key = EncryptedStore::recovery_store_key_id(&sqlite).map_err(|_| {
+        RecoveryRefusal::RecoveryStoreUnreadable.with_detail(
+            "if the store needs migration, start the vault once, then stop it and retry",
+        )
+    })?;
     let source = resolver::key_source(data_dir, key_path)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let config = ResolverConfig {

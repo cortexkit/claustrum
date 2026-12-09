@@ -233,10 +233,13 @@ async fn commit_async(
 
     // Wire v2: route identity is (channel, epoch); every route frame must carry
     // the epoch the route was opened under, or the daemon's relay drops it.
-    let route = match route_client::open_route(stream, "ck-auth", "admin").await {
-        Ok(route) => route,
-        Err(e) => return RouteCommit::NoLiveModule(format!("route.open: {e}")),
-    };
+    let route =
+        match route_client::open_route(stream, credentials_core::MODULE_ID, "ck-auth", "admin")
+            .await
+        {
+            Ok(route) => route,
+            Err(e) => return RouteCommit::NoLiveModule(format!("route.open: {e}")),
+        };
     let route_channel = route.channel;
     let route_epoch = route.epoch;
     let mut stream = route.stream;

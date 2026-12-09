@@ -39,13 +39,35 @@ pub async fn connect(connection_file_path: &Path) -> Result<TcpStream, String> {
 }
 
 pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> {
+    let response = read_catalog_response(stream).await?;
+    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
+    Ok(catalog_lists_running_module(&value))
+}
+
+/// A failed or malformed catalog read is not evidence that a module is absent.
+#[allow(dead_code, reason = "used by the backup recovery command")]
+pub async fn catalog_has_running_module(
+    stream: &mut TcpStream,
+    module_id: &str,
+) -> Result<bool, String> {
+    let response = read_catalog_response(stream).await?;
+    if response.header.ty != FrameType::Response {
+        return Err("catalog.list was refused".into());
+    }
+    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
+    let modules = value
+        .get("modules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "catalog.list returned no modules array".to_string())?;
+    Ok(modules_list_running_module(modules, module_id))
+}
+
+async fn read_catalog_response(stream: &mut TcpStream) -> Result<Frame, String> {
     let frame = control_request(1, json!({ "op": "catalog.list" }));
     write_frame(stream, &frame)
         .await
         .map_err(|e| format!("write catalog.list: {e}"))?;
-    let response = read_control_response(stream, 1).await?;
-    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    Ok(catalog_lists_running_module(&value))
+    read_control_response(stream, 1).await
 }
 
 /// Whether the parsed `catalog.list` reply shows the vault as able to serve
@@ -59,28 +81,30 @@ pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> 
 fn catalog_lists_running_module(catalog: &Value) -> bool {
     catalog["modules"]
         .as_array()
-        .map(|modules| {
-            modules.iter().any(|module| {
-                if module.get("module_id").and_then(Value::as_str) != Some(MODULE_ID) {
-                    return false;
-                }
-                match module.get("state") {
-                    None => true,
-                    Some(state) => state.as_str() == Some("running"),
-                }
-            })
-        })
-        .unwrap_or(false)
+        .is_some_and(|modules| modules_list_running_module(modules, MODULE_ID))
+}
+
+fn modules_list_running_module(modules: &[Value], module_id: &str) -> bool {
+    modules.iter().any(|module| {
+        if module.get("module_id").and_then(Value::as_str) != Some(module_id) {
+            return false;
+        }
+        match module.get("state") {
+            None => true,
+            Some(state) => state.as_str() == Some("running"),
+        }
+    })
 }
 
 pub async fn open_route(
     stream: TcpStream,
+    module_id: &str,
     harness: &str,
     session: &str,
 ) -> Result<OpenRoute, String> {
     let mut stream = stream;
     let target = RouteTarget::ManagementSurface {
-        module_id: MODULE_ID.to_string(),
+        module_id: module_id.to_string(),
     };
     // `BindIdentity::new` rather than a struct literal: the type is `#[non_exhaustive]`,
     // so an additive identity field cannot force a construction-site migration across the
@@ -124,6 +148,89 @@ pub async fn open_route(
         channel,
         epoch,
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "used by the backup recovery command")]
+pub enum ManagementCallError {
+    /// The request reached the daemon or module, which explicitly refused it.
+    Refused { code: String },
+    /// The request may have reached the module, but no decodable reply confirmed its outcome.
+    Indeterminate,
+    /// The module could not have received this request: no complete request was sent.
+    Unavailable,
+}
+
+#[allow(dead_code, reason = "used by the backup recovery command")]
+pub struct ManagementRoute {
+    route: Option<OpenRoute>,
+    next_corr: u64,
+}
+
+#[allow(dead_code, reason = "used by the backup recovery command")]
+impl ManagementRoute {
+    pub async fn open(stream: TcpStream, module_id: &str) -> Result<Self, ManagementCallError> {
+        let route = open_route(stream, module_id, "ck-auth", "recover")
+            .await
+            .map_err(|_| ManagementCallError::Unavailable)?;
+        if route.channel == 0 || route.epoch == 0 {
+            return Err(ManagementCallError::Unavailable);
+        }
+        Ok(Self {
+            route: Some(route),
+            next_corr: 3,
+        })
+    }
+
+    pub async fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ManagementCallError> {
+        let route = self
+            .route
+            .as_mut()
+            .ok_or(ManagementCallError::Unavailable)?;
+        let corr = self.next_corr;
+        self.next_corr = corr
+            .checked_add(1)
+            .ok_or(ManagementCallError::Unavailable)?;
+        let frame = route_request(
+            route.channel,
+            route.epoch,
+            corr,
+            json!({ "method": method, "params": params }),
+        );
+        if write_frame(&mut route.stream, &frame).await.is_err() {
+            self.route = None;
+            return Err(ManagementCallError::Unavailable);
+        }
+        let response = match read_route_response_with_timeout(
+            &mut route.stream,
+            route.channel,
+            route.epoch,
+            corr,
+            timeout,
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                // A failed read can leave the stream partway through a frame.
+                self.route = None;
+                return Err(ManagementCallError::Indeterminate);
+            }
+        };
+        if response.header.ty == FrameType::Error {
+            let mut code = error_reason(&response.body);
+            if let Some(end) = code.find(['/', ':']) {
+                code.truncate(end);
+            }
+            return Err(ManagementCallError::Refused { code });
+        }
+        serde_json::from_slice(&response.body).map_err(|_| ManagementCallError::Indeterminate)
+    }
 }
 
 pub fn control_request(corr: u64, body: Value) -> Frame {
@@ -205,9 +312,9 @@ pub fn error_reason(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
-    #[tokio::test]
-    async fn route_reply_must_match_channel_epoch_and_correlation() {
+    async fn loopback_streams() -> (TcpStream, TcpStream) {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -215,8 +322,44 @@ mod tests {
             TcpStream::connect(listener.local_addr().unwrap()),
             listener.accept()
         );
-        let mut client = client.unwrap();
-        let (mut server, _) = accepted.unwrap();
+        (client.unwrap(), accepted.unwrap().0)
+    }
+
+    async fn read_request(stream: &mut TcpStream, channel: u16, epoch: u32) -> Frame {
+        let frame = tokio::time::timeout(RPC_TIMEOUT, read_frame(stream))
+            .await
+            .expect("request timed out")
+            .unwrap()
+            .expect("connection closed before request");
+        assert_eq!(frame.header.ty, FrameType::Request);
+        assert_eq!((frame.header.channel, frame.header.epoch), (channel, epoch));
+        frame
+    }
+
+    async fn reply(stream: &mut TcpStream, request: &Frame, ty: FrameType, body: &[u8]) {
+        let frame = Frame::build(
+            ty,
+            Flags::new(false, Priority::Interactive, false),
+            request.header.channel,
+            request.header.epoch,
+            request.header.corr,
+            body.to_vec(),
+        )
+        .unwrap();
+        write_frame(stream, &frame).await.unwrap();
+    }
+
+    async fn assert_closed_without_frame(stream: &mut TcpStream) {
+        assert!(tokio::time::timeout(RPC_TIMEOUT, read_frame(stream))
+            .await
+            .expect("connection did not close")
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn route_reply_must_match_channel_epoch_and_correlation() {
+        let (mut client, mut server) = loopback_streams().await;
         for (channel, epoch, corr) in [(1, 3, 4), (2, 2, 4), (2, 3, 5), (2, 3, 4)] {
             let frame = Frame::build(
                 FrameType::Response,
@@ -234,6 +377,287 @@ mod tests {
             (reply.header.channel, reply.header.epoch, reply.header.corr),
             (2, 3, 4)
         );
+    }
+
+    async fn read_catalog_request(server: &mut TcpStream) -> Frame {
+        let request = read_request(server, 0, 0).await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            json!({ "op": "catalog.list" })
+        );
+        request
+    }
+
+    async fn strict_catalog_result(
+        module_id: &str,
+        ty: FrameType,
+        body: &[u8],
+    ) -> Result<bool, String> {
+        let (mut client, mut server) = loopback_streams().await;
+        let (result, ()) =
+            tokio::join!(catalog_has_running_module(&mut client, module_id), async {
+                let request = read_catalog_request(&mut server).await;
+                reply(&mut server, &request, ty, body).await;
+            });
+        result
+    }
+
+    #[tokio::test]
+    async fn strict_catalog_checks_the_requested_module_and_state() {
+        let body = br#"{"modules":[{"module_id":"engram","state":"running"},
+            {"module_id":"claustrum","state":"stopped"},{"module_id":"legacy"}]}"#;
+        for (module_id, expected) in [
+            ("engram", true),
+            (MODULE_ID, false),
+            ("legacy", true),
+            ("missing", false),
+        ] {
+            assert_eq!(
+                strict_catalog_result(module_id, FrameType::Response, body).await,
+                Ok(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_catalog_rejects_error_frames_and_malformed_bodies() {
+        for (ty, body) in [
+            (
+                FrameType::Error,
+                br#"{"modules":[{"module_id":"engram"}]}"#.as_slice(),
+            ),
+            (FrameType::Response, b"not JSON".as_slice()),
+            (FrameType::Response, b"[]".as_slice()),
+            (FrameType::Response, b"{}".as_slice()),
+            (FrameType::Response, br#"{"modules":{}}"#.as_slice()),
+        ] {
+            assert!(
+                strict_catalog_result("engram", ty, body).await.is_err(),
+                "accepted {ty:?} with body {body:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_catalog_keeps_its_permissive_reply_handling() {
+        for (ty, body, expected) in [
+            (
+                FrameType::Error,
+                br#"{"modules":[{"module_id":"claustrum"}]}"#.as_slice(),
+                true,
+            ),
+            (FrameType::Response, b"{}".as_slice(), false),
+        ] {
+            let (mut client, mut server) = loopback_streams().await;
+            let (result, ()) = tokio::join!(catalog_has_module(&mut client), async {
+                let request = read_catalog_request(&mut server).await;
+                reply(&mut server, &request, ty, body).await;
+            });
+            assert_eq!(result, Ok(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_catalog_without_a_reply_is_unavailable() {
+        let (mut client, mut server) = loopback_streams().await;
+        let (result, ()) = tokio::join!(catalog_has_running_module(&mut client, "engram"), async {
+            read_catalog_request(&mut server).await;
+            tokio::time::pause();
+        });
+        assert_eq!(result, Err("response timed out".into()));
+    }
+
+    async fn management_open(
+        ty: FrameType,
+        body: &[u8],
+    ) -> (Result<ManagementRoute, ManagementCallError>, TcpStream) {
+        let (client, mut server) = loopback_streams().await;
+        let (route, ()) = tokio::join!(ManagementRoute::open(client, "engram"), async {
+            let request = read_request(&mut server, 0, 0).await;
+            let value: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(value["op"], "route.open");
+            assert_eq!(
+                value["target"],
+                json!({ "kind": "management_surface", "module_id": "engram" })
+            );
+            assert_eq!(value["identity"]["harness"], "ck-auth");
+            assert_eq!(value["identity"]["session"], "recover");
+            assert!(value.get("consumer_identity").is_none());
+            reply(&mut server, &request, ty, body).await;
+        });
+        (route, server)
+    }
+
+    async fn opened_management_route() -> (ManagementRoute, TcpStream) {
+        let (route, server) = management_open(
+            FrameType::Response,
+            br#"{"route_channel":7,"route_epoch":3}"#,
+        )
+        .await;
+        (route.unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn management_calls_use_the_opened_channel_and_fresh_correlations() {
+        let (mut route, mut server) = opened_management_route().await;
+        let (result, first) = tokio::join!(
+            route.call("backup.computers", json!({}), RPC_TIMEOUT),
+            async {
+                let request = read_request(&mut server, 7, 3).await;
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request.body).unwrap(),
+                    json!({ "method": "backup.computers", "params": {} })
+                );
+                reply(
+                    &mut server,
+                    &request,
+                    FrameType::Response,
+                    br#"{"items":[]}"#,
+                )
+                .await;
+                request
+            }
+        );
+        assert_eq!(result, Ok(json!({ "items": [] })));
+
+        let params = json!({ "computer": "test-computer" });
+        let (result, ()) = tokio::join!(
+            route.call("backup.list", params.clone(), RPC_TIMEOUT),
+            async {
+                let request = read_request(&mut server, 7, 3).await;
+                assert_ne!(request.header.corr, first.header.corr);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request.body).unwrap(),
+                    json!({ "method": "backup.list", "params": params })
+                );
+                reply(
+                    &mut server,
+                    &first,
+                    FrameType::Response,
+                    br#"{"stale":true}"#,
+                )
+                .await;
+                reply(
+                    &mut server,
+                    &request,
+                    FrameType::Response,
+                    br#"{"items":[],"nextCursor":"next"}"#,
+                )
+                .await;
+            }
+        );
+        assert_eq!(result, Ok(json!({ "items": [], "nextCursor": "next" })));
+    }
+
+    #[tokio::test]
+    async fn management_error_frames_return_only_the_refusal_code() {
+        let (mut route, mut server) = opened_management_route().await;
+        for (body, code) in [
+            (
+                br#"{"message":"approval_declined/permanent: ignored"}"#.as_slice(),
+                "approval_declined",
+            ),
+            (
+                br#"{"detail":"account_jwt_required: ignored/ignored"}"#.as_slice(),
+                "account_jwt_required",
+            ),
+            (
+                br#"{"message":"recovery_key_wrong"}"#.as_slice(),
+                "recovery_key_wrong",
+            ),
+            (b"not JSON".as_slice(), "module refused the operation"),
+        ] {
+            let (result, ()) = tokio::join!(
+                route.call("engram.recover", json!({}), RPC_TIMEOUT),
+                async {
+                    let request = read_request(&mut server, 7, 3).await;
+                    reply(&mut server, &request, FrameType::Error, body).await;
+                }
+            );
+            assert_eq!(
+                result,
+                Err(ManagementCallError::Refused { code: code.into() })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn management_undecodable_reply_is_indeterminate() {
+        let (mut route, mut server) = opened_management_route().await;
+        let (result, ()) = tokio::join!(
+            route.call("engram.recover", json!({}), RPC_TIMEOUT),
+            async {
+                let request = read_request(&mut server, 7, 3).await;
+                reply(&mut server, &request, FrameType::Response, b"not JSON").await;
+            }
+        );
+        assert_eq!(result, Err(ManagementCallError::Indeterminate));
+    }
+
+    #[tokio::test]
+    async fn management_disconnect_after_dispatch_is_indeterminate() {
+        let (mut route, mut server) = opened_management_route().await;
+        let (result, ()) = tokio::join!(
+            route.call("engram.recover", json!({}), RPC_TIMEOUT),
+            async {
+                read_request(&mut server, 7, 3).await;
+                drop(server);
+            }
+        );
+        assert_eq!(result, Err(ManagementCallError::Indeterminate));
+    }
+
+    #[tokio::test]
+    async fn management_reply_deadline_is_indeterminate_and_closes_the_route() {
+        let (mut route, mut server) = opened_management_route().await;
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                route.call("engram.recover", json!({}), Duration::from_secs(1))
+            ),
+            async {
+                read_request(&mut server, 7, 3).await;
+                tokio::time::pause();
+            },
+        );
+        assert_eq!(result.unwrap(), Err(ManagementCallError::Indeterminate));
+        assert_closed_without_frame(&mut server).await;
+        assert_eq!(
+            route.call("engram.recover", json!({}), RPC_TIMEOUT).await,
+            Err(ManagementCallError::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn management_route_open_failure_is_unavailable() {
+        for (ty, body) in [
+            (FrameType::Error, br#"{"message":"not serving"}"#.as_slice()),
+            (
+                FrameType::Response,
+                br#"{"route_channel":0,"route_epoch":0}"#.as_slice(),
+            ),
+        ] {
+            let (route, _) = management_open(ty, body).await;
+            assert!(matches!(route, Err(ManagementCallError::Unavailable)));
+        }
+    }
+
+    #[tokio::test]
+    async fn management_write_failure_is_unavailable() {
+        let (mut route, mut server) = opened_management_route().await;
+        route
+            .route
+            .as_mut()
+            .unwrap()
+            .stream
+            .shutdown()
+            .await
+            .unwrap();
+        assert_eq!(
+            route.call("engram.recover", json!({}), RPC_TIMEOUT).await,
+            Err(ManagementCallError::Unavailable)
+        );
+        assert_closed_without_frame(&mut server).await;
     }
 
     fn catalog_with_entries(entries: Vec<Value>) -> Value {

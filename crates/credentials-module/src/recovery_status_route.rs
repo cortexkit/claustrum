@@ -93,6 +93,8 @@ fn status(
         "recovery_change_pending": recovery.change_pending,
         "recovery_key_unreadable": recovery.unreadable,
         "kept_at_ms": recovery.kept_at_ms,
+        "passkey_file_made_at_ms": recovery.passkey_file_made_at_ms,
+        "passkey_file_older_key": recovery.passkey_file_older_key,
         "fleet_recovery_key_id": recovery.fleet_key_id,
         "fleet_recovery_key_conflict": recovery.fleet_key_conflict,
         "vault_opened_at_ms": store.opened_at_ms(),

@@ -443,7 +443,10 @@ fn paste_while_listening_completes_without_waiting_and_show_spawns_nothing() {
         probe.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let mut page = String::new();
         probe.read_to_string(&mut page).unwrap();
-        assert!(page.contains("<title>CortexKit · login</title>"), "{page}");
+        assert!(
+            page.contains("<title>CortexKit · sign-in</title>"),
+            "{page}"
+        );
         login.until("callback state does not match");
         assert_eq!(
             callback_listener_inode(callback),

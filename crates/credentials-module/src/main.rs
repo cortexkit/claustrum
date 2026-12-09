@@ -74,6 +74,7 @@ mod read_surface;
 mod recovery_change_lock;
 mod recovery_create_route;
 mod recovery_create_table;
+mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod secret_phone;
@@ -556,7 +557,7 @@ struct RouteEpochs(
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
     std::sync::Mutex<Option<WatchDrainTask>>,
     login_daemon::LoginSessions,
-    Arc<tokio::sync::Notify>,
+    Arc<recovery_passkey_phone::PhoneRequests>,
     recovery_passkey_route::PasskeyRequests,
     recovery_change_lock::RecoveryChangeLock,
     recovery_create_table::CreateRequests,
@@ -581,6 +582,10 @@ impl RouteEpochs {
     }
 
     fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
+        self.phone_requests().wake()
+    }
+
+    fn phone_requests(&self) -> &Arc<recovery_passkey_phone::PhoneRequests> {
         &self.4
     }
 
@@ -938,7 +943,7 @@ where
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),
-        Arc::clone(routes.access_card_wake()),
+        Arc::clone(routes.phone_requests()),
     ));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply

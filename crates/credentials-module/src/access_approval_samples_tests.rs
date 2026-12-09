@@ -309,7 +309,7 @@ impl Vault {
         AbortOnDrop(access_cingulate::spawn(
             Arc::clone(&self.rig.store),
             self.client(),
-            Arc::clone(self.rig.routes.access_card_wake()),
+            Arc::clone(self.rig.routes.phone_requests()),
         ))
     }
 

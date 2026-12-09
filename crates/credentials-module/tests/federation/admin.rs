@@ -1830,6 +1830,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",
+        "recovery_passkey_phone.rs",
         "recovery_passkey_route.rs",
         "recovery_create_route.rs",
         "recovery_create_table.rs",

@@ -1,0 +1,1 @@
+{"decision":"allow","device_fingerprint":"11111111111111111111111111111111","issued_at_ms":1800000000000,"payload_sha256":"3f124f1c0ae3440bb120b88325f1480d2810103dd0e92880253e840dc23a4fe5","request_id":"00112233445566778899aabbccddeeff","statement_sha256":"30238d1cc9121eb5e10152883344ec6b3d728e36c78f2c9f439b153284376081","v":"ck-vault-recovery-passkey-envelope/v1"}

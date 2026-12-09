@@ -118,3 +118,8 @@ sha2 = { workspace = true }
 # Signs approval envelopes as a phone would, so the wire-contract tests drive real
 # secret.approve and secret.delete commits through the phone transport.
 p256 = { workspace = true }
+# The phone transport fixtures import the expanded key with AWS-LC and independently
+# reproduce the FIPS 203 key pair and encapsulation from fixed test entropy.
+aws-lc-rs = { version = "1.19.0", default-features = false }
+chacha20poly1305 = { workspace = true }
+ml-kem = { version = "=0.2.3", features = ["deterministic", "zeroize"] }

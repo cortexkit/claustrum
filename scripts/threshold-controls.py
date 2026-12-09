@@ -54,6 +54,10 @@ NAME_RULE_BLIND = {
     "AUTH_EVENTS_PER_CREDENTIAL": "crates/credentials-core/src/store.rs",
     # A time window, not a size: "COOLDOWN" is not one of the threshold words.
     "REPORT_REFRESH_COOLDOWN_MS": "crates/credentials-core/src/engine.rs",
+    "PHONE_POLL_INTERVAL": "crates/credentials-module/src/bin/cli_support/recovery_cli.rs",
+    "KEM_PUBLIC_BYTES": "crates/credentials-core/src/recovery/passkey_phone.rs",
+    "KEM_CIPHERTEXT_BYTES": "crates/credentials-core/src/recovery/passkey_phone.rs",
+    "SEALED_PRF_BYTES": "crates/credentials-core/src/recovery/passkey_phone.rs",
 }
 
 NOT_THRESHOLDS = {

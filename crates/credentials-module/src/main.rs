@@ -8485,6 +8485,8 @@ mod tests {
     }
 
     mod phone_passkey_route_tests {
+        include!("../tests/fixtures/recovery-passkey-phone-v1/live.rs");
+
         use super::*;
         use crate::{
             operator_op_tests::Rig,

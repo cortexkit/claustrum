@@ -247,9 +247,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         _ => {
             "ck auth recovery-key <subcommand>\n\n\
             SUBCOMMANDS\n\
-            \x20 create        create or replace a recovery key\n\
-            \x20 export        write a password-protected recovery key file\n\
-            \x20 import        use another vault's recovery key (prompt or stdin)\n\
+            \x20 create   create or replace a recovery key\n\
+            \x20 export   write a password-protected recovery key file\n\
+            \x20 import   use another vault's recovery key (prompt or stdin)\n\
             \x20 passkey-file  ask your phone to make a recovery passkey file"
         }
     }
@@ -1540,7 +1540,7 @@ mod tests {
             (CliError::MasterKey(MasterKeyError::NotBootstrapped), 4),
             (CliError::RouteIndeterminate(String::new()), 5),
             (CliError::NothingRevoked(String::new()), 6),
-            (CliError::PhoneNotSaved(String::new()), 31),
+            (CliError::PhoneNotSaved(String::new()), 40),
         ];
         let mut statuses = std::collections::BTreeSet::from([0]);
         let mut codes = std::collections::BTreeSet::new();

@@ -384,14 +384,14 @@ async fn terminal_poll_replies_have_the_documented_messages_and_exit_codes() {
         (
             "declined",
             Outcome(json!({"outcome":"declined"})),
-            31,
+            40,
             APPROVAL.into(),
             format!("Declined on the phone\n{FALLBACK}\n"),
         ),
         (
             "expired",
             Outcome(json!({"outcome":"expired"})),
-            31,
+            40,
             APPROVAL.into(),
             format!("Expired\n{FALLBACK}\n"),
         ),

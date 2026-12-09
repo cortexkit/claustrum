@@ -375,7 +375,7 @@ impl CliError {
             }
             CliError::NothingRevoked(_) => ExitCode::from(6),
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
-            CliError::PhoneNotSaved(_) => ExitCode::from(31),
+            CliError::PhoneNotSaved(_) => ExitCode::from(40),
             CliError::PhoneWaitInterrupted => ExitCode::from(130),
             CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
             CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {

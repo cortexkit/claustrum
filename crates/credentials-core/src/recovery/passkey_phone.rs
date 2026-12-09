@@ -149,7 +149,16 @@ pub fn statement_sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Bind the statement's decoded PRF input to its validated computer identifier.
+/// The 32 bytes the phone passes as the passkey PRF `eval.first`, and the vault
+/// writes into a phone-made file's header in place of the raw statement input.
+///
+/// Every recovery file uses one passkey RP, and a file's header carries its PRF
+/// input in clear. If the phone evaluated a statement's input raw, a paired
+/// computer that read another computer's file could file a card naming that
+/// file's input and receive the PRF output that opens it. Binding the input to
+/// the computer the phone answers means a card can only produce outputs for
+/// that computer's own phone-made files. Openers still pass the header bytes
+/// unchanged, so the file format stays the same.
 pub fn evaluated_prf_input(computer: &str, prf_input: &[u8; ENTROPY_BYTES]) -> [u8; ENTROPY_BYTES] {
     let mut hash = Sha256::new();
     hash.update(b"ck-recovery-passkey-phone-prf/v1");

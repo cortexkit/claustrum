@@ -394,11 +394,20 @@ async fn desktop_recovery_status_samples_match_the_handlers() {
         )
         .await;
 
-    rig.seed_key();
+    let kept_id = rig.seed_key();
     let kept = rig.store.read_audit(None).unwrap().last().unwrap().ts_ms;
     let fleet = rig.admin.fleet_recovery();
+    assert_ne!(kept_id, SAMPLE_KEY_ID);
     fleet.set_for_test(Some(SAMPLE_KEY_ID), false);
     samples.report("status.kept", status().await, opened, Some(kept));
+    samples.report(
+        "status.this-computer-differs",
+        status().await,
+        opened,
+        Some(kept),
+    );
+    fleet.set_for_test(Some(&kept_id), false);
+    samples.report("status.kept-agreeing", status().await, opened, Some(kept));
     fleet.set_for_test(None, true);
     samples.report("status.fleet-conflict", status().await, opened, Some(kept));
     fleet.set_for_test(None, false);

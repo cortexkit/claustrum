@@ -12,6 +12,11 @@ The test uses a fixture vault and checks the live timestamps before replacing
 id, new key id, expiration and `<recovery-words>` marker as the creation set.
 Generated words are not saved. The kept id in status is from a test-only key.
 
+- `status.kept-agreeing.json`: a readable kept key matches the key reported by one verified peer; no fleet conflict.
+- `status.this-computer-differs.json`: a readable kept key differs from the fleet key; no fleet conflict.
+
+`status.kept.json` also shows the differing case.
+
 `unreadable-replace.prepare.json` and `unreadable-replace.recovery_key_changed.json`
 supersede `prepare.recovery_key_unreadable.json` and
 `confirm.recovery_key_unreadable.json` from [the creation set](../recovery-create-desktop-v1/),

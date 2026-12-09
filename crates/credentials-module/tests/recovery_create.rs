@@ -84,6 +84,14 @@ impl Vault {
     }
 
     fn terminal(&self, args: &[&str]) -> (Option<i32>, Secret<String>) {
+        let mut command = self.command_at(args, &self.key);
+        command.args(["--format", "lines"]);
+        let (status, screen) = terminal_cli::run(command, &[]);
+        (status.code(), Secret::new(screen))
+    }
+
+    /// Run at a terminal without --format, as a person would.
+    fn person(&self, args: &[&str]) -> (Option<i32>, Secret<String>) {
         let (status, screen) = terminal_cli::run(self.command_at(args, &self.key), &[]);
         (status.code(), Secret::new(screen))
     }
@@ -92,7 +100,8 @@ impl Vault {
         &self,
         redirect: &str,
     ) -> (Option<i32>, Secret<String>, Secret<String>) {
-        let child = self.command_at(CREATE, &self.key);
+        let mut child = self.command_at(CREATE, &self.key);
+        child.args(["--format", "lines"]);
         let capture = self.root.join("capture");
         let mut shell = Command::new("sh");
         for (name, value) in child.get_envs() {
@@ -733,4 +742,122 @@ fn recovery_create_and_other_offline_admin_opens_heal_before_refusing_the_comman
         assert_eq!(audit[0].actor, "offline-cli");
         assert_eq!(audit[0].payload_hash.as_deref(), Some(id.as_str()));
     }
+}
+
+const PERSON_INSTRUCTION: &str = "Write these words on paper and keep them somewhere safe. \
+    Anyone who has them can open your vault, and they won't be shown again.";
+/// Columns of the person form's word grid start this many characters apart.
+const PERSON_COLUMN_STRIDE: usize = 14;
+
+/// Read the person form up to the key id. The 24 words must be numbered down four
+/// columns of six, with every column starting at the same offset on each row. Lines
+/// are compared with `assert!` so a failure never prints the words.
+fn person_key<'a>(
+    lines: &mut impl Iterator<Item = &'a str>,
+    heading: &str,
+) -> (RecoveryKey, String) {
+    assert!(lines.next() == Some(heading), "missing person heading");
+    assert!(lines.next() == Some(""));
+    let mut words = vec![""; 24];
+    for row in 0..6 {
+        let line = lines.next().expect("missing word row");
+        assert!(line.starts_with("  "), "word rows are indented");
+        for column in 0..4 {
+            let number = column * 6 + row + 1;
+            let start = 2 + column * PERSON_COLUMN_STRIDE;
+            assert!(
+                line.get(start..start + 3) == Some(format!("{number:>2} ").as_str()),
+                "word {number} is not numbered down its column"
+            );
+            let word = line[start + 3..].split(' ').next().unwrap();
+            assert!(!word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()));
+            let end = start + 3 + word.len();
+            if column < 3 {
+                // Padding and the gap fill the rest of the column.
+                assert!(line
+                    .get(end..start + PERSON_COLUMN_STRIDE)
+                    .is_some_and(|gap| !gap.is_empty() && gap.bytes().all(|b| b == b' ')));
+            } else {
+                assert!(line.len() == end, "trailing text after the last column");
+            }
+            words[number - 1] = word;
+        }
+    }
+    let words = Secret::new(words.join(" "));
+    let key = recovery::read_words(|line| {
+        line.push_str(words.expose());
+        Ok(words.expose().len())
+    })
+    .expect("the words must decode");
+    let id = recovery::recovery_key_id(&key);
+    assert!(lines.next() == Some(""));
+    assert!(lines
+        .next()
+        .is_some_and(|line| line == format!("Key ID: {id}")));
+    assert!(lines.next() == Some(PERSON_INSTRUCTION));
+    (key, id)
+}
+
+#[test]
+fn recovery_create_person_form_shows_numbered_words_then_saved() {
+    let vault = Vault::initialized("person-create");
+    let (exit, screen) = vault.person(CREATE);
+    assert_eq!(exit, Some(0));
+    let mut lines = screen.expose().lines();
+    let (old, old_id) = person_key(&mut lines, "Your recovery key: 24 words");
+    assert!(lines.next() == Some("Saved. These words now recover this vault's key."));
+    assert!(lines.next().is_none(), "unexpected extra terminal output");
+    vault.assert_keeps(&old, &old_id);
+
+    let (exit, screen) = vault.person(REPLACE);
+    assert_eq!(exit, Some(0));
+    let mut lines = screen.expose().lines();
+    let (new, id) = person_key(&mut lines, "Your new recovery key: 24 words");
+    assert!(lines.next() == Some("Saved. These words replace your old recovery key."));
+    assert!(lines.eq([
+        "Previous words and exported files still open backups taken before",
+        "replacement. A restore using those older wraps can bring them back.",
+        "An older Engram copy still uses the previous key until resealed.",
+    ]));
+    assert_ne!(id, old_id);
+    vault.assert_keeps(&new, &id);
+    assert!(!vault.wrap_opens(&old));
+}
+
+#[test]
+fn recovery_create_person_form_says_not_saved_when_the_commit_fails() {
+    let vault = Vault::initialized("person-not-saved");
+    // Confirming deletes the pending row, so this makes the commit fail after the
+    // words are shown and the wrap is published.
+    vault
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER cut BEFORE DELETE ON vault_secrets \
+             WHEN OLD.name = 'recovery_key_pending' \
+             BEGIN SELECT RAISE(ABORT, 'recovery test cut'); END;",
+        )
+        .unwrap();
+    let (exit, screen) = vault.person(CREATE);
+    assert_eq!(exit, Some(1));
+    let mut lines = screen.expose().lines();
+    person_key(&mut lines, "Your recovery key: 24 words");
+    assert!(
+        lines.eq(["Not saved: could not confirm the recovery key change. \
+         Throw these words away and run the command again."])
+    );
+    let conn = vault.read_only();
+    assert!(recovery::has_pending_recovery_key(&conn).unwrap());
+    assert!(recovery::read_recovery_key(&conn, &vault.master())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn recovery_create_accepts_only_lines_as_its_format() {
+    let vault = Vault::new("format");
+    let output = vault.output(&["recovery-key", "create", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--format accepts only lines"));
+    assert!(!vault.data.exists());
 }

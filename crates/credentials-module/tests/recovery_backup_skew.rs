@@ -105,7 +105,7 @@ impl Vault {
     }
 
     fn create(&self, replace: bool) -> RecoveryKey {
-        let mut args = vec!["recovery-key", "create"];
+        let mut args = vec!["recovery-key", "create", "--format", "lines"];
         if replace {
             args.push("--replace");
         }

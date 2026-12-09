@@ -207,6 +207,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
             if matches!(
                 e,
                 CliError::Recovery { .. }
+                    | CliError::RecoveryNotSaved(_)
                     | CliError::Approval(_)
                     | CliError::PhoneRequest(_)
                     | CliError::PhoneFileNotMade(_)
@@ -277,6 +278,10 @@ enum CliError {
         code: RecoveryRefusal,
         detail: Option<std::borrow::Cow<'static, str>>,
     },
+    /// `recovery-key create` showed words to a person and then could not commit them.
+    /// It renders as one sentence telling them to discard the words, and keeps the
+    /// exit code of the failure it wraps.
+    RecoveryNotSaved(Box<CliError>),
     PhoneRequest(String),
     PhoneFileNotMade(String),
     PhoneRequestIndeterminate,
@@ -419,7 +424,9 @@ impl CliError {
 
     fn exit_code(&self) -> ExitCode {
         match self {
-            CliError::WithHint { error, .. } => error.exit_code(),
+            CliError::WithHint { error, .. } | CliError::RecoveryNotSaved(error) => {
+                error.exit_code()
+            }
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             CliError::MasterKey(_) => ExitCode::from(4),
             // A dispatched-but-unknown outcome gets its own code so a script does not
@@ -481,6 +488,10 @@ impl std::fmt::Display for CliError {
                 }
                 Ok(())
             }
+            CliError::RecoveryNotSaved(error) => write!(
+                f,
+                "Not saved: {error}. Throw these words away and run the command again."
+            ),
             CliError::PhoneRequest(m) | CliError::PhoneFileNotMade(m) => f.write_str(m),
             CliError::PhoneRequestIndeterminate => f.write_str(
                 "The request may have reached the vault; check your phone before running the command again",

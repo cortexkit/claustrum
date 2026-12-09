@@ -123,7 +123,7 @@ impl Vault {
     }
 
     fn create(&self, replace: bool) -> RecoveryKey {
-        let mut command = self.command(&["recovery-key", "create"]);
+        let mut command = self.command(&["recovery-key", "create", "--format", "lines"]);
         if replace {
             command.arg("--replace");
         }

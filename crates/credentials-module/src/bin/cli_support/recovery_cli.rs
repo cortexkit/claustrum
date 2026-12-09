@@ -136,7 +136,7 @@ impl From<RecoveryRefusal> for CliError {
 
 pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
     match subcommand {
-        "create" => (&[], &["--replace", "--discard-pending"]),
+        "create" => (&["--format"], &["--replace", "--discard-pending"]),
         "export" => (&["--to"], &[]),
         "import" => (
             &["--expect-id", "--recovery-file"],
@@ -160,6 +160,13 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
             Err(CliError::Usage(
                 "--discard-pending requires --replace".into(),
             ))
+        }
+        Some("create")
+            if options
+                .optional("--format")
+                .is_some_and(|format| format != "lines") =>
+        {
+            Err(CliError::Usage("--format accepts only lines".into()))
         }
         Some("import") => guard_input_flags(options),
         Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(
@@ -252,11 +259,17 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         "recovery-key create" => {
             "ck auth recovery-key create [flags]\n\n\
             \x20 --replace          replace the kept recovery key\n\
-            \x20 --discard-pending  repair an unfinished change (requires --replace)\n\n\
+            \x20 --discard-pending  repair an unfinished change (requires --replace)\n\
+            \x20 --format lines     print plain lines, for scripts that drive a terminal\n\n\
             NOTES\n\
             Stop the vault module before running this command. A vault and a terminal\n\
             on stdout are required. The terminal shows the 24 words once.\n\
-            Previous words still open vault backups taken before replacement."
+            If the command stops before printing Saved or Not saved, ck auth status\n\
+            shows whether a key with that Key ID was kept.\n\
+            Previous words still open vault backups taken before replacement.\n\n\
+            With --format lines, the words appear on one line, then\n\
+            \"recovery key id <id>\", then \"done <id>\" once the key is saved. Keep the\n\
+            words only if done appears. --format lines still needs a terminal."
         }
         "recovery-key export" => {
             "ck auth recovery-key export --to <path>\n\n\
@@ -710,6 +723,12 @@ fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
     let (data_dir, store) = open_change_store(globals)?;
     let replace = options.has_flag("--replace");
     let change = preflight_change(&data_dir, replace, options.has_flag("--discard-pending"))?;
+    // guard_args accepts no --format value other than lines.
+    let form = if options.optional("--format").is_some() {
+        CreateForm::Lines
+    } else {
+        CreateForm::Person
+    };
 
     let stdout = io::stdout();
     if !stdout.is_terminal() {
@@ -719,7 +738,7 @@ fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
         &data_dir,
         &store,
         change,
-        replace,
+        CreateOutput { replace, form },
         &mut stdout.lock(),
         &mut io::stderr().lock(),
     )
@@ -1188,11 +1207,35 @@ fn preflight_change(
     })
 }
 
+/// How `recovery-key create` shows a new key. Both forms are only ever written to a
+/// terminal, and in both the words appear before the change is committed: they count
+/// only once the commit is confirmed on screen.
+#[derive(Clone, Copy)]
+enum CreateForm {
+    /// Numbered words, the key id and plain sentences for a person at the terminal.
+    Person,
+    /// The words on one line, `recovery key id <id>`, then `done <id>` after the commit,
+    /// for scripts that drive a terminal (`--format lines`).
+    Lines,
+}
+
+#[derive(Clone, Copy)]
+struct CreateOutput {
+    replace: bool,
+    form: CreateForm,
+}
+
+/// The person form lays the 24 words out in this many columns, numbered down each
+/// column.
+const WORD_COLUMNS: usize = 4;
+/// Pad each word to the longest English BIP39 word so the columns stay aligned.
+const WORD_WIDTH: usize = 8;
+
 fn complete_create(
     data_dir: &Path,
     store: &EncryptedStore,
     change: ChangePreflight,
-    replace: bool,
+    output: CreateOutput,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
@@ -1213,6 +1256,46 @@ fn complete_create(
     };
     stage_change(store, op, &key)?;
 
+    match output.form {
+        CreateForm::Lines => {
+            show_lines(&key, &id, stdout, stderr)?;
+            publish_change(data_dir, store, &key)?;
+            if output.replace {
+                finish_replacement(data_dir, store, stderr)?;
+            }
+            writeln!(stdout, "done {id}")
+                .and_then(|()| stdout.flush())
+                .map_err(output_failed)
+        }
+        CreateForm::Person => {
+            // Every failure from here up to the commit leaves shown words that open
+            // nothing, so the person is told to throw them away.
+            show_for_person(&key, &id, output.replace, stdout, stderr)
+                .map_err(output_failed)
+                .and_then(|()| publish_change(data_dir, store, &key))
+                .map_err(|error| CliError::RecoveryNotSaved(Box::new(error)))?;
+            let saved = if output.replace {
+                "Saved. These words replace your old recovery key."
+            } else {
+                "Saved. These words now recover this vault's key."
+            };
+            writeln!(stdout, "{saved}")
+                .and_then(|()| stdout.flush())
+                .map_err(output_failed)?;
+            if output.replace {
+                finish_replacement(data_dir, store, stderr)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn show_lines(
+    key: &RecoveryKey,
+    id: &str,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
     // Flush the only copy of the words shown to the operator before publishing the wrap.
     writeln!(
         stderr,
@@ -1221,19 +1304,54 @@ fn complete_create(
     )
     .map_err(output_failed)?;
     {
-        let words = recovery::encode_words(&key);
+        let words = recovery::encode_words(key);
         writeln!(stdout, "{}", words.expose()).map_err(output_failed)?;
     }
     writeln!(stdout, "recovery key id {id}").map_err(output_failed)?;
-    stdout.flush().map_err(output_failed)?;
+    stdout.flush().map_err(output_failed)
+}
 
-    publish_change(data_dir, store, &key)?;
-    if replace {
-        finish_replacement(data_dir, store, stderr)?;
+/// Show the words numbered down four columns, then the key id and what to do next.
+/// Everything is flushed before the caller publishes the wrap.
+fn show_for_person(
+    key: &RecoveryKey,
+    id: &str,
+    replace: bool,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> io::Result<()> {
+    let encoded = recovery::encode_words(key);
+    let words: Vec<&str> = encoded.expose().split(' ').collect();
+    let heading = if replace {
+        "Your new recovery key"
+    } else {
+        "Your recovery key"
+    };
+    writeln!(stdout, "{heading}: {} words\n", words.len())?;
+    let rows = words.len().div_ceil(WORD_COLUMNS);
+    for row in 0..rows {
+        let mut index = row;
+        let mut separator = "  ";
+        while let Some(word) = words.get(index) {
+            write!(stdout, "{separator}{:>2} ", index + 1)?;
+            index += rows;
+            if index < words.len() {
+                write!(stdout, "{word:<WORD_WIDTH$}")?;
+            } else {
+                write!(stdout, "{word}")?;
+            }
+            separator = "   ";
+        }
+        writeln!(stdout)?;
     }
-    writeln!(stdout, "done {id}")
-        .and_then(|()| stdout.flush())
-        .map_err(output_failed)
+    writeln!(stdout, "\nKey ID: {id}")?;
+    stdout.flush()?;
+    writeln!(
+        stderr,
+        "Write these words on paper and keep them somewhere safe. Anyone who has \
+         them can open your vault, and they won't be shown again."
+    )?;
+    stderr.flush()
 }
 
 fn stage_change(

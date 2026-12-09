@@ -70,7 +70,7 @@ want are in the old vault.
 
 1. Stop the vault: `ck module stop claustrum`.
 2. In an interactive terminal, create a recovery key for the old vault. Keep the
-   words somewhere safe and wait for `done`. If you've already created and kept
+   words somewhere safe and wait for `Saved`. If you've already created and kept
    the recovery words for this vault, use those instead of making a new key.
 
    PowerShell:

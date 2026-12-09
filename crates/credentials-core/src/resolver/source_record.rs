@@ -128,6 +128,23 @@ fn key_source_for_platform(
     env_path: Option<&Path>,
     platform: &str,
 ) -> Result<KeySource, MasterKeyError> {
+    if let Some(source) = recorded_or_requested_source(data_dir, flag_path, env_path)? {
+        return Ok(source);
+    }
+    // Bootstrap opens the database before provisioning a key. Only the sealed
+    // audit-key row proves that an unrecorded store was ever opened with a key.
+    if store_was_keyed(data_dir)? {
+        Ok(KeySource::Keychain)
+    } else {
+        Ok(super::native_source_for(platform))
+    }
+}
+
+fn recorded_or_requested_source(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+) -> Result<Option<KeySource>, MasterKeyError> {
     let flag = flag_path.map(file_source).transpose()?;
     let env = env_path.map(file_source).transpose()?;
     if let (Some(flag), Some(env)) = (&flag, &env) {
@@ -144,18 +161,9 @@ fn key_source_for_platform(
         if let Some(requested) = requested {
             agree(&recorded, &requested)?;
         }
-        return Ok(recorded);
+        return Ok(Some(recorded));
     }
-    if let Some(requested) = requested {
-        return Ok(requested);
-    }
-    // Bootstrap opens the database before provisioning a key. Only the sealed
-    // audit-key row proves that an unrecorded store was ever opened with a key.
-    if store_was_keyed(data_dir)? {
-        Ok(KeySource::Keychain)
-    } else {
-        Ok(super::native_source_for(platform))
-    }
+    Ok(requested)
 }
 
 fn store_was_keyed(data_dir: &Path) -> Result<bool, MasterKeyError> {
@@ -252,6 +260,29 @@ fn inspect_store<T>(
 pub fn key_source(data_dir: &Path, flag_path: Option<&Path>) -> Result<KeySource, MasterKeyError> {
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
     key_source_with_overrides(data_dir, flag_path, env_path.as_deref())
+}
+
+/// Select custody for online commands that must never open the store. A running
+/// vault records its source during startup; without a record or explicit override,
+/// refuse rather than inspecting SQLite to infer a legacy vault's backend.
+pub fn key_source_without_store(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+) -> Result<KeySource, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    key_source_without_store_with_overrides(data_dir, flag_path, env_path.as_deref())
+}
+
+fn key_source_without_store_with_overrides(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+) -> Result<KeySource, MasterKeyError> {
+    recorded_or_requested_source(data_dir, flag_path, env_path)?.ok_or_else(|| {
+        MasterKeyError::KeySourceInvalid(
+            "no key source is recorded; start the vault or specify --key-path".into(),
+        )
+    })
 }
 
 pub(super) fn check_record(config: &ResolverConfig) -> Result<bool, MasterKeyError> {
@@ -403,6 +434,26 @@ mod tests {
 
     fn write_keyed_store(data_dir: &Path, key: MasterKey) {
         EncryptedStore::open(migrated_store(data_dir), key).unwrap();
+    }
+
+    #[test]
+    fn online_key_source_needs_a_record_or_override_without_inspecting_sqlite() {
+        let (root, config) = fixture("online-key-source");
+        std::fs::write(config.data_dir.join("store.db"), b"not SQLite").unwrap();
+        let path = root.join("master.key");
+        let online =
+            |flag, env| key_source_without_store_with_overrides(&config.data_dir, flag, env);
+        let error = online(None, None).unwrap_err();
+        assert!(matches!(error, MasterKeyError::KeySourceInvalid(_)));
+        assert!(error.to_string().contains("no key source is recorded"));
+        assert_eq!(online(None, Some(&path)).unwrap(), config.source);
+        record_source(&config.data_dir, &config.source).unwrap();
+        assert_eq!(online(None, None).unwrap(), config.source);
+        let other_path = root.join("other.key");
+        assert!(matches!(
+            online(Some(&other_path), None),
+            Err(MasterKeyError::KeySourceConflict { .. })
+        ));
     }
 
     #[test]

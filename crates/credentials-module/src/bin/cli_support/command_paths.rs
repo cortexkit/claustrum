@@ -25,7 +25,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "policy-root" => &["init", "show"],
         "ssh-key" => &["allow", "deny"],
         "module-secret" => &["list", "delete", "move"],
-        "recovery-key" => &["create", "export", "import"],
+        "recovery-key" => &["create", "export", "import", "passkey-file"],
         "secret" => &[
             "put",
             "list",

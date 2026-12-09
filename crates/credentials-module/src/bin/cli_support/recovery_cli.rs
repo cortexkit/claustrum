@@ -1,12 +1,15 @@
-//! Offline recovery-key commands and their shared preflight.
+//! Recovery-key commands: offline custody and online phone passkey files.
 
 use super::{
-    descriptor_for, resolve_data_dir, resolver, store_path_in, CliError, EncryptedStore, FlagSpec,
-    MasterKeyError, ParsedOptions, ResolverConfig, StoreError,
+    admin_client::{self, RouteCommit},
+    descriptor_for, resolve_data_dir, resolve_subc_connection, resolver, store_path_in,
+    tokio_block_on, CliError, EncryptedStore, FlagSpec, MasterKeyError, ParsedOptions,
+    ResolverConfig, StoreError,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_store::{acquire_store_lease, open_sqlite};
 use credentials_core::{
+    admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
     recovery::{
         self,
         recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight},
@@ -21,14 +24,22 @@ use recovery::{
 };
 use std::{
     fs::{self, File},
+    future::Future,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub(super) const UNFINISHED_REPAIR: &str = "a recovery key change is unfinished: run \
     ck auth recovery-key create --replace --discard-pending";
 const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
 const MAX_RECOVERY_STDIN_BYTES: usize = 4096;
+const PHONE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const PHONE_FALLBACK: &str = "Make a password file instead: stop the vault, then run ck auth recovery-key export --to <file>";
+const PHONE_APPROVAL: &str =
+    "Approve on your phone: Make a recovery passkey file for this computer";
+const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again";
+const LOST_VAULT: &str = "Lost the vault while waiting; the phone may still save the file";
 
 /// Stable CLI statuses, independent of the order in which commands use them.
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +121,7 @@ pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
                 "--passkey-secret-stdin",
             ],
         ),
+        "passkey-file" => (&[], &["--phone"]),
         _ => (&[], &[]),
     }
 }
@@ -124,7 +136,10 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
             ))
         }
         Some("import") => guard_input_flags(options),
-        Some("create" | "export") => Ok(()),
+        Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(
+            "--phone is required; without it, make the file in the desktop app".into(),
+        )),
+        Some("create" | "export" | "passkey-file") => Ok(()),
         _ => Err(CliError::Usage(
             "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
         )),
@@ -168,6 +183,7 @@ pub(super) fn cmd_recovery_key(
         Some("create") => cmd_create(globals, options),
         Some("export") => cmd_export(globals, options),
         Some("import") => cmd_import(globals, options),
+        Some("passkey-file") => cmd_phone_passkey_file(globals),
         _ => unreachable!("recovery-key arguments were validated by the parser"),
     }
 }
@@ -218,16 +234,170 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             One final LF or CRLF is removed. No prompt or terminal is needed.\n\n\
             With a passkey file, use --passkey-secret-stdin to supply the app's output:\n\
             43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
-            On Windows, keep stderr on the console if you redirect stdout."
+             On Windows, keep stderr on the console if you redirect stdout."
+        }
+        "recovery-key passkey-file" => {
+            "ck auth recovery-key passkey-file --phone\n\n\
+            \x20 --phone  ask your phone to make the file\n\n\
+            NOTES\n\
+            The vault module must be running. Approve the request on your phone,\n\
+            which saves the recovery passkey file. Without --phone, make the file\n\
+            in the desktop app."
         }
         _ => {
             "ck auth recovery-key <subcommand>\n\n\
             SUBCOMMANDS\n\
-            \x20 create   create or replace a recovery key\n\
-            \x20 export   write a password-protected recovery key file\n\
-            \x20 import   use another vault's recovery key (prompt or stdin)"
+            \x20 create        create or replace a recovery key\n\
+            \x20 export        write a password-protected recovery key file\n\
+            \x20 import        use another vault's recovery key (prompt or stdin)\n\
+            \x20 passkey-file  ask your phone to make a recovery passkey file"
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct PhoneRequest {
+    request_id: String,
+    recovery_key_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum PhoneOutcome {
+    Pending,
+    Sealing,
+    Saved,
+    Declined,
+    Expired,
+    Failed { code: String },
+}
+
+fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
+    let (data_dir, explicit) = resolve_data_dir(globals);
+    let conn = resolve_subc_connection(globals, explicit)
+        .ok_or_else(|| CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))?;
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    tokio_block_on(async {
+        let resolve = |key_id| {
+            let config = ResolverConfig {
+                source: resolver::key_source_without_store(&data_dir, key_path.as_deref())
+                    .map_err(admin_client::signing_key_failure)?,
+                data_dir: data_dir.clone(),
+            };
+            resolver::resolve_for_db_read_only(&config, key_id)
+                .map_err(admin_client::signing_key_failure)
+        };
+        let mut key = None;
+        let op = AdminOpBody::RecoveryPasskeyPhoneRequest {
+            v: ADMIN_OP_SCHEMA_V2,
+        };
+        let request: PhoneRequest =
+            match admin_client::commit_async(&data_dir, &conn, &op, None, &mut key, &resolve).await
+            {
+                RouteCommit::Committed(value) => serde_json::from_value(value)
+                    .map_err(|_| CliError::PhoneRequestIndeterminate)?,
+                RouteCommit::NoLiveModule(_) => {
+                    return Err(CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))
+                }
+                RouteCommit::Refused(reason) => {
+                    return Err(CliError::PhoneRequest(format!(
+                        "refused: {}",
+                        refusal_code(&reason)
+                    )));
+                }
+                RouteCommit::LocalFailure(reason) => return Err(CliError::LocalFailure(reason)),
+                RouteCommit::Indeterminate(_) => return Err(CliError::PhoneRequestIndeterminate),
+            };
+        let status = AdminOpBody::RecoveryPasskeyPhoneStatus {
+            v: ADMIN_OP_SCHEMA_V2,
+            request_id: request.request_id,
+        };
+        // Poll the signal first: Tokio registers the handler on the first poll,
+        // so an operator who sees the approval line can already interrupt the wait.
+        tokio::select! {
+            biased;
+            signal = tokio::signal::ctrl_c() => match signal {
+                Ok(()) => Err(CliError::PhoneWaitInterrupted),
+                Err(error) => Err(CliError::Io(format!("cannot listen for Ctrl-C: {error}"))),
+            },
+            result = async {
+                println!("{PHONE_APPROVAL}");
+                wait_for_phone(async || {
+                    admin_client::commit_async(
+                        &data_dir, &conn, &status, None, &mut key, &resolve,
+                    ).await
+                }, tokio::time::sleep).await?;
+                println!("Saved by your phone (recovery key {})", request.recovery_key_id);
+                Ok(())
+            } => result,
+        }
+    })
+}
+
+fn refusal_code(reason: &str) -> &str {
+    reason.split('/').next().unwrap_or(reason)
+}
+
+async fn wait_for_phone<Sleep: Future<Output = ()>>(
+    mut status: impl AsyncFnMut() -> RouteCommit,
+    sleep: impl Fn(Duration) -> Sleep,
+) -> Result<(), CliError> {
+    loop {
+        let outcome = match status().await {
+            RouteCommit::Committed(value) => serde_json::from_value(value)
+                .map_err(|_| CliError::PhoneRequest(LOST_VAULT.into()))?,
+            RouteCommit::Refused(reason) if refusal_code(&reason) == "request_unknown" => {
+                return Err(CliError::PhoneRequest(
+                    "The request ended on the vault (restarted or replaced)".into(),
+                ));
+            }
+            _ => return Err(CliError::PhoneRequest(LOST_VAULT.into())),
+        };
+        let message = match outcome {
+            PhoneOutcome::Pending | PhoneOutcome::Sealing => {
+                sleep(PHONE_POLL_INTERVAL).await;
+                continue;
+            }
+            PhoneOutcome::Saved => return Ok(()),
+            PhoneOutcome::Declined => "Declined on the phone",
+            PhoneOutcome::Expired => "Expired",
+            PhoneOutcome::Failed { code } => {
+                return Err(CliError::PhoneRequest(format!(
+                    "The phone request failed: {code}"
+                )));
+            }
+        };
+        return Err(CliError::PhoneNotSaved(format!(
+            "{message}\n{PHONE_FALLBACK}"
+        )));
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn phone_poll_waits_two_seconds_after_pending_or_sealing() {
+    use std::{cell::RefCell, future::ready};
+
+    let events = RefCell::new(Vec::new());
+    let mut replies = ["pending", "sealing", "saved"].into_iter();
+    wait_for_phone(
+        async || {
+            let outcome = replies.next().expect("no further poll after saved");
+            events.borrow_mut().push(outcome);
+            RouteCommit::Committed(serde_json::json!({"outcome":outcome}))
+        },
+        |delay| {
+            assert_eq!(delay, Duration::from_secs(2));
+            events.borrow_mut().push("sleep");
+            ready(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        events.into_inner(),
+        ["pending", "sleep", "sealing", "sleep", "saved"]
+    );
 }
 
 pub(super) fn cmd_recover(
@@ -1370,6 +1540,7 @@ mod tests {
             (CliError::MasterKey(MasterKeyError::NotBootstrapped), 4),
             (CliError::RouteIndeterminate(String::new()), 5),
             (CliError::NothingRevoked(String::new()), 6),
+            (CliError::PhoneNotSaved(String::new()), 31),
         ];
         let mut statuses = std::collections::BTreeSet::from([0]);
         let mut codes = std::collections::BTreeSet::new();

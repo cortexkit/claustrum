@@ -24,7 +24,7 @@ use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::key::{KeyId, MasterKey};
-use credentials_core::resolver::{self, ResolverConfig};
+use credentials_core::resolver::{self, MasterKeyError, ResolverConfig};
 use credentials_core::vault_id_for;
 use serde_json::{json, Value};
 use subc_protocol::FrameType;
@@ -51,11 +51,13 @@ pub fn resolve_signing_key(
     config: &ResolverConfig,
     key_id: KeyId,
 ) -> Result<MasterKey, RouteCommit> {
-    resolver::resolve_for_db(config, key_id).map_err(|e| {
-        RouteCommit::LocalFailure(format!(
-            "cannot resolve the master key to authorize this op: {e}"
-        ))
-    })
+    resolver::resolve_for_db(config, key_id).map_err(signing_key_failure)
+}
+
+pub(super) fn signing_key_failure(error: MasterKeyError) -> RouteCommit {
+    RouteCommit::LocalFailure(format!(
+        "cannot resolve the master key to authorize this op: {error}"
+    ))
 }
 
 enum SigningKey<'a> {
@@ -84,16 +86,6 @@ where
         return Ok(SigningKey::Preflighted(key));
     }
     resolve(key_id).map(SigningKey::Resolved)
-}
-
-fn signing_key_for_challenge<'a>(
-    config: &ResolverConfig,
-    key_id: KeyId,
-    preflighted_key: Option<&'a MasterKey>,
-) -> Result<SigningKey<'a>, RouteCommit> {
-    signing_key_for_challenge_with(key_id, preflighted_key, |key_id| {
-        resolve_signing_key(config, key_id)
-    })
 }
 
 /// The outcome of attempting a route-plane commit.
@@ -141,6 +133,27 @@ pub fn commit(
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
+    let mut resolved_key = None;
+    run_async(commit_async(
+        data_dir,
+        conn_path,
+        op,
+        preflighted_key,
+        &mut resolved_key,
+        |key_id| resolve_signing_key(config, key_id),
+    ))
+}
+
+/// Commit on the caller's runtime. Keep the resolved key for the next operation,
+/// re-resolving only if the daemon challenges with a different fingerprint.
+pub(super) async fn commit_async(
+    data_dir: &std::path::Path,
+    conn_path: &std::path::Path,
+    op: &AdminOpBody,
+    preflighted_key: Option<&MasterKey>,
+    resolved_key: &mut Option<MasterKey>,
+    resolve: impl Fn(KeyId) -> Result<MasterKey, RouteCommit>,
+) -> RouteCommit {
     let vault_id = match vault_id_for(data_dir) {
         Some(v) => v,
         None => return RouteCommit::NoLiveModule("cannot derive vault id".into()),
@@ -151,41 +164,38 @@ pub fn commit(
     };
 
     let preview = op.approval_preview();
-    run_async(async move {
-        let mut resolved_key = None;
-        if let Some(preview_bytes) = preview.as_ref().and_then(|op| op.to_bytes().ok()) {
-            // Use a separate route so a refused, dropped or partially read preview
-            // cannot interfere with the real operation's challenge or response.
-            let outcome = commit_async(
-                conn_path,
-                &vault_id,
-                config,
-                &preview_bytes,
-                preflighted_key,
-                &mut resolved_key,
-                route_client::RPC_TIMEOUT,
-            )
-            .await;
-            if let Some(summary) = preview_summary(&outcome) {
-                eprintln!("waiting for this computer's check: {summary}");
-            }
-        }
-        let timeout = if preview.is_some() {
-            APPROVAL_RPC_MAX_WAIT
-        } else {
-            route_client::RPC_TIMEOUT
-        };
-        commit_async(
+    if let Some(preview_bytes) = preview.as_ref().and_then(|op| op.to_bytes().ok()) {
+        // Use a separate route so a refused, dropped or partially read preview
+        // cannot interfere with the real operation's challenge or response.
+        let outcome = commit_route(
             conn_path,
             &vault_id,
-            config,
-            &op_bytes,
+            &preview_bytes,
             preflighted_key,
-            &mut resolved_key,
-            timeout,
+            resolved_key,
+            &resolve,
+            route_client::RPC_TIMEOUT,
         )
-        .await
-    })
+        .await;
+        if let Some(summary) = preview_summary(&outcome) {
+            eprintln!("waiting for this computer's check: {summary}");
+        }
+    }
+    let timeout = if preview.is_some() {
+        APPROVAL_RPC_MAX_WAIT
+    } else {
+        route_client::RPC_TIMEOUT
+    };
+    commit_route(
+        conn_path,
+        &vault_id,
+        &op_bytes,
+        preflighted_key,
+        resolved_key,
+        &resolve,
+        timeout,
+    )
+    .await
 }
 
 fn preview_summary(outcome: &RouteCommit) -> Option<&str> {
@@ -208,13 +218,13 @@ fn run_async<F: std::future::Future<Output = RouteCommit>>(fut: F) -> RouteCommi
     rt.block_on(fut)
 }
 
-async fn commit_async(
+async fn commit_route(
     conn_path: &std::path::Path,
     vault_id: &[u8; VAULT_ID_LEN],
-    config: &ResolverConfig,
     op_bytes: &[u8],
     preflighted_key: Option<&MasterKey>,
     resolved_key: &mut Option<MasterKey>,
+    resolve: impl FnOnce(KeyId) -> Result<MasterKey, RouteCommit>,
     timeout: Duration,
 ) -> RouteCommit {
     let mut stream = match route_client::connect(conn_path).await {
@@ -284,12 +294,12 @@ async fn commit_async(
         // remote even though this client is the one that noticed.
         None => return RouteCommit::Refused("module returned a malformed key_id".into()),
     };
-    let key = match signing_key_for_challenge(
-        config,
+    let key = match signing_key_for_challenge_with(
         key_id,
         preflighted_key
             .filter(|key| key.key_id() == key_id)
             .or(resolved_key.as_ref()),
+        resolve,
     ) {
         Ok(key) => key,
         Err(refusal) => return refusal,

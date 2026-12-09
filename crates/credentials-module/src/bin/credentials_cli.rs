@@ -133,7 +133,6 @@ mod api_key_login;
 mod browser_login;
 #[allow(dead_code)]
 mod cli_support;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "../engram_catalog.rs"]
 mod engram_catalog;
 #[path = "cli_support/github_app_cli.rs"]
@@ -311,10 +310,6 @@ enum CliError {
     /// twice on purpose can accept exactly this case.
     NothingRevoked(String),
     Approval(ApprovalRefusal),
-    #[cfg_attr(
-        not(any(test, target_os = "linux", target_os = "macos")),
-        allow(dead_code)
-    )]
     WithHint {
         error: Box<CliError>,
         hint: String,
@@ -377,7 +372,6 @@ fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
 }
 
 impl CliError {
-    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     fn with_hint(self, hint: String) -> Self {
         Self::WithHint {
             error: Box::new(self),

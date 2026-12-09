@@ -1,15 +1,12 @@
 //! Read the private account token file used to start backup recovery.
 
-use std::{
-    borrow::Cow,
-    fs::{self, File, Metadata},
-    io::Read,
-    os::unix::fs::MetadataExt,
-    path::Path,
-};
+use std::{borrow::Cow, fs::File, io::Read, path::Path};
+#[cfg(unix)]
+use std::{fs, os::unix::fs::MetadataExt};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::secret::Secret;
+#[cfg(unix)]
 use rustix::fs::{open, Mode, OFlags};
 use serde::Deserialize;
 
@@ -25,17 +22,7 @@ pub(crate) struct BackupAccount {
 
 pub(crate) fn read_account_file(path: &Path) -> Result<BackupAccount, RecoveryRefusal> {
     let invalid = RecoveryRefusal::BackupAccountFileInvalid;
-    check_metadata(&fs::symlink_metadata(path).map_err(|_| invalid)?)?;
-    // A replacement symlink must not be followed, and a replacement FIFO must not
-    // block the open before we can check the type of the opened file.
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|_| invalid)?;
-    let file = File::from(fd);
-    check_metadata(&file.metadata().map_err(|_| invalid)?)?;
+    let file = open_account_file(path)?;
 
     // Read one extra byte to detect growth past the limit after the metadata check.
     let mut bytes = Secret::new(Vec::with_capacity(MAX_ACCOUNT_FILE_BYTES + 1)).into_inner();
@@ -57,7 +44,33 @@ pub(crate) fn read_account_file(path: &Path) -> Result<BackupAccount, RecoveryRe
     })
 }
 
-fn check_metadata(metadata: &Metadata) -> Result<(), RecoveryRefusal> {
+#[cfg(unix)]
+fn open_account_file(path: &Path) -> Result<File, RecoveryRefusal> {
+    let invalid = RecoveryRefusal::BackupAccountFileInvalid;
+    check_metadata(&fs::symlink_metadata(path).map_err(|_| invalid)?)?;
+    // A replacement symlink must not be followed, and a replacement FIFO must not
+    // block the open before we can check the type of the opened file.
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| invalid)?;
+    let file = File::from(fd);
+    check_metadata(&file.metadata().map_err(|_| invalid)?)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_account_file(path: &Path) -> Result<File, RecoveryRefusal> {
+    let invalid = RecoveryRefusal::BackupAccountFileInvalid;
+    let file = subc_os::open_regular_nofollow(path).map_err(|_| invalid)?;
+    subc_os::windows_acl::verify_owner_only(&file).map_err(|_| invalid)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn check_metadata(metadata: &fs::Metadata) -> Result<(), RecoveryRefusal> {
     if !metadata.is_file()
         || metadata.mode() & 0o077 != 0
         || metadata.len() > MAX_ACCOUNT_FILE_BYTES as u64
@@ -114,12 +127,9 @@ fn decode_ulid(sub: &str) -> Option<[u8; 16]> {
 mod tests {
     use super::*;
     use credentials_core::test_support::TestTempDir;
-    use std::{
-        fs::OpenOptions,
-        io::Write,
-        os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt},
-        path::PathBuf,
-    };
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::{fs, io::Write, path::PathBuf};
 
     const VALID_ULID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     const ACCOUNT_ID: &str = "01563e3ab5d3d6764c61efb99302bd5b";
@@ -138,11 +148,7 @@ mod tests {
 
     fn private_file(dir: &TestTempDir, name: &str, contents: &str) -> PathBuf {
         let path = dir.join(name);
-        OpenOptions::new()
-            .mode(0o600)
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        cortexkit_lease::create_private_file(&path)
             .unwrap()
             .write_all(contents.as_bytes())
             .unwrap();
@@ -210,10 +216,13 @@ mod tests {
     #[test]
     fn rejects_symlinks_nonregular_and_missing_files() {
         let dir = test_dir("file-type");
-        let target = private_file(&dir, "target", &token());
-        let link = dir.join("link");
-        symlink(target, &link).unwrap();
-        assert_invalid(&link);
+        #[cfg(unix)]
+        {
+            let target = private_file(&dir, "target", &token());
+            let link = dir.join("link");
+            symlink(target, &link).unwrap();
+            assert_invalid(&link);
+        }
         let folder = dir.join("folder");
         fs::create_dir(&folder).unwrap();
         assert_invalid(&folder);
@@ -221,10 +230,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_group_readable_account_file() {
+    fn rejects_account_file_readable_by_others() {
         let dir = test_dir("mode");
         let path = private_file(&dir, "group-readable", &token());
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        #[cfg(windows)]
+        subc_os::windows_acl::test_support::grant_everyone_read(&path);
         assert_invalid(&path);
     }
 

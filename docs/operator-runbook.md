@@ -2153,7 +2153,6 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 28 | `recovery_wrap_unreadable` | The wrap could not be read; check access to `recovery/` and retry. |
 | 29 | `passkey_secret_required` | A passkey file was supplied without `--passkey-secret-stdin`. Use the Alfonso desktop app to open the file. |
 | 30 | `passkey_secret_unexpected` | `--passkey-secret-stdin` was supplied with a password-protected export. Omit the flag and use the hidden password prompt. |
-| 31 | `backup_restore_unsupported` | Private backup restore is not yet available on Windows. |
 | 32 | `backup_vault_exists` | The destination already exists. If it holds `store.db`, use plain `ck auth recover --data-dir <dir>`; otherwise move it aside. A destination without a parent or file name is also refused. |
 | 33 | `backup_engram_unavailable` | The CortexKit daemon cannot be reached, Engram is not running, or a catalog check or backup query did not yield a usable reply. |
 | 34 | `backup_account_file_invalid` | The account token file is invalid or Engram rejected the token. Use `ck account human-token --output <file>` to mint a fresh 15-minute token. |

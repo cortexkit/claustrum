@@ -6,34 +6,16 @@ pub(crate) fn cmd_recover(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    platform_gate(cfg!(any(target_os = "linux", target_os = "macos")))?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        crate::tokio_block_on(supported::run(globals, options))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (globals, options);
-        unreachable!("backup recovery platform gate refused")
-    }
+    crate::tokio_block_on(flow::run(globals, options))
 }
 
-fn platform_gate(supported: bool) -> Result<(), CliError> {
-    if supported {
-        Ok(())
-    } else {
-        Err(RecoveryRefusal::BackupRestoreUnsupported
-            .with_detail("private restore isn't available on Windows yet; use macOS or Linux"))
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) mod supported {
+pub(crate) mod flow {
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::{
         ffi::OsString,
-        fs::{self, DirBuilder},
+        fs,
         io::{self, ErrorKind},
-        os::unix::fs::{DirBuilderExt, PermissionsExt},
         path::{Component, Path, PathBuf},
         time::Duration,
     };
@@ -47,6 +29,7 @@ pub(crate) mod supported {
     use ring::rand::{SecureRandom, SystemRandom};
     use serde::{de::DeserializeOwned, Deserialize, Serialize};
     use serde_json::{json, Value};
+    use subc_os::create_private_directory_exclusive as create_private_dir;
     use tokio::net::TcpStream;
 
     use super::{CliError, ParsedOptions, RecoveryRefusal};
@@ -96,9 +79,9 @@ pub(crate) mod supported {
         } = prepared;
 
         let publication = async {
-            ensure_private_mode(target).map_err(|error| {
+            ensure_private_dir(target).map_err(|error| {
                 restore_failed(format!(
-                    "could not set private restore target permissions: {error}"
+                    "could not ensure private restore target permissions: {error}"
                 ))
             })?;
             restore_entries(&mut route, &candidate, target).await?;
@@ -110,20 +93,17 @@ pub(crate) mod supported {
             assembled.publish(&data_dir)
         }
         .await;
-        publication.map_err(|error| {
-            let path = posix_quote(target);
-            error.with_hint(format!("left {path}; remove with: rm -rf -- {path}"))
-        })?;
+        publication.map_err(|error| error.with_hint(cleanup_hint(target)))?;
 
         let recovered = recovery_cli::recover_with_held_key(&data_dir, key_path.as_deref(), key);
         let removed = fs::remove_dir_all(target).map_err(|error| {
             restore_failed(format!(
                 "could not remove the private restore target {}: {error}",
-                posix_quote(target)
+                quote_path(target)
             ))
         });
         recovered.and(removed).map_err(|error| {
-            let path = posix_quote(&data_dir);
+            let path = quote_path(&data_dir);
             error.with_hint(format!(
                 "the vault was published at {path}; run ck auth recover --data-dir {path}"
             ))
@@ -190,24 +170,27 @@ pub(crate) mod supported {
             Err(_) => {
                 return Err(RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
                     "could not inspect the destination {}",
-                    posix_quote(data_dir)
+                    quote_path(data_dir)
                 )));
             }
         }
-        DirBuilder::new()
+        #[cfg(unix)]
+        let created = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(parent)
-            .map_err(|_| {
-                RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
-                    "could not create the destination's parent {}",
-                    posix_quote(parent)
-                ))
-            })
+            .create(parent);
+        #[cfg(windows)]
+        let created = subc_os::windows_acl::create_missing_private_dirs(parent);
+        created.map_err(|_| {
+            RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
+                "could not create the destination's parent {}",
+                quote_path(parent)
+            ))
+        })
     }
 
     fn destination_exists(data_dir: &Path) -> CliError {
-        let path = posix_quote(data_dir);
+        let path = quote_path(data_dir);
         let detail = if fs::symlink_metadata(data_dir.join("store.db")).is_ok() {
             format!("a vault already exists; use ck auth recover --data-dir {path}")
         } else {
@@ -216,10 +199,24 @@ pub(crate) mod supported {
         RecoveryRefusal::BackupVaultExists.with_detail(detail)
     }
 
-    fn posix_quote(path: &Path) -> String {
+    #[cfg(unix)]
+    fn quote_path(path: &Path) -> String {
         format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
     }
 
+    #[cfg(windows)]
+    fn quote_path(path: &Path) -> String {
+        format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+    }
+
+    fn cleanup_hint(target: &Path) -> String {
+        let path = quote_path(target);
+        #[cfg(unix)]
+        let command = format!("rm -rf -- {path}");
+        #[cfg(windows)]
+        let command = format!("Remove-Item -LiteralPath {path} -Recurse -Force");
+        format!("left {path}; remove with: {command}")
+    }
     async fn connect_checked(globals: &ParsedOptions) -> Result<TcpStream, CliError> {
         fn unreachable_daemon() -> CliError {
             engram_unavailable("the CortexKit daemon isn't reachable")
@@ -564,17 +561,14 @@ pub(crate) mod supported {
         create_private_dir(&target).map_err(|error| {
             restore_failed(format!(
                 "could not create private restore target {}: {error}",
-                posix_quote(&target)
+                quote_path(&target)
             ))
         })?;
         Ok(target)
     }
 
-    fn create_private_dir(path: &Path) -> io::Result<()> {
-        DirBuilder::new().mode(0o700).create(path)
-    }
-
-    fn ensure_private_mode(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fn ensure_private_dir(path: &Path) -> io::Result<()> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_dir() {
             return Err(ErrorKind::NotADirectory.into());
@@ -584,6 +578,11 @@ pub(crate) mod supported {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn ensure_private_dir(path: &Path) -> io::Result<()> {
+        subc_os::windows_acl::verify_private_dir(path)
     }
 
     #[derive(Deserialize)]
@@ -698,7 +697,7 @@ pub(crate) mod supported {
     ) -> io::Result<AssembledVault> {
         let vault = target.join("vault");
         create_private_dir(&vault)?;
-        ensure_private_mode(&vault)?;
+        ensure_private_dir(&vault)?;
         let mut store = None;
         let mut filetrees = Vec::new();
         for entry in catalog
@@ -715,6 +714,13 @@ pub(crate) mod supported {
                         || !fs::symlink_metadata(&database).is_ok_and(|metadata| metadata.is_file())
                     {
                         return Err(io::Error::other("the restored store.db is missing"));
+                    }
+                    // Hard links share the database's ACL; protect it before it can
+                    // appear at the final destination.
+                    #[cfg(windows)]
+                    {
+                        cortexkit_lease::protect_file(&database)?;
+                        cortexkit_lease::verify_private(&database).map_err(io::Error::other)?;
                     }
                     fs::hard_link(database, destination)?;
                     store = Some(entry.path);
@@ -734,7 +740,7 @@ pub(crate) mod supported {
                     } else {
                         create_private_dir(&destination)?;
                     }
-                    ensure_private_mode(&destination)?;
+                    ensure_private_dir(&destination)?;
                     if entry.entry_id == RECOVERY_ENTRY
                         && fs::read_dir(&destination)?.next().transpose()?.is_none()
                     {
@@ -761,7 +767,7 @@ pub(crate) mod supported {
         fn publish(&self, data_dir: &Path) -> Result<(), CliError> {
             create_private_dir(data_dir).map_err(|error| publication_error(data_dir, error))?;
             let place_filetrees = || -> io::Result<()> {
-                ensure_private_mode(data_dir)?;
+                ensure_private_dir(data_dir)?;
                 for path in &self.filetrees {
                     fs::rename(self.vault.join(path), data_dir.join(path))?;
                 }
@@ -772,8 +778,8 @@ pub(crate) mod supported {
 
             let sync_directories = || -> io::Result<()> {
                 let parent = data_dir.parent().ok_or(ErrorKind::InvalidInput)?;
-                fs::File::open(data_dir)?.sync_all()?;
-                fs::File::open(parent)?.sync_all()
+                cortexkit_lease::sync_dir(data_dir)?;
+                cortexkit_lease::sync_dir(parent)
             };
             sync_directories().map_err(|error| partial_publication(data_dir, error))
         }
@@ -797,7 +803,7 @@ pub(crate) mod supported {
     fn partial_publication(data_dir: &Path, error: io::Error) -> CliError {
         restore_failed(format!(
             "could not publish the vault at {}: {error}; move any partial directory aside and rerun",
-            posix_quote(data_dir)
+            quote_path(data_dir)
         ))
     }
 
@@ -809,10 +815,9 @@ pub(crate) mod supported {
             reply,
         };
         use credentials_core::test_support::TestTempDir;
-        use std::{
-            os::unix::fs::{symlink, PermissionsExt},
-            process::ExitCode,
-        };
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        use std::process::ExitCode;
         use subc_protocol::FrameType;
 
         const FIRST: &str = "00000000000000000000000000000001";
@@ -914,19 +919,15 @@ pub(crate) mod supported {
             check_destination(&vault).unwrap();
             assert!(!vault.exists());
             for parent in ["one", "one/two"] {
-                assert_eq!(
-                    fs::metadata(scratch.path().join(parent))
-                        .unwrap()
-                        .permissions()
-                        .mode()
-                        & 0o777,
-                    0o700
-                );
+                assert_private_dir(&scratch.path().join(parent));
             }
-            symlink(scratch.path().join("missing"), &vault).unwrap();
-            refusal(check_destination(&vault), 32, "move it aside");
-            assert!(fs::symlink_metadata(&vault).unwrap().is_symlink());
-            fs::remove_file(&vault).unwrap();
+            #[cfg(unix)]
+            {
+                symlink(scratch.path().join("missing"), &vault).unwrap();
+                refusal(check_destination(&vault), 32, "move it aside");
+                assert!(fs::symlink_metadata(&vault).unwrap().is_symlink());
+                fs::remove_file(&vault).unwrap();
+            }
             fs::write(&vault, []).unwrap();
             refusal(check_destination(&vault), 32, "move it aside");
             fs::remove_file(&vault).unwrap();
@@ -936,9 +937,12 @@ pub(crate) mod supported {
             refusal(
                 check_destination(&vault),
                 32,
-                &format!("ck auth recover --data-dir {}", posix_quote(&vault)),
+                &format!("ck auth recover --data-dir {}", quote_path(&vault)),
             );
-            assert!(posix_quote(&vault).ends_with("o'\\''vault'"));
+            #[cfg(unix)]
+            assert!(quote_path(&vault).ends_with("o'\\''vault'"));
+            #[cfg(windows)]
+            assert!(quote_path(&vault).ends_with("o''vault'"));
         }
 
         #[tokio::test]
@@ -1138,8 +1142,14 @@ pub(crate) mod supported {
             .await;
         }
 
-        fn mode(path: &Path) -> u32 {
-            fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        fn assert_private_dir(path: &Path) {
+            #[cfg(unix)]
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+                0o700
+            );
+            #[cfg(windows)]
+            subc_os::windows_acl::test_support::assert_owner_only(path, true, true);
         }
 
         fn restore_params(target: &Path, name: &str) -> Value {
@@ -1195,15 +1205,15 @@ pub(crate) mod supported {
                 target,
                 scratch.path().join("vault's data.restore-0000000001abcdef")
             );
-            assert_eq!(mode(&target), 0o700);
+            assert_private_dir(&target);
             fs::write(target.join("keep"), b"already here").unwrap();
 
             let message = refusal(
                 create_restore_target(&data_dir, suffix),
                 39,
-                "vault'\\''s data.restore-0000000001abcdef'",
+                &quote_path(&target),
             );
-            assert!(!message.contains("rm -rf"));
+            assert!(!message.contains("remove with:"));
             assert_eq!(fs::read(target.join("keep")).unwrap(), b"already here");
             assert!(!data_dir.exists());
         }
@@ -1231,18 +1241,17 @@ pub(crate) mod supported {
                     .await;
                     assert_closed_without_frame(&mut server).await;
                 });
-                let path = posix_quote(&target);
                 let error = refusal(result, 39, "unsafe dry-run restore plan");
-                assert!(error.ends_with(&format!("left {path}; remove with: rm -rf -- {path}")));
+                assert!(error.ends_with(&cleanup_hint(&target)));
                 assert!(target.read_dir().unwrap().next().is_none());
                 assert!(!data_dir.exists());
             }
         }
 
         fn materialize_store_and_recovery(target: &Path) {
-            fs::create_dir(target.join("claustrum_store")).unwrap();
+            create_private_dir(&target.join("claustrum_store")).unwrap();
             fs::write(target.join("claustrum_store/db"), b"not a SQLite store").unwrap();
-            fs::create_dir(target.join("claustrum_recovery")).unwrap();
+            create_private_dir(&target.join("claustrum_recovery")).unwrap();
             fs::write(target.join("claustrum_recovery/test.wrap"), b"wrap fixture").unwrap();
         }
 
@@ -1270,7 +1279,7 @@ pub(crate) mod supported {
             let target = create_restore_target(&data_dir, [0; 8]).unwrap();
             materialize_store_and_recovery(&target);
             let assembled = assemble(&target, &[STORE_ENTRY, RECOVERY_ENTRY]).unwrap();
-            assert_eq!(mode(&target.join("vault")), 0o700);
+            assert_private_dir(&target.join("vault"));
             create_private_dir(&data_dir).unwrap();
             let destination = data_dir.join("store.db");
             fs::write(&destination, b"new writer's store").unwrap();
@@ -1298,10 +1307,10 @@ pub(crate) mod supported {
                 body,
                 json!({"method":"restore.run", "params":restore_params(target, "success")})
             );
-            assert_eq!(mode(target), 0o700);
+            assert_private_dir(target);
             assert!(target.read_dir().unwrap().next().is_none());
             materialize_store_and_recovery(target);
-            fs::create_dir(target.join("claustrum_signed-envelopes")).unwrap();
+            create_private_dir(&target.join("claustrum_signed-envelopes")).unwrap();
             fs::write(
                 target.join("claustrum_signed-envelopes/manifest"),
                 b"envelope fixture",
@@ -1390,9 +1399,8 @@ pub(crate) mod supported {
                     }
                     assert_closed_without_frame(&mut server).await;
                 });
-                let path = posix_quote(&target);
                 let error = refusal(result, exit, detail);
-                assert!(error.ends_with(&format!("left {path}; remove with: rm -rf -- {path}")));
+                assert!(error.ends_with(&cleanup_hint(&target)));
                 assert!(target.join("vault/store.db").is_file());
                 if collision {
                     assert_eq!(fs::read(data_dir.join("keep")).unwrap(), b"racing writer");
@@ -1420,7 +1428,7 @@ pub(crate) mod supported {
                 }
                 assert_closed_without_frame(&mut server).await;
             });
-            let path = posix_quote(&data_dir);
+            let path = quote_path(&data_dir);
             let error = refusal(result, 18, "recovery_store_unreadable");
             assert!(error.ends_with(&format!(
                 "the vault was published at {path}; run ck auth recover --data-dir {path}"
@@ -1439,7 +1447,7 @@ pub(crate) mod supported {
                 .next()
                 .is_none());
             for folder in ["", "recovery", "signed-envelopes", "signed-payloads"] {
-                assert_eq!(mode(&data_dir.join(folder)), 0o700);
+                assert_private_dir(&data_dir.join(folder));
             }
         }
 
@@ -1826,20 +1834,5 @@ pub(crate) mod supported {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backup_platform_gate_has_the_windows_refusal() {
-        assert!(platform_gate(true).is_ok());
-        let error = platform_gate(false).unwrap_err();
-        assert_eq!(error.exit_code(), std::process::ExitCode::from(31));
-        let message = error.to_string();
-        assert!(message.contains("backup_restore_unsupported"));
-        assert!(message.contains("private restore isn't available on Windows"));
     }
 }

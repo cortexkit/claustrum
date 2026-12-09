@@ -1,17 +1,20 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![deny(unsafe_code)]
 
 mod common;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[cfg(unix)]
 #[allow(unsafe_code)] // The existing PTY driver waits for echo to be disabled.
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Stdio;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +31,7 @@ use credentials_core::{
     MasterKey,
 };
 use serde_json::{json, Value};
+use subc_os::create_private_directory_exclusive;
 use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget};
 use subc_transport::{read_frame, write_frame};
 
@@ -54,6 +58,8 @@ struct Fixture {
     key_path: PathBuf,
     key: RecoveryKey,
     words: Secret<String>,
+    #[cfg(windows)]
+    passkey: Secret<String>,
     jwt: Secret<String>,
     derived: Secret<String>,
 }
@@ -61,7 +67,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = common::tmp_root("backup-restore-refusal");
-        let root = temp.canonicalize().unwrap();
+        let root = temp.canonicalize().unwrap().join("private");
+        create_private_directory_exclusive(&root).unwrap();
         let home = root.join("home");
         fs::create_dir(&home).unwrap();
         let data = home.join("new vault's folder");
@@ -69,6 +76,19 @@ impl Fixture {
         let key = RecoveryKey::new([67; 32]);
         let jwt = account_jwt("01ARZ3NDEKTSV4RRFFQ69G5FAV");
         write_private(&account, jwt.expose().as_bytes());
+        #[cfg(windows)]
+        let passkey = {
+            let secret = Secret::new([43; 32]);
+            let file = credentials_core::recovery::seal_passkey_file(
+                &key,
+                b"test credential",
+                &[7; 32],
+                &secret,
+            )
+            .unwrap();
+            write_private(&root.join("recovery-input"), &file);
+            Secret::new(URL_SAFE_NO_PAD.encode(secret.expose()))
+        };
         Self {
             _temp: temp,
             key_path: root.join("recovered-master.key"),
@@ -77,6 +97,8 @@ impl Fixture {
             data,
             account,
             words: encode_words(&key),
+            #[cfg(windows)]
+            passkey,
             derived: Secret::new(URL_SAFE_NO_PAD.encode(derive_engram_key(&key).expose())),
             jwt,
             key,
@@ -99,6 +121,11 @@ impl Fixture {
             .args(["recover", "--from-backup", "--account-file"])
             .arg(&self.account);
 
+        self.run_with_input(command, answer_prompt)
+    }
+
+    #[cfg(unix)]
+    fn run_with_input(&self, command: Command, answer_prompt: bool) -> Output {
         // Keep stdout byte-exact while the PTY drives stdin and captures stderr.
         let stdout = self.root.join("stdout");
         let mut shell = Command::new("/bin/sh");
@@ -130,6 +157,25 @@ impl Fixture {
         }
     }
 
+    #[cfg(windows)]
+    fn run_with_input(&self, mut command: Command, provide_input: bool) -> Output {
+        let mut child = command
+            .arg("--recovery-file")
+            .arg(self.root.join("recovery-input"))
+            .arg("--passkey-secret-stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if provide_input {
+            writeln!(stdin, "{}", self.passkey.expose()).unwrap();
+        }
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    }
+
     fn assert_no_secrets(&self, output: &Output) {
         let check = |bytes: &[u8], source: &str| {
             let text = String::from_utf8_lossy(bytes);
@@ -137,6 +183,8 @@ impl Fixture {
                 ("recovery words", &self.words),
                 ("account JWT", &self.jwt),
                 ("Engram derived key", &self.derived),
+                #[cfg(windows)]
+                ("passkey secret", &self.passkey),
             ] {
                 assert!(
                     !text.contains(secret.expose()),
@@ -197,11 +245,7 @@ fn account_jwt(sub: &str) -> Secret<String> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) {
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
+    cortexkit_lease::create_private_file(path)
         .unwrap()
         .write_all(bytes)
         .unwrap();
@@ -217,7 +261,7 @@ struct Snapshot {
 impl Snapshot {
     fn new(fixture: &Fixture) -> Self {
         let source = fixture.root.join("source-vault");
-        DirBuilder::new().mode(0o700).create(&source).unwrap();
+        create_private_directory_exclusive(&source).unwrap();
         let db = source.join("store.db");
         let master = MasterKey::generate().unwrap();
         let master_id = master.key_id().to_hex();
@@ -257,7 +301,7 @@ impl Snapshot {
         let store = target.join("claustrum_store");
         let recovery = target.join("claustrum_recovery");
         for dir in [&store, &recovery] {
-            DirBuilder::new().mode(0o700).create(dir).unwrap();
+            create_private_directory_exclusive(dir).unwrap();
         }
         write_private(&store.join("db"), &fs::read(&self.db).unwrap());
         write_private(
@@ -531,10 +575,13 @@ fn stand_in(
                     assert_eq!(path.parent(), data.parent());
                     assert_ne!(path, data);
                     assert!(fs::read_dir(&path).unwrap().next().is_none());
+                    #[cfg(unix)]
                     assert_eq!(
                         fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777,
                         0o700
                     );
+                    #[cfg(windows)]
+                    subc_os::windows_acl::test_support::assert_owner_only(&path, true, true);
                     assert_restore_request(&body, &path, true);
                     seen.lock().unwrap().target = Some(path.clone());
                     target = Some(path);
@@ -647,19 +694,19 @@ fn assert_prompt_count(output: &Output, answer_prompt: bool) {
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
     assert_eq!(
         stderr.matches(PROMPT).count(),
-        usize::from(answer_prompt),
+        usize::from(cfg!(unix) && answer_prompt),
         "recovery prompts"
     );
 }
 
 fn refusal<'a>(output: &'a Output, status: i32, code: Option<&str>, detail: &str) -> &'a str {
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
     assert_eq!(
         output.status.code(),
         Some(status),
         "refusal {code:?}: {detail}"
     );
     assert!(output.stdout.is_empty(), "refusal must not print success");
-    let stderr = std::str::from_utf8(&output.stderr).unwrap();
     if let Some(code) = code {
         assert!(
             stderr
@@ -673,7 +720,11 @@ fn refusal<'a>(output: &'a Output, status: i32, code: Option<&str>, detail: &str
 }
 
 fn quoted(path: &Path) -> String {
-    format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+    #[cfg(unix)]
+    let escape = "'\\''";
+    #[cfg(windows)]
+    let escape = "''";
+    format!("'{}'", path.to_str().unwrap().replace('\'', escape))
 }
 
 fn no_leftover(fixture: &Fixture, output: &Output, target: Option<PathBuf>) {
@@ -683,13 +734,17 @@ fn no_leftover(fixture: &Fixture, output: &Output, target: Option<PathBuf>) {
         "refusal left a private target"
     );
     assert!(!fixture.key_path.exists());
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("remove with: rm -rf --"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("remove with:"));
 }
 
 fn kept_target(fixture: &Fixture, stderr: &str, target: Option<PathBuf>) -> PathBuf {
     let target = target.expect("expected a private target from the dry run");
     let quoted = quoted(&target);
+    #[cfg(unix)]
     let hint = format!("left {quoted}; remove with: rm -rf -- {quoted}");
+    #[cfg(windows)]
+    let hint =
+        format!("left {quoted}; remove with: Remove-Item -LiteralPath {quoted} -Recurse -Force");
     assert!(
         stderr.lines().last() == Some(hint.as_str()),
         "missing exact removal command for {target:?}"
@@ -724,7 +779,7 @@ fn store_at_destination_requires_plain_recover() {
 fn empty_destination_is_refused_without_input_or_daemon_requests() {
     let fixture = Fixture::new();
     fs::create_dir(&fixture.data).unwrap();
-    // The PTY supplies no input and the listening daemon expects not even a catalog request.
+    // The test supplies no input and the daemon expects not even a catalog request.
     let (output, target) = run_script(&fixture, vec![], None, false);
     refusal(
         &output,
@@ -865,6 +920,7 @@ fn invalid_account_file(fixture: &Fixture) {
     fixture.assert_unpublished();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_is_not_an_account_file() {
     let fixture = Fixture::new();
@@ -875,9 +931,12 @@ fn a_symlink_is_not_an_account_file() {
 }
 
 #[test]
-fn a_group_readable_account_file_is_refused() {
+fn an_account_file_readable_by_others_is_refused() {
     let fixture = Fixture::new();
+    #[cfg(unix)]
     fs::set_permissions(&fixture.account, fs::Permissions::from_mode(0o640)).unwrap();
+    #[cfg(windows)]
+    subc_os::windows_acl::test_support::grant_everyone_read(&fixture.account);
     invalid_account_file(&fixture);
 }
 
@@ -1086,6 +1145,38 @@ fn a_parent_component_in_a_plan_path_refuses_without_a_real_run() {
     // Keep the requested entry but replace its relative filename by a traversal path.
     preview["reply"]["result"]["plan"][1]["path"] = json!("sub/../master-key.fixture.wrapped");
     invalid_plan(&fixture, preview);
+}
+
+#[test]
+fn older_engram_without_private_restore_support_uses_the_restore_failure_exit() {
+    for refuse_real_run in [false, true] {
+        let fixture = Fixture::new();
+        let mut script = selection(Selection::One);
+        let request = if refuse_real_run {
+            script.push(Step::from_sample(
+                Request::Preview,
+                restore_sample("dry-run", "master-key.fixture.wrapped"),
+            ));
+            Request::Real
+        } else {
+            Request::Preview
+        };
+        script.push(Step {
+            request,
+            reply: Some((FrameType::Error, json!({"code": "unsupported"}))),
+            before_reply: BeforeReply::None,
+        });
+        let (output, target) = run_script(&fixture, script, None, true);
+        let stderr = refusal(
+            &output,
+            39,
+            Some("backup_restore_failed"),
+            "Engram refused the request: unsupported",
+        );
+        let target = kept_target(&fixture, stderr, target);
+        assert!(fs::read_dir(target).unwrap().next().is_none());
+        fixture.assert_unpublished();
+    }
 }
 
 #[test]

@@ -1,9 +1,9 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![deny(unsafe_code)]
 
 mod common;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[cfg(unix)]
 #[allow(unsafe_code)] // Reuse the existing PTY driver; the restore tests add no unsafe code.
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
@@ -11,13 +11,18 @@ mod terminal_cli;
 mod success {
     #![forbid(unsafe_code)]
 
-    use super::{common, isolated_cli, terminal_cli};
+    #[cfg(unix)]
+    use super::terminal_cli;
+    use super::{common, isolated_cli};
     use std::collections::BTreeSet;
-    use std::fs::{self, DirBuilder, OpenOptions};
+    use std::fs;
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    #[cfg(unix)]
+    use std::process::Output;
+    use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
 
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -33,6 +38,7 @@ mod success {
         MasterKey,
     };
     use serde_json::{json, Value};
+    use subc_os::create_private_directory_exclusive;
     use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget};
     use subc_transport::{read_frame, write_frame};
 
@@ -244,7 +250,7 @@ mod success {
             let store = target.join("claustrum_store");
             let recovery = target.join("claustrum_recovery");
             for dir in [&store, &recovery] {
-                DirBuilder::new().mode(0o700).create(dir).unwrap();
+                create_private_directory_exclusive(dir).unwrap();
             }
             write_private(&store.join("db"), &fs::read(&self.db).unwrap());
             write_private(
@@ -357,15 +363,14 @@ mod success {
     fn assert_private_dir(path: &Path) {
         let meta = fs::symlink_metadata(path).expect("private directory exists");
         assert!(meta.is_dir());
+        #[cfg(unix)]
         assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        #[cfg(windows)]
+        subc_os::windows_acl::test_support::assert_owner_only(path, true, true);
     }
 
     fn write_private(path: &Path, bytes: &[u8]) {
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
+        cortexkit_lease::create_private_file(path)
             .unwrap()
             .write_all(bytes)
             .unwrap();
@@ -373,7 +378,7 @@ mod success {
 
     fn snapshot(root: &Path, master: &MasterKey, key: &RecoveryKey) -> Snapshot {
         let data = root.join("source-vault");
-        DirBuilder::new().mode(0o700).create(&data).unwrap();
+        create_private_directory_exclusive(&data).unwrap();
         let db = data.join("store.db");
         let sqlite = open_sqlite(&StorageDescriptor {
             module_id: MODULE_ID.into(),
@@ -409,6 +414,7 @@ mod success {
         command
     }
 
+    #[cfg(unix)]
     fn terminal_input(command: Command, root: &Path, prompt: &str, answer: &[u8]) -> Output {
         // Keep stdin and stderr on the existing PTY, but collect stdout without terminal line endings.
         let stdout = root.join("cli-stdout");
@@ -521,14 +527,17 @@ mod success {
     }
 
     enum Input {
+        #[cfg(unix)]
         Words,
+        #[cfg(unix)]
         PasswordFile,
         PasskeyFile,
     }
 
     fn recover(input: Input, already_recovered: bool) {
         let temp = common::tmp_root("backup-restore");
-        let root = temp.canonicalize().unwrap();
+        let root = temp.canonicalize().unwrap().join("private");
+        create_private_directory_exclusive(&root).unwrap();
         let home = root.join("home");
         let data_dir = home.join("share/cortexkit/claustrum");
         let key_path = root.join("restored-master.key");
@@ -547,7 +556,9 @@ mod success {
         let passkey_secret = Secret::new([31; 32]);
         let passkey_stdin = Secret::new(URL_SAFE_NO_PAD.encode(passkey_secret.expose()));
         let removal = match input {
+            #[cfg(unix)]
             Input::Words => None,
+            #[cfg(unix)]
             Input::PasswordFile => {
                 let file = recovery::seal_export_file(&key, &password).unwrap();
                 write_private(&input_file, &file);
@@ -589,6 +600,7 @@ mod success {
             .args(["recover", "--from-backup", "--account-file"])
             .arg(&jwt_path);
         let output = match input {
+            #[cfg(unix)]
             Input::Words => {
                 let line = Secret::new(format!("{}\n", words.expose()));
                 terminal_input(
@@ -598,6 +610,7 @@ mod success {
                     line.expose().as_bytes(),
                 )
             }
+            #[cfg(unix)]
             Input::PasswordFile => {
                 command.arg("--recovery-file").arg(&input_file);
                 let line = Secret::new(format!("{}\n", password.expose()));
@@ -676,7 +689,14 @@ mod success {
         assert!(data_dir.join("recovery").join(wrap_name).is_file());
         let db = fs::symlink_metadata(data_dir.join("store.db")).unwrap();
         assert!(db.is_file());
+        #[cfg(unix)]
         assert_eq!(db.permissions().mode() & 0o777, 0o600);
+        #[cfg(windows)]
+        subc_os::windows_acl::test_support::assert_owner_only(
+            &data_dir.join("store.db"),
+            false,
+            true,
+        );
         let installed = key_source
             .backend()
             .load_slot(&data_dir, KeySlot::Current)
@@ -702,6 +722,7 @@ mod success {
             .any(|line| line == format!("recovery key id {}", recovery::recovery_key_id(&key))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn restores_a_vault_from_recovery_words() {
         recover(Input::Words, false);
@@ -709,16 +730,27 @@ mod success {
 
     #[test]
     fn restores_a_vault_with_the_key_already_recovered() {
+        #[cfg(unix)]
         recover(Input::Words, true);
+        #[cfg(windows)]
+        recover(Input::PasskeyFile, true);
     }
 
+    #[cfg(unix)]
     #[test]
     fn restores_a_vault_from_a_password_protected_recovery_file() {
         recover(Input::PasswordFile, false);
     }
 
+    #[cfg(unix)]
     #[test]
     fn restores_a_vault_from_a_passkey_file_and_one_stdin_secret() {
+        recover(Input::PasskeyFile, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backup_recovery_publishes_an_owner_only_vault_and_store() {
         recover(Input::PasskeyFile, false);
     }
 

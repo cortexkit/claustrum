@@ -25,9 +25,13 @@ fn every_vendored_engram_fixture_matches_its_source_digest() {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engram-recover-vault-key-v1");
     let source = fs::read_to_string(root.join("SOURCE")).expect("read Engram fixture provenance");
-    let (_, sums) = source
+    let (provenance, sums) = source
         .split_once("\nsha256:\n")
         .expect("SOURCE digest section");
+    assert!(provenance.starts_with(concat!(
+        "Vendored from Engram (repository engram), tag engram-recover-vault-key-v1.1,\n",
+        "commit 86d8cf25a3b1919878ee9fc98a6532a77328aca0."
+    )));
     let mut expected = BTreeMap::new();
     for line in sums.lines() {
         let (digest, name) = line.split_once("  ./").expect("SOURCE digest row");

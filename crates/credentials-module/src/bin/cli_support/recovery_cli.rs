@@ -67,7 +67,6 @@ pub(super) enum RecoveryRefusal {
     RecoveryWrapUnreadable = 28,
     PasskeySecretRequired = 29,
     PasskeySecretUnexpected = 30,
-    BackupRestoreUnsupported = 31,
     BackupVaultExists = 32,
     BackupEngramUnavailable = 33,
     BackupAccountFileInvalid = 34,
@@ -109,7 +108,6 @@ impl RecoveryRefusal {
             Self::RecoveryWrapUnreadable => "recovery_wrap_unreadable",
             Self::PasskeySecretRequired => "passkey_secret_required",
             Self::PasskeySecretUnexpected => "passkey_secret_unexpected",
-            Self::BackupRestoreUnsupported => "backup_restore_unsupported",
             Self::BackupVaultExists => "backup_vault_exists",
             Self::BackupEngramUnavailable => "backup_engram_unavailable",
             Self::BackupAccountFileInvalid => "backup_account_file_invalid",
@@ -236,7 +234,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Stop the vault module before running either form. Without --from-backup,\n\
             point --data-dir at the restored vault. Use --key-path for a key file\n\
             instead of the OS key store.\n\n\
-            On macOS and Linux, --from-backup restores from Engram. The destination\n\
+            --from-backup requires Engram with private restore support. The destination\n\
             (--data-dir or the default vault directory) must not already exist.\n\
             Use ck account human-token --output <file> to create the account file.\n\
             Use --computer with a 32-character lowercase hex id to select a backup\n\
@@ -246,7 +244,6 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
             On Windows, keep stderr on the console if you redirect stdout.\n\n\
             BACKUP RECOVERY EXIT STATUSES\n\
-            \x20 31  backup_restore_unsupported\n\
             \x20 32  backup_vault_exists\n\
             \x20 33  backup_engram_unavailable\n\
             \x20 34  backup_account_file_invalid\n\
@@ -481,7 +478,6 @@ pub(super) fn cmd_recover(
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn recover_with_held_key(
     data_dir: &Path,
     key_path: Option<&Path>,
@@ -561,7 +557,6 @@ fn preflight_recover(
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn read_recovery_key(options: &ParsedOptions) -> Result<RecoveryKey, CliError> {
     read_recovery_key_with_prompt(options, prompt_recovery_input)
 }
@@ -1787,7 +1782,6 @@ mod tests {
             (RecoveryWrapUnreadable, "recovery_wrap_unreadable", 28),
             (PasskeySecretRequired, "passkey_secret_required", 29),
             (PasskeySecretUnexpected, "passkey_secret_unexpected", 30),
-            (BackupRestoreUnsupported, "backup_restore_unsupported", 31),
             (BackupVaultExists, "backup_vault_exists", 32),
             (BackupEngramUnavailable, "backup_engram_unavailable", 33),
             (BackupAccountFileInvalid, "backup_account_file_invalid", 34),

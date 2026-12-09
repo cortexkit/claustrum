@@ -333,7 +333,7 @@ enum PhoneOutcome {
 }
 
 fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
-    let (data_dir, explicit) = resolve_data_dir(globals);
+    let (data_dir, explicit) = resolve_data_dir(globals)?;
     let conn = resolve_subc_connection(globals, explicit)
         .ok_or_else(|| CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
@@ -702,7 +702,7 @@ pub(super) fn heal(data_dir: &Path, store: &EncryptedStore) {
 }
 
 fn open_change_store(globals: &ParsedOptions) -> Result<(PathBuf, EncryptedStore), CliError> {
-    let (data_dir, _) = resolve_data_dir(globals);
+    let (data_dir, _) = resolve_data_dir(globals)?;
     let store = open_with_key_path(&data_dir, globals)?;
     Ok((data_dir, store))
 }
@@ -794,7 +794,7 @@ fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
 }
 
 fn cmd_export(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
-    let (data_dir, _) = resolve_data_dir(globals);
+    let (data_dir, _) = resolve_data_dir(globals)?;
     let path = export_destination(&data_dir, Path::new(&options.required("--to")?))?;
     let store = open_with_key_path(&data_dir, globals)?;
     let key = preflight_export(&data_dir, &store, &path)?;

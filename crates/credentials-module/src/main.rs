@@ -36,6 +36,7 @@ mod broker_action;
 mod claude_token_samples;
 mod connect_describe;
 mod connectors;
+mod data_home;
 mod desktop_confirm;
 mod engram_catalog;
 mod error_class;
@@ -804,8 +805,99 @@ where
         config_path,
         registration::install_claim_minter,
         |health| hub_nats::connect_with_retry(health, hub_nats::connect),
+        |ack, id| {
+            let explicit_key = cfg!(windows)
+                && (std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|v| !v.is_empty())
+                    || std::env::args_os().skip(1).any(|arg| {
+                        arg == "--key-path"
+                            || arg.to_str().is_some_and(|s| s.starts_with("--key-path="))
+                    }));
+            roaming_boot_issue(ack, id, cfg!(windows), explicit_key, |name| {
+                std::env::var_os(name)
+            })
+        },
     )
     .await
+}
+
+fn roaming_boot_issue(
+    ack: &ModuleHelloAckBody,
+    module_id: &str,
+    windows: bool,
+    explicit_override: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(PathBuf, PathBuf)> {
+    if !windows || explicit_override {
+        return None;
+    }
+    let descriptor: StorageDescriptor = serde_json::from_value(ack.storage.clone()?).ok()?;
+    let cortexkit_store::StorageBackend::Sqlite { path } = &descriptor.backend else {
+        return None;
+    };
+    let roaming = data_home::vault_still_in_roaming(
+        windows,
+        env,
+        std::path::Path::new(path),
+        module_id,
+        explicit_override,
+    )?;
+    Some((roaming, sqlite_data_dir(&descriptor).ok()?))
+}
+
+/// Keep the supervisor connection alive without exposing routes or opening a store.
+async fn serve_roaming_refusal(
+    mut reader: impl AsyncRead + Unpin,
+    control: &mpsc::Sender<Frame>,
+    roaming: PathBuf,
+    local: PathBuf,
+) -> Result<(), ModuleError> {
+    let summary = format!(
+        "The vault is still in the Windows Roaming folder. For steps to move it to Local, run `{}`",
+        data_home::ROAMING_HELP
+    );
+    // The supervisor captures this startup line. Don't initialize the file logger
+    // here: even the destination directory should be left untouched for the move.
+    eprintln!("claustrum: Roaming folder {roaming:?}, Local folder {local:?}. {summary}");
+    let health = serde_json::to_vec(&ModuleControlResponse::HealthCheck {
+        status: HealthStatus::Failing,
+        detail: None,
+        metrics: Some(json!({ "storeReadable": false })),
+        summary: Some(summary.clone()),
+    })
+    .map_err(ModuleError::Json)?;
+    let mut error = ErrorBody::new("vault_in_roaming_folder", summary);
+    error.detail = Some(json!({ "class": "permanent" }));
+    let refusal = serde_json::to_vec(&error).map_err(ModuleError::Json)?;
+    while let Some(frame) = read_frame(&mut reader)
+        .await
+        .map_err(|error| ModuleError::Message(error.to_string()))?
+    {
+        // A route cannot send requests until a bind has succeeded. Discard frames
+        // on all unbound channels, just as on the normal serving path.
+        if frame.header.channel != 0 {
+            continue;
+        }
+        let (ty, flags, body) = match frame.header.ty {
+            FrameType::Goodbye => break,
+            FrameType::Ping => (FrameType::Pong, frame.header.flags, Vec::new()),
+            FrameType::Request => {
+                if matches!(
+                    serde_json::from_slice::<ModuleControlRequest>(&frame.body),
+                    Ok(ModuleControlRequest::HealthCheck {})
+                ) {
+                    (FrameType::Response, control_flags(), health.clone())
+                } else {
+                    (FrameType::Error, control_flags(), refusal.clone())
+                }
+            }
+            _ => continue,
+        };
+        let reply =
+            Frame::build_with_version(frame.header.ver, ty, flags, 0, 0, frame.header.corr, body)
+                .map_err(|error| ModuleError::Message(error.to_string()))?;
+        send(control, reply).await?;
+    }
+    Ok(())
 }
 
 async fn module_loop_with_config_path<R, H>(
@@ -816,6 +908,7 @@ async fn module_loop_with_config_path<R, H>(
     install_claim_minter: impl FnOnce(Arc<dyn registration::ClaimMinter>) -> Result<(), registration::RegistrationError>
         + Send,
     start_hub: impl FnOnce(Arc<hub_nats::HubHealth>) -> H,
+    find_roaming: impl FnOnce(&ModuleHelloAckBody, &str) -> Option<(PathBuf, PathBuf)>,
 ) -> Result<(), ModuleError>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -825,6 +918,9 @@ where
     // HELLO is a channel-0 control frame — send it on the control lane.
     send_hello(&egress.control, config).await?;
     let ack = expect_hello_ack(&mut read_half).await?;
+    if let Some((roaming, local)) = find_roaming(&ack, &config.module_id) {
+        return serve_roaming_refusal(read_half, &egress.control, roaming, local).await;
+    }
     let daemon_control = federation::outbound::RegistrationClaims::new(egress.control.clone());
     let claims = config
         .registration
@@ -4537,6 +4633,127 @@ mod tests {
     mod consumer_condition_tests {
         include!("../tests/fixtures/login_conditions_producer.rs");
     }
+
+    #[tokio::test]
+    async fn windows_roaming_daemon_answers_health_without_opening_a_vault() {
+        use cortexkit_store::{Isolation, StorageBackend};
+        use credentials_core::{test_support::TestTempDir, MODULE_ID, STORAGE_NAMESPACE};
+        use subc_transport::write_frame;
+
+        let root = TestTempDir::new(format!("daemon-roaming-{}", std::process::id()));
+        let appdata = root.join("Roaming");
+        let localappdata = root.join("Local");
+        let roaming = appdata.join("cortexkit").join(MODULE_ID);
+        let local = localappdata.join("cortexkit").join(MODULE_ID);
+        std::fs::create_dir_all(&roaming).unwrap();
+        std::fs::File::create(roaming.join("store.db")).unwrap();
+        let descriptor = StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: local.join("store.db").to_str().unwrap().into(),
+            },
+        };
+        let bind = ModuleControlRequest::RouteBind {
+            route_channel: 7,
+            epoch: 1,
+            target: subc_protocol::RouteTarget::ManagementSurface {
+                module_id: MODULE_ID.into(),
+            },
+            identity: subc_protocol::BindIdentity::new("h", "s"),
+            principal: None,
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+            call_mode: None,
+        };
+        let (reader, mut wire) = tokio::io::duplex(16 * 1024);
+        for (ty, corr, body) in [
+            (
+                FrameType::HelloAck,
+                1,
+                serde_json::to_vec(&json!({
+                    "negotiated_ver": PROTOCOL_VERSION,
+                    "subc_ops": [],
+                    "subc_capabilities": [],
+                    "storage": descriptor,
+                }))
+                .unwrap(),
+            ),
+            (FrameType::Ping, 2, vec![]),
+            (
+                FrameType::Request,
+                3,
+                serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
+            ),
+            (FrameType::Request, 4, serde_json::to_vec(&bind).unwrap()),
+            (FrameType::Goodbye, 5, vec![]),
+        ] {
+            let frame = Frame::build(ty, control_flags(), 0, 0, corr, body).unwrap();
+            write_frame(&mut wire, &frame).await.unwrap();
+        }
+        let (control, mut answers) = mpsc::channel(8);
+        let (route, _routes) = mpsc::channel(1);
+        let config = ModuleConfig {
+            connection_file_path: root.join("unused"),
+            module_id: MODULE_ID.into(),
+            registration: Registration::Channel(Default::default()),
+            launch_nonce: None,
+            launch_nonce_source: None,
+        };
+        module_loop_with_config_path(
+            reader,
+            Egress { control, route },
+            &config,
+            root.join("unused.jsonc"),
+            |_| panic!("a refused vault must not install a claim minter"),
+            |_| async { panic!("a refused vault must not connect to the hub") },
+            |ack, id| {
+                roaming_boot_issue(ack, id, true, false, |name| match name {
+                    "APPDATA" => Some(appdata.clone().into_os_string()),
+                    "LOCALAPPDATA" => Some(localappdata.clone().into_os_string()),
+                    _ => None,
+                })
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(answers.try_recv().unwrap().header.ty, FrameType::Hello);
+        let pong = answers.try_recv().unwrap();
+        assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 2));
+        let health = answers.try_recv().unwrap();
+        assert_eq!(
+            (health.header.ty, health.header.corr),
+            (FrameType::Response, 3)
+        );
+        let ModuleControlResponse::HealthCheck {
+            status,
+            summary,
+            metrics,
+            ..
+        } = serde_json::from_slice(&health.body).unwrap()
+        else {
+            panic!("expected a health response");
+        };
+        assert_eq!(status, HealthStatus::Failing);
+        assert_eq!(metrics.unwrap(), json!({"storeReadable": false}));
+        let summary = summary.unwrap();
+        assert!(health_summary::fits(&summary));
+        assert!(summary.ends_with("`ck auth help windows-roaming`"));
+        let refusal = answers.try_recv().unwrap();
+        assert_eq!(
+            (refusal.header.ty, refusal.header.corr),
+            (FrameType::Error, 4)
+        );
+        let refusal: ErrorBody = serde_json::from_slice(&refusal.body).unwrap();
+        assert_eq!(refusal.code, "vault_in_roaming_folder");
+        assert_eq!(refusal.detail, Some(json!({"class": "permanent"})));
+        assert!(!local.exists(), "even the Local directory must stay absent");
+    }
+
     #[test]
     fn daemon_uses_shared_record_and_key_path_override_rules() {
         use credentials_core::resolver::KeySource;
@@ -23283,6 +23500,7 @@ mod tests {
     ///   eprintln! launch refusal: the offending argument text and fixed usage words
     ///             only, before any connection exists; never store or secret bytes
     ///   eprintln! the logger failed to install (no request has been read yet)
+    ///   eprintln! the old Windows vault is in Roaming: startup paths and remedy only
     ///   eprintln! a corrupt KEM record's capped escaped id and fixed text only
     ///   warn!     route-epoch drop: frame-header integers and a value this module chose
     ///   warn!     undecodable channel-0 request: fixed text only, no body or decode error
@@ -23465,7 +23683,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 3, 1, 49, 0),
+            (3, 4, 1, 49, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

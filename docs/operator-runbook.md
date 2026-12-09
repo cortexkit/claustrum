@@ -59,6 +59,71 @@ coming up empty.
 pair override the embedded public OAuth clients. A wrong value fails loudly at the
 provider, so no procedure below uses them.
 
+### Windows: vault still in the Roaming folder
+
+On 28 November, subc-daemon 0.54.8 switched the default Windows data home from
+`%APPDATA%` (Roaming) to `%LOCALAPPDATA%` (Local). If the old vault is still in
+Roaming and there is no `store.db` in the default Local vault, `ck auth` refuses
+with exit code 41 and the module reports the same problem in `ck doctor`.
+Nothing moves automatically. Do not run `ck auth bootstrap`: the records you
+want are in the old vault.
+
+1. Stop the vault: `ck module stop claustrum`.
+2. In an interactive terminal, create a recovery key for the old vault. Keep the
+   words somewhere safe and wait for `done`. If you've already created and kept
+   the recovery words for this vault, use those instead of making a new key.
+
+   PowerShell:
+
+   ```powershell
+   ck auth --data-dir "$env:APPDATA\cortexkit\claustrum" recovery-key create
+   ```
+
+   Command Prompt (`cmd`):
+
+   ```bat
+   ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create
+   ```
+
+3. Move the entire vault folder, including its `recovery` directory. Before
+   moving, make sure `%LOCALAPPDATA%\cortexkit\claustrum` does not exist. If it
+   contains only logs from an earlier failed startup, set it aside first. If it
+   contains vault data or you are unsure, stop; do not merge or overwrite vaults.
+   Create the parent folder if needed, then move the old folder:
+
+   PowerShell:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\cortexkit"
+   Move-Item -LiteralPath "$env:APPDATA\cortexkit\claustrum" -Destination "$env:LOCALAPPDATA\cortexkit\claustrum"
+   ```
+
+   Command Prompt (`cmd`):
+
+   ```bat
+   if not exist "%LOCALAPPDATA%\cortexkit" mkdir "%LOCALAPPDATA%\cortexkit"
+   move "%APPDATA%\cortexkit\claustrum" "%LOCALAPPDATA%\cortexkit\claustrum"
+   ```
+
+4. Recover the master key at the new location. Credential Manager looks up the
+   key by vault folder, so the move alone does not make the key available in
+   Local. Enter the recovery words when prompted, not as command arguments.
+
+   PowerShell:
+
+   ```powershell
+   ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum"
+   ```
+
+   Command Prompt (`cmd`):
+
+   ```bat
+   ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum"
+   ```
+
+5. After recovery succeeds, start the vault: `ck module start claustrum`.
+   Use `ck auth list` to confirm your records are present.
+
 ## The single-writer rule
 
 There is exactly one writer at a time, always. What changes is **who** it is.
@@ -98,6 +163,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 | 4 | master key could not be resolved (OS credential store locked, key absent, or wrong) | unlock the OS credential store (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), or check `--key-path` |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
+| 41 | the old Windows vault is still in the Roaming folder | run `ck auth help windows-roaming` |
 | 1 | usage, IO or other error | read the message |
 
 **Exit code 5 needs care.** The operation was sent to the running daemon and the

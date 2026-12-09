@@ -120,6 +120,7 @@ impl Rig {
                 config_path,
                 |_| Ok(()),
                 hub,
+                |_, _| None,
             )
             .await
         });

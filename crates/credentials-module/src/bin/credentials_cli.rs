@@ -50,6 +50,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[path = "../data_home.rs"]
+mod data_home;
 #[path = "cli_support/module_secret_cli.rs"]
 mod module_secret_cli;
 #[path = "cli_support/provider_cli.rs"]
@@ -274,6 +276,7 @@ enum CliError {
     },
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
+    VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
         detail: Option<std::borrow::Cow<'static, str>>,
@@ -429,6 +432,7 @@ impl CliError {
             }
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             CliError::MasterKey(_) => ExitCode::from(4),
+            CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
             CliError::RouteIndeterminate(_) | CliError::PhoneRequestIndeterminate => {
@@ -481,6 +485,13 @@ impl std::fmt::Display for CliError {
                  verify --key-path points to an existing operator key file"
             ),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
+            CliError::VaultInRoaming(path) => write!(
+                f,
+                "the Windows vault is still in the Roaming folder ({}). \
+                 For steps to move it to Local, run `{}`",
+                path.display(),
+                data_home::ROAMING_HELP
+            ),
             CliError::Recovery { code, detail } => {
                 write!(f, "refused: {}", code.name())?;
                 if let Some(detail) = detail {
@@ -645,6 +656,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         let page = match args.as_slice() {
             [] => usage_short(),
             [verb] if verb == "overrides" => usage_short(),
+            [topic] if topic == "windows-roaming" => WINDOWS_ROAMING_HELP.into(),
             [flag, ..] if flag.starts_with('-') => return Err(unexpected_arg("help", flag)),
             [verb, rest @ ..] => {
                 check_verb(verb)?;
@@ -934,6 +946,9 @@ fn requested_help(args: &[String]) -> Option<Result<String, CliError>> {
             if arg == "help" && !explicit_help {
                 explicit_help = true;
             } else if !arg.starts_with('-') {
+                if explicit_help && arg == "windows-roaming" {
+                    return Some(Ok(WINDOWS_ROAMING_HELP.into()));
+                }
                 if let Err(error) = check_verb(arg) {
                     return Some(Err(error));
                 }
@@ -1257,16 +1272,37 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      \x20 --help, -h         show usage for this command and exit\n\
      \x20 ck auth --version (or -V)  print the build version and exit\n\
      \n\
-     NOTES\n\
-     On a standard install commands need no flags — the vault location and the\n\
-     running daemon auto-discover. Run 'ck auth help <verb>' for flags and details.\n\
+      NOTES\n\
+      On a standard install commands need no flags — the vault location and the\n\
+      running daemon auto-discover. Run 'ck auth help <verb>' for flags and details.\n\
+      On Windows, see 'ck auth help windows-roaming' to move an older vault.\n\
      \n\
      Global flags are rarely needed and apply to any verb. An explicit vault\n\
      directory targets THAT vault and stays offline unless a connection file is\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
       (daemon must be stopped). rotate-master-key, recover and bootstrap run offline.\n\
-      recovery-key create/export/import run offline; passkey-file runs online.";
+       recovery-key create/export/import run offline; passkey-file runs online.";
+
+const WINDOWS_ROAMING_HELP: &str = r#"ck auth help windows-roaming
+
+Since subc-daemon 0.54.8 (28 Nov), the vault uses Local instead of Roaming.
+Do not bootstrap a new vault. Move the entire old folder, not just store.db.
+If the Local vault folder already contains data, stop; do not merge folders.
+
+1. Stop the vault: ck module stop claustrum
+2. Create and keep the recovery words using the command for your shell:
+   PowerShell:
+   ck auth --data-dir "$env:APPDATA\cortexkit\claustrum" recovery-key create
+   cmd:
+   ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create
+3. Move %APPDATA%\cortexkit\claustrum to %LOCALAPPDATA%\cortexkit\claustrum.
+4. Recover the master key at the new location. Enter the words when prompted.
+   PowerShell:
+   ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum"
+   cmd:
+   ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum"
+5. Start the vault: ck module start claustrum"#;
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
 /// This is where the long-form semantics live — login listener fallback,
@@ -2873,23 +2909,33 @@ fn created_id_is_already_reachable(global: &GlobalArgs, id: &str) -> bool {
 
 // ---- arg parsing helpers -------------------------------------------------
 
-fn resolve_data_dir(options: &ParsedOptions) -> (PathBuf, bool) {
+fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError> {
     // ZERO-FLAG default: on a standard install every flag below is derivable, so a
     // top-level command (`ck auth login --provider xai --replace`, `ck auth status`)
     // works with no path arguments at all. Flags are OVERRIDES for non-standard
     // installs, never requirements.
-    match options.optional("--data-dir") {
-        Some(dir) => (PathBuf::from(dir), true),
-        // The daemon's storage path is fixed by convention to
-        // <data_home>/cortexkit/<module_id> (subc daemon_config); module_id is a
-        // known constant, and data_home follows the same platform default subc
-        // uses. So the default IS the directory the supervised vault serves.
-        None => (default_data_home().join("cortexkit").join(MODULE_ID), false),
+    if let Some(dir) = options.optional("--data-dir") {
+        return Ok((PathBuf::from(dir), true));
     }
+    // The supervisor serves this same default, unless the operator overrides it.
+    let data_dir = default_data_home().join("cortexkit").join(MODULE_ID);
+    let explicit_override = options.optional("--subc").is_some()
+        || options.optional("--key-path").is_some()
+        || non_empty_env("CK_MASTER_KEY_PATH").is_some();
+    if let Some(roaming) = data_home::vault_still_in_roaming(
+        cfg!(windows),
+        |name| std::env::var_os(name),
+        &data_dir.join("store.db"),
+        MODULE_ID,
+        explicit_override,
+    ) {
+        return Err(CliError::VaultInRoaming(roaming));
+    }
+    Ok((data_dir, false))
 }
 
 fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
-    let (data_dir, data_dir_explicit) = resolve_data_dir(options);
+    let (data_dir, data_dir_explicit) = resolve_data_dir(options)?;
     let key_path = options.optional("--key-path").map(PathBuf::from);
     let key_source =
         resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;

@@ -60,6 +60,68 @@ impl Drop for Home {
     }
 }
 
+#[test]
+fn windows_roaming_help_is_available_without_opening_a_vault() {
+    let home = Home::new();
+    let args = ["help", "windows-roaming"];
+    let output = home.run(AUTH, &args);
+    let page = std::str::from_utf8(&output.stdout).unwrap();
+    for step in [
+        "ck module stop claustrum",
+        r#"ck auth --data-dir "$env:APPDATA\cortexkit\claustrum" recovery-key create"#,
+        r#"ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create"#,
+        r"Move %APPDATA%\cortexkit\claustrum to %LOCALAPPDATA%\cortexkit\claustrum",
+        r#"ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum""#,
+        r#"ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum""#,
+        "ck module start claustrum",
+    ] {
+        assert!(page.contains(step), "missing help step: {step}");
+    }
+    assert_eq!(
+        home.run(AUTH, &["help", "windows-roaming", "--help"])
+            .stdout,
+        output.stdout
+    );
+    checked_help(output, &args, "ck auth help windows-roaming");
+    home.assert_empty(&args);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_roaming_cli_refuses_the_default_vault_with_move_help() {
+    let home = Home::new();
+    let roaming = home.0.join("appdata").join("cortexkit").join("claustrum");
+    let local = home
+        .0
+        .join("localappdata")
+        .join("cortexkit")
+        .join("claustrum");
+    std::fs::create_dir_all(&roaming).unwrap();
+    std::fs::File::create(roaming.join("store.db")).unwrap();
+
+    for args in [&["status"][..], &["bootstrap"], &["recovery-key", "create"]] {
+        let mut command = dev_command(ckdev_binary(AUTH));
+        let output = isolated_cli::isolate_in(&mut command, &home.0)
+            .env_remove("XDG_DATA_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(41), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("still in the Roaming folder"), "{stderr}");
+        assert!(stderr.contains(roaming.to_str().unwrap()), "{stderr}");
+        assert!(
+            stderr
+                .trim_end()
+                .ends_with("`ck auth help windows-roaming`"),
+            "{stderr}"
+        );
+        assert!(!local.exists());
+    }
+}
+
 fn paths(home: &Home) -> Vec<String> {
     fn walk(path: String, paths: &mut Vec<String>) {
         for child in command_paths::children(&path) {

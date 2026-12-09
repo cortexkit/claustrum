@@ -223,10 +223,16 @@ impl ManagementRoute {
             }
         };
         if response.header.ty == FrameType::Error {
-            let mut code = error_reason(&response.body);
-            if let Some(end) = code.find(['/', ':']) {
-                code.truncate(end);
-            }
+            let code = serde_json::from_slice::<Value>(&response.body)
+                .ok()
+                .and_then(|body| body.get("code")?.as_str().map(str::to_owned))
+                .unwrap_or_else(|| {
+                    let mut reason = error_reason(&response.body);
+                    if let Some(end) = reason.find(['/', ':']) {
+                        reason.truncate(end);
+                    }
+                    reason
+                });
             return Err(ManagementCallError::Refused { code });
         }
         serde_json::from_slice(&response.body).map_err(|_| ManagementCallError::Indeterminate)
@@ -565,6 +571,10 @@ mod tests {
                 br#"{"message":"recovery_key_wrong"}"#.as_slice(),
                 "recovery_key_wrong",
             ),
+            (
+                br#"{"code":"recovery:refused/explicit","message":"not the code"}"#.as_slice(),
+                "recovery:refused/explicit",
+            ),
             (b"not JSON".as_slice(), "module refused the operation"),
         ] {
             let (result, ()) = tokio::join!(
@@ -578,6 +588,50 @@ mod tests {
                 result,
                 Err(ManagementCallError::Refused { code: code.into() })
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn management_refusals_use_recorded_engram_codes() {
+        let fixtures = [
+            (
+                "samples.json",
+                include_str!("../../../tests/fixtures/engram-recover-vault-key-v1/engram-recover-vault-key-v1/samples.json"),
+            ),
+            (
+                "restore-run.json",
+                include_str!("../../../tests/fixtures/engram-recover-vault-key-v1/engram-recover-vault-key-v1/restore-run.json"),
+            ),
+        ];
+        let (mut route, mut server) = opened_management_route().await;
+        for (file, fixture) in fixtures {
+            let fixture: Value = serde_json::from_str(fixture).unwrap();
+            let samples = fixture["samples"].as_object().unwrap();
+            let mut errors = samples
+                .iter()
+                .filter(|(_, sample)| sample["frame"] == "error")
+                .peekable();
+            assert!(errors.peek().is_some(), "{file} must contain error replies");
+            for (name, sample) in errors {
+                let expected_code = sample["reply"]["code"].as_str().unwrap();
+                let method = sample["method"]
+                    .as_str()
+                    .or_else(|| sample["request"]["method"].as_str())
+                    .unwrap();
+                let body = serde_json::to_vec(&sample["reply"]).unwrap();
+                let (result, ()) =
+                    tokio::join!(route.call(method, json!({}), RPC_TIMEOUT), async {
+                        let request = read_request(&mut server, 7, 3).await;
+                        reply(&mut server, &request, FrameType::Error, &body).await;
+                    });
+                assert_eq!(
+                    result,
+                    Err(ManagementCallError::Refused {
+                        code: expected_code.into()
+                    }),
+                    "{file}: {name}"
+                );
+            }
         }
     }
 

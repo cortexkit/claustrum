@@ -7622,9 +7622,10 @@ Pinned frame bodies: [recovery-passkey-v1](../crates/credentials-module/tests/fi
 
 ## 19c. Desktop recovery-key creation (`recovery.key_create_prepare`, `recovery.key_create_confirm`)
 
-Both operations are `Mutate`, with no grant selector. Prepare allocates an
+Prepare and confirm are `Mutate`, with no grant selector. Prepare allocates an
 in-memory request and can evict an older one. Confirm claims a request and
-keeps its key in the vault.
+keeps its key in the vault. The same desktop route provides `recovery.status`
+(`Query`) and `recovery.key_change_discard` (`Mutate`).
 
 **Admission and frames.** The daemon must have stamped the route
 `operator_app: alfonso-desktop` (§ 20), on a `Direct` bind with no Callosum
@@ -7645,17 +7646,20 @@ epoch has retired by delivery time.
 1. Validate the parameter object and boolean, then refuse if a pending
    recovery row exists.
 2. With `replace: false`, refuse if a confirmed row exists, even if it is
-   unreadable. With `replace: true`, read the confirmed key; refuse if it is
-   missing or unreadable. Record the baseline (confirmed recovery key id or
-   absence).
+   unreadable. With `replace: true`, refuse if the confirmed row is missing.
+   Record the baseline: no row, a readable key's id, or the SHA-256 digest of
+   an unreadable row's sealed bytes. Replacement is allowed over an unreadable
+   row, with the separate summary below.
 3. If the route is still live, ask the supervisor for `operator.confirm` on
    channel 0, with its `route_channel` and `route_epoch`, no `kind` or
    `operation`, and the `summary` exactly `Create a recovery key for this vault`
-   or `Replace this vault's recovery key`, respectively. Only `confirmed`
-   proceeds.
+    for creation, `Replace this vault's recovery key` for readable replacement,
+    or `Replace this vault's unreadable recovery key` for unreadable replacement.
+    Only `confirmed` proceeds.
 4. Re-read the store: check for a pending row, then read the confirmed key
    (distinguishing an unreadable key from other read failures). Refuse if the
-   confirmed id or absence differs from the baseline. Generate a new key;
+    confirmed state differs from the baseline, including an unreadable row
+    whose sealed bytes have changed. Generate a new key;
    insert the request and build the reply only while the route is live. A
    route that retires during approval gets no request or reply.
 
@@ -7685,7 +7689,8 @@ admission:
    consumes the request, so a valid retry on the same id gets `request_unknown`.
 3. Hand the change off only while the route epoch is live. Under the recovery
    change lock, check for a pending row, read the confirmed key and compare
-   its id or absence with the saved baseline. A retired epoch before hand-off
+   its state with the saved baseline, including readability and, for an
+   unreadable row, its digest. A retired epoch before hand-off
    leaves the vault unchanged; after hand-off the change can commit even if
    the reply is lost. The request remains consumed in either case.
 4. Stage the change, publish the master-key wrap, and commit with audit actor
@@ -7709,10 +7714,9 @@ kept words. “Resolve” means follow the indeterminate-outcome rule below.
 | Code | Class | Operation | What the app does |
 |---|---|---|---|
 | `invalid_params` | `permanent` | Prepare | Correct the params before preparing again. |
-| `recovery_change_unfinished` | `transient` | Prepare | Show the terminal repair command below. |
+| `recovery_change_unfinished` | `transient` | Prepare | Resolve the pending change before preparing again; offer Discard if it persists after reopening. |
 | `recovery_key_exists` | `permanent` | Prepare | Offer to replace the kept key explicitly. |
 | `no_recovery_key` | `permanent` | Prepare | Offer to create instead of replacing. |
-| `recovery_key_unreadable` | `permanent` | Prepare | Show terminal replacement: `ck auth recovery-key create --replace`. |
 | `approval_declined` | `permanent` | Prepare | Stop the flow and show `reason` (e.g. `person` or `backoff`); respect `retry_after_ms` if present. |
 | `approval_unavailable` | `transient` | Prepare | Show `reason` (e.g. `no_presence` or `timeout`) and offer to prepare when approval is available. |
 | `recovery_key_changed` | `permanent` | Prepare | Start over with the vault's current recovery state. |
@@ -7724,7 +7728,6 @@ kept words. “Resolve” means follow the indeterminate-outcome rule below.
 | `recovery_key_mismatch` | `permanent` | Confirm | Discard and prepare again. |
 | `recovery_change_unfinished` | `transient` | Confirm | Resolve; the words may still become usable. |
 | `recovery_key_changed` | `permanent` | Confirm | Discard and prepare again against the current state. |
-| `recovery_key_unreadable` | `permanent` | Confirm | Discard and show terminal replacement: `ck auth recovery-key create --replace`. |
 | `store_error` | `transient` | Confirm | Discard and prepare again after the failure clears. |
 | `operator_carrier_required` | classless route `Error` | Confirm | Retry from the trusted Alfonso desktop route; the request was not consumed. |
 | `not_found` | `permanent` | Confirm | Retry on a live route without `enrollment_token`; the request was not consumed. |
@@ -7736,19 +7739,65 @@ cannot make the words usable.
 **Indeterminate confirm.** A lost confirm reply, confirm's
 `recovery_change_unfinished`, or `request_unknown` after an unanswered confirm
 for the same request means the change may have committed. Keep the words while
-restarting the vault to let startup heal run, then read `ck auth status --json`.
+restarting the vault to let startup heal run, then read `recovery.status`.
 If the post-open status shows the request's id as `recovery_key_id`, keep the
-words. Discard them only when a post-open read shows
+words. If the kept key is unreadable, resolve that state before discarding the
+words. Otherwise, discard them only when a post-open read shows
 `recovery_change_pending: false` and a different id or no id. A status read
 before the next open can show the old id while the change is pending or still
 running; it is not evidence to discard. If the read fails or still shows a
 pending change, continue holding the words. If it is still pending after the
-restart, show the terminal repair command:
-`ck auth recovery-key create --replace --discard-pending`. Doing that repair
-voids the desktop words.
+restart, offer to discard the unfinished change. A successful discard voids the
+discarded change's words, not the previously kept words. The terminal equivalent
+is `ck auth recovery-key create --replace --discard-pending`, which also starts
+a new replacement after the discard.
 
 Pinned frame bodies and a test-only words-to-id sample:
 [recovery-create-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-create-desktop-v1/).
+
+**Status.** Send `{"method":"recovery.status","params":{}}`. This is a read,
+with no computer check and no watch. Read on screen open, after each desktop
+operation and when the route reopens. The successful `result` has exactly these
+fields:
+
+| Field | Value |
+|---|---|
+| `recovery_key_id` | The readable kept key's 32-character lowercase hex id, or `null`. |
+| `recovery_change_pending` | Boolean: an unfinished change exists, even if its pending row cannot be opened. |
+| `recovery_key_unreadable` | Boolean: a confirmed row exists but the vault cannot open it. Its id is `null`. |
+| `kept_at_ms` | Unix milliseconds from the newest keep audit row whose recorded id matches the readable key. Creation, replacement, import and adoption on recovery count; master-key rotation does not. `null` if there is no readable key or no matching audit row. |
+| `fleet_recovery_key_id` | 32 lowercase hex characters when the verified peers agree on a key id, or `null`. |
+| `fleet_recovery_key_conflict` | Boolean: verified peers report different key ids. |
+| `vault_opened_at_ms` | Unix milliseconds when this daemon opened its store; stable until the vault reopens. |
+
+The desktop's `recovery_key_id` is the readable kept key, while `ck auth status`
+reports the last kept id from the audit log without opening the key.
+
+**Discard an unfinished change.** Send
+`{"method":"recovery.key_change_discard","params":{}}`. After admission and
+parameter validation, the vault checks for a pending row. If present, it asks
+the supervisor for the same `operator.confirm` as prepare, with summary
+`Discard this vault's unfinished recovery key change`. After confirmation, it
+takes the recovery change lock and checks the store lease. It restores the
+wrap for the confirmed key if it can open that key. The pending deletion and
+`recovery_key_change_discarded` audit row (actor `operator_app:alfonso-desktop`)
+commit together. No new key is created. If the pending row has already gone
+after approval, nothing is changed and the operation still succeeds. The reply
+is the same object as status, read after repair.
+
+| Code | Class | Operation | What the app does |
+|---|---|---|---|
+| `operator_carrier_required` | classless route `Error` | Status, Discard | Retry from the trusted Alfonso desktop route. |
+| `not_found` | `permanent` | Status, Discard | Retry on a live route without `enrollment_token`. |
+| `invalid_params` | `permanent` | Status, Discard | Retry with exactly `{}`. |
+| `store_error` | `transient` | Status | Retry after the read failure clears. |
+| `no_recovery_change` | `permanent` | Discard | Resolve by reading status; there is no pending change to discard. |
+| `approval_declined` | `permanent` | Discard | Resolve by leaving the change untouched; show `reason` and respect `retry_after_ms` if present. |
+| `approval_unavailable` | `transient` | Discard | Retry after approval is available; show `reason`. |
+| `recovery_change_unfinished` | `transient` | Discard | Resolve by reading status from the current vault process; this process lost its writer lease. |
+| `store_error` | `transient` | Discard | Resolve by reading status before retrying; the discard may already have committed. |
+
+Pinned frame bodies: [recovery-status-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-status-desktop-v1/).
 
 ## 20. `operator.op` — desktop vault operations
 

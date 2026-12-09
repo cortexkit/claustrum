@@ -1364,6 +1364,7 @@ pub fn payload_hash(payload: &[u8]) -> [u8; 32] {
 /// the single-writer lease and carries the fence epoch.
 pub struct EncryptedStore {
     store: SqliteStore,
+    opened_at_ms: i64,
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
@@ -2036,12 +2037,14 @@ impl EncryptedStore {
     }
 
     fn from_open_store(store: SqliteStore, key: MasterKey, audit_key: Zeroizing<[u8; 32]>) -> Self {
+        let opened_at_ms = now_ms();
         let key_id = key.key_id();
         let gates = store
             .with_conn(store_agent_secrets::mapping_gates_from_conn)
             .ok();
         EncryptedStore {
             store,
+            opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
@@ -2101,6 +2104,29 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)?
     }
 
+    /// Read comparison data for a prepared change from the same sealed row used to check readability.
+    pub fn confirmed_recovery_key_state(
+        &self,
+    ) -> Result<recovery::ConfirmedRecoveryKeyState, recovery::RecoveryRowError> {
+        self.store
+            .with_conn(|conn| Ok(recovery::confirmed_recovery_key_state(conn, &self.key)))
+            .map_err(StoreOpError::from)?
+    }
+
+    /// Read recovery status with the vault's live key, without exposing either key to callers.
+    pub fn live_recovery_status(
+        &self,
+        data_dir: &std::path::Path,
+        fleet: (Option<&str>, bool),
+    ) -> std::io::Result<recovery::RecoveryStatus> {
+        recovery::read_status_with_context(data_dir, fleet, Some(&self.key))
+    }
+
+    /// Wall-clock timestamp in milliseconds when this store instance opened.
+    pub fn opened_at_ms(&self) -> i64 {
+        self.opened_at_ms
+    }
+
     /// Durably publish this store's master-key wrap for a staged recovery change.
     pub fn publish_recovery_wrap(
         &self,
@@ -2115,7 +2141,17 @@ impl EncryptedStore {
         &self,
         data_dir: &std::path::Path,
     ) -> std::io::Result<()> {
-        recovery::repair_pending_change(data_dir, self, &self.key)
+        self.repair_pending_recovery_change_as(data_dir, recovery::RecoveryChangeActor::OfflineCli)
+    }
+
+    /// Repair a pending recovery change and attribute the audit record to the operator.
+    pub fn repair_pending_recovery_change_as(
+        &self,
+        data_dir: &std::path::Path,
+        actor: recovery::RecoveryChangeActor,
+    ) -> std::io::Result<()> {
+        self.with_recovery_transaction(|tx| tx.repair_pending(data_dir, actor))
+            .map_err(std::io::Error::other)
     }
 
     /// Whether a fenced write has ever been rejected on this store instance because

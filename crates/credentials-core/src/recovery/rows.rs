@@ -1,13 +1,14 @@
 //! Name-bound storage for kept and in-flight recovery keys.
 
-use super::{recovery_key_id, RecoveryKey, ENTROPY_BYTES};
+use super::{recovery_key_id, write_wrap_file, RecoveryKey, ENTROPY_BYTES};
 use crate::audit::{AlarmReason, AuditCtx, AuditEntry, AuditOp, AuditRecord};
 use crate::envelope::{self, RecordBinding};
 use crate::store::{append_audit_tx, StoreOpError};
 use crate::MasterKey;
 use cortexkit_store::StoreError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::fmt;
+use sha2::{Digest, Sha256};
+use std::{fmt, path::Path};
 use zeroize::Zeroizing;
 
 pub(super) const RECOVERY_KEY_ROW: &str = "recovery_key";
@@ -47,12 +48,29 @@ pub struct PendingRecoveryKey {
     pub key: RecoveryKey,
 }
 
-/// Who confirmed or adopted a kept recovery key.
+/// Who kept a recovery key or explicitly discarded an unfinished change.
 #[derive(Clone, Copy)]
 pub enum RecoveryChangeActor {
     OfflineCli,
     Vault,
     AlfonsoDesktop,
+}
+
+impl RecoveryChangeActor {
+    fn audit_context(self, op: AuditOp) -> AuditCtx<'static> {
+        let admin = AuditCtx::admin(op);
+        match self {
+            Self::OfflineCli => admin,
+            Self::Vault => AuditCtx {
+                actor: "vault",
+                ..admin
+            },
+            Self::AlfonsoDesktop => AuditCtx {
+                actor: "operator_app:alfonso-desktop",
+                ..admin
+            },
+        }
+    }
 }
 
 /// Audit events that do not themselves keep a new recovery key.
@@ -126,15 +144,42 @@ pub fn read_recovery_key(
     conn: &Connection,
     master_key: &MasterKey,
 ) -> Result<Option<RecoveryKey>, RecoveryRowError> {
-    read_secret(conn, master_key, RECOVERY_KEY_ROW)?
-        .map(|plain| {
-            let bytes = plain
-                .as_slice()
-                .try_into()
-                .map_err(|_| RecoveryRowError::Unreadable)?;
-            Ok(RecoveryKey::new(bytes))
-        })
+    read_sealed(conn, RECOVERY_KEY_ROW)?
+        .map(|blob| open_recovery_key(master_key, &blob))
         .transpose()
+}
+
+fn open_recovery_key(master_key: &MasterKey, blob: &[u8]) -> Result<RecoveryKey, RecoveryRowError> {
+    let plain = open_row(master_key, RECOVERY_KEY_ROW, blob)?;
+    let bytes = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| RecoveryRowError::Unreadable)?;
+    Ok(RecoveryKey::new(bytes))
+}
+
+/// Comparison data for the confirmed row, without exposing sealed bytes or key material.
+#[derive(PartialEq, Eq)]
+pub enum ConfirmedRecoveryKeyState {
+    NoKey,
+    Readable(String),
+    Unreadable([u8; 32]),
+}
+
+pub(crate) fn confirmed_recovery_key_state(
+    conn: &Connection,
+    master_key: &MasterKey,
+) -> Result<ConfirmedRecoveryKeyState, RecoveryRowError> {
+    let Some(blob) = read_sealed(conn, RECOVERY_KEY_ROW)? else {
+        return Ok(ConfirmedRecoveryKeyState::NoKey);
+    };
+    match open_recovery_key(master_key, &blob) {
+        Ok(key) => Ok(ConfirmedRecoveryKeyState::Readable(recovery_key_id(&key))),
+        Err(RecoveryRowError::Unreadable) => Ok(ConfirmedRecoveryKeyState::Unreadable(
+            Sha256::digest(blob).into(),
+        )),
+        Err(error) => Err(error),
+    }
 }
 
 /// Open the pending change for heal or read-only recovery preflight, preserving its op byte.
@@ -161,19 +206,26 @@ fn read_secret(
     master_key: &MasterKey,
     name: &str,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, RecoveryRowError> {
-    let sealed: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT envelope FROM vault_secrets WHERE name = ?1",
-            [name],
-            |r| r.get(0),
-        )
-        .optional()?;
-    sealed
-        .map(|blob| {
-            envelope::open(master_key, &blob, &binding(name))
-                .map_err(|_| RecoveryRowError::Unreadable)
-        })
+    read_sealed(conn, name)?
+        .map(|blob| open_row(master_key, name, &blob))
         .transpose()
+}
+
+fn read_sealed(conn: &Connection, name: &str) -> rusqlite::Result<Option<Vec<u8>>> {
+    conn.query_row(
+        "SELECT envelope FROM vault_secrets WHERE name = ?1",
+        [name],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn open_row(
+    master_key: &MasterKey,
+    name: &str,
+    blob: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, RecoveryRowError> {
+    envelope::open(master_key, blob, &binding(name)).map_err(|_| RecoveryRowError::Unreadable)
 }
 
 /// Replace the confirmed row's envelope without sealing it, so tests can model row damage.
@@ -275,6 +327,30 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         Ok(())
     }
 
+    pub(crate) fn repair_pending(
+        &self,
+        data_dir: &Path,
+        actor: RecoveryChangeActor,
+    ) -> Result<(), RecoveryRowError> {
+        if !has_pending_recovery_key(self.tx)? {
+            return Ok(());
+        }
+        // Keep the wrap write inside the fenced transaction so a stale writer cannot
+        // overwrite the new writer's wrap. Make it durable before deleting pending state.
+        match read_recovery_key(self.tx, self.master_key) {
+            Ok(Some(confirmed)) => write_wrap_file(data_dir, &confirmed, self.master_key)
+                .map_err(|error| StoreOpError::Store(error.to_string()))?,
+            Ok(None) | Err(RecoveryRowError::Unreadable) => (),
+            Err(error) => return Err(error),
+        }
+        self.discard_pending()?;
+        self.append_record(
+            actor.audit_context(AuditOp::RecoveryKeyChangeDiscarded),
+            None,
+        )?;
+        Ok(())
+    }
+
     /// Adopt the key that opened a restored wrap and audit the adoption. The recovery caller
     /// can append `RecoveryAudit::Used` and discard pending state in the same transaction.
     pub fn keep_key(
@@ -317,7 +393,7 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                 recovery_key_id(key),
             ),
         };
-        self.append_record(ctx, id)
+        self.append_record(ctx, Some(id))
     }
 
     fn audit_kept_key(
@@ -326,29 +402,24 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         actor: RecoveryChangeActor,
         key: &RecoveryKey,
     ) -> Result<AuditEntry, RecoveryRowError> {
-        let admin = AuditCtx::admin(change.audit_op());
-        let ctx = match actor {
-            RecoveryChangeActor::OfflineCli => admin,
-            RecoveryChangeActor::Vault => AuditCtx {
-                actor: "vault",
-                ..admin
-            },
-            RecoveryChangeActor::AlfonsoDesktop => AuditCtx {
-                actor: "operator_app:alfonso-desktop",
-                ..admin
-            },
-        };
-        self.append_record(ctx, recovery_key_id(key))
+        self.append_record(
+            actor.audit_context(change.audit_op()),
+            Some(recovery_key_id(key)),
+        )
     }
 
-    fn append_record(&self, ctx: AuditCtx<'_>, id: String) -> Result<AuditEntry, RecoveryRowError> {
+    fn append_record(
+        &self,
+        ctx: AuditCtx<'_>,
+        id: Option<String>,
+    ) -> Result<AuditEntry, RecoveryRowError> {
         Ok(append_audit_tx(
             self.tx,
             self.audit_key,
             &AuditRecord {
                 op: ctx.op,
                 credential_id: None,
-                payload_hash: Some(id),
+                payload_hash: id,
                 actor: ctx.actor.into(),
                 alarm: ctx.alarm,
             },

@@ -430,14 +430,16 @@ struct StatusSafetyJson<'a> {
 pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     let inventory = parse_inventory(&result)?;
-    // Both status paths read local recovery state from the same plaintext snapshot.
-    // Only the live daemon can supply a verified fingerprint from the fleet.
-    let recovery = credentials_core::recovery::read_status(&global.data_dir)
-        .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
-    let fleet_recovery_key_conflict = result["fleet_recovery_key_conflict"].as_bool() == Some(true);
-    let fleet_recovery_key_id = result["fleet_recovery_key_id"].as_str().filter(|id| {
-        !fleet_recovery_key_conflict && credentials_core::federation::is_lower_hex_16_bytes(id)
-    });
+    let recovery = credentials_core::recovery::read_status_with_fleet(
+        &global.data_dir,
+        (
+            result["fleet_recovery_key_id"].as_str(),
+            result["fleet_recovery_key_conflict"].as_bool() == Some(true),
+        ),
+    )
+    .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let fleet_recovery_key_conflict = recovery.fleet_key_conflict;
+    let fleet_recovery_key_id = recovery.fleet_key_id.as_deref();
 
     let status = result["status"].as_str().unwrap_or("unknown");
     let total = result["credentials_total"].as_u64().unwrap_or(0);

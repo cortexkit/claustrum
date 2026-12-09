@@ -18,6 +18,11 @@ use subc_protocol::{Frame, FrameType};
 const SAMPLE_REQUEST_ID: &str = "00000000000000000000000000000001";
 const SAMPLE_KEY_ID: &str = "00000000000000000000000000000002";
 const SAMPLE_EXPIRY_MS: u64 = 1_800_000_600_000;
+// Replaced by unreadable-replace.prepare.json and unreadable-replace.recovery_key_changed.json in recovery-status-desktop-v1.
+const SUPERSEDED: &[&str] = &[
+    "prepare.recovery_key_unreadable.json",
+    "confirm.recovery_key_unreadable.json",
+];
 
 #[derive(Default)]
 struct Samples(BTreeMap<String, Vec<u8>>);
@@ -78,9 +83,17 @@ impl Samples {
             }
         };
         let mut checksums = String::new();
-        for (name, bytes) in self.0 {
+        let mut bodies = self.0;
+        for &name in SUPERSEDED {
+            assert!(bodies
+                .insert(name.into(), fs::read(dir.join(name)).unwrap())
+                .is_none());
+        }
+        for (name, bytes) in bodies {
             writeln!(checksums, "{:x}  {name}", Sha256::digest(&bytes)).unwrap();
-            compare_or_emit(&name, &bytes);
+            if !SUPERSEDED.contains(&name.as_str()) {
+                compare_or_emit(&name, &bytes);
+            }
         }
         compare_or_emit("SHA256SUMS", checksums.as_bytes());
     }
@@ -203,21 +216,29 @@ async fn capture_store_refusals(
     // Change only the isolated fixture database, between requests. The daemon
     // still performs the real preflight and confirm reads under its own lease.
     for (code, class, change, restore) in [
-        ("recovery_change_unfinished", "transient",
-         "INSERT INTO vault_secrets (name, key_id, envelope)
+        (
+            "recovery_change_unfinished",
+            "transient",
+            "INSERT INTO vault_secrets (name, key_id, envelope)
           SELECT 'recovery_key_pending', key_id, X'00' FROM saved_recovery;",
-         "DELETE FROM vault_secrets WHERE name = 'recovery_key_pending';"),
-        ("recovery_key_unreadable", "permanent",
-         "UPDATE vault_secrets SET envelope = X'00' WHERE name = 'recovery_key';",
-         "UPDATE vault_secrets SET envelope = (SELECT envelope FROM saved_recovery) WHERE name = 'recovery_key';"),
-        ("store_error", "transient",
-         "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope;",
-         "ALTER TABLE vault_secrets RENAME COLUMN unavailable_envelope TO envelope;"),
+            "DELETE FROM vault_secrets WHERE name = 'recovery_key_pending';",
+        ),
+        (
+            "store_error",
+            "transient",
+            "ALTER TABLE vault_secrets RENAME COLUMN envelope TO unavailable_envelope;",
+            "ALTER TABLE vault_secrets RENAME COLUMN unavailable_envelope TO envelope;",
+        ),
     ] {
         let prepared = daemon.prepare(route, true, replace).await;
         db.execute_batch(change).unwrap();
         samples.refusal("Prepare", code, class, daemon.call(route, replace).await);
-        samples.refusal("Confirm", code, class, daemon.call(route, &prepared.confirm_request()).await);
+        samples.refusal(
+            "Confirm",
+            code,
+            class,
+            daemon.call(route, &prepared.confirm_request()).await,
+        );
         db.execute_batch(restore).unwrap();
     }
 }

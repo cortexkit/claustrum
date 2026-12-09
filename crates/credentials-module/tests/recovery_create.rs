@@ -668,15 +668,21 @@ fn recovery_create_repairs_the_confirmed_wrap_before_pending_delete_and_new_word
             };
             // Neither cut has reached the step that writes words or a public id.
             assert!(screen.expose().lines().eq([kind.diagnostic(), expected]));
+            let after_audit = vault.audit();
             if verb == "DELETE" {
                 assert!(vault.rows() == confirmed_and_pending);
+                assert!(after_audit == audit);
             } else {
                 assert!(!recovery::has_pending_recovery_key(&vault.read_only()).unwrap());
                 assert!(vault.rows().into_iter().eq(confirmed_and_pending
                     .into_iter()
                     .filter(|(name, _, _)| name != "recovery_key_pending")));
+                let (discarded, prior) = after_audit.split_last().unwrap();
+                assert!(prior == audit);
+                assert_eq!(discarded.op, AuditOp::RecoveryKeyChangeDiscarded.as_str());
+                assert_eq!(discarded.actor, "offline-cli");
+                assert!(discarded.payload_hash.is_none());
             }
-            assert!(vault.audit() == audit);
             assert!(
                 obsolete.exists(),
                 "pruning is after successful confirmation"

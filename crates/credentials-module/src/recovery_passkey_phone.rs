@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     fmt,
+    future::Future,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -14,13 +15,21 @@ use credentials_core::{
         statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload, Statement,
         REQUEST_LIFETIME_MS,
     },
-    store::EncryptedStore,
+    recovery::recovery_key_id,
+    store::{EncryptedStore, SecretHomeRole},
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use tokio::{sync::Notify, time::Instant as OpDeadline};
 
-use crate::{recovery_passkey_route as passkey_file, RouteEpochs};
+use crate::{
+    access_cingulate::Cingulate,
+    admin_surface::{refused, AdminOutcome, PhoneRecoveryAdmin},
+    federation::{self, Lookup, OutboundClient},
+    recovery_passkey_route as passkey_file,
+    secret_phone::broker_action_clock,
+    RouteEpochs,
+};
 
 const PHONE_FILINGS_MAX: usize = 4;
 const PHONE_OPEN_MAX: usize = 4;
@@ -50,13 +59,190 @@ impl Refusal {
         }
     }
 
-    fn body(self) -> Value {
-        let class = match self {
+    fn class(self) -> &'static str {
+        match self {
             Self::Unknown | Self::ApprovalInvalid => "permanent",
             Self::Busy | Self::InProgress | Self::CardUnavailable | Self::StoreError => "transient",
-        };
-        json!({"error": {"code": self.code(), "class": class}})
+        }
     }
+
+    fn body(self) -> Value {
+        json!({"error": {"code": self.code(), "class": self.class()}})
+    }
+
+    fn admin(self) -> AdminOutcome {
+        refused(self.code(), self.class(), None)
+    }
+}
+
+#[async_trait::async_trait]
+impl PhoneRecoveryAdmin for PhoneRequests {
+    async fn request_file(
+        self: Arc<Self>,
+        store: &Arc<EncryptedStore>,
+        outbound: Option<&OutboundClient>,
+        deadline: OpDeadline,
+    ) -> AdminOutcome {
+        match request_phone_file(store, &self, outbound, deadline).await {
+            Ok(request) => AdminOutcome::Ok(json!(request)),
+            Err(refusal) => refusal,
+        }
+    }
+
+    fn request_status(&self, request_id: &str) -> AdminOutcome {
+        if !is_lower_hex_id(request_id) {
+            return refused("invalid_params", "permanent", None);
+        }
+        let outcome = match self.status(request_id) {
+            Ok(Status::Pending) => "pending",
+            Ok(Status::Sealing) => "sealing",
+            Ok(Status::Saved) => "saved",
+            Ok(Status::Declined) => "declined",
+            Ok(Status::Expired) => "expired",
+            Ok(Status::Failed(code)) => {
+                return AdminOutcome::Ok(json!({"outcome":"failed", "code":code}))
+            }
+            Err(error) => return error.admin(),
+        };
+        AdminOutcome::Ok(json!({"outcome":outcome}))
+    }
+}
+
+async fn request_phone_file(
+    store: &Arc<EncryptedStore>,
+    requests: &Arc<PhoneRequests>,
+    outbound: Option<&OutboundClient>,
+    deadline: OpDeadline,
+) -> Result<Request, AdminOutcome> {
+    let clock = broker_action_clock();
+    let key_id = request_store_read(store, deadline, |store| {
+        passkey_file::read_key(store)
+            .map(|key| recovery_key_id(&key))
+            .map_err(|error| {
+                let (code, class) = error.parts();
+                refused(code, class, None)
+            })
+    })
+    .await??;
+
+    let phone_unavailable = || refused("phone_unavailable", "transient", None);
+    if store.cached_mapping_gates() != Some((true, Some(true))) {
+        return Err(phone_unavailable());
+    }
+
+    match request_store_read(store, deadline, EncryptedStore::secret_home_role).await? {
+        SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
+        SecretHomeRole::Remote { home_member } => {
+            return Err(refused(
+                "secret_home_elsewhere",
+                "permanent",
+                Some(&home_member),
+            ));
+        }
+        SecretHomeRole::RemoteSetupIncomplete { self_member } => {
+            return Err(refused(
+                "remote_setup_incomplete",
+                "permanent",
+                self_member.as_deref(),
+            ));
+        }
+        SecretHomeRole::StoreError => return Err(Refusal::StoreError.admin()),
+    }
+
+    let roster = request_await(
+        deadline,
+        federation::callosum_lookup(outbound, "callosum.paired_devices_read", deadline),
+    )
+    .await?;
+    let body = roster.as_ref().map_err(|_| phone_unavailable())?;
+    let devices = body
+        .get("devices")
+        .and_then(Value::as_array)
+        .ok_or_else(phone_unavailable)?;
+    let pairings: Vec<_> = devices
+        .iter()
+        .filter_map(|device| {
+            if device.get("class")?.as_str()? != "phone" {
+                return None;
+            }
+            let fingerprint = device.get("fingerprint")?.as_str()?.to_owned();
+            if !is_lower_hex_id(&fingerprint) {
+                return None;
+            }
+            let Lookup::Found(pairing) =
+                federation::lookup_paired_device(&roster, &format!("fed-phone:{fingerprint}"))
+            else {
+                return None;
+            };
+            Some((fingerprint, pairing))
+        })
+        .collect();
+    let registered = request_store_read(store, deadline, move |store| {
+        for (fingerprint, pairing) in pairings {
+            if OpDeadline::now() >= deadline {
+                return Err(Refusal::CardUnavailable.admin());
+            }
+            if store
+                .secret_phone_keys_registered(&fingerprint, &pairing)
+                .map_err(|_| Refusal::StoreError.admin())?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await??;
+    if !registered {
+        return Err(phone_unavailable());
+    }
+
+    let Lookup::Found(computer) = federation::decode_self_member(body) else {
+        return Err(refused("computer_unavailable", "transient", None));
+    };
+    let cingulate = Cingulate::new(outbound.ok_or_else(|| Refusal::CardUnavailable.admin())?);
+    let filing = requests
+        .insert(key_id, &computer, clock(), deadline)
+        .map_err(Refusal::admin)?;
+    cingulate
+        .file_phone(filing, deadline)
+        .await
+        .map_err(Refusal::admin)
+}
+
+async fn request_store_read<T: Send + 'static>(
+    store: &Arc<EncryptedStore>,
+    deadline: OpDeadline,
+    read: impl FnOnce(&EncryptedStore) -> T + Send + 'static,
+) -> Result<T, AdminOutcome> {
+    let store = Arc::clone(store);
+    request_await(deadline, async move {
+        // A running blocking read may finish after timeout. It has no request table
+        // or outbound client, so it cannot insert or file after the caller gives up.
+        tokio::task::spawn_blocking(move || read(&store)).await
+    })
+    .await?
+    .map_err(|_| Refusal::StoreError.admin())
+}
+
+async fn request_await<T>(
+    deadline: OpDeadline,
+    future: impl Future<Output = T>,
+) -> Result<T, AdminOutcome> {
+    if OpDeadline::now() < deadline {
+        if let Ok(result) = tokio::time::timeout_at(deadline, future).await {
+            if OpDeadline::now() < deadline {
+                return Ok(result);
+            }
+        }
+    }
+    Err(Refusal::CardUnavailable.admin())
+}
+
+fn is_lower_hex_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) async fn seal(
@@ -309,8 +495,6 @@ impl PhoneRequests {
         (now, table)
     }
 
-    // Used by recovery.passkey_phone_request after the store and Callosum checks.
-    #[allow(dead_code)]
     pub(crate) fn insert(
         self: &Arc<Self>,
         recovery_key_id: String,
@@ -400,8 +584,6 @@ impl PhoneRequests {
         })
     }
 
-    // Used by recovery.passkey_phone_status to read the outcome without a store call.
-    #[allow(dead_code)]
     pub(crate) fn status(&self, request_id: &str) -> Result<Status, Refusal> {
         let (_, table) = self.lock();
         let entry = &table.entries[table.find(request_id).ok_or(Refusal::Unknown)?];
@@ -667,6 +849,572 @@ fn draw_request() -> Result<([u8; 16], [u8; 32]), Refusal> {
     rng.fill(&mut id).map_err(|_| Refusal::StoreError)?;
     rng.fill(&mut prf_input).map_err(|_| Refusal::StoreError)?;
     Ok((id, prf_input))
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+    use crate::{
+        admin_surface::REQUEST_OP_LIMIT,
+        operator_confirmation::{confirmed, StandIn},
+        operator_op_tests::Rig,
+        tests::federation_fixture_support::{
+            self as support, poll_once, resolved_after_advance, wait_for_signal, Held, Ledger,
+            Reply, SharedCallosumStandIn,
+        },
+        OP_ADMIN_OP,
+    };
+    use credentials_core::{
+        admin_ops::ADMIN_OP_SCHEMA_V2,
+        audit::{AuditCtx, AuditOp},
+        recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
+        test_support::TestTempDir,
+    };
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+    use subc_protocol::{Frame, FrameType, Principal};
+
+    const REQUEST: &str = "recovery.passkey_phone_request";
+    const STATUS: &str = "recovery.passkey_phone_status";
+    const ROSTER: &str = "callosum.paired_devices_read";
+    const FILE: &str = "consent.request";
+    const PHONE: &str = "fedcba9876543210fedcba9876543210";
+    const HOME: &str = "fed-computer:22222222222222222222222222222222";
+    const ID: &str = "00112233445566778899aabbccddeeff";
+
+    fn request_body() -> Value {
+        json!({"op": REQUEST, "v": ADMIN_OP_SCHEMA_V2})
+    }
+
+    fn signing_key() -> SigningKey {
+        SigningKey::from_slice(&[0x72; 32]).unwrap()
+    }
+
+    fn card_reply() -> Reply {
+        Reply::Ok(json!({"elicitation_id":"phone-card"}))
+    }
+
+    fn paired_devices(pairing: &str, with_self: bool) -> Value {
+        let mut reply =
+            json!({"devices":[{"class":"phone", "fingerprint":PHONE, "pairing_id":pairing}]});
+        if with_self {
+            reply["self"] = json!({"static_public_key_hex": "ab".repeat(32)});
+        }
+        reply
+    }
+
+    struct Fixture {
+        rig: Arc<Rig>,
+        stand: SharedCallosumStandIn,
+        _root: TestTempDir,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let rig = Arc::new(Rig::new(vec![]));
+            let root = support::temp_root("phone-admin");
+            let stand = SharedCallosumStandIn::start(&root).await;
+            assert!(rig.admin.home().attach_outbound(OutboundClient::for_daemon(
+                stand.connection_file(),
+                "claustrum",
+                Some("phone-admin"),
+            )));
+            assert!(rig
+                .admin
+                .attach_phone_requests(rig.routes.phone_requests().clone()));
+            let f = Self {
+                rig,
+                stand,
+                _root: root,
+            };
+            f.rig.bind_desktop().await;
+            f.rig
+                .store
+                .set_secret_phone_mapping_audited(
+                    true,
+                    AuditCtx::admin(AuditOp::SecretPhoneGateSet),
+                )
+                .unwrap();
+            f.member_mapping(true);
+            let approval = signing_key().verifying_key().to_encoded_point(false);
+            f.rig.db().execute(
+                "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
+                 VALUES (?1, 'pair-A', zeroblob(32), ?2, 0)",
+                rusqlite::params![PHONE, approval.as_bytes()],
+            ).unwrap();
+            f.answer(ROSTER, Reply::Ok(paired_devices("pair-A", true)));
+            f.answer(FILE, card_reply());
+            f
+        }
+
+        fn table(&self) -> &Arc<PhoneRequests> {
+            self.rig.routes.phone_requests()
+        }
+
+        fn answer(&self, method: &str, reply: Reply) {
+            self.stand.answer(support::TARGET_MODULE, method, reply);
+        }
+
+        fn member_mapping(&self, enabled: bool) {
+            self.rig
+                .store
+                .set_federation_member_mapping_audited(
+                    enabled,
+                    AuditCtx::admin(AuditOp::FederationGateSet),
+                )
+                .unwrap();
+        }
+
+        fn install_key(&self) -> String {
+            let key = RecoveryKey::new([7; 32]);
+            self.rig
+                .store
+                .stage_recovery_key(RecoveryChange::Created, &key)
+                .unwrap();
+            self.rig
+                .store
+                .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+                .unwrap();
+            recovery_key_id(&key)
+        }
+
+        async fn call(&self, body: Value) -> Frame {
+            wait_for_signal(call_admin(&self.rig, body)).await
+        }
+
+        async fn status(&self, id: &str) -> Frame {
+            self.call(json!({"op": STATUS, "v": ADMIN_OP_SCHEMA_V2, "request_id": id}))
+                .await
+        }
+
+        fn launch(&self) -> tokio::task::JoinHandle<Frame> {
+            let rig = Arc::clone(&self.rig);
+            tokio::spawn(async move { call_admin(&rig, request_body()).await })
+        }
+
+        async fn launch_cancellable(&self) -> tokio::task::JoinHandle<AdminOutcome> {
+            let p = self.rig.signed_admin_params(&request_body()).await;
+            let admin = Arc::clone(&self.rig.admin);
+            tokio::spawn(async move {
+                // Aborting this task cancels execute_as, not just a caller waiting for its reply.
+                admin
+                    .execute_as(
+                        7,
+                        1,
+                        Some(&Principal::Direct),
+                        p["op_body"].as_str().unwrap().as_bytes(),
+                        p["tag_hex"].as_str().unwrap(),
+                    )
+                    .await
+            })
+        }
+
+        fn filings(&self) -> Vec<Value> {
+            self.stand
+                .ledger()
+                .into_iter()
+                .filter_map(|row| match row {
+                    Ledger::Request {
+                        target,
+                        method,
+                        params,
+                    } if target == "cingulate" && method == FILE => Some(params),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn latest_statement(&self) -> String {
+            self.filings().last().unwrap()["vault_recovery_passkey"]["statement_b64url"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        fn hold_filing(&self) -> Held {
+            let held = Held::new();
+            self.answer(FILE, Reply::Hold(held.clone()));
+            held
+        }
+    }
+
+    async fn call_admin(rig: &Rig, body: Value) -> Frame {
+        rig.request(OP_ADMIN_OP, rig.signed_admin_params(&body).await)
+            .await
+    }
+
+    fn result(frame: Frame) -> Value {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["result"].clone()
+    }
+
+    fn assert_refused(frame: Frame, reason: &str) {
+        assert_eq!(frame.header.ty, FrameType::Error, "expected {reason}");
+        let error: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(error["code"], "admin_refused");
+        assert_eq!(error["message"], reason);
+    }
+
+    fn seal_params(statement: &str) -> Value {
+        use credentials_core::{recovery::passkey_phone::seal_payload_for_test, secret::Secret};
+        let bytes = BASE64_URL_SAFE_NO_PAD.decode(statement).unwrap();
+        let statement = Statement::decode(statement).unwrap();
+        let hash = statement_sha256(&bytes);
+        let payload = seal_payload_for_test(
+            &BASE64_URL_SAFE_NO_PAD
+                .decode(&statement.kem_public_b64url)
+                .unwrap(),
+            &hash,
+            vec![1, 0, 3],
+            &[3; 24],
+            &Secret::new([19; 32]),
+        )
+        .unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let envelope = serde_json::to_vec(&json!({
+            "decision":"allow", "device_fingerprint":PHONE, "issued_at_ms":statement.issued_at_ms,
+            "payload_sha256":hex(&payload.sha256()), "request_id":statement.request_id,
+            "statement_sha256":hex(&hash), "v":"ck-vault-recovery-passkey-envelope/v1",
+        }))
+        .unwrap();
+        let signature: Signature = signing_key().sign(&envelope);
+        json!({
+            "envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(&envelope),
+            "signature_b64url":BASE64_URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
+            "credential_id_b64url":BASE64_URL_SAFE_NO_PAD.encode(payload.credential_id()),
+            "kem_ciphertext_b64url":BASE64_URL_SAFE_NO_PAD.encode(payload.kem_ciphertext()),
+            "sealed_prf_b64url":BASE64_URL_SAFE_NO_PAD.encode(payload.sealed_prf()),
+        })
+    }
+
+    async fn seal_statement(f: &Fixture, statement: &str, params: &Value) -> Result<Value, Value> {
+        let approval = signing_key().verifying_key().to_encoded_point(false);
+        let issued = Statement::decode(statement).unwrap().issued_at_ms as i64;
+        seal(
+            Arc::clone(&f.rig.store),
+            &f.rig.routes,
+            PHONE,
+            SealParams::parse(params).unwrap(),
+            approval.as_bytes().to_vec(),
+            || issued,
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admin_request_and_status_do_not_confirm_or_write() {
+        let f = Fixture::new().await;
+        let key_id = f.install_key();
+        let desktop = StandIn::attach(&f.rig.admin, Ok(confirmed()), None);
+        let store_observation = || {
+            let db = f.rig.db();
+            let bytes = std::fs::read(db.path().unwrap()).unwrap();
+            (
+                ring::digest::digest(&ring::digest::SHA256, &bytes)
+                    .as_ref()
+                    .to_vec(),
+                f.rig.store.audit_tip().unwrap(),
+                f.rig.store.verify_audit_chain().unwrap(),
+            )
+        };
+        let before = store_observation();
+        let reply = result(f.call(request_body()).await);
+        let statement = Statement::decode(&f.latest_statement()).unwrap();
+        let Lookup::Found(computer) =
+            federation::decode_self_member(&paired_devices("pair-A", true))
+        else {
+            panic!("the stand-in supplied a self key");
+        };
+        assert_eq!(statement.computer, computer);
+        assert_eq!(
+            reply,
+            json!({"request_id":statement.request_id, "recovery_key_id":key_id,
+            "expires_at_ms":statement.expires_at_ms})
+        );
+        assert_eq!(
+            f.filings(),
+            vec![json!({"kind":"vault_recovery_passkey",
+            "vault_recovery_passkey":{"statement_b64url":f.latest_statement()}})]
+        );
+        assert_eq!(store_observation(), before);
+
+        let outbound_before = f.stand.ledger().len();
+        assert_eq!(
+            result(f.status(&statement.request_id).await),
+            json!({"outcome":"pending"})
+        );
+        assert_refused(
+            f.status("00112233445566778899AABBCCDDEEFF").await,
+            "invalid_params/permanent",
+        );
+        assert_refused(f.status(ID).await, "request_unknown/permanent");
+        assert_eq!(f.stand.ledger().len(), outbound_before);
+        assert_eq!(store_observation(), before);
+        assert!(desktop.requests.lock().unwrap().is_empty());
+
+        let manifest = crate::manifest("claustrum", None);
+        let crate::ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0]
+        else {
+            panic!("expected a management surface");
+        };
+        for op in [REQUEST, STATUS] {
+            assert!(!operations.iter().any(|entry| entry.name == op));
+            // The route resolver has no entry for either name. The fixture injects a
+            // request on an existing bind, bypassing that resolver and its not_found.
+            let raw = f.rig.request(op, json!({})).await;
+            assert_eq!(raw.header.ty, FrameType::Error);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw.body).unwrap()["code"],
+                "unknown_method"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admin_request_checks_key_gates_role_pairing_and_self_in_order() {
+        let f = Fixture::new().await;
+        f.member_mapping(false);
+        assert_refused(f.call(request_body()).await, "no_recovery_key/permanent");
+        f.rig
+            .store
+            .stage_recovery_key(RecoveryChange::Created, &RecoveryKey::new([7; 32]))
+            .unwrap();
+        assert_refused(
+            f.call(request_body()).await,
+            "recovery_change_unfinished/transient",
+        );
+        f.rig
+            .store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        f.rig
+            .store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        let set_role = |home| {
+            f.rig
+                .store
+                .set_secret_home_audited(home, AuditCtx::admin(AuditOp::SecretHomeSet))
+                .unwrap()
+        };
+        set_role(Some(HOME));
+        assert_refused(f.call(request_body()).await, "phone_unavailable/transient");
+        f.member_mapping(true);
+        assert_refused(
+            f.call(request_body()).await,
+            &format!("secret_home_elsewhere/permanent: remedy_member={HOME}"),
+        );
+        assert!(f.stand.methods("callosum").is_empty());
+        set_role(None);
+
+        for (reply, reason) in [
+            (
+                Reply::RouteRefusal("fed_not_ready".into()),
+                "phone_unavailable/transient",
+            ),
+            (
+                Reply::Ok(paired_devices("stale", false)),
+                "phone_unavailable/transient",
+            ),
+            (
+                Reply::Ok(paired_devices("pair-A", false)),
+                "computer_unavailable/transient",
+            ),
+        ] {
+            f.answer(ROSTER, reply);
+            assert_refused(f.call(request_body()).await, reason);
+        }
+        assert_eq!(f.stand.methods("callosum"), vec![ROSTER; 3]);
+        assert!(f.filings().is_empty());
+        assert!(f.table().lock().1.entries.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn phone_request_deadline_includes_lookup_and_filing() {
+        let f = Fixture::new().await;
+        f.install_key();
+        for overrun in [false, true] {
+            let roster = Held::new();
+            f.answer(ROSTER, Reply::Hold(roster.clone()));
+            let filing = f.hold_filing();
+            let mut call = f.launch();
+            roster.arrived_before(&mut call).await;
+            tokio::time::advance(Duration::from_millis(8_000)).await;
+            roster.release(Reply::Ok(paired_devices("pair-A", true)));
+            filing.arrived_before(&mut call).await;
+            tokio::time::advance(Duration::from_millis(1_999)).await;
+            let statement = Statement::decode(&f.latest_statement()).unwrap();
+            if overrun {
+                assert!(poll_once(&mut call).await.is_none());
+                assert_refused(
+                    resolved_after_advance(call, Duration::from_millis(1)).await,
+                    "card_unavailable/transient",
+                );
+                assert_refused(
+                    f.status(&statement.request_id).await,
+                    "request_unknown/permanent",
+                );
+                filing.release(card_reply());
+            } else {
+                filing.release(card_reply());
+                assert_eq!(
+                    result(wait_for_signal(call).await.unwrap())["request_id"],
+                    statement.request_id
+                );
+            }
+        }
+        assert_eq!(f.stand.methods("callosum"), vec![ROSTER; 2]);
+        assert_eq!(f.stand.methods("cingulate"), vec![FILE; 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn phone_request_timeout_during_store_read_cannot_insert_or_file() {
+        let f = Fixture::new().await;
+        f.install_key();
+        let pending = tests::new_filing(f.table())
+            .complete(Some("existing-card".into()), tests::deadline())
+            .unwrap();
+        let store = Arc::clone(&f.rig.store);
+        let (locked, wait_for_lock) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let transaction = tokio::task::spawn_blocking(move || {
+            store
+                .with_recovery_transaction(|_| {
+                    locked.send(()).unwrap();
+                    let _ = held.recv();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        wait_for_signal(wait_for_lock).await.unwrap();
+        let mut call = std::pin::pin!(Arc::clone(f.table()).request_file(
+            &f.rig.store,
+            f.rig.admin.home().outbound(),
+            OpDeadline::now() + REQUEST_OP_LIMIT,
+        ));
+        assert!(poll_once(&mut call).await.is_none());
+        // Status resolves while the same store connection remains held.
+        assert_eq!(
+            result(f.status(&pending.request_id).await),
+            json!({"outcome":"pending"})
+        );
+        tokio::time::advance(Duration::from_millis(10_000)).await;
+        let AdminOutcome::Refused(reason) = wait_for_signal(&mut call).await else {
+            panic!("timed-out request was not refused");
+        };
+        assert_eq!(reason, "card_unavailable/transient");
+        release.send(()).unwrap();
+        wait_for_signal(transaction).await.unwrap();
+        assert!(f.stand.methods("callosum").is_empty());
+        assert!(f.stand.methods("cingulate").is_empty());
+        assert_eq!(f.table().lock().1.entries.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_and_cancelled_filings_remove_pending_requests() {
+        let f = Fixture::new().await;
+        f.install_key();
+        f.answer(FILE, Reply::RouteRefusal("kind_unavailable".into()));
+        assert_refused(f.call(request_body()).await, "card_unavailable/transient");
+        let statement = f.latest_statement();
+        let id = Statement::decode(&statement).unwrap().request_id;
+        assert_refused(f.status(&id).await, "request_unknown/permanent");
+
+        let filing = f.hold_filing();
+        let mut cancelled = wait_for_signal(f.launch_cancellable()).await;
+        filing.arrived_before(&mut cancelled).await;
+        let statement = f.latest_statement();
+        let id = Statement::decode(&statement).unwrap().request_id;
+        assert_eq!(result(f.status(&id).await), json!({"outcome":"pending"}));
+        cancelled.abort();
+        assert!(matches!(wait_for_signal(cancelled).await, Err(error) if error.is_cancelled()));
+        assert_refused(f.status(&id).await, "request_unknown/permanent");
+        assert_eq!(
+            seal_statement(&f, &statement, &seal_params(&statement))
+                .await
+                .unwrap_err()["error"]["code"],
+            "request_unknown"
+        );
+        assert!(f.table().lock().1.entries.is_empty());
+        assert!(f.table().withdrawals().is_empty());
+        filing.release(card_reply());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_filing_after_claim_keeps_seal_and_replay() {
+        let f = Fixture::new().await;
+        f.install_key();
+        let filing = f.hold_filing();
+        let mut cancelled = wait_for_signal(f.launch_cancellable()).await;
+        filing.arrived_before(&mut cancelled).await;
+        let statement = f.latest_statement();
+        let id = Statement::decode(&statement).unwrap().request_id;
+        let params = seal_params(&statement);
+        let (locked, wait_for_lock) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let routes = Arc::clone(&f.rig.routes);
+        let hold_key = tokio::task::spawn_blocking(move || {
+            let _guard = routes.recovery_change_lock().lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = held.recv();
+        });
+        wait_for_signal(wait_for_lock).await.unwrap();
+        let mut sealing = std::pin::pin!(seal_statement(&f, &statement, &params));
+        assert!(poll_once(&mut sealing).await.is_none());
+        assert_eq!(result(f.status(&id).await), json!({"outcome":"sealing"}));
+        cancelled.abort();
+        assert!(matches!(wait_for_signal(cancelled).await, Err(error) if error.is_cancelled()));
+        assert_eq!(
+            seal_statement(&f, &statement, &params).await.unwrap_err()["error"]["code"],
+            "request_in_progress"
+        );
+
+        release.send(()).unwrap();
+        wait_for_signal(hold_key).await.unwrap();
+        let reply = wait_for_signal(&mut sealing).await.unwrap();
+        assert_eq!(result(f.status(&id).await), json!({"outcome":"saved"}));
+        assert_eq!(
+            seal_statement(&f, &statement, &params).await.unwrap(),
+            reply
+        );
+        assert!(f.table().withdrawals().is_empty());
+        assert_eq!(f.stand.methods("cingulate"), vec![FILE]);
+        filing.release(card_reply());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admin_request_refuses_a_fifth_held_filing_without_eviction() {
+        let f = Fixture::new().await;
+        f.install_key();
+        let filing = f.hold_filing();
+        let mut calls = Vec::new();
+        for n in 1..=4 {
+            calls.push(wait_for_signal(f.launch_cancellable()).await);
+            support::wait_until(|| f.filings().len() == n).await;
+        }
+        assert_refused(f.call(request_body()).await, "request_busy/transient");
+        let filings = f.filings();
+        assert_eq!(filings.len(), 4);
+        for params in filings {
+            let statement = Statement::decode(
+                params["vault_recovery_passkey"]["statement_b64url"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                result(f.status(&statement.request_id).await),
+                json!({"outcome":"pending"})
+            );
+        }
+        for call in calls {
+            call.abort();
+            assert!(matches!(wait_for_signal(call).await, Err(error) if error.is_cancelled()));
+        }
+        filing.release(card_reply());
+    }
 }
 
 #[cfg(test)]

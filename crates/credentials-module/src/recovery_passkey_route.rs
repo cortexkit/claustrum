@@ -41,7 +41,7 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    fn parts(&self) -> (&'static str, &'static str) {
+    pub(crate) fn parts(&self) -> (&'static str, &'static str) {
         match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
             Self::RequestUnknown => ("request_unknown", "permanent"),
@@ -335,7 +335,7 @@ pub(crate) fn seal_and_record(
     }))
 }
 
-fn read_key(store: &EncryptedStore) -> Result<RecoveryKey, Refusal> {
+pub(crate) fn read_key(store: &EncryptedStore) -> Result<RecoveryKey, Refusal> {
     if store
         .has_pending_recovery_key()
         .map_err(|_| Refusal::Store)?

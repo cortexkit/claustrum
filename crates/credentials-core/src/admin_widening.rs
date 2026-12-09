@@ -256,6 +256,8 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | GitHubAppRelaySlotOpen { .. }
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
+        | RecoveryPasskeyPhoneRequest { .. }
+        | RecoveryPasskeyPhoneStatus { .. }
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
         GrantCreateV2 {
@@ -503,6 +505,8 @@ impl AdminOpBody {
             | TransferReceive { .. }
             | GitHubAppManifestPrepare { .. }
             | GitHubAppRelaySlotOpen { .. }
+            | RecoveryPasskeyPhoneRequest { .. }
+            | RecoveryPasskeyPhoneStatus { .. }
             | GitHubAppRelayRetry { .. }
             | GitHubAppWebhookRotate { .. }
             | GrantCreate { .. }

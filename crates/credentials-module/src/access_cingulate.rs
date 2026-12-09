@@ -80,8 +80,6 @@ impl<'a> Cingulate<'a> {
         true
     }
 
-    // Used by recovery.passkey_phone_request with the time remaining on its deadline.
-    #[allow(dead_code)]
     pub(crate) async fn file_phone(
         &self,
         filing: recovery_passkey_phone::Filing,

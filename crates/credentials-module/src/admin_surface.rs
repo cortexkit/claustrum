@@ -65,6 +65,20 @@ const MAX_OUTSTANDING_NONCES: usize = 128;
 
 /// Max op-body size. Bounds message-authentication work and typed decode cost per op.
 pub(crate) const MAX_OP_BODY_LEN: usize = 1 << 20; // 1 MiB
+pub(crate) const REQUEST_OP_LIMIT: Duration = Duration::from_millis(10_000);
+
+/// The probe library builds the admin surface without the daemon's phone request state.
+#[async_trait::async_trait]
+pub trait PhoneRecoveryAdmin: Send + Sync {
+    async fn request_file(
+        self: Arc<Self>,
+        store: &Arc<EncryptedStore>,
+        outbound: Option<&crate::federation::OutboundClient>,
+        deadline: tokio::time::Instant,
+    ) -> AdminOutcome;
+
+    fn request_status(&self, request_id: &str) -> AdminOutcome;
+}
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
 /// non-secret reason string; the wire maps it to a route error.
@@ -299,6 +313,7 @@ pub struct AdminSurface {
     /// shorten it.
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
+    phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
 }
@@ -457,6 +472,7 @@ impl AdminSurface {
             plan_finished: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
+            phone_requests: OnceLock::new(),
             login_data_dir: None,
             fleet_recovery: Arc::default(),
             engine,
@@ -850,6 +866,10 @@ impl AdminSurface {
         self.remote.set(reader).is_ok()
     }
 
+    pub fn attach_phone_requests(&self, requests: Arc<dyn PhoneRecoveryAdmin>) -> bool {
+        self.phone_requests.set(requests).is_ok()
+    }
+
     /// Give every federation admin op `budget` for its outbound calls instead of
     /// [`crate::federation::ADMIN_OP_BUDGET`]. A test seam with no production caller,
     /// reached by the integration tests through the test-only library, so the daemon
@@ -1129,10 +1149,28 @@ impl AdminSurface {
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
         }
-        // Ops that await outbound calls never reach the synchronous `apply` path.
+        // Daemon-only ops never reach the synchronous `apply` path.
         if op.requires_daemon() {
-            let budget = tokio::time::Instant::now() + self.federation_budget;
+            let started = tokio::time::Instant::now();
+            let budget = started + self.federation_budget;
             let (op, approval) = match admission {
+                AdminAdmission::Direct(approval)
+                    if matches!(
+                        op,
+                        AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
+                            | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
+                    ) =>
+                {
+                    // Neither operation can widen access or change the store. Keep
+                    // the live-bind check without queuing a store admission task.
+                    if self
+                        .while_direct(approval.channel, approval.epoch, || ())
+                        .is_none()
+                    {
+                        return AdminDispatch::Daemon(approval_unavailable("route_closed"));
+                    }
+                    (op, None)
+                }
                 AdminAdmission::Direct(approval) => {
                     let guard = if let Some(id) = op
                         .lock_id()
@@ -1201,6 +1239,26 @@ impl AdminSurface {
                 }
                 AdminOpBody::GitHubAppWebhookRotate { slug, .. } => {
                     self.github_apps.webhook_rotate(&self.engine, &slug).await
+                }
+                op @ AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => {
+                    match self.phone_requests.get() {
+                        Some(requests) => {
+                            Arc::clone(requests)
+                                .request_file(
+                                    self.engine.store(),
+                                    self.home.outbound(),
+                                    started + REQUEST_OP_LIMIT,
+                                )
+                                .await
+                        }
+                        None => no_daemon_admin_path(&op),
+                    }
+                }
+                ref op @ AdminOpBody::RecoveryPasskeyPhoneStatus { ref request_id, .. } => {
+                    match self.phone_requests.get() {
+                        Some(requests) => requests.request_status(request_id),
+                        None => no_daemon_admin_path(op),
+                    }
                 }
                 other => {
                     self.dispatch_federation(other, approval.as_ref(), budget)
@@ -1551,10 +1609,7 @@ impl AdminSurface {
             }
             // `requires_daemon` sent only the ops above here; anything else is a
             // mismatch between that table and this match, and is refused unrun.
-            other => AdminOutcome::Refused(format!(
-                "internal: {} has no federation admin path",
-                other.op_name()
-            )),
+            other => no_daemon_admin_path(&other),
         }
     }
 
@@ -1680,11 +1735,18 @@ fn member_grant_shape(
 
 /// A refusal in the `code/class` shape the admin route answers with, naming the member
 /// whose operator must fix it when there is one.
-fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
+pub(crate) fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
     match remedy_member {
         Some(member) => AdminOutcome::Refused(format!("{code}/{class}: remedy_member={member}")),
         None => AdminOutcome::Refused(format!("{code}/{class}")),
     }
+}
+
+fn no_daemon_admin_path(op: &AdminOpBody) -> AdminOutcome {
+    AdminOutcome::Refused(format!(
+        "internal: {} has no federation admin path",
+        op.op_name()
+    ))
 }
 
 fn approval_unavailable(reason: &str) -> AdminOutcome {

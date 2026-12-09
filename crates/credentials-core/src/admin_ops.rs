@@ -182,6 +182,10 @@ pub enum AdminOpBody {
     GitHubAppRelayRetry { v: u32, slug: String },
     #[serde(rename = "admin.github_app_webhook_rotate")]
     GitHubAppWebhookRotate { v: u32, slug: String },
+    #[serde(rename = "recovery.passkey_phone_request")]
+    RecoveryPasskeyPhoneRequest { v: u32 },
+    #[serde(rename = "recovery.passkey_phone_status")]
+    RecoveryPasskeyPhoneStatus { v: u32, request_id: String },
     #[serde(rename = "admin.agent_policy_sign")]
     AgentPolicySign {
         v: u32,
@@ -713,9 +717,14 @@ impl std::fmt::Debug for AdminOpBody {
             }
             AdminOpBody::PolicyRootInit { v }
             | AdminOpBody::PolicyRootShow { v }
+            | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::GitHubAppRelaySlotOpen { v } => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
+            AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. } => f
+                .debug_struct(self.op_name())
+                .field("v", v)
+                .finish_non_exhaustive(),
             AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubBindingPreview { v, .. }
             | AdminOpBody::GitHubBindingCommit { v, .. }
@@ -1277,6 +1286,8 @@ impl AdminOpBody {
             | AdminOpBody::PolicyRootShow { v }
             | AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { v }
+            | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
+            | AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
@@ -1386,6 +1397,8 @@ impl AdminOpBody {
             | AdminOpBody::GrantCreateV2 { .. }
             | AdminOpBody::StoreWithMediaChoice { .. }
             | AdminOpBody::ApprovalPreview { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1525,6 +1538,8 @@ impl AdminOpBody {
             | AdminOpBody::ManifestOneTapStatus { .. }
             | AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::SigningPublicKey { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubBindingPreview { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
@@ -1634,6 +1649,8 @@ impl AdminOpBody {
             AdminOpBody::SigningPublicKey { .. } => "admin.signing_public_key",
             AdminOpBody::GitHubAppManifestPrepare { .. } => "admin.github_app_manifest_prepare",
             AdminOpBody::GitHubAppRelaySlotOpen { .. } => "admin.github_app_relay_slot_open",
+            AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => "recovery.passkey_phone_request",
+            AdminOpBody::RecoveryPasskeyPhoneStatus { .. } => "recovery.passkey_phone_status",
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
@@ -1815,6 +1832,8 @@ impl AdminOpBody {
             | AdminOpBody::RemoteAdd { .. }
             | AdminOpBody::MemberGrant { .. } => true,
             AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
+            | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. } => true,
@@ -2775,8 +2794,10 @@ fn apply_inner(
             )?;
             Ok(serde_json::json!({ "member_mapping": enabled, "changed": changed }))
         }
-        // Refused above, before any write: these need the daemon's outbound calls.
+        // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
+        | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
         | AdminOpBody::GitHubAppRelayRetry { .. }
         | AdminOpBody::GitHubAppWebhookRotate { .. }
@@ -4100,6 +4121,21 @@ mod admin_schema_v2_tests {
                 AdminOpBody::FederationGateSet {
                     v: v2,
                     enabled: true,
+                },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryPasskeyPhoneRequest",
+                AdminOpBody::RecoveryPasskeyPhoneRequest { v: v2 },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryPasskeyPhoneStatus",
+                AdminOpBody::RecoveryPasskeyPhoneStatus {
+                    v: v2,
+                    request_id: "00112233445566778899aabbccddeeff".into(),
                 },
                 v2,
                 None,

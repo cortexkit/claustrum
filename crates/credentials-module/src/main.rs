@@ -926,6 +926,7 @@ where
     // tokens from other members' vaults, and the usage relay sends insula batches.
     // Clones share one connection and one binding cache.
     admin.home().attach_outbound(outbound.clone());
+    admin.attach_phone_requests(routes.phone_requests().clone());
     surface.remote().attach_outbound(outbound.clone());
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());

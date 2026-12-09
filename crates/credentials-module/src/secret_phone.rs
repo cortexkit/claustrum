@@ -1,4 +1,4 @@
-//! The isolated phone channel: grammar and an uncached pairing lookup before dispatch.
+//! The isolated phone channel: grammar, an uncached pairing lookup, then dispatch.
 use crate::federation::{self, Lookup, OutboundClient};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{

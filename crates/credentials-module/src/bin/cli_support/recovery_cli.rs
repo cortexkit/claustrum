@@ -295,6 +295,26 @@ pub(super) fn cmd_recover(
     )
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn recover_with_held_key(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    held_key: RecoveryKey,
+) -> Result<(), CliError> {
+    let (verified, custody) = preflight_recover_at(
+        data_dir,
+        key_path,
+        move || Ok(held_key),
+        resolver::preflight_recovery_custody,
+    )?;
+    complete_recover(
+        verified,
+        custody,
+        RecoveryCustody::install_current,
+        io::stdout(),
+    )
+}
+
 fn complete_recover(
     verified: AuthenticatedRecovery,
     custody: RecoveryCustody,

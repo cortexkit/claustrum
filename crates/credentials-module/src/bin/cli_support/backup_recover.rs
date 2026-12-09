@@ -1,4 +1,4 @@
-//! Preflight an Engram vault recovery and select the restore point.
+//! Restore a vault from Engram before recovering its local master-key custody.
 
 use crate::{recovery_cli::RecoveryRefusal, CliError, ParsedOptions};
 
@@ -30,10 +30,11 @@ fn platform_gate(supported: bool) -> Result<(), CliError> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod supported {
     use std::{
+        ffi::OsString,
         fs::{self, DirBuilder},
-        io::ErrorKind,
-        os::unix::fs::DirBuilderExt,
-        path::{Path, PathBuf},
+        io::{self, ErrorKind},
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+        path::{Component, Path, PathBuf},
         time::Duration,
     };
 
@@ -43,6 +44,7 @@ pub(crate) mod supported {
         secret::Secret,
         MODULE_ID,
     };
+    use ring::rand::{SecureRandom, SystemRandom};
     use serde::{de::DeserializeOwned, Deserialize, Serialize};
     use serde_json::{json, Value};
     use tokio::net::TcpStream;
@@ -50,7 +52,9 @@ pub(crate) mod supported {
     use super::{CliError, ParsedOptions, RecoveryRefusal};
     use crate::{
         cli_support::backup_account_file::{read_account_file, BackupAccount},
-        discover_subc_connection_file, recovery_cli, resolve_data_dir,
+        discover_subc_connection_file,
+        engram_catalog::ENGRAM_CATALOG_JSON,
+        recovery_cli, resolve_data_dir,
         route_client::{self, ManagementCallError, ManagementRoute},
         ApprovalRefusal,
     };
@@ -77,17 +81,55 @@ pub(crate) mod supported {
         globals: &ParsedOptions,
         options: &ParsedOptions,
     ) -> Result<(), CliError> {
+        let prepared = prepare(globals, options).await?;
+        let target = create_restore_target(&prepared.data_dir, random_target_suffix()?)?;
+        recover_selected(prepared, &target).await
+    }
+
+    async fn recover_selected(prepared: PreparedBackup, target: &Path) -> Result<(), CliError> {
         let PreparedBackup {
             data_dir,
             key_path,
             key,
-            route,
+            mut route,
             candidate,
-        } = prepare(globals, options).await?;
-        // Restore and assemble.
-        drop((data_dir, key_path, key, route, candidate.entries));
-        Err(RecoveryRefusal::BackupRestoreFailed
-            .with_detail("the restore step isn't in this build"))
+        } = prepared;
+
+        let publication = async {
+            ensure_private_mode(target).map_err(|error| {
+                restore_failed(format!(
+                    "could not set private restore target permissions: {error}"
+                ))
+            })?;
+            restore_entries(&mut route, &candidate, target).await?;
+            let assembled = assemble(target, &candidate.entries)?;
+            let mut stream = route
+                .into_stream()
+                .ok_or_else(|| engram_unavailable("could not read the CortexKit module catalog"))?;
+            check_catalog(&mut stream).await?;
+            assembled.publish(&data_dir)
+        }
+        .await;
+        publication.map_err(|error| {
+            let path = posix_quote(target);
+            error.with_hint(format!("left {path}; remove with: rm -rf -- {path}"))
+        })?;
+
+        let recovered = recovery_cli::recover_with_held_key(&data_dir, key_path.as_deref(), key);
+        let removed = fs::remove_dir_all(target).map_err(|error| {
+            restore_failed(format!(
+                "could not remove the private restore target {}: {error}",
+                posix_quote(target)
+            ))
+        });
+        recovered.and(removed).map_err(|error| {
+            let path = posix_quote(&data_dir);
+            error.with_hint(format!(
+                "the vault was published at {path}; run ck auth recover --data-dir {path}"
+            ))
+        })?;
+        eprintln!("next: ck module start claustrum");
+        Ok(())
     }
 
     pub(crate) async fn prepare(
@@ -143,15 +185,7 @@ pub(crate) mod supported {
                 .with_detail("use a destination with a parent and a file name"));
         };
         match fs::symlink_metadata(data_dir) {
-            Ok(_) => {
-                let path = posix_quote(data_dir);
-                let detail = if fs::symlink_metadata(data_dir.join("store.db")).is_ok() {
-                    format!("a vault already exists; use ck auth recover --data-dir {path}")
-                } else {
-                    format!("the destination {path} already exists; move it aside and rerun")
-                };
-                return Err(RecoveryRefusal::BackupVaultExists.with_detail(detail));
-            }
+            Ok(_) => return Err(destination_exists(data_dir)),
             Err(error) if error.kind() == ErrorKind::NotFound => (),
             Err(_) => {
                 return Err(RecoveryRefusal::BackupRestoreFailed.with_detail(format!(
@@ -170,6 +204,16 @@ pub(crate) mod supported {
                     posix_quote(parent)
                 ))
             })
+    }
+
+    fn destination_exists(data_dir: &Path) -> CliError {
+        let path = posix_quote(data_dir);
+        let detail = if fs::symlink_metadata(data_dir.join("store.db")).is_ok() {
+            format!("a vault already exists; use ck auth recover --data-dir {path}")
+        } else {
+            format!("the destination {path} already exists; move it aside and rerun")
+        };
+        RecoveryRefusal::BackupVaultExists.with_detail(detail)
     }
 
     fn posix_quote(path: &Path) -> String {
@@ -302,16 +346,19 @@ pub(crate) mod supported {
 
     fn backup_refused(code: &str) -> CliError {
         // Fallback error messages are not protocol codes and may contain operator input.
-        let detail = if !code.is_empty()
-            && code
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'/'))
-        {
+        let detail = if is_protocol_code(code) {
             format!("Engram refused the request: {code}")
         } else {
             "Engram refused the request".into()
         };
         RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
+    }
+
+    fn is_protocol_code(code: &str) -> bool {
+        !code.is_empty()
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'/'))
     }
 
     #[derive(Deserialize)]
@@ -494,6 +541,266 @@ pub(crate) mod supported {
         Err(RecoveryRefusal::BackupRestoreFailed.with_detail("backup_list_too_long"))
     }
 
+    fn restore_failed(detail: impl Into<std::borrow::Cow<'static, str>>) -> CliError {
+        RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
+    }
+
+    fn random_target_suffix() -> Result<[u8; 8], CliError> {
+        let mut bytes = [0; 8];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| restore_failed("could not generate a private restore target name"))?;
+        Ok(bytes)
+    }
+
+    fn create_restore_target(data_dir: &Path, suffix: [u8; 8]) -> Result<PathBuf, CliError> {
+        let destination_name = data_dir
+            .file_name()
+            .ok_or_else(|| restore_failed("the vault destination has no file name"))?;
+        let mut name = OsString::from(destination_name);
+        name.push(".restore-");
+        name.push(format!("{:016x}", u64::from_be_bytes(suffix)));
+        let target = data_dir.with_file_name(name);
+        create_private_dir(&target).map_err(|error| {
+            restore_failed(format!(
+                "could not create private restore target {}: {error}",
+                posix_quote(&target)
+            ))
+        })?;
+        Ok(target)
+    }
+
+    fn create_private_dir(path: &Path) -> io::Result<()> {
+        DirBuilder::new().mode(0o700).create(path)
+    }
+
+    fn ensure_private_mode(path: &Path) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        // A restrictive umask can strip owner bits even from an owner-only mkdir.
+        if metadata.permissions().mode() & 0o7777 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DryRun {
+        dry_run: bool,
+        plan: Vec<PlanItem>,
+    }
+
+    #[derive(Deserialize)]
+    struct PlanItem {
+        entry: String,
+        path: String,
+    }
+
+    #[derive(Deserialize)]
+    struct RestoreResult {
+        #[serde(rename = "origin")]
+        _origin: serde_json::Map<String, Value>,
+        #[serde(default)]
+        warnings: Vec<RestoreWarning>,
+    }
+
+    #[derive(Deserialize)]
+    struct RestoreWarning {
+        code: String,
+    }
+
+    async fn restore_entries(
+        route: &mut ManagementRoute,
+        candidate: &Candidate,
+        target: &Path,
+    ) -> Result<(), CliError> {
+        let target_root = target
+            .to_str()
+            .ok_or_else(|| restore_failed("the private restore target path is not UTF-8"))?;
+        let params = json!({
+            "device": candidate.computer,
+            "generation": candidate.generation,
+            "paths": candidate.entries,
+            "privateTarget": true,
+            "targetRoot": target_root,
+        });
+        let mut preview_params = params.clone();
+        preview_params["dryRun"] = true.into();
+        let preview: DryRun = read_backup(route, "restore.run", preview_params).await?;
+        if !preview.dry_run
+            || preview.plan.iter().any(|item| {
+                !candidate.entries.contains(&item.entry.as_str())
+                    || Path::new(&item.path).components().any(|part| {
+                        matches!(
+                            part,
+                            Component::RootDir | Component::Prefix(_) | Component::ParentDir
+                        )
+                    })
+            })
+        {
+            return Err(restore_failed(
+                "Engram returned an unsafe dry-run restore plan",
+            ));
+        }
+
+        let reply = route
+            .call("restore.run", params, BACKUP_APPROVAL_MAX_WAIT)
+            .await
+            .map_err(recovery_call_failure)?;
+        let reply: BackupReply<RestoreResult> = serde_json::from_value(reply)
+            .map_err(|_| recovery_call_failure(ManagementCallError::Indeterminate))?;
+        for warning in reply.result.warnings {
+            if warning.code != "restore_from_another_machine" {
+                if is_protocol_code(&warning.code) {
+                    eprintln!("Engram restore warning: {}", warning.code);
+                } else {
+                    eprintln!("Engram restore warning (no valid code)");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[derive(Deserialize)]
+    struct RestoreCatalog {
+        entries: Vec<CatalogEntry>,
+    }
+
+    #[derive(Deserialize)]
+    struct CatalogEntry {
+        entry_id: String,
+        class: String,
+        mechanism: String,
+        path: PathBuf,
+    }
+
+    struct AssembledVault {
+        vault: PathBuf,
+        store: PathBuf,
+        filetrees: Vec<PathBuf>,
+    }
+
+    fn assemble(target: &Path, requested: &[&str]) -> Result<AssembledVault, CliError> {
+        let catalog: RestoreCatalog = serde_json::from_str(ENGRAM_CATALOG_JSON)
+            .map_err(|_| restore_failed("could not read the vault's backup descriptor"))?;
+        assemble_entries(target, requested, catalog).map_err(|error| {
+            restore_failed(format!("could not assemble the restored vault: {error}"))
+        })
+    }
+
+    fn assemble_entries(
+        target: &Path,
+        requested: &[&str],
+        catalog: RestoreCatalog,
+    ) -> io::Result<AssembledVault> {
+        let vault = target.join("vault");
+        create_private_dir(&vault)?;
+        ensure_private_mode(&vault)?;
+        let mut store = None;
+        let mut filetrees = Vec::new();
+        for entry in catalog
+            .entries
+            .into_iter()
+            .filter(|entry| entry.class == "portable")
+        {
+            let source = target.join(entry.entry_id.replace('/', "_"));
+            let destination = vault.join(&entry.path);
+            match entry.mechanism.as_str() {
+                "whole-db" => {
+                    let database = source.join("db");
+                    if !fs::symlink_metadata(&source).is_ok_and(|metadata| metadata.is_dir())
+                        || !fs::symlink_metadata(&database).is_ok_and(|metadata| metadata.is_file())
+                    {
+                        return Err(io::Error::other("the restored store.db is missing"));
+                    }
+                    fs::hard_link(database, destination)?;
+                    store = Some(entry.path);
+                }
+                "filetree" => {
+                    if requested.contains(&entry.entry_id.as_str()) {
+                        match fs::symlink_metadata(&source) {
+                            Ok(metadata) if metadata.is_dir() => {
+                                fs::rename(source, &destination)?;
+                            }
+                            Err(error) if error.kind() == ErrorKind::NotFound => {
+                                create_private_dir(&destination)?;
+                            }
+                            Err(error) => return Err(error),
+                            Ok(_) => return Err(ErrorKind::NotADirectory.into()),
+                        }
+                    } else {
+                        create_private_dir(&destination)?;
+                    }
+                    ensure_private_mode(&destination)?;
+                    if entry.entry_id == RECOVERY_ENTRY
+                        && fs::read_dir(&destination)?.next().transpose()?.is_none()
+                    {
+                        return Err(io::Error::other("the restored recovery/ is empty"));
+                    }
+                    filetrees.push(entry.path);
+                }
+                _ => {
+                    return Err(io::Error::other(
+                        "the vault's backup descriptor is unsupported",
+                    ))
+                }
+            }
+        }
+        let store = store.ok_or_else(|| io::Error::other("the restored store.db is missing"))?;
+        Ok(AssembledVault {
+            vault,
+            store,
+            filetrees,
+        })
+    }
+
+    impl AssembledVault {
+        fn publish(&self, data_dir: &Path) -> Result<(), CliError> {
+            create_private_dir(data_dir).map_err(|error| publication_error(data_dir, error))?;
+            let place_filetrees = || -> io::Result<()> {
+                ensure_private_mode(data_dir)?;
+                for path in &self.filetrees {
+                    fs::rename(self.vault.join(path), data_dir.join(path))?;
+                }
+                Ok(())
+            };
+            place_filetrees().map_err(|error| partial_publication(data_dir, error))?;
+            self.link_store(data_dir)?;
+
+            let sync_directories = || -> io::Result<()> {
+                let parent = data_dir.parent().ok_or(ErrorKind::InvalidInput)?;
+                fs::File::open(data_dir)?.sync_all()?;
+                fs::File::open(parent)?.sync_all()
+            };
+            sync_directories().map_err(|error| partial_publication(data_dir, error))
+        }
+
+        fn link_store(&self, data_dir: &Path) -> Result<(), CliError> {
+            // The store is the last entry so neither a partial restore nor a racing
+            // writer's store is presented as a successfully published vault.
+            fs::hard_link(self.vault.join(&self.store), data_dir.join(&self.store))
+                .map_err(|error| publication_error(data_dir, error))
+        }
+    }
+
+    fn publication_error(data_dir: &Path, error: io::Error) -> CliError {
+        if error.kind() == ErrorKind::AlreadyExists {
+            destination_exists(data_dir)
+        } else {
+            partial_publication(data_dir, error)
+        }
+    }
+
+    fn partial_publication(data_dir: &Path, error: io::Error) -> CliError {
+        restore_failed(format!(
+            "could not publish the vault at {}: {error}; move any partial directory aside and rerun",
+            posix_quote(data_dir)
+        ))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -515,6 +822,9 @@ pub(crate) mod supported {
         );
         const RECOVERY_SAMPLES: &str = include_str!(
             "../../../tests/fixtures/engram-recover-vault-key-v1/engram-recover-vault-key-v1/samples.json"
+        );
+        const RESTORE_SAMPLES: &str = include_str!(
+            "../../../tests/fixtures/engram-recover-vault-key-v1/engram-recover-vault-key-v1/restore-run.json"
         );
 
         fn sample(samples: &str, name: &str) -> Value {
@@ -826,6 +1136,311 @@ pub(crate) mod supported {
                 &serde_json::to_vec(&response).unwrap(),
             )
             .await;
+        }
+
+        fn mode(path: &Path) -> u32 {
+            fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+
+        fn restore_params(target: &Path, name: &str) -> Value {
+            let samples: Value = serde_json::from_str(RESTORE_SAMPLES).unwrap();
+            let mut params = samples["samples"][name]["request"]["params"].clone();
+            params["device"] = FIRST.into();
+            params["generation"] = 17.into();
+            params["paths"] = json!([
+                "claustrum/store",
+                "claustrum/recovery",
+                "claustrum/signed-envelopes"
+            ]);
+            params["targetRoot"] = json!(target);
+            params
+        }
+
+        fn restore_preview() -> Value {
+            let mut preview = sample(RESTORE_SAMPLES, "dry-run");
+            let plan = &mut preview["result"]["plan"];
+            plan[0]["path"] = "db".into();
+            plan[1]["entry"] = "claustrum/recovery".into();
+            plan[1]["path"] = "test.wrap".into();
+            preview
+        }
+
+        async fn selected_restore(scratch: &TestTempDir) -> (PreparedBackup, PathBuf, TcpStream) {
+            let data_dir = scratch.path().join("vault's data");
+            let target = create_restore_target(&data_dir, [0x23; 8]).unwrap();
+            let (route, server) = opened_management_route().await;
+            let prepared = PreparedBackup {
+                data_dir,
+                key_path: None,
+                key: RecoveryKey::new([7; 32]),
+                candidate: Candidate {
+                    computer: FIRST.into(),
+                    generation: 17,
+                    entries: vec![STORE_ENTRY, RECOVERY_ENTRY, "claustrum/signed-envelopes"],
+                    name: None,
+                    captured_at: 0,
+                },
+                route,
+            };
+            (prepared, target, server)
+        }
+
+        #[test]
+        fn backup_restore_target_is_a_private_sibling_and_collision_does_not_claim_it() {
+            let scratch = TestTempDir::new("backup-restore-target");
+            let data_dir = scratch.path().join("vault's data/");
+            let suffix = [0, 0, 0, 0, 1, 0xab, 0xcd, 0xef];
+            let target = create_restore_target(&data_dir, suffix).unwrap();
+            assert_eq!(
+                target,
+                scratch.path().join("vault's data.restore-0000000001abcdef")
+            );
+            assert_eq!(mode(&target), 0o700);
+            fs::write(target.join("keep"), b"already here").unwrap();
+
+            let message = refusal(
+                create_restore_target(&data_dir, suffix),
+                39,
+                "vault'\\''s data.restore-0000000001abcdef'",
+            );
+            assert!(!message.contains("rm -rf"));
+            assert_eq!(fs::read(target.join("keep")).unwrap(), b"already here");
+            assert!(!data_dir.exists());
+        }
+
+        #[tokio::test]
+        async fn backup_restore_rejects_unrequested_entries_and_unsafe_paths_before_real_run() {
+            for (field, invalid) in [
+                ("entry", "claustrum/logs"),
+                ("path", "/absolute"),
+                ("path", "sub/../test.wrap"),
+            ] {
+                let scratch = TestTempDir::new("backup-restore-plan");
+                let (prepared, target, mut server) = selected_restore(&scratch).await;
+                let data_dir = prepared.data_dir.clone();
+                let mut preview = restore_preview();
+                preview["result"]["plan"][1][field] = invalid.into();
+                let (result, ()) = tokio::join!(recover_selected(prepared, &target), async {
+                    respond(
+                        &mut server,
+                        "restore.run",
+                        restore_params(&target, "dry-run"),
+                        FrameType::Response,
+                        preview,
+                    )
+                    .await;
+                    assert_closed_without_frame(&mut server).await;
+                });
+                let path = posix_quote(&target);
+                let error = refusal(result, 39, "unsafe dry-run restore plan");
+                assert!(error.ends_with(&format!("left {path}; remove with: rm -rf -- {path}")));
+                assert!(target.read_dir().unwrap().next().is_none());
+                assert!(!data_dir.exists());
+            }
+        }
+
+        fn materialize_store_and_recovery(target: &Path) {
+            fs::create_dir(target.join("claustrum_store")).unwrap();
+            fs::write(target.join("claustrum_store/db"), b"not a SQLite store").unwrap();
+            fs::create_dir(target.join("claustrum_recovery")).unwrap();
+            fs::write(target.join("claustrum_recovery/test.wrap"), b"wrap fixture").unwrap();
+        }
+
+        #[test]
+        fn backup_restore_assembly_refuses_missing_store_or_empty_recovery() {
+            for (file, detail) in [
+                ("claustrum_store/db", "store.db is missing"),
+                ("claustrum_recovery/test.wrap", "recovery/ is empty"),
+            ] {
+                let scratch = TestTempDir::new("backup-restore-assembly");
+                materialize_store_and_recovery(scratch.path());
+                fs::remove_file(scratch.path().join(file)).unwrap();
+                refusal(
+                    assemble(scratch.path(), &[STORE_ENTRY, RECOVERY_ENTRY]),
+                    39,
+                    detail,
+                );
+            }
+        }
+
+        #[test]
+        fn backup_restore_store_link_leaves_a_concurrently_created_store_untouched() {
+            let scratch = TestTempDir::new("backup-restore-link");
+            let data_dir = scratch.path().join("vault's data");
+            let target = create_restore_target(&data_dir, [0; 8]).unwrap();
+            materialize_store_and_recovery(&target);
+            let assembled = assemble(&target, &[STORE_ENTRY, RECOVERY_ENTRY]).unwrap();
+            assert_eq!(mode(&target.join("vault")), 0o700);
+            create_private_dir(&data_dir).unwrap();
+            let destination = data_dir.join("store.db");
+            fs::write(&destination, b"new writer's store").unwrap();
+
+            refusal(assembled.link_store(&data_dir), 32, "backup_vault_exists");
+            assert_eq!(fs::read(destination).unwrap(), b"new writer's store");
+            assert_eq!(
+                fs::read(target.join("vault/store.db")).unwrap(),
+                b"not a SQLite store"
+            );
+        }
+
+        async fn restore_files(server: &mut TcpStream, target: &Path) {
+            respond(
+                server,
+                "restore.run",
+                restore_params(target, "dry-run"),
+                FrameType::Response,
+                restore_preview(),
+            )
+            .await;
+            let request = read_request(server, 7, 3).await;
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(
+                body,
+                json!({"method":"restore.run", "params":restore_params(target, "success")})
+            );
+            assert_eq!(mode(target), 0o700);
+            assert!(target.read_dir().unwrap().next().is_none());
+            materialize_store_and_recovery(target);
+            fs::create_dir(target.join("claustrum_signed-envelopes")).unwrap();
+            fs::write(
+                target.join("claustrum_signed-envelopes/manifest"),
+                b"envelope fixture",
+            )
+            .unwrap();
+            let mut success = sample(RESTORE_SAMPLES, "success");
+            success["result"]["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"code":"cleanup_pending"}));
+            reply(
+                server,
+                &request,
+                FrameType::Response,
+                &serde_json::to_vec(&success).unwrap(),
+            )
+            .await;
+        }
+
+        async fn reply_catalog(server: &mut TcpStream, ty: FrameType, body: Value) {
+            let request = read_request(server, 0, 0).await;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&request.body).unwrap(),
+                json!({"op":"catalog.list"})
+            );
+            reply(server, &request, ty, &serde_json::to_vec(&body).unwrap()).await;
+        }
+
+        #[tokio::test]
+        async fn backup_restore_keeps_target_if_catalog_refuses_or_destination_appears() {
+            for (ty, catalog, collision, exit, detail) in [
+                (
+                    FrameType::Response,
+                    json!({"modules":[{"module_id":"claustrum","state":"running"}]}),
+                    false,
+                    3,
+                    "ck module stop claustrum",
+                ),
+                (
+                    FrameType::Response,
+                    json!({"modules":{}}),
+                    false,
+                    33,
+                    "backup_engram_unavailable",
+                ),
+                (
+                    FrameType::Error,
+                    json!({"modules":[]}),
+                    false,
+                    33,
+                    "backup_engram_unavailable",
+                ),
+                (
+                    FrameType::Response,
+                    json!({"modules":[{"module_id":"engram"}]}),
+                    true,
+                    32,
+                    "backup_vault_exists",
+                ),
+            ] {
+                let scratch = TestTempDir::new("backup-restore-prepublish");
+                let (prepared, target, mut server) = selected_restore(&scratch).await;
+                let data_dir = prepared.data_dir.clone();
+                let (result, ()) = tokio::join!(recover_selected(prepared, &target), async {
+                    restore_files(&mut server, &target).await;
+                    let request = read_request(&mut server, 0, 0).await;
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&request.body).unwrap(),
+                        json!({"op":"catalog.list"})
+                    );
+                    assert!(target.join("vault/store.db").is_file());
+                    assert!(!data_dir.exists());
+                    if collision {
+                        fs::create_dir(&data_dir).unwrap();
+                        fs::write(data_dir.join("keep"), b"racing writer").unwrap();
+                    }
+                    reply(
+                        &mut server,
+                        &request,
+                        ty,
+                        &serde_json::to_vec(&catalog).unwrap(),
+                    )
+                    .await;
+                    if collision {
+                        reply_catalog(&mut server, ty, catalog).await;
+                    }
+                    assert_closed_without_frame(&mut server).await;
+                });
+                let path = posix_quote(&target);
+                let error = refusal(result, exit, detail);
+                assert!(error.ends_with(&format!("left {path}; remove with: rm -rf -- {path}")));
+                assert!(target.join("vault/store.db").is_file());
+                if collision {
+                    assert_eq!(fs::read(data_dir.join("keep")).unwrap(), b"racing writer");
+                    assert_eq!(data_dir.read_dir().unwrap().count(), 1);
+                } else {
+                    assert!(!data_dir.exists());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn backup_restore_removes_target_and_names_published_vault_if_recover_fails() {
+            let scratch = TestTempDir::new("backup-restore-postpublish");
+            let (prepared, target, mut server) = selected_restore(&scratch).await;
+            let data_dir = prepared.data_dir.clone();
+            let (result, ()) = tokio::join!(recover_selected(prepared, &target), async {
+                restore_files(&mut server, &target).await;
+                for _ in 0..2 {
+                    reply_catalog(
+                        &mut server,
+                        FrameType::Response,
+                        json!({"modules":[{"module_id":"engram"}]}),
+                    )
+                    .await;
+                }
+                assert_closed_without_frame(&mut server).await;
+            });
+            let path = posix_quote(&data_dir);
+            let error = refusal(result, 18, "recovery_store_unreadable");
+            assert!(error.ends_with(&format!(
+                "the vault was published at {path}; run ck auth recover --data-dir {path}"
+            )));
+            assert!(!target.exists());
+            assert_eq!(
+                fs::read(data_dir.join("store.db")).unwrap(),
+                b"not a SQLite store"
+            );
+            assert!(data_dir.join("recovery/test.wrap").is_file());
+            assert!(data_dir.join("signed-envelopes/manifest").is_file());
+            assert!(data_dir
+                .join("signed-payloads")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_none());
+            for folder in ["", "recovery", "signed-envelopes", "signed-payloads"] {
+                assert_eq!(mode(&data_dir.join(folder)), 0o700);
+            }
         }
 
         fn point(generation: u64, state: &str) -> Value {

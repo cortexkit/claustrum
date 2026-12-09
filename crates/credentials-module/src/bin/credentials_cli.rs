@@ -131,7 +131,7 @@ mod api_key_login;
 mod browser_login;
 #[allow(dead_code)]
 mod cli_support;
-#[allow(dead_code)] // The CLI does not yet read the backup descriptor.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "../engram_catalog.rs"]
 mod engram_catalog;
 #[path = "cli_support/github_app_cli.rs"]
@@ -192,13 +192,22 @@ fn main() -> ExitCode {
 }
 
 fn finish(result: Result<(), CliError>) -> ExitCode {
+    finish_with(result, &mut |line| eprintln!("{line}"))
+}
+
+fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::WithHint { error, hint }) => {
+            let status = finish_with(Err(*error), print);
+            print(&hint);
+            status
+        }
         Err(e) => {
             if matches!(e, CliError::Recovery { .. } | CliError::Approval(_)) {
-                eprintln!("{e}");
+                print(&e.to_string());
             } else {
-                eprintln!("error: {e}");
+                print(&format!("error: {e}"));
             }
             // RESTATE A USAGE REFUSAL AFTER THE HELP PAGE, because the help page is
             // longer than the refusal and buries it.
@@ -232,7 +241,7 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
                 let mut lines = m.lines();
                 let first = lines.next().unwrap_or("invalid usage");
                 if lines.next().is_some() {
-                    eprintln!("\nerror: {first} — nothing ran, nothing changed.");
+                    print(&format!("\nerror: {first} — nothing ran, nothing changed."));
                 }
             }
             e.exit_code()
@@ -282,6 +291,14 @@ enum CliError {
     /// twice on purpose can accept exactly this case.
     NothingRevoked(String),
     Approval(ApprovalRefusal),
+    #[cfg_attr(
+        not(any(test, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    WithHint {
+        error: Box<CliError>,
+        hint: String,
+    },
 }
 
 #[derive(Debug)]
@@ -290,6 +307,31 @@ enum ApprovalRefusal {
     Unavailable(String),
     Stale,
     RequiresVault,
+}
+
+#[cfg(test)]
+#[test]
+fn cli_error_hint_follows_the_original_refusal_and_preserves_its_exit_code() {
+    let daemon_running = CliError::DaemonRunning {
+        route_path_exists: false,
+    };
+    let daemon_message = format!("error: {daemon_running}");
+    for (error, message, status) in [
+        (
+            RecoveryRefusal::BackupRestoreFailed.with_detail("could not restore"),
+            "refused: backup_restore_failed\ncould not restore".to_owned(),
+            39,
+        ),
+        (daemon_running, daemon_message, 3),
+    ] {
+        let hint = "use ck auth recover --data-dir '/vault'";
+        let mut lines = Vec::new();
+        let result = finish_with(Err(error.with_hint(hint.into())), &mut |line| {
+            lines.push(line.to_owned());
+        });
+        assert_eq!(lines, [message, hint.into()]);
+        assert_eq!(result, ExitCode::from(status));
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +357,14 @@ fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
 }
 
 impl CliError {
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn with_hint(self, hint: String) -> Self {
+        Self::WithHint {
+            error: Box::new(self),
+            hint,
+        }
+    }
+
     fn route_refused(message: String) -> Self {
         Self::route_approval_refusal(&message).unwrap_or(Self::RouteRefused(message))
     }
@@ -357,6 +407,7 @@ impl CliError {
 
     fn exit_code(&self) -> ExitCode {
         match self {
+            CliError::WithHint { error, .. } => error.exit_code(),
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             CliError::MasterKey(_) => ExitCode::from(4),
             // A dispatched-but-unknown outcome gets its own code so a script does not
@@ -377,6 +428,7 @@ impl CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
             // NAME THE FIX, not just the cause. This refusal is the one moment a
             // caller is guaranteed to be reading, and the old text offered only

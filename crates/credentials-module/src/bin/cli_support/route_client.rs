@@ -183,6 +183,10 @@ impl ManagementRoute {
         })
     }
 
+    pub fn into_stream(self) -> Option<TcpStream> {
+        self.route.map(|route| route.stream)
+    }
+
     pub async fn call(
         &mut self,
         method: &str,

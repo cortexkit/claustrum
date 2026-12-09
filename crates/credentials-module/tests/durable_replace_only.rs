@@ -18,6 +18,17 @@
 /// line). Each entry must match exactly one line, so a moved or removed site makes the
 /// list fail instead of quietly allowing a new rename elsewhere.
 const ALLOWED: &[(&str, &str)] = &[
+    // Move an Engram filetree into an unpublished, private Unix staging directory.
+    (
+        "crates/credentials-module/src/bin/cli_support/backup_recover.rs",
+        "fs::rename(source, &destination)?;",
+    ),
+    // Publish a Unix directory, not a file replacement; publication syncs the
+    // destination directory and its parent after creating the store link.
+    (
+        "crates/credentials-module/src/bin/cli_support/backup_recover.rs",
+        "fs::rename(self.vault.join(path), data_dir.join(path))?;",
+    ),
     // Test code (a #[cfg(test)] module file): moves a fixture file aside on purpose.
     (
         "crates/credentials-module/src/account_token_tests.rs",

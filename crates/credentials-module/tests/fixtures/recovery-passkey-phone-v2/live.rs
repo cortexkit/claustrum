@@ -8,6 +8,8 @@ use credentials_core::{admin_ops::ADMIN_OP_SCHEMA_V2, recovery::passkey_phone::E
 use federation_fixture_support::Ledger;
 use sha2::{Digest, Sha256};
 
+use crate::recovery_passkey_phone::PhoneRequests;
+
 mod wire {
     include!("../../recovery_passkey_phone_wire.rs");
 }
@@ -29,9 +31,16 @@ impl Samples {
         refused(reply, code, class);
     }
 
-    fn compare_or_emit(self) {
+    fn compare_or_emit(mut self, check_pinned_success: impl FnOnce(&[u8])) {
         let dir = wire::fixtures();
         let emit = std::env::var("CK_EMIT_RECOVERY_PASSKEY_PHONE_FIXTURES").as_deref() == Ok("1");
+        if !emit {
+            let pinned = fs::read(dir.join("seal.success.json")).unwrap();
+            check_pinned_success(&pinned);
+            // The live sealer uses a fresh nonce. Check the original file's bytes
+            // against SHA256SUMS after comparing the contents of both files.
+            *self.0.get_mut("seal.success.json").unwrap() = pinned;
+        }
         let compare_or_emit = |name: &str, bytes: &[u8]| {
             let path = dir.join(name);
             if emit {
@@ -42,14 +51,16 @@ impl Samples {
             }
         };
         for (name, bytes) in &self.0 {
-            compare_or_emit(name, bytes);
+            if emit || name != "seal.success.json" {
+                compare_or_emit(name, bytes);
+            }
         }
         compare_or_emit("SHA256SUMS", wire::checksums(&self.0).as_bytes());
     }
 }
 
 /// File through the real admin handler and capture what the Cingulate stand-in received.
-async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card, Vec<u8>) {
+async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card) {
     let rig = &phone.rig;
     assert!(rig
         .admin
@@ -120,7 +131,6 @@ async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card
     phone.bind(Some(json!("production"))).await;
 
     let bytes = wire::b64(&json!(encoded));
-    let input = wire::b64(&json!(statement.prf_input_b64url));
     (
         filing,
         filed,
@@ -130,22 +140,52 @@ async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card
             params: Value::Null,
             id: live_card_id,
         },
-        input,
     )
+}
+
+#[tokio::test]
+async fn phone_passkey_file_header_uses_the_statement_bound_input() {
+    let phone = PhoneRig::new().await;
+    let card = phone.card(phone.install_key(RecoveryChange::Created, [42; 32]));
+    let params = phone.sign(&card, card.params.clone(), NOW, |_| {});
+    let (ty, _, result) = phone.send(params, NOW).await;
+    assert_eq!(ty, FrameType::Response);
+    let file = PasskeyFile::from_bytes(wire::b64(&result["file_b64url"])).unwrap();
+    let raw_input: [u8; 32] = BASE64_URL_SAFE_NO_PAD
+        .decode(&card.statement.prf_input_b64url)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let expected = evaluated_prf_input(&card.statement.computer, &raw_input);
+    assert_eq!(
+        file.prf_input(),
+        &expected,
+        "phone file must store the evaluated PRF input"
+    );
+    assert_ne!(file.prf_input(), &raw_input);
 }
 
 #[tokio::test]
 async fn phone_passkey_samples_match_the_live_handlers() {
     let mut samples = Samples::default();
-    let phone = PhoneRig::new().await;
+    let mut phone = PhoneRig::new().await;
     let desktop = wire::desktop_vector();
     let inputs = &desktop["inputs"];
     let recovery: [u8; 32] = wire::unhex(&inputs["recovery_key_hex"]).try_into().unwrap();
     let fixed_input = wire::unhex(&inputs["prf_input_hex"]).try_into().unwrap();
     let prf = Secret::new(wire::unhex(&inputs["prf_output_hex"]).try_into().unwrap());
     let credential = wire::unhex(&inputs["credential_id_hex"]);
+    // Keep the live and recorded statements' PRF inputs equal. Normalizing the
+    // transport keys below must not change the input that the vault sealed into the file.
+    let id = wire::unhex(&json!(wire::REQUEST_ID)).try_into().unwrap();
+    Arc::get_mut(&mut phone.rig.routes).unwrap().4 = Arc::new(PhoneRequests::new(
+        std::time::Instant::now,
+        move || Ok((id, fixed_input)),
+    ));
     let key_id = phone.install_key(RecoveryChange::Created, recovery);
-    let (mut filing, mut filed, card, live_input) = file_sample_card(&phone, &key_id).await;
+    let (mut filing, mut filed, card) = file_sample_card(&phone, &key_id).await;
+    assert_eq!(card.statement.prf_input_b64url, sc_b64(&fixed_input));
+    let evaluated_input = evaluated_prf_input(&card.statement.computer, &fixed_input);
     let live_payload = seal_payload_for_test(
         &wire::b64(&json!(card.statement.kem_public_b64url)),
         &statement_sha256(&card.bytes),
@@ -168,9 +208,9 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     let (ty, bytes, _) =
         seal_with_duplicate(&mut samples, &phone, live_params.clone(), &card).await;
     assert_eq!(ty, FrameType::Response);
-    assert_eq!(phone.status(&card), Status::Saved);
-    let mut success: Value = serde_json::from_slice(&bytes).unwrap();
-    let result = &mut success["result"];
+    assert_eq!(phone.status(&card), Status::Sealed);
+    let success: Value = serde_json::from_slice(&bytes).unwrap();
+    let result = &success["result"];
     assert_eq!(result.as_object().unwrap().len(), 3);
     assert_eq!(result["recovery_key_id"], key_id);
     assert_eq!(
@@ -181,21 +221,21 @@ async fn phone_passkey_samples_match_the_live_handlers() {
             wire::hex(&Sha256::digest(&credential)[..4])
         )
     );
-    let file = PasskeyFile::from_bytes(wire::b64(&result["file_b64url"])).unwrap();
-    assert_eq!(file.prf_input().as_slice(), live_input);
-    assert_eq!(file.credential_id(), credential);
-    assert!(
-        file.open(&prf).unwrap().expose() == &recovery,
-        "live file opened to a different recovery key"
-    );
+    let check_file = |result: &Value| {
+        let file = PasskeyFile::from_bytes(wire::b64(&result["file_b64url"])).unwrap();
+        assert_eq!(file.prf_input(), &evaluated_input);
+        assert_eq!(file.credential_id(), credential);
+        assert!(
+            file.open(&prf).unwrap().expose() == &recovery,
+            "phone file opened to a different recovery key"
+        );
+    };
+    check_file(result);
     let [audit]: [AuditEntry; 1] = phone.exports().try_into().expect("one passkey export");
     assert_eq!(audit.actor, format!("fed-phone:{SC_FP}"));
     assert_eq!(audit.payload_hash.as_deref(), Some(key_id.as_str()));
     assert_eq!(phone.rig.store.verify_audit_chain().unwrap(), None);
 
-    // Keep the live reply's name and id. Replace only the encrypted file with
-    // the desktop vector's file for the same key and PRF output, at a fixed PRF input.
-    result["file_b64url"] = json!(sc_b64(&wire::unhex(&desktop["outputs"]["file_hex"])));
     samples.value("seal.success", &success);
     samples.value("seal.audit", &json!({
         "op": audit.op, "actor": audit.actor, "credential_id": audit.credential_id,
@@ -237,7 +277,6 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     let decoded = SealParams::parse(&params).unwrap();
     let mut envelope: Value =
         serde_json::from_slice(&wire::b64(&live_params["envelope_b64url"])).unwrap();
-    envelope["request_id"] = json!(wire::REQUEST_ID);
     envelope["statement_sha256"] = json!(wire::hex(&salt));
     envelope["payload_sha256"] = json!(wire::hex(&decoded.payload.sha256()));
     let envelope = serde_json::to_vec(&envelope).unwrap();
@@ -259,11 +298,17 @@ async fn phone_passkey_samples_match_the_live_handlers() {
         "ciphertext_hex": wire::hex(&kem.ciphertext), "shared_secret_hex": wire::hex(kem.shared.expose()),
         "hkdf_salt_hex": wire::hex(&salt), "credential_id_hex": wire::hex(&credential),
         "transport_key_hex": wire::hex(transport.expose()), "nonce_hex": wire::hex(&wire::NONCE),
+        "evaluated_prf_input_hex": wire::hex(&evaluated_input),
         "aad_hex": wire::hex(&aad), "sealed_prf_hex": wire::hex(&sealed), "prf_output_hex": wire::hex(prf.expose()),
     }));
 
     capture_phone_refusals(&mut samples).await;
-    samples.compare_or_emit();
+    samples.compare_or_emit(|pinned| {
+        let mut pinned: Value = serde_json::from_slice(pinned).unwrap();
+        check_file(&pinned["result"]);
+        pinned["result"]["file_b64url"] = result["file_b64url"].clone();
+        assert_eq!(pinned, success);
+    });
 }
 
 fn seal_params(credential: &[u8], ciphertext: &[u8], sealed_prf: &[u8]) -> Value {

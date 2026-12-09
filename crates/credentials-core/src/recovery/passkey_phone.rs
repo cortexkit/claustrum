@@ -149,6 +149,17 @@ pub fn statement_sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// Bind the statement's decoded PRF input to its validated computer identifier.
+pub fn evaluated_prf_input(computer: &str, prf_input: &[u8; ENTROPY_BYTES]) -> [u8; ENTROPY_BYTES] {
+    let mut hash = Sha256::new();
+    hash.update(b"ck-recovery-passkey-phone-prf/v1");
+    hash.update([0]);
+    hash.update(computer.as_bytes());
+    hash.update([0]);
+    hash.update(prf_input);
+    hash.finalize().into()
+}
+
 /// The decoded parameters. At this stage neither approval nor transport is checked.
 pub struct SealParams {
     pub envelope: Vec<u8>,
@@ -446,6 +457,26 @@ mod tests {
 
     fn decode_statement_json(value: &Value) -> Result<Statement, StatementInvalid> {
         Statement::decode(&b64(canonical_bytes(value).unwrap()))
+    }
+
+    #[test]
+    fn evaluated_prf_input_matches_sha256_vector() {
+        let input =
+            decode_lower_hex_32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+                .unwrap();
+        let expected =
+            decode_lower_hex_32("e6d229171adb47940832d788cda8cd626a4b76c8457da7bb86b6ce9bc6d83311")
+                .unwrap();
+        assert_eq!(evaluated_prf_input(COMPUTER, &input), expected);
+    }
+
+    #[test]
+    fn evaluated_prf_input_changes_with_computer() {
+        let input = [0; ENTROPY_BYTES];
+        assert_ne!(
+            evaluated_prf_input(COMPUTER, &input),
+            evaluated_prf_input("fed-computer:fedcba9876543210fedcba9876543210", &input),
+        );
     }
 
     #[test]

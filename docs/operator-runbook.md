@@ -1912,10 +1912,10 @@ ck auth recovery-key passkey-file --phone --data-dir "$DATA_DIR"
 
 When the terminal says `Approve on your phone: Make a recovery passkey file for this computer`,
 open the card on the paired phone, approve the prompts, and save the file on the phone.
-The terminal shows `Saved by your phone (recovery key <id>)` on success; it does not
-write a copy on the computer. Ctrl-C stops the wait (exit 130) but leaves the card on
-the phone. If the terminal loses the vault after the request may have arrived, check
-your phone before asking again.
+On success the terminal shows `Your phone made the passkey file (recovery key <id>). Check that it is saved in Files on your phone.`
+The vault cannot confirm the save, and it does not write a copy on the computer.
+Ctrl-C stops the wait (exit 130) but leaves the card on the phone. If the terminal
+loses the vault after the request may have arrived, check your phone before asking again.
 
 If the card is declined or expires, the command exits 40 and offers the password-file
 fallback. Use the same fallback if phone approval is unavailable: stop the vault module,

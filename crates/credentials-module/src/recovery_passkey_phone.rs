@@ -12,8 +12,8 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
     agent_secret::SecretError,
     recovery::passkey_phone::{
-        statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload, Statement,
-        REQUEST_LIFETIME_MS,
+        evaluated_prf_input, statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload,
+        Statement, REQUEST_LIFETIME_MS,
     },
     recovery::recovery_key_id,
     store::{EncryptedStore, SecretHomeRole},
@@ -96,7 +96,7 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         let outcome = match self.status(request_id) {
             Ok(Status::Pending) => "pending",
             Ok(Status::Sealing) => "sealing",
-            Ok(Status::Saved) => "saved",
+            Ok(Status::Sealed) => "sealed",
             Ok(Status::Declined) => "declined",
             Ok(Status::Expired) => "expired",
             Ok(Status::Failed(code)) => {
@@ -307,7 +307,7 @@ fn complete_seal(
             store,
             actor,
             &material.recovery_key_id,
-            &material.prf_input,
+            &material.evaluated_prf_input,
             material.payload.credential_id(),
             &prf_output,
             &key,
@@ -329,14 +329,14 @@ fn complete_seal(
 pub(crate) enum Status {
     Pending,
     Sealing,
-    Saved,
+    Sealed,
     Declined,
     Expired,
     Failed(&'static str),
 }
 
 enum Outcome {
-    Saved(Vec<u8>),
+    Sealed(Vec<u8>),
     Declined,
     Expired,
     Failed(&'static str),
@@ -368,7 +368,7 @@ enum Withdrawal {
 
 struct Entry {
     request: Request,
-    prf_input: [u8; 32],
+    evaluated_prf_input: [u8; 32],
     // The card carries these exact bytes; settlements match their hash, not parsed JSON.
     statement: Vec<u8>,
     statement_sha256: [u8; 32],
@@ -547,6 +547,7 @@ impl PhoneRequests {
             issued_at_ms,
         )
         .map_err(|_| Refusal::StoreError)?;
+        let evaluated_prf_input = evaluated_prf_input(&statement.computer, &prf_input);
         let issued_at_ms = statement.issued_at_ms;
         let request = Request {
             request_id,
@@ -564,7 +565,7 @@ impl PhoneRequests {
         }
         table.entries.push_back(Entry {
             request: request.clone(),
-            prf_input,
+            evaluated_prf_input,
             statement_sha256: statement_sha256(&statement),
             statement,
             issued_at_ms,
@@ -591,7 +592,7 @@ impl PhoneRequests {
             State::Pending(_) => Status::Pending,
             State::Sealing => Status::Sealing,
             State::Final { outcome, .. } => match outcome {
-                Outcome::Saved(_) => Status::Saved,
+                Outcome::Sealed(_) => Status::Sealed,
                 Outcome::Declined => Status::Declined,
                 Outcome::Expired => Status::Expired,
                 Outcome::Failed(code) => Status::Failed(code),
@@ -638,7 +639,7 @@ impl PhoneRequests {
             return match &entry.state {
                 State::Sealing if identical => Err(Refusal::InProgress),
                 State::Final {
-                    outcome: Outcome::Saved(reply),
+                    outcome: Outcome::Sealed(reply),
                     ..
                 } if identical => Ok(Claim::Replay(reply.clone())),
                 _ => Err(Refusal::Unknown),
@@ -669,7 +670,7 @@ impl PhoneRequests {
             },
             ClaimMaterial {
                 key,
-                prf_input: entry.prf_input,
+                evaluated_prf_input: entry.evaluated_prf_input,
                 recovery_key_id: entry.request.recovery_key_id.clone(),
                 statement_sha256: entry.statement_sha256,
                 payload,
@@ -809,7 +810,7 @@ pub(crate) enum Claim {
 
 pub(crate) struct ClaimMaterial {
     pub(crate) key: DecapsulationKey,
-    pub(crate) prf_input: [u8; 32],
+    pub(crate) evaluated_prf_input: [u8; 32],
     pub(crate) recovery_key_id: String,
     pub(crate) statement_sha256: [u8; 32],
     pub(crate) payload: Arc<SealPayload>,
@@ -823,7 +824,7 @@ pub(crate) struct ClaimGuard {
 
 impl ClaimGuard {
     pub(crate) fn save(mut self, reply: Vec<u8>) {
-        self.finish(Outcome::Saved(reply));
+        self.finish(Outcome::Sealed(reply));
     }
 
     pub(crate) fn fail(mut self, code: &'static str) {
@@ -1374,7 +1375,7 @@ mod admin_tests {
         release.send(()).unwrap();
         wait_for_signal(hold_key).await.unwrap();
         let reply = wait_for_signal(&mut sealing).await.unwrap();
-        assert_eq!(result(f.status(&id).await), json!({"outcome":"saved"}));
+        assert_eq!(result(f.status(&id).await), json!({"outcome":"sealed"}));
         assert_eq!(
             seal_statement(&f, &statement, &params).await.unwrap(),
             reply
@@ -1645,7 +1646,10 @@ pub(crate) mod tests {
                 Ok(Claim::Started(guard, material)) => {
                     assert!(winner.replace(guard).is_none());
                     assert_eq!(material.recovery_key_id, "phone-test-key");
-                    assert_eq!(material.prf_input, [0xfa; 32]);
+                    assert_eq!(
+                        material.evaluated_prf_input,
+                        evaluated_prf_input(COMPUTER, &[0xfa; 32])
+                    );
                     assert_eq!(material.payload.credential_id(), [1]);
                     assert_eq!(
                         material.statement_sha256,
@@ -1691,7 +1695,7 @@ pub(crate) mod tests {
         assert!(caller.await.unwrap_err().is_cancelled());
         release.send(()).unwrap();
         finished.await.unwrap();
-        assert_eq!(table.status(&request.request_id), Ok(Status::Saved));
+        assert_eq!(table.status(&request.request_id), Ok(Status::Sealed));
         let (envelope, params) = call_for(&statement);
         let Ok(Claim::Replay(reply)) = table.claim(&envelope, params, i64::MAX) else {
             panic!("expected replay even beyond the approval window");

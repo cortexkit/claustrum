@@ -209,7 +209,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
                 CliError::Recovery { .. }
                     | CliError::Approval(_)
                     | CliError::PhoneRequest(_)
-                    | CliError::PhoneNotSaved(_)
+                    | CliError::PhoneFileNotMade(_)
                     | CliError::PhoneRequestIndeterminate
                     | CliError::PhoneWaitInterrupted
             ) {
@@ -278,7 +278,7 @@ enum CliError {
         detail: Option<std::borrow::Cow<'static, str>>,
     },
     PhoneRequest(String),
-    PhoneNotSaved(String),
+    PhoneFileNotMade(String),
     PhoneRequestIndeterminate,
     PhoneWaitInterrupted,
     Store(StoreOpError),
@@ -429,7 +429,7 @@ impl CliError {
             }
             CliError::NothingRevoked(_) => ExitCode::from(6),
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
-            CliError::PhoneNotSaved(_) => ExitCode::from(40),
+            CliError::PhoneFileNotMade(_) => ExitCode::from(40),
             CliError::PhoneWaitInterrupted => ExitCode::from(130),
             CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
             CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
@@ -481,7 +481,7 @@ impl std::fmt::Display for CliError {
                 }
                 Ok(())
             }
-            CliError::PhoneRequest(m) | CliError::PhoneNotSaved(m) => f.write_str(m),
+            CliError::PhoneRequest(m) | CliError::PhoneFileNotMade(m) => f.write_str(m),
             CliError::PhoneRequestIndeterminate => f.write_str(
                 "The request may have reached the vault; check your phone before running the command again",
             ),

@@ -8437,7 +8437,7 @@ mod tests {
     }
 
     mod phone_passkey_route_tests {
-        include!("../tests/fixtures/recovery-passkey-phone-v1/live.rs");
+        include!("../tests/fixtures/recovery-passkey-phone-v2/live.rs");
 
         use super::*;
         use crate::{
@@ -8450,7 +8450,10 @@ mod tests {
             agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS,
             recovery::{
                 overwrite_confirmed_recovery_envelope_for_test,
-                passkey_phone::{seal_payload_for_test, statement_sha256, SealParams, Statement},
+                passkey_phone::{
+                    evaluated_prf_input, seal_payload_for_test, statement_sha256, SealParams,
+                    Statement,
+                },
                 recovery_key_id, PasskeyFile, RecoveryChange, RecoveryChangeActor, RecoveryKey,
             },
             secret::Secret,
@@ -8777,7 +8780,7 @@ mod tests {
             let signed = phone.sign(&card, card.params.clone(), NOW, |_| {});
             let result = phone.send(signed, NOW + skew).await;
             assert_eq!(result.2["recovery_key_id"], key_id);
-            assert_eq!(phone.status(&card), Status::Saved);
+            assert_eq!(phone.status(&card), Status::Sealed);
         }
 
         #[tokio::test]
@@ -8821,7 +8824,7 @@ mod tests {
             locked.await.unwrap();
             assert_eq!(ty, FrameType::Response);
             assert_eq!(result["recovery_key_id"], key_id);
-            assert_eq!(phone.status(&card), Status::Saved);
+            assert_eq!(phone.status(&card), Status::Sealed);
             let file = PasskeyFile::from_bytes(
                 BASE64_URL_SAFE_NO_PAD
                     .decode(result["file_b64url"].as_str().unwrap())
@@ -8829,11 +8832,14 @@ mod tests {
             )
             .unwrap();
             assert_eq!(file.credential_id(), CREDENTIAL_ID);
+            let raw_input = BASE64_URL_SAFE_NO_PAD
+                .decode(&card.statement.prf_input_b64url)
+                .unwrap()
+                .try_into()
+                .unwrap();
             assert_eq!(
-                file.prf_input().as_slice(),
-                BASE64_URL_SAFE_NO_PAD
-                    .decode(card.statement.prf_input_b64url)
-                    .unwrap()
+                file.prf_input(),
+                &evaluated_prf_input(&card.statement.computer, &raw_input)
             );
             assert_eq!(
                 recovery_key_id(&file.open(&Secret::new(PRF_OUTPUT)).unwrap()),

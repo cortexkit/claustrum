@@ -38,7 +38,7 @@ const fn seed() -> [u8; 64] {
 }
 
 pub(crate) fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v1")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v2")
 }
 
 pub(crate) fn desktop_vector() -> Value {
@@ -182,6 +182,17 @@ fn recorded_phone_exchange_opens_as_one_chain() {
     .unwrap();
     assert_eq!(statement.request_id, REQUEST_ID);
     assert_eq!(b64(&json!(statement.kem_public_b64url)), public);
+    let raw_prf_input = B64.decode(&statement.prf_input_b64url).unwrap();
+    let evaluated_prf_input = Sha256::digest(
+        [
+            b"ck-recovery-passkey-phone-prf/v1\0".as_slice(),
+            statement.computer.as_bytes(),
+            b"\0",
+            raw_prf_input.as_slice(),
+        ]
+        .concat(),
+    );
+    assert_eq!(vector["evaluated_prf_input_hex"], hex(&evaluated_prf_input));
     let hash = statement_sha256(raw_statement);
     assert_eq!(vector["hkdf_salt_hex"], hex(&hash));
 
@@ -251,10 +262,7 @@ fn recorded_phone_exchange_opens_as_one_chain() {
     let success = value(&samples, "seal.success.json");
     let file = PasskeyFile::from_bytes(b64(&success["result"]["file_b64url"])).unwrap();
     assert_eq!(file.credential_id(), credential);
-    assert_eq!(
-        file.prf_input().as_slice(),
-        b64(&json!(statement.prf_input_b64url))
-    );
+    assert_eq!(file.prf_input().as_slice(), evaluated_prf_input.as_slice());
     let recovery = file.open(&prf).unwrap();
     let id = recovery_key_id(&recovery);
     assert_eq!(file.header_id(), id);

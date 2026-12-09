@@ -7858,13 +7858,31 @@ member is required and unknown members are refused:
 | `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
 | `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
 
-**Transport.** Encapsulate to the statement's ML-KEM-768 public key. From the
+**Transport.** The phone derives a computer-bound input before invoking the
+passkey. Pass the derived 32 bytes as WebAuthn PRF `eval.first`, never the raw
+statement input:
+
+```text
+SHA-256(ASCII("ck-recovery-passkey-phone-prf/v1") || 0x00 || ASCII(computer) || 0x00 || BASE64URL_DECODE(prf_input_b64url))
+```
+
+Use the statement's `computer` exactly as written (`fed-computer:` followed by
+32 lowercase hex characters) and the 32 decoded `prf_input_b64url` bytes. The
+vault writes the same derived input into the phone-sealed file's PRF-input
+header field; any opener still uses the header bytes directly as `eval.first`.
+Desktop sealing (§ 19b) still writes its raw random input.
+
+Encapsulate to the statement's ML-KEM-768 public key. From the
 shared secret derive a 32-byte transport key with HKDF-SHA256. The salt is the
 32 raw bytes of the statement SHA-256; the info is the ASCII string
 `claustrum/passkey-phone-transport/v1`. Seal the 32-byte PRF output with
 XChaCha20-Poly1305; the associated data is the raw statement hash followed by
 the raw credential id. Sign after forming the transport payload, so the
 envelope binds all three payload members.
+
+A compromised computer that shares the passkey through iCloud Keychain can
+still drive its own desktop app (§ 19b). The phone binding does not cover that
+case.
 
 **Admission, claim and replay.** In order, the vault requires a production
 peer build, refuses bearer params (`handle`, `enrollment_token`), checks all
@@ -7880,7 +7898,7 @@ A refusal before claiming leaves a pending request usable.
 
 The claim is atomic. An identical resend (same canonical envelope bytes and
 payload; the valid signature may differ) returns `request_in_progress` while
-sealing, or the original reply bytes once saved, even outside the issue
+sealing, or the original reply bytes once sealed, even outside the issue
 window. Any other seal for a non-pending request is `request_unknown`. After
 claiming, the vault decapsulates and opens the PRF output, checks the confirmed
 recovery key again under the recovery change lock, and seals the existing § 19b
@@ -7903,7 +7921,7 @@ another audit row. A refusal after claiming ends the request as `failed`.
 | `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
-| `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or saved request. |
+| `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
 | `request_in_progress` | `transient` | This exact envelope and payload are already sealing. Resend the same bytes to retrieve the result. |
 | `transport_invalid` | `permanent` | Decapsulation or authenticated opening failed, or the plaintext was not exactly 32 bytes. |
 | `recovery_change_unfinished` | `transient` | A recovery change is pending. |
@@ -7933,8 +7951,10 @@ or deadline), `request_busy` (no room), or `store_error` (including a randomness
 failure or id collision); these five refusals are transient.
 
 Status makes no store or outbound call. Outcomes are `pending`, `sealing`,
-`saved`, `declined`, `expired`, and `failed`. It refuses an incorrect id shape
-as `invalid_params`, and an absent id as `request_unknown` (both permanent).
+`sealed`, `declined`, `expired`, and `failed`. `sealed` means the vault sealed the
+file and stored the reply in memory, not that the phone saved the file in Files.
+Status refuses an incorrect id shape as `invalid_params` and an absent id as
+`request_unknown` (both permanent).
 Admin refusals are `admin_refused` route errors with a reason beginning
 `<code>/<class>`.
 
@@ -7952,7 +7972,7 @@ with a withdrawal still owed, its known elicitation id can stay queued for
 the id is still tracked.
 
 Pinned frame bodies and a seed-based ML-KEM transport example:
-[recovery-passkey-phone-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v1/).
+[recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/).
 
 ## 20. `operator.op` — desktop vault operations
 

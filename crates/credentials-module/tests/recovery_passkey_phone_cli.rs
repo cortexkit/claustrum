@@ -29,7 +29,7 @@ use tokio::{
 const VERB: &[&str] = &["recovery-key", "passkey-file"];
 const APPROVAL: &str = "Approve on your phone: Make a recovery passkey file for this computer\n";
 const FALLBACK: &str = "Make a password file instead: stop the vault, then run ck auth recovery-key export --to <file>";
-const SAVED: &str = "Saved by your phone (recovery key example-recovery-key)\n";
+const MADE: &str = "Your phone made the passkey file (recovery key example-recovery-key). Check that it is saved in Files on your phone.\n";
 const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again\n";
 const LOST: &str = "Lost the vault while waiting; the phone may still save the file\n";
 const REQUEST_ID: &str = "abcd0123abcd0123abcd0123abcd0123";
@@ -268,6 +268,7 @@ fn passkey_file_requires_phone_and_has_online_help() {
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(help.contains("ck auth recovery-key passkey-file --phone"));
         assert!(help.contains("The vault module must be running"));
+        assert!(help.contains("check that it is saved in Files on your phone"));
         assert!(
             help.lines().all(|line| line.chars().count() <= 80),
             "{help}"
@@ -375,10 +376,10 @@ async fn terminal_poll_replies_have_the_documented_messages_and_exit_codes() {
 
     for (name, response, exit, stdout, stderr) in [
         (
-            "saved",
-            Outcome(json!({"outcome":"saved"})),
+            "sealed",
+            Outcome(json!({"outcome":"sealed"})),
             0,
-            format!("{APPROVAL}{SAVED}"),
+            format!("{APPROVAL}{MADE}"),
             String::new(),
         ),
         (
@@ -503,7 +504,7 @@ async fn polls_reuse_the_master_key_resolved_for_the_request() {
             json!({"result":filed()}),
         )
         .await;
-        for outcome in ["pending", "sealing", "saved"] {
+        for outcome in ["pending", "sealing", "sealed"] {
             let mut route = Challenged::accept(&listener, &rig.data, &key).await;
             let op = route.op(&key, status_op()).await;
             reply(
@@ -520,7 +521,7 @@ async fn polls_reuse_the_master_key_resolved_for_the_request() {
     })
     .await
     .unwrap();
-    assert_output(output.unwrap(), 0, &format!("{APPROVAL}{SAVED}"), "");
+    assert_output(output.unwrap(), 0, &format!("{APPROVAL}{MADE}"), "");
     assert!(!rig.data.join("store.db").exists());
 }
 

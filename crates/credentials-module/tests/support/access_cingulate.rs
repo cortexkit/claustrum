@@ -838,7 +838,7 @@ async fn phone_filing_cancellation_after_claim_keeps_sealing_and_replay_without_
     );
     guard.save(vec![42]);
     let (envelope, params) = phone_test::call_for(&statement);
-    assert_eq!(phone.status(&envelope.request_id), Ok(Status::Saved));
+    assert_eq!(phone.status(&envelope.request_id), Ok(Status::Sealed));
     assert!(
         matches!(phone.claim(&envelope, params, i64::MAX), Ok(recovery_passkey_phone::Claim::Replay(reply)) if reply == [42])
     );
@@ -987,7 +987,7 @@ async fn phone_feed_tombstone_matches_only_a_known_id_and_never_overwrites_a_cla
     );
     assert!(!f.phone_pass(&phone).await);
     assert_eq!(phone.status(&id), Ok(Status::Expired));
-    assert_eq!(phone.status(&claimed.request_id), Ok(Status::Saved));
+    assert_eq!(phone.status(&claimed.request_id), Ok(Status::Sealed));
     assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"claimed"})]);
 }
 

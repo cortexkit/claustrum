@@ -287,9 +287,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             "ck auth recovery-key passkey-file --phone\n\n\
             \x20 --phone  ask your phone to make the file\n\n\
             NOTES\n\
-            The vault module must be running. Approve the request on your phone,\n\
-            which saves the recovery passkey file. Without --phone, make the file\n\
-            in the desktop app."
+            The vault module must be running. Approve the request on your phone.\n\
+            When the file is made, check that it is saved in Files on your phone.\n\
+            Without --phone, make the file in the desktop app."
         }
         _ => {
             "ck auth recovery-key <subcommand>\n\n\
@@ -313,7 +313,7 @@ struct PhoneRequest {
 enum PhoneOutcome {
     Pending,
     Sealing,
-    Saved,
+    Sealed,
     Declined,
     Expired,
     Failed { code: String },
@@ -374,7 +374,10 @@ fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
                         &data_dir, &conn, &status, None, &mut key, &resolve,
                     ).await
                 }, tokio::time::sleep).await?;
-                println!("Saved by your phone (recovery key {})", request.recovery_key_id);
+                println!(
+                    "Your phone made the passkey file (recovery key {}). Check that it is saved in Files on your phone.",
+                    request.recovery_key_id,
+                );
                 Ok(())
             } => result,
         }
@@ -405,7 +408,7 @@ async fn wait_for_phone<Sleep: Future<Output = ()>>(
                 sleep(PHONE_POLL_INTERVAL).await;
                 continue;
             }
-            PhoneOutcome::Saved => return Ok(()),
+            PhoneOutcome::Sealed => return Ok(()),
             PhoneOutcome::Declined => "Declined on the phone",
             PhoneOutcome::Expired => "Expired",
             PhoneOutcome::Failed { code } => {
@@ -414,7 +417,7 @@ async fn wait_for_phone<Sleep: Future<Output = ()>>(
                 )));
             }
         };
-        return Err(CliError::PhoneNotSaved(format!(
+        return Err(CliError::PhoneFileNotMade(format!(
             "{message}\n{PHONE_FALLBACK}"
         )));
     }
@@ -426,10 +429,10 @@ async fn phone_poll_waits_two_seconds_after_pending_or_sealing() {
     use std::{cell::RefCell, future::ready};
 
     let events = RefCell::new(Vec::new());
-    let mut replies = ["pending", "sealing", "saved"].into_iter();
+    let mut replies = ["pending", "sealing", "sealed"].into_iter();
     wait_for_phone(
         async || {
-            let outcome = replies.next().expect("no further poll after saved");
+            let outcome = replies.next().expect("no further poll after sealed");
             events.borrow_mut().push(outcome);
             RouteCommit::Committed(serde_json::json!({"outcome":outcome}))
         },
@@ -443,7 +446,7 @@ async fn phone_poll_waits_two_seconds_after_pending_or_sealing() {
     .unwrap();
     assert_eq!(
         events.into_inner(),
-        ["pending", "sleep", "sealing", "sleep", "saved"]
+        ["pending", "sleep", "sealing", "sleep", "sealed"]
     );
 }
 
@@ -1636,7 +1639,7 @@ mod tests {
             (CliError::MasterKey(MasterKeyError::NotBootstrapped), 4),
             (CliError::RouteIndeterminate(String::new()), 5),
             (CliError::NothingRevoked(String::new()), 6),
-            (CliError::PhoneNotSaved(String::new()), 40),
+            (CliError::PhoneFileNotMade(String::new()), 40),
         ];
         let mut statuses = std::collections::BTreeSet::from([0]);
         let mut codes = std::collections::BTreeSet::new();

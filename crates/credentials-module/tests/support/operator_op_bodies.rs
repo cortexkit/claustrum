@@ -167,14 +167,22 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("member_grant", member_grant.clone()),
         ("member_revoke", member_grant),
         ("member_list", json!({})),
+        ("recovery.passkey_phone_request", json!({})),
+        (
+            "recovery.passkey_phone_status",
+            json!({"request_id":"00112233445566778899aabbccddeeff"}),
+        ),
     ];
     let cases: Vec<_> = allowed
         .into_iter()
         .map(|row| (row, true))
         .chain(refused.into_iter().map(|row| (row, false)))
         .map(|((name, mut body), allowed)| {
-            let name = format!("admin.{name}");
-            body["op"] = json!(name);
+            body["op"] = if name.contains('.') {
+                json!(name)
+            } else {
+                json!(format!("admin.{name}"))
+            };
             // Version validation must run only after the allow-list accepts the body.
             body["v"] = json!(99);
             assert!(

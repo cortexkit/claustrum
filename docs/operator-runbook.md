@@ -1841,7 +1841,7 @@ keeps it sealed under the master key and writes an encrypted copy of the master 
 `recovery/master-key.<master-key-id>.wrapped` for backup. No plaintext master key is
 included, so the backup alone cannot open the vault. Keep the words on paper or in a
 password manager, keep a password-protected export with the password stored separately,
-or make a passkey file through the Alfonso desktop app.
+or make a passkey file through Alfonso on your desktop or paired phone.
 
 On macOS, use the Alfonso desktop app to create or replace a recovery key while
 the vault is running. Approve the system prompt and save the 24 words when the
@@ -1901,10 +1901,30 @@ For a passkey file it uses `--recovery-file` and `--passkey-secret-stdin` with `
 terminal.
 
 Make a passkey file in the Alfonso desktop app on a computer where the daemon marks
-the app as a trusted local caller. Where the daemon does not mark the app (Linux
-today), use a password-protected export as your file copy. To use a passkey file, you
-need the recovery passkey on a device with the Alfonso app. The desktop app stops the
-vault module before running `recover` or `import` and starts it again afterwards.
+the app as a trusted local caller. To make one without the desktop app, including on
+Linux, use a paired iPhone running Alfonso with phone approvals enabled. The vault
+must be running, must keep a confirmed recovery key, and must not be in the middle of
+replacing it or have its secret home on another vault. Run:
+
+```sh
+ck auth recovery-key passkey-file --phone --data-dir "$DATA_DIR"
+```
+
+When the terminal says `Approve on your phone: Make a recovery passkey file for this computer`,
+open the card on the paired phone, approve the prompts, and save the file on the phone.
+The terminal shows `Saved by your phone (recovery key <id>)` on success; it does not
+write a copy on the computer. Ctrl-C stops the wait (exit 130) but leaves the card on
+the phone. If the terminal loses the vault after the request may have arrived, check
+your phone before asking again.
+
+If the card is declined or expires, the command exits 40 and offers the password-file
+fallback. Use the same fallback if phone approval is unavailable: stop the vault module,
+run `ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`, and
+start the module again as soon as the export finishes.
+
+To use a passkey file, you need the recovery passkey on a device with the Alfonso app.
+The desktop app stops the vault module before running `recover` or `import` and starts
+it again afterwards.
 
 To use the same recovery key on a second computer, start its provisioned vault and
 read `fleet_recovery_key_id` from `ck auth status --json` there. If no peers have reported,
@@ -2059,6 +2079,9 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 28 | `recovery_wrap_unreadable` | The wrap could not be read; check access to `recovery/` and retry. |
 | 29 | `passkey_secret_required` | A passkey file was supplied without `--passkey-secret-stdin`. Use the Alfonso desktop app to open the file. |
 | 30 | `passkey_secret_unexpected` | `--passkey-secret-stdin` was supplied with a password-protected export. Omit the flag and use the hidden password prompt. |
+
+`recovery-key passkey-file --phone` also exits 40 for a decline or expiry, with
+instructions for making a password file instead. This is not a `refused: <code>` line.
 
 ---
 

@@ -1260,6 +1260,7 @@ mod connectors_contract {
                 // route, not by any grant, so it has no grant selector.
                 "policy.approve_action" | "access.approve" => None,
                 crate::recovery_passkey_route::SEAL
+                | crate::secret_phone::OP_PASSKEY_SEAL_PHONE
                 | crate::recovery_create_route::PREPARE
                 | crate::recovery_create_route::CONFIRM
                 | crate::recovery_status_route::DISCARD => {

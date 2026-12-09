@@ -30,7 +30,7 @@ const PASSKEY_REQUEST_LIFETIME_LIMIT_MS: u64 = 600_000;
 const PASSKEY_REQUESTS_MAX: usize = 4;
 const SEAL_SUMMARY: &str = "Make a recovery file that your passkey opens";
 
-enum Refusal {
+pub(crate) enum Refusal {
     InvalidParams,
     RequestUnknown,
     Unfinished,
@@ -41,8 +41,8 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn body(self) -> Value {
-        let (code, class) = match self {
+    pub(crate) fn parts(&self) -> (&'static str, &'static str) {
+        match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
             Self::RequestUnknown => ("request_unknown", "permanent"),
             Self::Unfinished => ("recovery_change_unfinished", "transient"),
@@ -50,7 +50,15 @@ impl Refusal {
             Self::Unreadable => ("recovery_key_unreadable", "permanent"),
             Self::KeyChanged => ("recovery_key_changed", "permanent"),
             Self::Store => ("store_error", "transient"),
-        };
+        }
+    }
+
+    pub(crate) fn code(&self) -> &'static str {
+        self.parts().0
+    }
+
+    pub(crate) fn body(self) -> Value {
+        let (code, class) = self.parts();
         json!({"error": {"code": code, "class": class}})
     }
 }
@@ -227,7 +235,15 @@ pub(crate) async fn seal(
                 .lock()
                 .map_err(|_| Refusal::Store)?;
             let key = read_matching_key(&store, &request.recovery_key_id)?;
-            seal_and_record(&store, actor, &request, &inputs, &key)
+            seal_and_record(
+                &store,
+                actor,
+                &request.recovery_key_id,
+                &request.prf_input,
+                &inputs.credential_id,
+                &inputs.prf_output,
+                &key,
+            )
         })
     })?;
     Some(
@@ -281,7 +297,10 @@ impl SealInputs {
     }
 }
 
-fn read_matching_key(store: &EncryptedStore, expected_id: &str) -> Result<RecoveryKey, Refusal> {
+pub(crate) fn read_matching_key(
+    store: &EncryptedStore,
+    expected_id: &str,
+) -> Result<RecoveryKey, Refusal> {
     let key = read_key(store)?;
     if recovery_key_id(&key) != expected_id {
         return Err(Refusal::KeyChanged);
@@ -289,30 +308,26 @@ fn read_matching_key(store: &EncryptedStore, expected_id: &str) -> Result<Recove
     Ok(key)
 }
 
-fn seal_and_record(
+pub(crate) fn seal_and_record(
     store: &EncryptedStore,
     actor: &str,
-    request: &PasskeyRequest,
-    inputs: &SealInputs,
+    id: &str,
+    prf_input: &[u8; 32],
+    credential_id: &[u8],
+    prf_output: &Secret<[u8; 32]>,
     key: &RecoveryKey,
 ) -> Result<Value, Refusal> {
-    let file = seal_passkey_file(
-        key,
-        &inputs.credential_id,
-        &request.prf_input,
-        &inputs.prf_output,
-    )
-    .map_err(|_| Refusal::Store)?;
+    let file =
+        seal_passkey_file(key, credential_id, prf_input, prf_output).map_err(|_| Refusal::Store)?;
     store
         .append_recovery_audit(RecoveryAudit::PasskeyExported { key, actor })
         .map_err(|_| Refusal::Store)?;
 
-    let credential_hash = digest(&SHA256, &inputs.credential_id);
+    let credential_hash = digest(&SHA256, credential_id);
     let suffix: String = credential_hash.as_ref()[..4]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let id = &request.recovery_key_id;
     Ok(json!({
         "file_b64url": URL_SAFE_NO_PAD.encode(file),
         "file_name": format!("cortexkit-recovery-{}-{suffix}.ckrec", &id[..8]),
@@ -320,7 +335,7 @@ fn seal_and_record(
     }))
 }
 
-fn read_key(store: &EncryptedStore) -> Result<RecoveryKey, Refusal> {
+pub(crate) fn read_key(store: &EncryptedStore) -> Result<RecoveryKey, Refusal> {
     if store
         .has_pending_recovery_key()
         .map_err(|_| Refusal::Store)?

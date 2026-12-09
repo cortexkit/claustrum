@@ -17,7 +17,11 @@ fn rig() -> (crate::test_support::TestTempDir, EncryptedStore) {
 }
 
 fn op(name: &str, mut fields: Value) -> AdminOpBody {
-    fields["op"] = json!(format!("admin.{name}"));
+    fields["op"] = if name.contains('.') {
+        json!(name)
+    } else {
+        json!(format!("admin.{name}"))
+    };
     if fields["v"].is_null() {
         fields["v"] = json!(1);
     }
@@ -184,6 +188,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move"),
         (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
+        (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
     ];
     let mut tested = BTreeSet::new();
     for (class, names) in rows {
@@ -221,6 +226,10 @@ fn every_admin_variant_matches_the_widening_table() {
                 "set_category" | "set_providers" => fields["mode"] = json!("add"),
                 "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
                 "secret_home_set" => fields["home"] = json!("self"),
+                "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {
+                    fields["v"] = json!(crate::admin_ops::ADMIN_OP_SCHEMA_V2);
+                    fields["request_id"] = json!("00112233445566778899aabbccddeeff");
+                }
                 _ => {}
             }
             let body = op(name, fields);

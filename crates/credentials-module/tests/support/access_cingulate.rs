@@ -1,8 +1,12 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{atomic::Ordering::SeqCst, Mutex},
+};
 
 use super::*;
 use crate::{
     operator_op_tests::Rig,
+    recovery_passkey_phone::{tests as phone_test, Filing, Refusal, Request, Status},
     tests::federation_fixture_support::{
         self as support, wait_for_signal, wait_until, Held, Ledger, Reply, Responder,
         SharedCallosumStandIn,
@@ -12,6 +16,7 @@ use crate::{
 use credentials_core::{
     admin_ops::ADMIN_OP_SCHEMA_V2,
     audit::{AuditCtx, AuditOp},
+    recovery::passkey_phone::Statement as PhoneStatement,
     store::{AccessRequestOutcome, SecretHomeRole},
 };
 use tokio::sync::Barrier;
@@ -123,7 +128,7 @@ impl Fixture {
         AbortOnDrop(spawn(
             Arc::clone(&self.rig.store),
             self.client(),
-            Arc::clone(self.rig.routes.access_card_wake()),
+            Arc::clone(self.rig.routes.phone_requests()),
         ))
     }
 }
@@ -263,6 +268,7 @@ async fn role_switch_during_filing_records_debt_and_restarts_failed_withdrawal()
     wait_for_signal(run_pass(
         &Cingulate::new(&client),
         &f.rig.store,
+        f.rig.routes.phone_requests(),
         &mut Some(0),
     ))
     .await;
@@ -304,6 +310,7 @@ async fn live_open_cards_are_withdrawn_on_both_remote_roles() {
         wait_for_signal(run_pass(
             &Cingulate::new(&client),
             &f.rig.store,
+            f.rig.routes.phone_requests(),
             &mut Some(0),
         ))
         .await;
@@ -341,6 +348,7 @@ async fn lost_filing_reply_then_decline_records_the_id_and_refuses() {
     let active = wait_for_signal(run_pass(
         &Cingulate::new(&client),
         &f.rig.store,
+        f.rig.routes.phone_requests(),
         &mut Some(0),
     ))
     .await;
@@ -396,8 +404,9 @@ async fn allow_feed_and_retry_reply_can_arrive_in_either_order_without_approving
         let client = f.client();
         let cingulate = Cingulate::new(&client);
         let mut acked = Some(0);
+        let phone = f.rig.routes.phone_requests();
         if feed_first {
-            wait_for_signal(read_feed(&cingulate, &f.rig.store, &mut acked))
+            wait_for_signal(read_feed(&cingulate, &f.rig.store, phone, &mut acked))
                 .await
                 .unwrap();
             assert_eq!(f.card(KEY), card_state("pending", "closed", Some("card-a")));
@@ -413,12 +422,12 @@ async fn allow_feed_and_retry_reply_can_arrive_in_either_order_without_approving
             assert_eq!(extras(&f), [("card-b".into(), "withdraw_owed".into())]);
             f.answer(ANSWERS, page(1, vec![]));
             f.answer(WITHDRAW, card_reply("card-b"));
-            wait_for_signal(run_pass(&cingulate, &f.rig.store, &mut acked)).await;
+            wait_for_signal(run_pass(&cingulate, &f.rig.store, phone, &mut acked)).await;
             assert_eq!(f.card(KEY), card_state("pending", "closed", Some("card-a")));
             assert_eq!(extras(&f), [("card-b".into(), "closed".into())]);
             assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"card-b"})]);
         } else {
-            wait_for_signal(run_pass(&cingulate, &f.rig.store, &mut acked)).await;
+            wait_for_signal(run_pass(&cingulate, &f.rig.store, phone, &mut acked)).await;
             assert_eq!(f.card(KEY), card_state("pending", "open", Some("card-b")));
             assert_eq!(extras(&f), [("card-a".into(), "closed".into())]);
             assert!(f.requests(WITHDRAW).is_empty());
@@ -559,6 +568,7 @@ async fn restart_resumes_continuation_and_retries_ack_only_after_commit() {
     wait_for_signal(run_pass(
         &Cingulate::new(&new_client),
         &f.rig.store,
+        f.rig.routes.phone_requests(),
         &mut Some(0),
     ))
     .await;
@@ -630,15 +640,10 @@ async fn idle_does_not_poll_and_an_operator_request_restarts_passes() {
     let client = f.client();
     let _task = AbortOnDrop(tokio::spawn(async move {
         let mut passes = 0;
-        run(
-            &rig.store,
-            &client,
-            rig.routes.access_card_wake(),
-            |active| {
-                passes += 1;
-                waiting.send_replace((passes, active));
-            },
-        )
+        run(&rig.store, &client, rig.routes.phone_requests(), |active| {
+            passes += 1;
+            waiting.send_replace((passes, active));
+        })
         .await;
     }));
     assert_eq!(
@@ -672,4 +677,407 @@ async fn idle_does_not_poll_and_an_operator_request_restarts_passes() {
         (3, true)
     );
     assert_eq!(f.requests(ANSWERS).len(), 3);
+}
+
+fn phone_decline(id: &str, statement: &str) -> Value {
+    json!({"elicitation_id":id, "kind":"vault_recovery_passkey", "state":"answered",
+        "answered_choice_id":"decline", "vault_recovery_passkey":{"statement_b64url":statement}})
+}
+
+fn tombstone(id: &str) -> Value {
+    json!({"elicitation_id":id, "state":"expired", "settled_at":1})
+}
+
+fn phone_id(filing: &Filing) -> String {
+    PhoneStatement::decode(&filing.statement_b64url)
+        .unwrap()
+        .request_id
+}
+
+impl Fixture {
+    async fn file_phone(&self, phone: &Arc<PhoneRequests>, id: &str) -> (Request, String) {
+        let filing = phone_test::new_filing(phone);
+        let statement = filing.statement_b64url.clone();
+        self.answer(FILINGS, card_reply(id));
+        let client = self.client();
+        let cingulate = Cingulate::new(&client);
+        let request = wait_for_signal(cingulate.file_phone(filing, phone_test::deadline()))
+            .await
+            .unwrap();
+        (request, statement)
+    }
+
+    fn begin_phone_filing(
+        &self,
+        filing: Filing,
+        deadline: Instant,
+    ) -> JoinHandle<Result<Request, Refusal>> {
+        let client = self.client();
+        tokio::spawn(async move { Cingulate::new(&client).file_phone(filing, deadline).await })
+    }
+
+    async fn phone_pass(&self, phone: &Arc<PhoneRequests>) -> bool {
+        let client = self.client();
+        let mut acked = Some(self.rig.store.access_answers_cursor().unwrap());
+        wait_for_signal(run_pass(
+            &Cingulate::new(&client),
+            &self.rig.store,
+            phone,
+            &mut acked,
+        ))
+        .await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_fifth_filing_is_busy_while_four_replies_are_held() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    let barrier = Arc::new(Barrier::new(5));
+    let gate = Arc::clone(&barrier);
+    f.answer(FILINGS, Reply::Handler(Responder(Arc::new(move |params| {
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            let statement = params["vault_recovery_passkey"]["statement_b64url"].as_str().unwrap();
+            let id = PhoneStatement::decode(statement).unwrap().request_id;
+            assert_eq!(params, json!({"kind":"vault_recovery_passkey", "vault_recovery_passkey":{"statement_b64url":statement}}));
+            gate.wait().await;
+            card_reply(&id)
+        })
+    }))));
+    let calls = std::array::from_fn::<_, 4, _>(|_| {
+        let filing = phone_test::new_filing(&phone);
+        (
+            phone_id(&filing),
+            f.begin_phone_filing(filing, phone_test::deadline()),
+        )
+    });
+    wait_until(|| f.requests(FILINGS).len() == 4).await;
+    let computer = "fed-computer:0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        phone
+            .insert(
+                "key".into(),
+                computer,
+                phone_test::ISSUE,
+                phone_test::deadline()
+            )
+            .err(),
+        Some(Refusal::Busy)
+    );
+    for (id, _) in &calls {
+        assert_eq!(phone.status(id), Ok(Status::Pending));
+    }
+    assert!(f.requests(WITHDRAW).is_empty());
+    wait_for_signal(barrier.wait()).await;
+    for (id, call) in calls {
+        assert_eq!(wait_for_signal(call).await.unwrap().unwrap().request_id, id);
+        assert_eq!(phone.status(&id), Ok(Status::Pending));
+    }
+    assert_eq!(f.requests(FILINGS).len(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_filing_refusal_timeout_and_cancellation_drop_pending_entries() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    for mode in ["refused", "timeout", "cancelled"] {
+        let filing = phone_test::new_filing(&phone);
+        let (envelope, params) = phone_test::call_for(&filing.statement_b64url);
+        let held = Held::new();
+        f.answer(FILINGS, Reply::Hold(held.clone()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let call = f.begin_phone_filing(filing, deadline);
+        wait_for_signal(held.arrived()).await;
+        assert_eq!(phone.status(&envelope.request_id), Ok(Status::Pending));
+        match mode {
+            "refused" => held.release(Reply::RouteRefusal("kind_unavailable".into())),
+            "timeout" => tokio::time::advance(Duration::from_secs(10)).await,
+            "cancelled" => call.abort(),
+            _ => unreachable!(),
+        }
+        let result = wait_for_signal(call).await;
+        if mode == "cancelled" {
+            assert!(result.err().unwrap().is_cancelled());
+        } else {
+            assert_eq!(result.unwrap().err(), Some(Refusal::CardUnavailable));
+        }
+        assert_eq!(phone.status(&envelope.request_id), Err(Refusal::Unknown));
+        assert_eq!(
+            phone.claim(&envelope, params, phone_test::ISSUE).err(),
+            Some(Refusal::Unknown)
+        );
+        if mode != "refused" {
+            held.release(card_reply("late-card"));
+        }
+    }
+    f.answer(ANSWERS, page(0, vec![]));
+    assert!(!f.phone_pass(&phone).await);
+    assert!(f.requests(WITHDRAW).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_filing_cancellation_after_claim_keeps_sealing_and_replay_without_withdrawal() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    let filing = phone_test::new_filing(&phone);
+    let statement = filing.statement_b64url.clone();
+    let held = Held::new();
+    f.answer(FILINGS, Reply::Hold(held.clone()));
+    let call = f.begin_phone_filing(filing, phone_test::deadline());
+    wait_for_signal(held.arrived()).await;
+    let guard = phone_test::start_claim(&phone, &statement);
+    call.abort();
+    assert!(wait_for_signal(call).await.err().unwrap().is_cancelled());
+    held.release(card_reply("cancelled-card"));
+    let (envelope, params) = phone_test::call_for(&statement);
+    assert_eq!(phone.status(&envelope.request_id), Ok(Status::Sealing));
+    assert_eq!(
+        phone.claim(&envelope, params, i64::MAX).err(),
+        Some(Refusal::InProgress)
+    );
+    guard.save(vec![42]);
+    let (envelope, params) = phone_test::call_for(&statement);
+    assert_eq!(phone.status(&envelope.request_id), Ok(Status::Saved));
+    assert!(
+        matches!(phone.claim(&envelope, params, i64::MAX), Ok(recovery_passkey_phone::Claim::Replay(reply)) if reply == [42])
+    );
+    f.answer(ANSWERS, page(0, vec![]));
+    assert!(!f.phone_pass(&phone).await);
+    assert!(f.requests(WITHDRAW).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_feed_kind_gate_keeps_crossed_statements_pending_and_commits_mixed_page() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    let (request, phone_statement) = f.file_phone(&phone, "phone").await;
+    let access = f.seed(KEY, "api:access", wall_now_ms());
+    f.rig
+        .store
+        .record_access_filing(&access.request_id, "access", wall_now_ms)
+        .unwrap();
+    f.answer(
+        ANSWERS,
+        page(
+            1,
+            vec![
+                phone_decline("access", &access.statement_b64url),
+                settled("phone", &phone_statement, "decline"),
+            ],
+        ),
+    );
+    assert!(f.phone_pass(&phone).await);
+    assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 1);
+    assert_eq!(f.card(KEY), card_state("pending", "open", Some("access")));
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Pending));
+
+    let mut allow_phone = phone_decline("phone", &phone_statement);
+    allow_phone["answered_choice_id"] = json!("allow");
+    f.answer(ANSWERS, page(2, vec![allow_phone]));
+    assert!(f.phone_pass(&phone).await);
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Pending));
+
+    f.answer(
+        ANSWERS,
+        page(
+            3,
+            vec![
+                phone_decline("phone", &phone_statement),
+                settled("access", &access.statement_b64url, "decline"),
+            ],
+        ),
+    );
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 3);
+    assert_eq!(f.card(KEY), card_state("refused", "closed", Some("access")));
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Declined));
+    assert!(f.requests(WITHDRAW).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_feed_applies_only_valid_pages_before_attempting_cursor_commit() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    let (request, statement) = f.file_phone(&phone, "phone").await;
+    let answer = phone_decline("phone", &statement);
+    f.answer(
+        ANSWERS,
+        page(1, vec![answer.clone(), phone_decline("bad", "%not-base64")]),
+    );
+    let client = f.client();
+    let cingulate = Cingulate::new(&client);
+    let mut acked = Some(0);
+    assert_eq!(
+        wait_for_signal(read_feed(&cingulate, &f.rig.store, &phone, &mut acked)).await,
+        None
+    );
+    assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 0);
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Pending));
+
+    let held = Held::new();
+    f.answer(ANSWERS, Reply::Hold(held.clone()));
+    let feed = read_feed(&cingulate, &f.rig.store, &phone, &mut acked);
+    tokio::pin!(feed);
+    wait_for_signal(held.arrived_before(&mut feed)).await;
+    f.rig
+        .store
+        .apply_access_answers_page(0, 1, true, &[], wall_now_ms)
+        .unwrap();
+    held.release(page(2, vec![answer.clone()]));
+    assert_eq!(wait_for_signal(feed).await, None);
+    assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 1);
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Declined));
+    assert!(f.requests(ACK).is_empty());
+
+    f.answer(ANSWERS, page(2, vec![answer]));
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 2);
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Declined));
+    assert!(f.requests(WITHDRAW).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_feed_tombstone_matches_only_a_known_id_and_never_overwrites_a_claim() {
+    let f = Fixture::new().await;
+    let (phone, _) = phone_test::fixture();
+    let filing = phone_test::new_filing(&phone);
+    let id = phone_id(&filing);
+    let held = Held::new();
+    f.answer(FILINGS, Reply::Hold(held.clone()));
+    let call = f.begin_phone_filing(filing, phone_test::deadline());
+    wait_for_signal(held.arrived()).await;
+    f.answer(ANSWERS, page(1, vec![tombstone("pending")]));
+    assert!(f.phone_pass(&phone).await);
+    assert_eq!(phone.status(&id), Ok(Status::Pending));
+    held.release(card_reply("pending"));
+    wait_for_signal(call).await.unwrap().unwrap();
+
+    let (claimed, statement) = f.file_phone(&phone, "claimed").await;
+    let guard = phone_test::start_claim(&phone, &statement);
+    let mut not_bodiless = tombstone("pending");
+    not_bodiless["vault_recovery_passkey"] = json!({"statement_b64url":statement});
+    f.answer(
+        ANSWERS,
+        page(
+            2,
+            vec![
+                not_bodiless,
+                phone_decline("claimed", &statement),
+                tombstone("claimed"),
+            ],
+        ),
+    );
+    f.answer(WITHDRAW, card_reply("claimed"));
+    assert!(f.phone_pass(&phone).await);
+    assert_eq!(phone.status(&id), Ok(Status::Pending));
+    assert_eq!(phone.status(&claimed.request_id), Ok(Status::Sealing));
+    guard.save(vec![42]);
+
+    f.answer(
+        ANSWERS,
+        page(
+            3,
+            vec![
+                tombstone("pending"),
+                phone_decline("claimed", &statement),
+                tombstone("claimed"),
+            ],
+        ),
+    );
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(phone.status(&id), Ok(Status::Expired));
+    assert_eq!(phone.status(&claimed.request_id), Ok(Status::Saved));
+    assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"claimed"})]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_pass_sends_and_retries_withdrawals_owed_by_status_deadline_and_eviction() {
+    let f = Fixture::new().await;
+    let (phone, time) = phone_test::fixture();
+    let first = f.file_phone(&phone, "evicted").await.0;
+    for id in ["second", "third", "fourth", "fifth"] {
+        f.file_phone(&phone, id).await;
+    }
+    assert_eq!(
+        phone.status(&first.request_id),
+        Ok(Status::Failed("request_replaced"))
+    );
+    let sixth = f.file_phone(&phone, "sixth").await.0;
+    time.store(600_000, SeqCst);
+    assert_eq!(phone.status(&sixth.request_id), Ok(Status::Expired));
+    assert!(f.requests(WITHDRAW).is_empty());
+
+    f.answer(ANSWERS, page(0, vec![]));
+    f.answer(
+        WITHDRAW,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            Box::pin(async move {
+                match params["elicitation_id"].as_str().unwrap() {
+                    "sixth" => card_reply("unconfirmed"),
+                    id => card_reply(id),
+                }
+            })
+        }))),
+    );
+    assert!(f.phone_pass(&phone).await);
+    let withdrawals = f.requests(WITHDRAW);
+    assert_eq!(withdrawals.len(), 6);
+    for id in ["evicted", "second", "third", "fourth", "fifth", "sixth"] {
+        assert!(withdrawals.contains(&json!({"elicitation_id":id})));
+    }
+    f.answer(WITHDRAW, card_reply("sixth"));
+    assert!(!f.phone_pass(&phone).await);
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(
+        &f.requests(WITHDRAW)[withdrawals.len()..],
+        [json!({"elicitation_id":"sixth"})]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_pass_withdraws_late_id_even_when_four_newer_finals_exist() {
+    let f = Fixture::new().await;
+    let (phone, time) = phone_test::fixture();
+    let filing = phone_test::new_filing(&phone);
+    let id = phone_id(&filing);
+    let held = Held::new();
+    f.answer(FILINGS, Reply::Hold(held.clone()));
+    let call = f.begin_phone_filing(filing, phone_test::deadline());
+    wait_for_signal(held.arrived()).await;
+    time.store(600_000, SeqCst);
+    assert_eq!(phone.status(&id), Ok(Status::Expired));
+    f.answer(ANSWERS, page(0, vec![]));
+    assert!(!f.phone_pass(&phone).await);
+    for n in 1..=4 {
+        let card = format!("newer-{n}");
+        let (request, statement) = f.file_phone(&phone, &card).await;
+        f.answer(ANSWERS, page(n, vec![phone_decline(&card, &statement)]));
+        assert!(!f.phone_pass(&phone).await);
+        assert_eq!(phone.status(&request.request_id), Ok(Status::Declined));
+    }
+    assert_eq!(phone.status(&id), Ok(Status::Expired));
+    held.release(card_reply("late"));
+    wait_for_signal(call).await.unwrap().unwrap();
+    assert_eq!(phone.status(&id), Err(Refusal::Unknown));
+    assert!(f.requests(WITHDRAW).is_empty());
+    f.answer(ANSWERS, page(4, vec![]));
+    f.answer(WITHDRAW, card_reply("late"));
+    assert!(!f.phone_pass(&phone).await);
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"late"})]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_pass_applies_deadline_without_a_status_poll() {
+    let f = Fixture::new().await;
+    let (phone, time) = phone_test::fixture();
+    let (request, _) = f.file_phone(&phone, "card").await;
+    f.answer(ANSWERS, page(0, vec![]));
+    assert!(f.phone_pass(&phone).await);
+    time.store(600_000, SeqCst);
+    f.answer(WITHDRAW, card_reply("card"));
+    assert!(!f.phone_pass(&phone).await);
+    assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"card"})]);
+    assert_eq!(phone.status(&request.request_id), Ok(Status::Expired));
 }

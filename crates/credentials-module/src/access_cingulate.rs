@@ -1,4 +1,4 @@
-//! File access cards and consume their settlements through the daemon's outbound client.
+//! File consent cards and consume their settlements through the daemon's outbound client.
 
 use std::{sync::Arc, time::Duration};
 
@@ -9,10 +9,11 @@ use credentials_core::{
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use tokio::{sync::Notify, task::JoinHandle, time::Instant};
+use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
     federation::{management_surface, OutboundClient, RouteCall},
+    recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::broker_action_clock,
 };
 // The module tests below drive the store directly with the wall clock.
@@ -79,6 +80,27 @@ impl<'a> Cingulate<'a> {
         true
     }
 
+    pub(crate) async fn file_phone(
+        &self,
+        filing: recovery_passkey_phone::Filing,
+        deadline: Instant,
+    ) -> Result<recovery_passkey_phone::Request, recovery_passkey_phone::Refusal> {
+        if Instant::now() >= deadline {
+            return filing.complete(None, deadline);
+        }
+        let params = json!({
+            "kind": "vault_recovery_passkey",
+            "vault_recovery_passkey": {"statement_b64url": filing.statement_b64url},
+        });
+        let result =
+            tokio::time::timeout_at(deadline, self.call::<CardId>("consent.request", params))
+                .await
+                .ok()
+                .flatten()
+                .filter(|card| !card.elicitation_id.is_empty());
+        filing.complete(result.map(|card| card.elicitation_id), deadline)
+    }
+
     async fn answers(&self, since: i64) -> Option<AnswersPage> {
         let page: AnswersPage = self
             .call("consent.answers", json!({"since": since}))
@@ -134,6 +156,7 @@ struct AnswerRecord {
     kind: Option<String>,
     answered_choice_id: Option<String>,
     vault_access: Option<Statement>,
+    vault_recovery_passkey: Option<Statement>,
     settled_at: Option<i64>,
 }
 
@@ -142,36 +165,65 @@ struct Statement {
     statement_b64url: String,
 }
 
+enum DecodedStatement {
+    Access(Vec<u8>),
+    Phone(Vec<u8>),
+    None,
+}
+
 impl AnswerRecord {
-    fn decode_statement(&self) -> Result<Option<Vec<u8>>, base64::DecodeError> {
-        if self.kind.as_deref() == Some("vault_access") {
-            self.vault_access
-                .as_ref()
-                .map(|statement| BASE64_URL_SAFE_NO_PAD.decode(&statement.statement_b64url))
-                .transpose()
-        } else {
-            Ok(None)
+    fn decode_statement(&self) -> Result<DecodedStatement, base64::DecodeError> {
+        match (
+            self.kind.as_deref(),
+            &self.vault_access,
+            &self.vault_recovery_passkey,
+        ) {
+            (Some("vault_access"), Some(statement), _) => BASE64_URL_SAFE_NO_PAD
+                .decode(&statement.statement_b64url)
+                .map(DecodedStatement::Access),
+            (Some("vault_recovery_passkey"), _, Some(statement)) => BASE64_URL_SAFE_NO_PAD
+                .decode(&statement.statement_b64url)
+                .map(DecodedStatement::Phone),
+            _ => Ok(DecodedStatement::None),
         }
     }
 
-    fn as_access_answer<'a>(&'a self, statement: Option<&'a [u8]>) -> Option<AccessAnswer<'a>> {
-        if let Some(statement_bytes) = statement {
-            return Some(AccessAnswer::Settled {
-                elicitation_id: &self.elicitation_id,
-                statement_bytes,
-                declined: self.state == "answered"
-                    && self.answered_choice_id.as_deref() == Some("decline"),
-            });
-        }
-        // Cards of other kinds that this vault files also appear in its answers feed,
-        // but only a bodiless expiry tombstone may match an access request by id alone.
-        (self.state == "expired"
+    fn declined(&self) -> bool {
+        self.state == "answered" && self.answered_choice_id.as_deref() == Some("decline")
+    }
+
+    fn tombstone(&self) -> bool {
+        // Only a bodiless expiry can match a request by id alone.
+        self.state == "expired"
             && self.kind.is_none()
             && self.vault_access.is_none()
-            && self.settled_at.is_some())
-        .then_some(AccessAnswer::Tombstone {
-            elicitation_id: &self.elicitation_id,
-        })
+            && self.vault_recovery_passkey.is_none()
+            && self.settled_at.is_some()
+    }
+
+    fn as_access_answer<'a>(&'a self, statement: &'a DecodedStatement) -> Option<AccessAnswer<'a>> {
+        match statement {
+            DecodedStatement::Access(statement_bytes) => Some(AccessAnswer::Settled {
+                elicitation_id: &self.elicitation_id,
+                statement_bytes,
+                declined: self.declined(),
+            }),
+            _ if self.tombstone() => Some(AccessAnswer::Tombstone {
+                elicitation_id: &self.elicitation_id,
+            }),
+            _ => None,
+        }
+    }
+
+    fn as_phone_settlement<'a>(
+        &'a self,
+        statement: &'a DecodedStatement,
+    ) -> Option<Settlement<'a>> {
+        match statement {
+            DecodedStatement::Phone(bytes) if self.declined() => Some(Settlement::Declined(bytes)),
+            _ if self.tombstone() => Some(Settlement::Tombstone(&self.elicitation_id)),
+            _ => None,
+        }
     }
 }
 
@@ -190,6 +242,7 @@ async fn store_call<T: Send + 'static>(
 async fn read_feed(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
     acknowledged: &mut Option<i64>,
 ) -> Option<bool> {
     let mut since = store_call(store, EncryptedStore::access_answers_cursor)
@@ -203,6 +256,7 @@ async fn read_feed(
         let is_final = page.continuation.is_none();
         let cursor = page.cursor;
         let clock = broker_action_clock();
+        let phone = Arc::clone(phone);
         store_call(store, move |store| {
             let statements = page
                 .records
@@ -210,11 +264,19 @@ async fn read_feed(
                 .map(AnswerRecord::decode_statement)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| SecretError::StoreError)?;
+            // Apply phone settlements before the store advances the durable cursor.
+            // Re-reading the page is safe: settlements affect only pending entries.
+            phone.apply_settlements(
+                page.records
+                    .iter()
+                    .zip(&statements)
+                    .filter_map(|(record, statement)| record.as_phone_settlement(statement)),
+            );
             let records: Vec<_> = page
                 .records
                 .iter()
                 .zip(&statements)
-                .filter_map(|(record, statement)| record.as_access_answer(statement.as_deref()))
+                .filter_map(|(record, statement)| record.as_access_answer(statement))
                 .collect();
             store.apply_access_answers_page(since, cursor, is_final, &records, clock)
         })
@@ -234,9 +296,11 @@ async fn read_feed(
 async fn run_pass(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
     acknowledged: &mut Option<i64>,
 ) -> bool {
-    let caught_up = read_feed(cingulate, store, acknowledged).await == Some(true);
+    phone.advance();
+    let caught_up = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each
     // is captured on this thread, before the store call moves to the blocking pool.
     let clock = broker_action_clock();
@@ -261,9 +325,15 @@ async fn run_pass(
             }
         }
     }
+    for id in phone.withdrawals() {
+        if cingulate.withdraw(&id).await {
+            phone.confirm_withdrawal(&id);
+        }
+    }
     let clock = broker_action_clock();
     !caught_up
         || !swept
+        || phone.has_work()
         || store_call(store, move |store| store.access_feed_needed(clock))
             .await
             .unwrap_or(true)
@@ -272,22 +342,22 @@ async fn run_pass(
 pub(crate) fn spawn(
     store: Arc<EncryptedStore>,
     outbound: OutboundClient,
-    wake: Arc<Notify>,
+    phone: Arc<PhoneRequests>,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move { run(&store, &outbound, &wake, |_| {}).await })
+    tokio::spawn(async move { run(&store, &outbound, &phone, |_| {}).await })
 }
 
 async fn run(
     store: &Arc<EncryptedStore>,
     outbound: &OutboundClient,
-    wake: &Notify,
+    phone: &Arc<PhoneRequests>,
     mut waiting: impl FnMut(bool),
 ) {
     let cingulate = Cingulate::new(outbound);
     let mut acknowledged = Some(0);
     loop {
         let mut next = Instant::now() + PASS_INTERVAL;
-        let active = run_pass(&cingulate, store, &mut acknowledged).await;
+        let active = run_pass(&cingulate, store, phone, &mut acknowledged).await;
         waiting(active);
         if active {
             let now = Instant::now();
@@ -296,11 +366,11 @@ async fn run(
                 next = now + PASS_INTERVAL;
             }
             tokio::select! {
-                () = wake.notified() => {},
+                () = phone.wake().notified() => {},
                 () = tokio::time::sleep_until(next) => {},
             }
         } else {
-            wake.notified().await;
+            phone.wake().notified().await;
         }
     }
 }

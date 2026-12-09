@@ -53,7 +53,9 @@ mod native;
 mod source_record;
 pub use native::{CredentialManager, SecretService};
 use source_record::StoreKeyState;
-pub use source_record::{key_source, key_source_with_overrides, read_key_source};
+pub use source_record::{
+    key_source, key_source_with_overrides, key_source_without_store, read_key_source,
+};
 
 /// How the master key is stored for this vault.
 #[derive(Debug, Clone, PartialEq, Eq)]

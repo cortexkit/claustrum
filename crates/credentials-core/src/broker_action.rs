@@ -119,7 +119,7 @@ impl BrokerActionEnvelope {
         Ok(envelope)
     }
 
-    fn verify_signature(
+    pub(crate) fn verify_signature(
         bytes: &[u8],
         signature: &[u8],
         public_key: &[u8],

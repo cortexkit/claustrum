@@ -192,7 +192,15 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(e, CliError::Recovery { .. } | CliError::Approval(_)) {
+            if matches!(
+                e,
+                CliError::Recovery { .. }
+                    | CliError::Approval(_)
+                    | CliError::PhoneRequest(_)
+                    | CliError::PhoneNotSaved(_)
+                    | CliError::PhoneRequestIndeterminate
+                    | CliError::PhoneWaitInterrupted
+            ) {
                 eprintln!("{e}");
             } else {
                 eprintln!("error: {e}");
@@ -257,6 +265,10 @@ enum CliError {
         code: RecoveryRefusal,
         detail: Option<&'static str>,
     },
+    PhoneRequest(String),
+    PhoneNotSaved(String),
+    PhoneRequestIndeterminate,
+    PhoneWaitInterrupted,
     Store(StoreOpError),
     StoreOpen(StoreError),
     Io(String),
@@ -358,9 +370,13 @@ impl CliError {
             CliError::MasterKey(_) => ExitCode::from(4),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
-            CliError::RouteIndeterminate(_) => ExitCode::from(5),
+            CliError::RouteIndeterminate(_) | CliError::PhoneRequestIndeterminate => {
+                ExitCode::from(5)
+            }
             CliError::NothingRevoked(_) => ExitCode::from(6),
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
+            CliError::PhoneNotSaved(_) => ExitCode::from(40),
+            CliError::PhoneWaitInterrupted => ExitCode::from(130),
             CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
             CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
                 ExitCode::from(8)
@@ -409,6 +425,13 @@ impl std::fmt::Display for CliError {
                     write!(f, "\n{detail}")?;
                 }
                 Ok(())
+            }
+            CliError::PhoneRequest(m) | CliError::PhoneNotSaved(m) => f.write_str(m),
+            CliError::PhoneRequestIndeterminate => f.write_str(
+                "The request may have reached the vault; check your phone before running the command again",
+            ),
+            CliError::PhoneWaitInterrupted => {
+                f.write_str("Stopped waiting; the card stays on the phone")
             }
             CliError::Store(StoreOpError::ConditionHomeOwned) => {
                 f.write_str("condition_home_owned/permanent")
@@ -1145,7 +1168,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
          recover             restore a vault from recovery words or a file (offline)\n\
-         recovery-key        create, export or import a recovery key (offline)\n\
+         recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\
      See login, put and import help for when new keys ask about voice and media.\n\
@@ -1167,8 +1190,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      directory targets THAT vault and stays offline unless a connection file is\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
-      (daemon must be stopped). rotate-master-key, recover, recovery-key and bootstrap\n\
-      are always offline.";
+      (daemon must be stopped). rotate-master-key, recover and bootstrap run offline.\n\
+      recovery-key create/export/import run offline; passkey-file runs online.";
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
 /// This is where the long-form semantics live — login listener fallback,
@@ -1186,6 +1209,7 @@ fn help_verb(verb: &str) -> String {
             | "recovery-key create"
             | "recovery-key export"
             | "recovery-key import"
+            | "recovery-key passkey-file"
     ) {
         return recovery_cli::help_text(verb).into();
     }
@@ -2794,6 +2818,14 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
     let key_path = options.optional("--key-path").map(PathBuf::from);
     let key_source =
         resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
+    Ok(GlobalArgs {
+        data_dir,
+        key_source,
+        subc_conn: resolve_subc_connection(options, data_dir_explicit),
+    })
+}
+
+fn resolve_subc_connection(options: &ParsedOptions, data_dir_explicit: bool) -> Option<PathBuf> {
     // --subc resolution:
     // - explicit --subc: use it verbatim (the operator named a specific daemon).
     // - no --subc AND default data-dir: DISCOVER the connection file the way `ck`
@@ -2801,19 +2833,13 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
     //   daemon automatically.
     // - no --subc AND EXPLICIT --data-dir: do NOT auto-discover. An explicit vault
     //   dir means "this specific vault"; the discovered daemon may serve a
-    //   DIFFERENT vault, so silently routing there would be wrong. Use the offline
-    //   lease path (or the operator adds --subc to route deliberately). This keeps
-    //   auto-routing scoped to exactly the vault the default derivation targets.
-    let subc_conn = match options.optional("--subc") {
+    //   DIFFERENT vault, so silently routing there would be wrong. Use --subc
+    //   with an explicit data directory to route deliberately.
+    match options.optional("--subc") {
         Some(path) => Some(PathBuf::from(path)),
         None if data_dir_explicit => None,
         None => discover_subc_connection_file(),
-    };
-    Ok(GlobalArgs {
-        data_dir,
-        key_source,
-        subc_conn,
-    })
+    }
 }
 
 /// Platform data home, matching subc's `default_data_home` byte-for-byte so the
@@ -3316,9 +3342,7 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
-/// Run one async future to completion on a temporary current-thread runtime. The CLI
-/// is otherwise synchronous; the only async work is the single login token exchange,
-/// so a full multi-thread runtime is unwarranted.
+/// Run one async CLI flow to completion on a current-thread runtime.
 fn tokio_block_on<F: std::future::Future>(fut: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -10,6 +10,7 @@ mod derive;
 mod export_file;
 mod heal;
 mod passkey_file;
+pub mod passkey_phone;
 pub mod recover;
 mod rotate;
 mod rows;

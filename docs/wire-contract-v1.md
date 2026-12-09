@@ -7799,6 +7799,161 @@ is the same object as status, read after repair.
 
 Pinned frame bodies: [recovery-status-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-status-desktop-v1/).
 
+## 19d. Phone passkey recovery files (`recovery.passkey_seal_phone`)
+
+A single or home vault can ask a paired Alfonso phone to make the same passkey
+recovery file as § 19b. The vault files a card in Cingulate; the phone submits a
+signed, encrypted PRF output and receives the file bytes. The vault does not send
+recovery words or a plaintext PRF output in either direction.
+
+**Statement and filing.** The decoded statement is canonical JSON with sorted
+keys and no whitespace. The decoder requires every member, rejects unknown
+members or non-canonical bytes, and caps the decoded statement at 4,096 bytes.
+
+| Member | Value |
+|---|---|
+| `v` | `ck-vault-recovery-passkey-statement/v1` |
+| `request_id` | 32 lowercase hex characters |
+| `computer` | `fed-computer:` and 32 lowercase hex characters, from the `self` member of `callosum.paired_devices_read`. The phone and Cingulate look up the name; it is not in the statement. |
+| `recovery_key_id` | Non-empty id of the vault's confirmed recovery key |
+| `rp_id` | `recovery.cortexkit.io` |
+| `prf_input_b64url` | 32 bytes, encoded as 43 unpadded base64url characters |
+| `kem` | `ML-KEM-768` |
+| `kem_public_b64url` | 1,184-byte encapsulation key, unpadded base64url |
+| `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
+| `expires_at_ms` | JSON integer, exactly `issued_at_ms` + 600,000 |
+
+The vault sends `consent.request` with
+`{"kind":"vault_recovery_passkey","vault_recovery_passkey":{"statement_b64url":"<unpadded base64url>"}}`.
+It uses the returned `elicitation_id` for withdrawals and expired tombstones.
+The statement hash is SHA-256 of the decoded canonical JSON bytes, not of the
+base64url text. A `vault_recovery_passkey` decline in `consent.answers` settles
+only a pending request matching those statement bytes by SHA-256. An expired
+bodiless tombstone settles only a pending request with that elicitation id.
+An allow record does not seal a file; only the phone operation does that.
+
+**Envelope and request.** Send `recovery.passkey_seal_phone` as a route
+`Request` with `method` and `params`. The operation is `Mutate`, with no grant
+selector, and is only served on an admitted `fed-phone:<fingerprint>` route.
+The five required params below are unpadded base64url; no others are accepted.
+
+| Param | Decoded bytes |
+|---|---|
+| `envelope_b64url` | 1–1,024; canonical JSON as below |
+| `signature_b64url` | 1–72; P-256 DER signature over the canonical envelope bytes |
+| `credential_id_b64url` | 1–1,023; passkey credential id |
+| `kem_ciphertext_b64url` | Exactly 1,088; ML-KEM-768 ciphertext |
+| `sealed_prf_b64url` | Exactly 72; 24-byte nonce followed by 48-byte XChaCha20-Poly1305 output (ciphertext and tag) |
+
+The envelope uses canonical JSON with sorted keys and no whitespace. Every
+member is required and unknown members are refused:
+
+| Member | Value |
+|---|---|
+| `v` | `ck-vault-recovery-passkey-envelope/v1` |
+| `decision` | `allow` |
+| `device_fingerprint` | The caller's fingerprint without the `fed-phone:` prefix |
+| `request_id` | 32 lowercase hex characters, from the statement |
+| `statement_sha256` | 64 lowercase hex characters |
+| `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
+| `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
+
+**Transport.** Encapsulate to the statement's ML-KEM-768 public key. From the
+shared secret derive a 32-byte transport key with HKDF-SHA256. The salt is the
+32 raw bytes of the statement SHA-256; the info is the ASCII string
+`claustrum/passkey-phone-transport/v1`. Seal the 32-byte PRF output with
+XChaCha20-Poly1305; the associated data is the raw statement hash followed by
+the raw credential id. Sign after forming the transport payload, so the
+envelope binds all three payload members.
+
+**Admission, claim and replay.** In order, the vault requires a production
+peer build, refuses bearer params (`handle`, `enrollment_token`), checks all
+param encodings and lengths, then looks up the current pairing. It refuses an
+unpaired caller before checking secret-home role, and checks that role before
+looking up the approval key for this fingerprint and pairing. It then verifies
+the envelope and signature and compares the payload hash before looking up the
+request. An absent request returns `request_unknown` even if the envelope's
+time is out of window. A pending request requires the matching statement hash,
+an issue time within 120,000 ms of the vault's clock (inclusive), and
+`statement.issued_at_ms <= envelope.issued_at_ms < statement.expires_at_ms`.
+A refusal before claiming leaves a pending request usable.
+
+The claim is atomic. An identical resend (same canonical envelope bytes and
+payload; the valid signature may differ) returns `request_in_progress` while
+sealing, or the original reply bytes once saved, even outside the issue
+window. Any other seal for a non-pending request is `request_unknown`. After
+claiming, the vault decapsulates and opens the PRF output, checks the confirmed
+recovery key again under the recovery change lock, and seals the existing § 19b
+file format. Success is `{"result":{"file_b64url":"…","file_name":"…","recovery_key_id":"…"}}`.
+It appends one `recovery_key_passkey_exported` audit row with actor
+`fed-phone:<device fingerprint>`. A resend creates neither another file nor
+another audit row. A refusal after claiming ends the request as `failed`.
+
+**Seal refusals.** Classified refusals are `Response` bodies wrapped in
+`result` with `error.{code,class}`; the role refusals may also name a
+`remedy_member`. A route `Error` is not wrapped in `result`.
+
+| Code | Class | Cause |
+|---|---|---|
+| `not_found` | `permanent` | Route is not admitted for this operation. |
+| `phone_not_attested` | `permanent` | Phone build is not production. |
+| `invalid_params` | classless transport Error | Bearer params, wrong members, bad base64url or a decoded length outside the table. |
+| `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
+| `phone_not_registered` | `permanent` | Caller has no current pairing, or it has no approval key registered for that pairing. |
+| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
+| `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
+| `approval_invalid` | `permanent` | Invalid envelope or signature, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
+| `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or saved request. |
+| `request_in_progress` | `transient` | This exact envelope and payload are already sealing. Resend the same bytes to retrieve the result. |
+| `transport_invalid` | `permanent` | Decapsulation or authenticated opening failed, or the plaintext was not exactly 32 bytes. |
+| `recovery_change_unfinished` | `transient` | A recovery change is pending. |
+| `no_recovery_key` | `permanent` | The confirmed recovery key is gone. |
+| `recovery_key_changed` | `permanent` | The confirmed key no longer matches the statement. |
+| `recovery_key_unreadable` | `permanent` | The confirmed key cannot be opened. |
+| `store_error` | `transient` | A store read, file sealing or audit append failed. |
+
+**Admin operations.** These are signed op bodies sent through `admin.op`,
+not direct route methods. Both require the running daemon; offline apply
+refuses them as `federation_requires_daemon`. They require no desktop
+confirmation and write no store or audit rows.
+
+| `op` | Other members | Success `result` |
+|---|---|---|
+| `recovery.passkey_phone_request` | `v: 2` only | `{request_id, recovery_key_id, expires_at_ms}` |
+| `recovery.passkey_phone_status` | `v: 2`, `request_id` (32 lowercase hex characters) | `{outcome}`; `failed` also includes its `code` |
+
+Request first checks the confirmed key, then the member-mapping and phone
+gates and the secret-home role. One Callosum lookup must show a currently
+paired phone with a registered approval key and the vault's own computer id.
+An absolute 10,000 ms deadline includes every read, lookup and filing. The
+recovery key and role refusals above also apply to request. It can also return
+`phone_unavailable` (gates, lookup or current phone registration),
+`computer_unavailable` (no usable `self`), `card_unavailable` (filing failure
+or deadline), `request_busy` (no room), or `store_error` (including a randomness
+failure or id collision); these five refusals are transient.
+
+Status makes no store or outbound call. Outcomes are `pending`, `sealing`,
+`saved`, `declined`, `expired`, and `failed`. It refuses an incorrect id shape
+as `invalid_params`, and an absent id as `request_unknown` (both permanent).
+Admin refusals are `admin_refused` route errors with a reason beginning
+`<code>/<class>`.
+
+A fifth in-flight filing is refused without eviction. With four open requests,
+a new request evicts the oldest `pending` request as `failed`/`request_replaced`;
+if all four are `sealing`, it is refused. A pending request expires at 600,000 ms
+on the monotonic clock. Final records are retained for 600,000 ms after
+settlement, with at most four prunable finals. Filings that have not returned
+are not pruned. All requests are lost on restart.
+
+Only the Cingulate task sends owed withdrawals after claim, deadline or
+eviction; a status poll itself does not send one. If a final record is pruned
+with a withdrawal still owed, its known elicitation id can stay queued for
+600,000 ms, with a cap of 16 ids. An unconfirmed withdrawal is retried while
+the id is still tracked.
+
+Pinned frame bodies and a seed-based ML-KEM transport example:
+[recovery-passkey-phone-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v1/).
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop

@@ -131,6 +131,9 @@ mod api_key_login;
 mod browser_login;
 #[allow(dead_code)]
 mod cli_support;
+#[allow(dead_code)] // The CLI does not yet read the backup descriptor.
+#[path = "../engram_catalog.rs"]
+mod engram_catalog;
 #[path = "cli_support/github_app_cli.rs"]
 mod github_app_cli;
 #[path = "cli_support/github_apps.rs"]

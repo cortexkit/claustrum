@@ -1874,17 +1874,25 @@ ck auth recovery-key create --data-dir "$DATA_DIR"
 ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"
 ```
 
-Run `create` at a terminal with stdout unredirected. It prints the words once, then
-`recovery key id <32 hex>` and, on completion, `done <32 hex>` with the same id. Keep
-the non-secret id with the words. **If `done` does not appear**, let the vault open again
-and check `ck auth status` after that open. Keep the newly printed words only if status
-shows their id; don't discard the previously kept words before checking.
+Run `create` at a terminal with stdout unredirected. It shows the 24 words once,
+numbered, then `Key ID: <32 hex>`, then a reminder to write the words on paper and
+keep them somewhere safe. Once the key is committed it prints `Saved. These words now
+recover this vault's key.` (with `--replace`, `Saved. These words replace your old
+recovery key.`). Keep the non-secret id with the words. If it prints `Not saved:
+<reason>` instead, throw those words away and run the command again. **If neither
+appears** (for example, the command was killed), let the vault open again and check
+`ck auth status` after that open. Keep the newly printed words only if status shows
+their id; don't discard the previously kept words before checking.
+
+Scripts that drive a terminal can pass `--format lines`. It prints the words on one
+line, then `recovery key id <32 hex>` and, on completion, `done <32 hex>` with the
+same id; keep the words only if `done` appears. It still needs a terminal on stdout.
 
 If status still reports an unfinished recovery change after the vault opens, stop the
 module again and run `ck auth recovery-key create --replace --discard-pending` against
 that vault. The command discards the unfinished change, restoring the wrap for the
 previously confirmed key if it can, then starts a new replacement. Save the new words
-and confirm `done` as for `create`.
+and confirm `Saved` as for `create`.
 
 The Alfonso desktop app can make both repairs with the vault running: discard
 an unfinished change without creating a key, or replace a kept key that the
@@ -1995,7 +2003,7 @@ confirmed key. After that open, compare the recovery key id in `ck auth status` 
 the id saved alongside your kept words. If they differ, stop the module and run
 `ck auth recovery-key create --replace`, save the new words and take a fresh backup.
 
-`create --replace` changes the words, not the master key. After `done`, the old words
+`create --replace` changes the words, not the master key. After `Saved`, the old words
 and old exports no longer open the live folder or a complete backup taken after the
 change. They still open earlier backups. They also open Engram's recovery copy until
 Engram encrypts it again with a key derived from the new words. A mixed restore with

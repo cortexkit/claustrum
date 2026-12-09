@@ -581,11 +581,13 @@ pub(crate) mod browser_page {
 :root {
     --background: #f5f6f8; --text: #23252a; --detail: #4b505b;
     --card: #fff; --border: #dde0e5; --mark: #e6f3e7; --mark-text: #286637;
+    --refused: #fbeedd; --refused-text: #8a5a00;
 }
 @media (prefers-color-scheme: dark) {
     :root {
         --background: #101014; --text: #e8e8ea; --detail: #9a9aa2;
         --card: #17171c; --border: #2a2a31; --mark: #1e2b1e; --mark-text: #7fbf7f;
+        --refused: #2e2616; --refused-text: #d9b36c;
     }
 }
 body {
@@ -601,16 +603,17 @@ body {
     width: 64px; height: 64px; line-height: 64px; margin: 0 auto 24px; border-radius: 50%;
     background: var(--mark); color: var(--mark-text); font-size: 32px;
 }
+.mark.refused { background: var(--refused); color: var(--refused-text); }
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
 p { margin: 0; color: var(--detail); font-size: 15px; }
 </style></head><body><main class="card">"#;
 
     // Keep the text fixed: never reflect a code, state, or provider error in a browser page.
     fn message(accepted: bool, return_to: ReturnTo) -> String {
-        let (mark, heading) = if accepted {
-            ("✓", "You can close this tab")
+        let (mark, class, heading) = if accepted {
+            ("✓", "mark", "You can close this tab")
         } else {
-            ("!", "This sign-in didn't come through")
+            ("!", "mark refused", "This sign-in didn't come through")
         };
         let detail = match (accepted, return_to) {
             (true, ReturnTo::Terminal | ReturnTo::TerminalWithPaste) => {
@@ -626,7 +629,7 @@ p { margin: 0; color: var(--detail); font-size: 15px; }
             (false, ReturnTo::Alfonso) => "Go back to the Alfonso app and start the sign-in again.",
         };
         format!(
-            r#"<div class="mark" aria-hidden="true">{mark}</div><h1>{heading}</h1><p>{detail}</p>"#
+            r#"<div class="{class}" aria-hidden="true">{mark}</div><h1>{heading}</h1><p>{detail}</p>"#
         )
     }
 

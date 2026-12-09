@@ -1147,7 +1147,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-         recover             restore a vault from recovery words or a file (offline)\n\
+         recover             recover a vault from a local copy or an Engram backup\n\
          recovery-key        create, export or import a recovery key (offline)\n\
        bootstrap           initialize a new vault (offline)\n\
      \n\

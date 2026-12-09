@@ -33,6 +33,7 @@ const MAX_RECOVERY_STDIN_BYTES: usize = 4096;
 /// Stable CLI statuses, independent of the order in which commands use them.
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
+#[allow(dead_code)] // The Engram restore flow does not emit its reserved statuses yet.
 pub(super) enum RecoveryRefusal {
     NeedsTerminal = 10,
     RecoveryKeyExists = 11,
@@ -55,6 +56,15 @@ pub(super) enum RecoveryRefusal {
     RecoveryWrapUnreadable = 28,
     PasskeySecretRequired = 29,
     PasskeySecretUnexpected = 30,
+    BackupRestoreUnsupported = 31,
+    BackupVaultExists = 32,
+    BackupEngramUnavailable = 33,
+    BackupAccountFileInvalid = 34,
+    BackupDeclined = 35,
+    BackupOutcomeUnknown = 36,
+    BackupComputerAmbiguous = 37,
+    BackupVaultNotFound = 38,
+    BackupRestoreFailed = 39,
 }
 
 impl RecoveryRefusal {
@@ -81,6 +91,15 @@ impl RecoveryRefusal {
             Self::RecoveryWrapUnreadable => "recovery_wrap_unreadable",
             Self::PasskeySecretRequired => "passkey_secret_required",
             Self::PasskeySecretUnexpected => "passkey_secret_unexpected",
+            Self::BackupRestoreUnsupported => "backup_restore_unsupported",
+            Self::BackupVaultExists => "backup_vault_exists",
+            Self::BackupEngramUnavailable => "backup_engram_unavailable",
+            Self::BackupAccountFileInvalid => "backup_account_file_invalid",
+            Self::BackupDeclined => "backup_declined",
+            Self::BackupOutcomeUnknown => "backup_outcome_unknown",
+            Self::BackupComputerAmbiguous => "backup_computer_ambiguous",
+            Self::BackupVaultNotFound => "backup_vault_not_found",
+            Self::BackupRestoreFailed => "backup_restore_failed",
         }
     }
 }
@@ -175,16 +194,34 @@ pub(super) fn cmd_recovery_key(
 pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
-            "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\n\
+            "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\
+            ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
+            \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\n\
             NOTES\n\
-            Stop the vault module before running this command. Point --data-dir at the\n\
-            restored vault. Use --key-path for a key file instead of the OS key store.\n\n\
+            Stop the vault module before running either form. Without --from-backup,\n\
+            point --data-dir at the restored vault. Use --key-path for a key file\n\
+            instead of the OS key store.\n\n\
+            On macOS and Linux, --from-backup restores from Engram. The destination\n\
+            (--data-dir or the default vault directory) must not already exist.\n\
+            Use ck account human-token --output <file> to create the account file.\n\
+            Use --computer with a 32-character lowercase hex id to select a backup\n\
+            computer when more than one has a recoverable vault.\n\n\
             Enter words or the file password at a hidden prompt (terminal required).\n\
             With a passkey file, use --passkey-secret-stdin to supply the app's output:\n\
             43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
-            On Windows, keep stderr on the console if you redirect stdout."
+            On Windows, keep stderr on the console if you redirect stdout.\n\n\
+            BACKUP RECOVERY EXIT STATUSES\n\
+            \x20 31  backup_restore_unsupported\n\
+            \x20 32  backup_vault_exists\n\
+            \x20 33  backup_engram_unavailable\n\
+            \x20 34  backup_account_file_invalid\n\
+            \x20 35  backup_declined\n\
+            \x20 36  backup_outcome_unknown\n\
+            \x20 37  backup_computer_ambiguous\n\
+            \x20 38  backup_vault_not_found\n\
+            \x20 39  backup_restore_failed"
         }
         "recovery-key create" => {
             "ck auth recovery-key create [flags]\n\n\
@@ -300,15 +337,34 @@ fn preflight_recover(
     if let Some(path) = key_path.as_deref() {
         check_key_path(&data_dir, path)?;
     }
-    require_existing_store(&data_dir)?;
-    let preflight = RecoveryPreflight::open(&descriptor_for(&data_dir)).map_err(recover_error)?;
-    let key = match recovery_input(options)? {
-        RecoveryInput::WordsOrPassword(file) => prompt(file)?,
-        RecoveryInput::Passkey(file) => open_passkey_input(&file)?,
-    };
+    preflight_recover_at(
+        &data_dir,
+        key_path.as_deref(),
+        || match recovery_input(options)? {
+            RecoveryInput::WordsOrPassword(file) => prompt(file),
+            RecoveryInput::Passkey(file) => open_passkey_input(&file),
+        },
+        inspect_custody,
+    )
+}
+
+/// Open the existing store before asking for the key. The caller must have
+/// checked any operator key path with `check_key_path` before taking the lease.
+fn preflight_recover_at(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    input: impl FnOnce() -> Result<RecoveryKey, CliError>,
+    inspect_custody: impl FnOnce(
+        &Path,
+        Option<&Path>,
+        credentials_core::KeyId,
+    ) -> Result<RecoveryCustody, RecoveryCustodyError>,
+) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
+    require_existing_store(data_dir)?;
+    let preflight = RecoveryPreflight::open(&descriptor_for(data_dir)).map_err(recover_error)?;
+    let key = input()?;
     let verified = preflight.authenticate(key).map_err(recover_error)?;
-    let custody = inspect_custody(&data_dir, key_path.as_deref(), verified.key_id())
-        .map_err(custody_error)?;
+    let custody = inspect_custody(data_dir, key_path, verified.key_id()).map_err(custody_error)?;
     Ok((verified, custody))
 }
 
@@ -1399,6 +1455,15 @@ mod tests {
             (RecoveryWrapUnreadable, "recovery_wrap_unreadable", 28),
             (PasskeySecretRequired, "passkey_secret_required", 29),
             (PasskeySecretUnexpected, "passkey_secret_unexpected", 30),
+            (BackupRestoreUnsupported, "backup_restore_unsupported", 31),
+            (BackupVaultExists, "backup_vault_exists", 32),
+            (BackupEngramUnavailable, "backup_engram_unavailable", 33),
+            (BackupAccountFileInvalid, "backup_account_file_invalid", 34),
+            (BackupDeclined, "backup_declined", 35),
+            (BackupOutcomeUnknown, "backup_outcome_unknown", 36),
+            (BackupComputerAmbiguous, "backup_computer_ambiguous", 37),
+            (BackupVaultNotFound, "backup_vault_not_found", 38),
+            (BackupRestoreFailed, "backup_restore_failed", 39),
         ] {
             assert!(statuses.insert(refusal as u8));
             assert!(codes.insert(refusal.name()));

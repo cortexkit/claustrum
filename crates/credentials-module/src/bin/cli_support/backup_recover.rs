@@ -145,7 +145,7 @@ pub(crate) mod supported {
         recovery_cli::guard_input_flags(options)?;
         let account_file = options.required("--account-file")?;
 
-        let data_dir = std::path::absolute(resolve_data_dir(globals).0)
+        let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
             .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
         if let Some(path) = key_path.as_deref() {

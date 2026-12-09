@@ -1,7 +1,7 @@
 //! Keep `ck-auth` test runs away from the developer's real vault.
 //!
-//! Without `--data-dir`, `ck-auth` finds the vault from HOME (and the XDG directories)
-//! and finds a running daemon from TMPDIR. A test that left out `--data-dir` therefore
+//! Without `--data-dir`, `ck-auth` finds the vault from the XDG directories, HOME or
+//! Windows app-data folders, and finds a running daemon from TMPDIR. A test that left out `--data-dir` therefore
 //! opened the developer's live vault and read its master key from the keychain; it was
 //! caught because the vault's `key-source` record appeared before any build that writes
 //! it had been deployed. Every command these suites build goes through [`isolate`], so
@@ -78,6 +78,15 @@ pub fn assert_isolated(command: &Command) {
         .and_then(|(_, value)| value.map(PathBuf::from))
         .expect("the ck-auth test command must set HOME");
     assert_eq!(home, scratch_home(), "ck-auth test command is not isolated");
+    for (name, dir) in [("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")] {
+        let expected = home.join(dir);
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == name && value == Some(expected.as_os_str())),
+            "ck-auth test command must isolate {name}"
+        );
+    }
     let bus = command
         .get_envs()
         .find(|(key, _)| *key == "DBUS_SESSION_BUS_ADDRESS")

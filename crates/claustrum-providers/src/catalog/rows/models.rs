@@ -1404,4 +1404,143 @@ pub(super) const DECEMBER_MODELS: &[ApiKeyProvider] = &[
         org_id_header: None,
         account_id_prompt: None,
     },
+    // AMD Token Lab ships with AI Developer Program membership. Its model list
+    // needs a key, so the check is the list.
+    ApiKeyProvider {
+        key: "amd-tokenlab",
+        fusiform_provider_id: Some("amd-tokenlab"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["api.tokenlab.amd.com"],
+        hosts_doc: "https://notebooks.amd.com/tokenlab",
+        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("invalid_api_key"), error_code_field: Some("/error/code") }),
+        default_provider_ids: &["amd-tokenlab"],
+        display_name: "AMD Token Lab",
+        default_id: "apikey:amd-tokenlab",
+        dashboard_url: "https://notebooks.amd.com/tokenlab",
+        placeholder: "API key",
+        validation: KeyValidation::GetEndpoint {
+            url: "https://api.tokenlab.amd.com/v1/models",
+            extra_headers: &[],
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    // Gnani's API host answered the bogus-key model-list probe with an edge
+    // refusal (403, plain-text `error code: 1010`) rather than the documented API
+    // authentication reply, so no check has been confirmed to tell a bad key
+    // from a good one.
+    ApiKeyProvider {
+        key: "gnani",
+        fusiform_provider_id: Some("gnani"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["api.vachana.ai"],
+        hosts_doc: "https://docs.gnani.ai/api/LLM/quickstart.md",
+        invalid_key: None,
+        default_provider_ids: &["gnani"],
+        display_name: "Gnani AI",
+        default_id: "apikey:gnani",
+        dashboard_url: "https://app.gnani.ai/voice",
+        placeholder: "API key",
+        validation: KeyValidation::Unvalidated {
+            reason: "Gnani's API host answered the bogus-key model-list probe with an edge refusal (403, plain-text `error code: 1010`) rather than the documented API authentication reply, so no check has been confirmed to tell a bad key from a good one",
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    // Kimchi's API host answered the bogus-key model-list probe with an edge
+    // refusal (403, plain-text `error code: 1010`) rather than an API
+    // authentication reply, so no check has been confirmed to tell a bad key
+    // from a good one.
+    ApiKeyProvider {
+        key: "kimchi",
+        fusiform_provider_id: Some("kimchi"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["llm.kimchi.dev"],
+        hosts_doc: "https://docs.kimchi.dev/docs/inference-quickstart.md",
+        invalid_key: None,
+        default_provider_ids: &["kimchi"],
+        display_name: "Kimchi",
+        default_id: "apikey:kimchi",
+        dashboard_url: "https://app.kimchi.dev/settings",
+        placeholder: "API key",
+        validation: KeyValidation::Unvalidated {
+            reason: "Kimchi's API host answered the bogus-key model-list probe with an edge refusal (403, plain-text `error code: 1010`) rather than an API authentication reply, so no check has been confirmed to tell a bad key from a good one",
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    // SayGM is an OpenAI-compatible gateway; its model list needs a key, so the
+    // check is the list.
+    ApiKeyProvider {
+        key: "saygm",
+        fusiform_provider_id: Some("saygm"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["api.saygm.com"],
+        hosts_doc: "https://saygm.com",
+        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("invalid_api_key"), error_code_field: Some("/error/code") }),
+        default_provider_ids: &["saygm"],
+        display_name: "SayGM",
+        default_id: "apikey:saygm",
+        dashboard_url: "https://saygm.com/signup",
+        placeholder: "API key",
+        validation: KeyValidation::GetEndpoint {
+            url: "https://api.saygm.com/v1/models",
+            extra_headers: &[],
+        },
+        categories: LLM_AND_MEDIA,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    // SubQ's model list is public, so the check is a chat.
+    ApiKeyProvider {
+        key: "subq",
+        fusiform_provider_id: Some("subq"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["api.subq.ai"],
+        hosts_doc: "https://docs.subq.ai/using-the-api/generate-text/",
+        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("invalid_api_key"), error_code_field: Some("/error/code") }),
+        default_provider_ids: &["subq"],
+        display_name: "SubQ",
+        default_id: "apikey:subq",
+        dashboard_url: "https://console.subq.ai",
+        placeholder: "API key",
+        validation: KeyValidation::OpenAiChat {
+            base_url: "https://api.subq.ai/v1",
+            model: "subq-savant-1.4",
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
+    // Token Harbor is an OpenAI-compatible gateway; its model list needs a key,
+    // so the check is the list.
+    ApiKeyProvider {
+        key: "tokenharbor",
+        fusiform_provider_id: Some("tokenharbor"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["tokenharbor.ai"],
+        hosts_doc: "https://tokenharbor.ai/docs/api/curl",
+        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("invalid_api_key"), error_code_field: Some("/error/code") }),
+        default_provider_ids: &["tokenharbor"],
+        display_name: "Token Harbor",
+        default_id: "apikey:tokenharbor",
+        dashboard_url: "https://tokenharbor.ai/dashboard",
+        placeholder: "thk_live_...",
+        validation: KeyValidation::GetEndpoint {
+            url: "https://tokenharbor.ai/v1/models",
+            extra_headers: &[],
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
 ];

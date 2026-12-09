@@ -1,6 +1,6 @@
 {
   "format": "providers-v1",
-  "snapshot_fetched_at": "2026-11-25T17:50:37Z",
+  "snapshot_fetched_at": "2026-12-09T19:48:27Z",
   "providers": [
     {
       "id": "302ai",
@@ -103,7 +103,7 @@
     {
       "id": "agnes",
       "name": "Agnes AI",
-      "doc": "https://agnes-ai.com/doc",
+      "doc": "https://agnes-ai.com/en/docs/overview",
       "source": "models.dev",
       "env": [
         "AGNES_API_KEY"
@@ -119,18 +119,6 @@
       "source": "models.dev",
       "env": [
         "AI_ROUTER_API_KEY"
-      ],
-      "output_modalities": [
-        "text"
-      ]
-    },
-    {
-      "id": "ai21",
-      "name": "AI21 Labs",
-      "doc": "https://docs.ai21.com/docs/jamba-foundation-models",
-      "source": "models.dev",
-      "env": [
-        "AI21_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -311,6 +299,7 @@
         "ALIBABA_TOKEN_PLAN_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "image",
         "text",
         "video"
@@ -325,6 +314,7 @@
         "ALIBABA_TOKEN_PLAN_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "image",
         "text",
         "video"
@@ -344,6 +334,7 @@
       "output_modalities": [
         "audio",
         "embedding",
+        "image",
         "text",
         "video"
       ]
@@ -362,7 +353,7 @@
     },
     {
       "id": "amd",
-      "name": "AMD",
+      "name": "AMD Token Factory (China)",
       "doc": "https://developer.amd.com.cn/radeon/tokenfactory",
       "source": "models.dev",
       "env": [
@@ -370,6 +361,18 @@
       ],
       "output_modalities": [
         "audio",
+        "text"
+      ]
+    },
+    {
+      "id": "amd-tokenlab",
+      "name": "AMD Token Lab (Global)",
+      "doc": "https://notebooks.amd.com/tokenlab",
+      "source": "models.dev",
+      "env": [
+        "AMD_TOKENLAB_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },
@@ -701,18 +704,6 @@
       ]
     },
     {
-      "id": "clarifai",
-      "name": "Clarifai",
-      "doc": "https://docs.clarifai.com/compute/inference/",
-      "source": "models.dev",
-      "env": [
-        "CLARIFAI_PAT"
-      ],
-      "output_modalities": [
-        "text"
-      ]
-    },
-    {
       "id": "claudinio",
       "name": "Claudinio",
       "doc": "https://claudin.io",
@@ -751,7 +742,7 @@
     {
       "id": "cloudferro-sherlock",
       "name": "CloudFerro Sherlock",
-      "doc": "https://docs.sherlock.cloudferro.com/",
+      "doc": "https://docs.cloudferro.com/en/latest/sherlock/sherlock.html",
       "source": "models.dev",
       "env": [
         "CLOUDFERRO_SHERLOCK_API_KEY"
@@ -787,6 +778,7 @@
         "CLOUDFLARE_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "embedding",
         "image",
         "text"
@@ -880,7 +872,7 @@
     {
       "id": "crusoe",
       "name": "Crusoe",
-      "doc": "https://docs.crusoecloud.com/managed-inference/overview",
+      "doc": "https://docs.crusoe.ai/serverless-inference/overview/index.html",
       "source": "models.dev",
       "env": [
         "CRUSOE_API_KEY"
@@ -912,6 +904,7 @@
       ],
       "output_modalities": [
         "embedding",
+        "image",
         "text"
       ]
     },
@@ -937,6 +930,7 @@
       ],
       "output_modalities": [
         "embedding",
+        "image",
         "text"
       ]
     },
@@ -1032,7 +1026,7 @@
     {
       "id": "echo",
       "name": "Echo",
-      "doc": "https://echo.tracerml.ai/docs/api",
+      "doc": "https://app.tracerml.ai/docs",
       "source": "models.dev",
       "env": [
         "ECHO_API_KEY"
@@ -1076,6 +1070,7 @@
         "EMPIRIOLABS_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "text"
       ]
     },
@@ -1107,7 +1102,7 @@
     {
       "id": "evroc",
       "name": "evroc",
-      "doc": "https://docs.evroc.com/products/think/overview.html",
+      "doc": "https://docs.evroc.com/products/think/think.html",
       "source": "models.dev",
       "env": [
         "EVROC_API_KEY"
@@ -1273,7 +1268,7 @@
       "doc": "https://docs.github.com/en/copilot",
       "source": "models.dev",
       "env": [
-        "GITHUB_TOKEN"
+        "COPILOT_GITHUB_TOKEN"
       ],
       "output_modalities": [
         "text"
@@ -1298,6 +1293,18 @@
       "source": "models.dev",
       "env": [
         "GMICLOUD_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "gnani",
+      "name": "Gnani AI",
+      "doc": "https://docs.gnani.ai/api/LLM/overview",
+      "source": "models.dev",
+      "env": [
+        "GNANI_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1391,7 +1398,7 @@
     {
       "id": "hetzner",
       "name": "Hetzner",
-      "doc": "https://experiments.hetzner.com/docs/inference",
+      "doc": "https://docs.hetzner.com/ai/inference-api/overview",
       "source": "models.dev",
       "env": [
         "HETZNER_API_KEY"
@@ -1451,7 +1458,7 @@
     {
       "id": "hubris",
       "name": "Hubris",
-      "doc": "https://hubris.pw/models",
+      "doc": "https://hubris.pro/models",
       "source": "models.dev",
       "env": [
         "HUBRIS_API_KEY"
@@ -1572,13 +1579,12 @@
     {
       "id": "inference",
       "name": "Inference",
-      "doc": "https://inference.net/models",
+      "doc": "https://inference.net/models/",
       "source": "models.dev",
       "env": [
         "INFERENCE_API_KEY"
       ],
       "output_modalities": [
-        "embedding",
         "text"
       ]
     },
@@ -1634,7 +1640,7 @@
     {
       "id": "inferx",
       "name": "InferX",
-      "doc": "https://model.inferx.net/endpoints",
+      "doc": "https://model.inferx.net/catalog/endpoints",
       "source": "models.dev",
       "env": [
         "INFERX_API_KEY"
@@ -1689,18 +1695,6 @@
       "source": "models.dev",
       "env": [
         "ITERACOMPUTE_API_KEY"
-      ],
-      "output_modalities": [
-        "text"
-      ]
-    },
-    {
-      "id": "jad-ai",
-      "name": "Jad AI",
-      "doc": "https://jadai.freesrv.com/docs",
-      "source": "models.dev",
-      "env": [
-        "JAD_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -1815,6 +1809,18 @@
       ]
     },
     {
+      "id": "kimchi",
+      "name": "Kimchi Inference",
+      "doc": "https://docs.kimchi.dev/docs/model-apis-pricing",
+      "source": "models.dev",
+      "env": [
+        "KIMCHI_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "kimi-code-plan-cn",
       "name": "Kimi For Coding (kimi.com)",
       "doc": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
@@ -1829,7 +1835,7 @@
     {
       "id": "kimi-code-plan-global",
       "name": "Kimi For Coding (kimi.ai)",
-      "doc": "https://www.kimi.ai/code/docs/en/kimi-code/models.html",
+      "doc": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
       "source": "models.dev",
       "env": [
         "KIMI_API_KEY"
@@ -1954,8 +1960,8 @@
     },
     {
       "id": "liquid",
-      "name": "Liquid Inference",
-      "doc": "https://inference.ai.exchange/docs",
+      "name": "Architect Inference",
+      "doc": "https://liquidinference.ai/docs",
       "source": "models.dev",
       "env": [
         "LIQUID_API_KEY"
@@ -1995,18 +2001,6 @@
       "source": "models.dev",
       "env": [
         "LLMGATEWAY_API_KEY"
-      ],
-      "output_modalities": [
-        "text"
-      ]
-    },
-    {
-      "id": "llmtech",
-      "name": "LLM Tech",
-      "doc": "https://llmtech.eu/models/qwen3.8-27b",
-      "source": "models.dev",
-      "env": [
-        "LLMTECH_API_KEY"
       ],
       "output_modalities": [
         "text"
@@ -2203,7 +2197,7 @@
     {
       "id": "minimax-cn",
       "name": "MiniMax (minimax.cn)",
-      "doc": "https://platform.minimaxi.com/docs/guides/quickstart",
+      "doc": "https://platform.minimax.cn/docs/guides/quickstart-preparation",
       "source": "models.dev",
       "env": [
         "MINIMAX_API_KEY"
@@ -2224,7 +2218,10 @@
         "MINIMAX_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -2236,7 +2233,10 @@
         "MINIMAX_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -2353,7 +2353,7 @@
     {
       "id": "moonshotai",
       "name": "Moonshot AI",
-      "doc": "https://platform.moonshot.ai/docs/api/chat",
+      "doc": "https://platform.kimi.ai/docs/api/chat",
       "source": "models.dev",
       "env": [
         "MOONSHOT_API_KEY"
@@ -2365,7 +2365,7 @@
     {
       "id": "moonshotai-cn",
       "name": "Moonshot AI (China)",
-      "doc": "https://platform.moonshot.cn/docs/api/chat",
+      "doc": "https://platform.kimi.com/docs/api/chat",
       "source": "models.dev",
       "env": [
         "MOONSHOT_API_KEY"
@@ -2377,7 +2377,7 @@
     {
       "id": "morph",
       "name": "Morph",
-      "doc": "https://docs.morphllm.com/api-reference/introduction",
+      "doc": "https://docs.morphllm.com/introduction",
       "source": "models.dev",
       "env": [
         "MORPH_API_KEY"
@@ -2502,7 +2502,7 @@
     {
       "id": "nodecode",
       "name": "Nodecode",
-      "doc": "https://nodecode.ai/docs/models",
+      "doc": "https://nodecode.ai/docs/cyber",
       "source": "models.dev",
       "env": [
         "NODECODE_API_KEY"
@@ -2560,8 +2560,7 @@
         "audio",
         "embedding",
         "image",
-        "text",
-        "video"
+        "text"
       ]
     },
     {
@@ -2609,7 +2608,11 @@
         "OFOX_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -2841,7 +2844,7 @@
     {
       "id": "pioneer",
       "name": "Pioneer",
-      "doc": "https://agent.pioneer.ai/llms.txt",
+      "doc": "https://agent.fastino.ai/llms.txt",
       "source": "models.dev",
       "env": [
         "PIONEER_API_KEY"
@@ -2915,8 +2918,8 @@
     },
     {
       "id": "privatemode-ai",
-      "name": "Privatemode AI",
-      "doc": "https://docs.privatemode.ai/api/overview",
+      "name": "Privatemode",
+      "doc": "https://docs.privatemode.ai/models/overview/",
       "source": "models.dev",
       "env": [
         "PRIVATEMODE_API_KEY"
@@ -2967,7 +2970,6 @@
         "QINIU_API_KEY"
       ],
       "output_modalities": [
-        "image",
         "text",
         "video"
       ]
@@ -3058,7 +3060,7 @@
     {
       "id": "routing-run",
       "name": "routing.run",
-      "doc": "https://docs.routing.run/api-reference/models",
+      "doc": "https://app.routing.run/docs",
       "source": "models.dev",
       "env": [
         "ROUTING_RUN_API_KEY"
@@ -3094,7 +3096,7 @@
     {
       "id": "runinfra",
       "name": "RunInfra",
-      "doc": "https://runinfra.ai/docs",
+      "doc": "https://www.rightnowai.co/docs/open-models",
       "source": "models.dev",
       "env": [
         "RUNINFRA_GATEWAY_KEY"
@@ -3185,6 +3187,19 @@
         "SARVAM_API_KEY"
       ],
       "output_modalities": [
+        "text"
+      ]
+    },
+    {
+      "id": "saygm",
+      "name": "SayGM",
+      "doc": "https://saygm.com",
+      "source": "models.dev",
+      "env": [
+        "SAYGM_API_KEY"
+      ],
+      "output_modalities": [
+        "image",
         "text"
       ]
     },
@@ -3451,6 +3466,18 @@
       ]
     },
     {
+      "id": "subq",
+      "name": "SubQ",
+      "doc": "https://docs.subq.ai/",
+      "source": "models.dev",
+      "env": [
+        "SUBQ_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "superbot-gg",
       "name": "superbot",
       "doc": "https://superbot.gg/api",
@@ -3552,6 +3579,18 @@
       ]
     },
     {
+      "id": "tencent-token-plan-intl",
+      "name": "Tencent Token Plan (International)",
+      "doc": "https://intl.cloud.tencent.com/document/product/1300/81315",
+      "source": "models.dev",
+      "env": [
+        "TENCENT_TOKEN_PLAN_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "tencent-tokenhub",
       "name": "Tencent TokenHub",
       "doc": "https://cloud.tencent.com/document/product/1823/130050",
@@ -3633,6 +3672,7 @@
         "TINFOIL_API_KEY"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -3682,6 +3722,18 @@
       ]
     },
     {
+      "id": "tokenharbor",
+      "name": "Token Harbor",
+      "doc": "https://tokenharbor.ai/docs",
+      "source": "models.dev",
+      "env": [
+        "TOKENHARBOR_API_KEY"
+      ],
+      "output_modalities": [
+        "text"
+      ]
+    },
+    {
       "id": "tokenify",
       "name": "Tokenify",
       "doc": "https://www.tokenify.dev/docs/",
@@ -3714,7 +3766,11 @@
         "TOKENROUTER_API_KEY"
       ],
       "output_modalities": [
-        "text"
+        "audio",
+        "embedding",
+        "image",
+        "text",
+        "video"
       ]
     },
     {
@@ -3960,6 +4016,7 @@
       ],
       "output_modalities": [
         "audio",
+        "embedding",
         "text",
         "video"
       ]
@@ -4035,7 +4092,7 @@
     {
       "id": "wandb",
       "name": "CoreWeave",
-      "doc": "https://docs.wandb.ai/inference",
+      "doc": "https://docs.coreweave.com/products/inference/serverless",
       "source": "models.dev",
       "env": [
         "WANDB_API_KEY"
@@ -4054,6 +4111,7 @@
         "WATSONX_AI_PROJECT_ID"
       ],
       "output_modalities": [
+        "embedding",
         "text"
       ]
     },
@@ -4071,7 +4129,7 @@
     },
     {
       "id": "xai",
-      "name": "xAI",
+      "name": "SpaceXSI",
       "doc": "https://docs.x.ai/docs/models",
       "source": "models.dev",
       "env": [
@@ -4256,6 +4314,7 @@
         "ZHIPU_API_KEY"
       ],
       "output_modalities": [
+        "audio",
         "embedding",
         "image",
         "text",

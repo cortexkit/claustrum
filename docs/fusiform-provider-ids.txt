@@ -9,7 +9,6 @@ adzuki
 agentrouter
 agnes
 ai-router
-ai21
 aiand
 aigrow
 aihubmix
@@ -27,6 +26,7 @@ alibaba-token-plan
 alibaba-token-plan-cn
 ambient
 amd
+amd-tokenlab
 anonrouter
 anthropic
 anyapi
@@ -94,6 +94,7 @@ frogbot
 gisoo
 github-copilot
 gmicloud
+gnani
 google
 google-vertex
 graphn
@@ -132,6 +133,7 @@ kagi
 keln
 kenari
 kilo
+kimchi
 kimi-code-plan-cn
 kimi-code-plan-global
 kiro
@@ -229,6 +231,7 @@ salad-cloud
 sambanova
 sandbase
 sarvam
+saygm
 scaleway
 searxng
 sensenova
@@ -248,6 +251,7 @@ stepfun-step-plan
 stepping-stone
 subconscious
 submodel
+subq
 superbot-gg
 synthetic
 synthorai
@@ -263,6 +267,7 @@ tinyfish
 toapis
 togetherai
 tokengo
+tokenharbor
 tokenify
 tokenlab
 tokenwatt

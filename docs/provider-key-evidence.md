@@ -24,7 +24,6 @@ are unchanged.
 | adzuki | https://adzukiai.com/v1/models | 2026-12-07 | 401 | - | - |
 | agnes | https://apihub.agnes-ai.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
 | ai-router | https://api.ai-router.dev/models | 2026-11-11 | 401 | INVALID_API_KEY | /code |
-| ai21 | https://api.ai21.com/studio/v1/library/files | 2026-11-11 | 401 | - | - |
 | aiand | https://api.aiand.com/v1/models | 2026-11-10 | 401 | invalid_api_key | /error/code |
 | aigrow | https://aigrow.gg/v1/models | 2026-12-07 | 401 | - | - |
 | aihubmix | https://aihubmix.com/v1/chat/completions | 2026-11-11 | 401 | - | - |
@@ -42,6 +41,7 @@ are unchanged.
 | alibaba-token-plan-cn | https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models | 2026-11-11 | 401 | InvalidApiKey | /code |
 | ambient | https://api.ambient.xyz/v1/assistants | 2026-11-11 | 401 | authentication_error | /error/type |
 | amd | https://developer.amd.com.cn/radeon/api/v1/models | 2026-11-11 | 401 | - | - |
+| amd-tokenlab | https://api.tokenlab.amd.com/v1/models | 2026-12-09 | 401 | invalid_api_key | /error/code |
 | anonrouter | https://control.anonrouter.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/type |
 | anthropic | https://api.anthropic.com/v1/models | 2026-11-10 | 401 | authentication_error | /error/type |
 | anyapi | https://api.anyapi.ai/v1/models | 2026-11-11 | 401 | 401 | /error/code |
@@ -207,6 +207,7 @@ are unchanged.
 | sambanova | https://api.sambanova.ai/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | sandbase | https://api.sandbase.ai/v1/models | 2026-12-07 | 401 | - | - |
 | sarvam | https://api.sarvam.ai/v1/chat/completions | 2026-11-11 | 403 | invalid_api_key_error | /error/code |
+| saygm | https://api.saygm.com/v1/models | 2026-12-09 | 401 | invalid_api_key | /error/code |
 | sensenova | https://token.sensenova.cn/v1/models | 2026-11-11 | 401 | - | - |
 | siliconflow | https://api.siliconflow.com/v1/models | 2026-11-10 | 401 | - | - |
 | siliconflow-cn | https://api.siliconflow.cn/v1/models | 2026-11-10 | 401 | - | - |
@@ -223,6 +224,7 @@ are unchanged.
 | stepping-stone | https://llm.stoney-cloud.com/v1/models | 2026-12-07 | 401 | - | - |
 | subconscious | https://api.subconscious.dev/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | submodel | https://maas.clawplay.world/v1/chat/completions | 2026-11-11 | 401 | new_api_error | /error/type |
+| subq | https://api.subq.ai/v1/chat/completions | 2026-12-09 | 401 | invalid_api_key | /error/code |
 | superbot-gg | https://api.superbot.gg/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | synthorai | https://synthorai.io/v1/models | 2026-12-07 | 401 | - | - |
 | teamorouter | https://api.teamorouter.com/v1/models | 2026-12-07 | 401 | invalid_bearer_token | /error/type |
@@ -234,6 +236,7 @@ are unchanged.
 | tinfoil | https://inference.tinfoil.sh/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | toapis | https://toapis.com/v1/models | 2026-12-07 | 401 | - | - |
 | tokengo | https://api.thorbase.com/v1/chat/completions | 2026-11-11 | 401 | llmapi_error | /error/type |
+| tokenharbor | https://tokenharbor.ai/v1/models | 2026-12-09 | 401 | invalid_api_key | /error/code |
 | tokenify | https://api.tokenify.dev/v1/chat/completions | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | tokenlab | https://api.tokenlab.sh/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/type |
 | tokenwatt | https://api.tokenwatt.io/v1/chat/completions | 2026-12-07 | 401 | - | - |
@@ -327,9 +330,6 @@ Hosts and key presentation were taken from these provider pages:
   keys. `/v1/models` answered a bogus key with 200, so the check is a chat.
 - `ai-router`: <https://ai-router.dev/docs/getting-started/first-request/> documents
   `https://api.ai-router.dev/models` (no `/v1`) with a Bearer key.
-- `ai21`: <https://docs.ai21.com/reference/authentication> documents Bearer keys for
-  `api.ai21.com`. `/studio/v1/models` answered a bogus key with 200 and an empty
-  list, so the check is the documented library file list.
 - `aihubmix`: <https://docs.aihubmix.com/cn/quick-start> documents `aihubmix.com` and
   the `api.inferera.com` fallback. `/v1/models` answered a bogus key with 200, so
   the check is a chat.
@@ -1362,24 +1362,19 @@ evidence; each row has `invalid_key: None` and explains why it is stored uncheck
 
 ### Reviewed skips and availability rechecks
 
-On 2026-11-11 the Linux build server rechecked the five unavailable services:
+On 2026-11-11 the Linux build server rechecked five unavailable services:
 
-- `clarifai`: `api.clarifai.com` and `docs.clarifai.com` failed DNS with
-  "Name or service not known". `clarifai.com` still resolved to the parking
-  address `192.64.119.122`; the parked-domain assessment is the owner's ruling.
 - `lilac`: bogus-key GET `https://api.getlilac.com/v1/models` returned HTTP 410,
   `Lilac inference has been discontinued.`
-- `llmtech`: bogus-key GET `https://api.llmtech.eu/v1/models` returned HTTP 410,
-  `error.code: service_closed`, saying "The LLM Tech API was shut down on
-  31 October 2026 and keys no longer work."
 - `neosmith`: `router.neosmith.ai` failed DNS with "Temporary failure in name
   resolution"; this observation establishes unreachability from the build
   server, not proof that the domain was permanently removed.
 - `routing-run`: `docs.routing.run` failed DNS with "Name or service not known".
 
 The two HTTP rechecks used the same bogus Bearer value as above and disabled
-redirects. These five ids use the new discontinued-or-unreachable reason rather
-than claiming that their documentation has no API key.
+redirects. The three surviving ids use the discontinued-or-unreachable reason rather
+than claiming that their documentation has no API key. Fusiform later withdrew
+`clarifai` and `llmtech`, so their skips are gone with their ids.
 
 The owner also approved a public-documentation reason for twelve ids, based on
 the documentation reviewed in the earlier sections: `ebcloud` exposes the host
@@ -1450,6 +1445,45 @@ The following rows keep their documented hosts and auth but store keys unchecked
 - `turion`: Turion returned an edge refusal (Cloudflare 1010) on its account key list rather than an API authentication reply.
 - `zerogpu`: HeroGPU (formerly ZeroGPU) returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
 - `zro`: Zro returned an edge refusal (Cloudflare 1010) rather than an API authentication reply.
+
+## December Fusiform repin
+
+On 2026-12-09 a network-enabled Linux build server sent each new row's check by
+hand: one request per provider, redirects not followed, carrying the row's
+`Authorization: Bearer` header with a deliberately bogus key. Chat checks used
+the login check's one-token body with `max_tokens: 1`. No real provider key was
+used.
+
+- `amd-tokenlab`: AMD Token Lab ships with AI Developer Program membership and
+  documents its API at <https://notebooks.amd.com/tokenlab>. Bogus-key GET
+  `https://api.tokenlab.amd.com/v1/models` returned 401 `invalid_api_key`, so
+  the check is the model list.
+- `gnani`: <https://docs.gnani.ai/api/LLM/quickstart.md> documents Bearer keys
+  at `api.vachana.ai`, issued from the Gnani API dashboard. The bogus-key
+  model-list probe answered with an edge refusal (403, plain-text
+  `error code: 1010`) rather than the documented API authentication reply, so
+  the row is stored unchecked and has no evidence line.
+- `kimchi`: <https://docs.kimchi.dev/docs/inference-quickstart.md> documents
+  Bearer keys at `llm.kimchi.dev`, issued from the Kimchi console. The
+  bogus-key model-list probe answered with an edge refusal (403, plain-text
+  `error code: 1010`) rather than an API authentication reply, so the row is
+  stored unchecked and has no evidence line.
+- `saygm`: <https://saygm.com> documents the gateway and Bearer keys at
+  `api.saygm.com`. Bogus-key GET `https://api.saygm.com/v1/models` returned 401
+  `invalid_api_key`, so the check is the model list.
+- `subq`: <https://docs.subq.ai/using-the-api/generate-text/> documents Bearer
+  keys at `api.subq.ai`. The model list answered a bogus key with 200, so the
+  check is a chat.
+- `tokenharbor`: <https://tokenharbor.ai/docs/api/curl> documents Bearer keys
+  (`thk_live_...`) at `tokenharbor.ai`. Bogus-key GET
+  `https://tokenharbor.ai/v1/models` returned 401 `invalid_api_key`, so the
+  check is the model list.
+- `tencent-token-plan-intl`:
+  <https://intl.cloud.tencent.com/document/product/1300/81315> documents the
+  Singapore Token Plan's dedicated `sk-tp-...` key and its
+  `tokenhub-intl.tencentcloudmaas.com` host, but its Usage Restrictions forbid
+  API calls outside the listed AI tools. Like its sibling Token Plan skips, it
+  is a documented skip and no probe was sent.
 
 ## Fusiform provider skips
 
@@ -1547,7 +1581,6 @@ not a reason to skip it.
 - `butler`: The public platform page links a console and login but gives no inference URL or key header. See <https://butlercompute.com/platform/>.
 - `cedarllm`: The provider reports that its API and portal shut down on December 1, 2026. See <https://cedarllm.com/docs>.
 - `humain`: The M3 limited preview redirects to the availability notice; it does not identify an inference host and exact key header. See <https://node.humain.com/availability>.
-- `jad-ai`: Both the published documentation and the service landing page returned 404. See <https://jadai.freesrv.com/docs>.
 - `teapot-router`: Client setup shows an OpenAI key but tells users to copy the receiving host from a signed-in setup dialog; the website is not the API endpoint. See <https://teapotrouter.com/en/docs/client-setup>.
 - `tenstorrent`: The public console provides no readable API instructions, and its documentation URLs returned 404. See <https://console.tenstorrent.com>.
 - `unbiased`: The provider explicitly says Pareto and Unbiased Chat shut down and their API keys no longer work. See <https://unbiased.ai/>.
@@ -1584,8 +1617,6 @@ Only these reasons are permitted:
 | sap-ai-core | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | snowflake-cortex | a second secret or a per-account host in the style of Azure, Bedrock or Vertex |
 | umans-ai | a duplicate offering of an existing row |
-| clarifai | the service is discontinued or unreachable |
-| llmtech | the service is discontinued or unreachable |
 | neosmith | the service is discontinued or unreachable |
 | routing-run | the service is discontinued or unreachable |
 | ebcloud | its public documentation does not name both the API host and the key header |
@@ -1597,6 +1628,7 @@ Only these reasons are permitted:
 | scx-ai | its public documentation does not name both the API host and the key header |
 | tencent-coding-plan | its public documentation does not name both the API host and the key header |
 | tencent-token-plan | its public documentation does not name both the API host and the key header |
+| tencent-token-plan-intl | its public documentation does not name both the API host and the key header |
 | tencent-tokenhub | its public documentation does not name both the API host and the key header |
 | tokenrouter | its public documentation does not name both the API host and the key header |
 | vispark | its public documentation does not name both the API host and the key header |
@@ -1604,7 +1636,6 @@ Only these reasons are permitted:
 | butler | its public documentation does not name both the API host and the key header |
 | cedarllm | the service is discontinued or unreachable |
 | humain | its public documentation does not name both the API host and the key header |
-| jad-ai | the service is discontinued or unreachable |
 | teapot-router | its public documentation does not name both the API host and the key header |
 | tenstorrent | its public documentation does not name both the API host and the key header |
 | unbiased | the service is discontinued or unreachable |

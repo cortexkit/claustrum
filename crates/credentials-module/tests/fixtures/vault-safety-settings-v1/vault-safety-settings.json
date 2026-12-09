@@ -329,14 +329,6 @@
               {
                 "account_id": "none",
                 "device_option": false,
-                "display_name": "AI21 Labs",
-                "id": "apikey:ai21",
-                "mode": "key",
-                "provider": "ai21"
-              },
-              {
-                "account_id": "none",
-                "device_option": false,
                 "display_name": "ai&",
                 "id": "apikey:aiand",
                 "mode": "key",
@@ -475,6 +467,14 @@
                 "id": "apikey:amd",
                 "mode": "key",
                 "provider": "amd"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AMD Token Lab",
+                "id": "apikey:amd-tokenlab",
+                "mode": "key",
+                "provider": "amd-tokenlab"
               },
               {
                 "account_id": "none",
@@ -1010,6 +1010,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "Gnani AI",
+                "id": "apikey:gnani",
+                "mode": "key",
+                "provider": "gnani"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Google AI Studio (API Key)",
                 "id": "apikey:google",
                 "media_choice": true,
@@ -1307,6 +1315,14 @@
                 "media_choice": true,
                 "mode": "key",
                 "provider": "kilo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimchi",
+                "id": "apikey:kimchi",
+                "mode": "key",
+                "provider": "kimchi"
               },
               {
                 "account_id": "none",
@@ -2096,6 +2112,15 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "SayGM",
+                "id": "apikey:saygm",
+                "media_choice": true,
+                "mode": "key",
+                "provider": "saygm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Scaleway",
                 "id": "apikey:scaleway",
                 "mode": "key",
@@ -2250,6 +2275,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "SubQ",
+                "id": "apikey:subq",
+                "mode": "key",
+                "provider": "subq"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "superbot",
                 "id": "apikey:superbot-gg",
                 "mode": "key",
@@ -2366,6 +2399,14 @@
                 "id": "apikey:tokengo",
                 "mode": "key",
                 "provider": "tokengo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Token Harbor",
+                "id": "apikey:tokenharbor",
+                "mode": "key",
+                "provider": "tokenharbor"
               },
               {
                 "account_id": "none",
@@ -3040,14 +3081,6 @@
               {
                 "account_id": "none",
                 "device_option": false,
-                "display_name": "AI21 Labs",
-                "id": "apikey:ai21",
-                "mode": "key",
-                "provider": "ai21"
-              },
-              {
-                "account_id": "none",
-                "device_option": false,
                 "display_name": "ai&",
                 "id": "apikey:aiand",
                 "mode": "key",
@@ -3180,6 +3213,14 @@
                 "id": "apikey:amd",
                 "mode": "key",
                 "provider": "amd"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "AMD Token Lab",
+                "id": "apikey:amd-tokenlab",
+                "mode": "key",
+                "provider": "amd-tokenlab"
               },
               {
                 "account_id": "none",
@@ -3712,6 +3753,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "Gnani AI",
+                "id": "apikey:gnani",
+                "mode": "key",
+                "provider": "gnani"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Google AI Studio (API Key)",
                 "id": "apikey:google",
                 "mode": "key",
@@ -4004,6 +4053,14 @@
                 "id": "apikey:kilo",
                 "mode": "key",
                 "provider": "kilo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Kimchi",
+                "id": "apikey:kimchi",
+                "mode": "key",
+                "provider": "kimchi"
               },
               {
                 "account_id": "none",
@@ -4784,6 +4841,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "SayGM",
+                "id": "apikey:saygm",
+                "mode": "key",
+                "provider": "saygm"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Scaleway",
                 "id": "apikey:scaleway",
                 "mode": "key",
@@ -4936,6 +5001,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "SubQ",
+                "id": "apikey:subq",
+                "mode": "key",
+                "provider": "subq"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "superbot",
                 "id": "apikey:superbot-gg",
                 "mode": "key",
@@ -5052,6 +5125,14 @@
                 "id": "apikey:tokengo",
                 "mode": "key",
                 "provider": "tokengo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Token Harbor",
+                "id": "apikey:tokenharbor",
+                "mode": "key",
+                "provider": "tokenharbor"
               },
               {
                 "account_id": "none",

@@ -141,28 +141,6 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         org_id_header: None,
         account_id_prompt: None,
     },
-    // AI21's model list answers any key, so the check lists the account's library files.
-    ApiKeyProvider {
-        key: "ai21",
-        fusiform_provider_id: Some("ai21"),
-        auth: Some(BEARER_AUTH),
-        hosts: &["api.ai21.com"],
-        hosts_doc: "https://docs.ai21.com/reference/authentication",
-        invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: None, error_code_field: None }),
-        default_provider_ids: &["ai21"],
-        display_name: "AI21 Labs",
-        default_id: "apikey:ai21",
-        dashboard_url: "https://studio.ai21.com/v2?tab=maestro",
-        placeholder: "API key",
-        validation: KeyValidation::GetEndpoint {
-            url: "https://api.ai21.com/studio/v1/library/files",
-            extra_headers: &[],
-        },
-        categories: LLM,
-        serves: &[],
-        org_id_header: None,
-        account_id_prompt: None,
-    },
     // AIHubMix documents api.inferera.com as a fallback for aihubmix.com. Its model list
     // answers any key, so the check is a chat.
     ApiKeyProvider {

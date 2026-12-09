@@ -12,7 +12,7 @@ reviewed Fusiform commit and update this table. The embedded-byte hash test in
 
 | file | source URL | commit | sha256 | fetched (UTC) |
 |---|---|---|---|---|
-| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/e67486a89adbfe6784821631ee10ace3cc641949/test-vectors/providers-v1.json> | `e67486a89adbfe6784821631ee10ace3cc641949` | `2d3255116aa49cae324dc5578955ed1de1f910735417a3156a9ed383fb157e22` | 2026-12-07 |
+| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/886bfbb3/test-vectors/providers-v1.json> | `886bfbb3` | `3ac71f0b9dc88174f90eefafa43c2ba2e2e6a602f8f40f5a5916a7f639544b85` | 2026-12-09 |
 
 The initial pin, `6ee693a6b093b0d488cfb06ec2ca3bf57bbe4925`, had no provider
 entry for these existing API-key rows: `kiro`, `qianfan`, `qwen-portal`,
@@ -39,7 +39,22 @@ web-search offering, "Kimi Code". The existing Kimi Code key keeps its
 recorded in `FUSIFORM_PROVIDER_SKIPS` in `src/catalog.rs`. Search routing does not
 select credentials by provider id, so the key does not need the search offering id.
 
-The current refresh copies 91,260 bytes unmodified and contains 349 providers.
-It adds 96 `models.dev` ids and the manually maintained `voyage` id, and removes
-`azure-cognitive-services`, `google-vertex-anthropic`, and `lilac`. The existing
-Voyage API-key row now joins its published id without changing its routing defaults.
+The current refresh copies 92,570 bytes unmodified and contains 352 providers.
+It removes `ai21` (withdrawn when models.dev dropped the provider), `clarifai`,
+`jad-ai`, and `llmtech`, and adds the `models.dev` ids `amd-tokenlab`, `gnani`,
+`kimchi`, `saygm`, `subq`, `tencent-token-plan-intl`, and `tokenharbor`. The
+existing catalog drops its `ai21` row, gains rows for the six new checkable
+providers (`tencent-token-plan-intl` is a documented skip: its plan terms forbid
+API calls outside its listed tools), and drops the `clarifai`, `jad-ai`, and
+`llmtech` skips whose ids upstream withdrew. It also updates display facts for
+40 entries: new documentation hosts for `agnes`, `cloudferro-sherlock`, `crusoe`,
+`echo`, `evroc`, `hetzner`, `hubris`, `inferx`, `kimi-code-plan-global`, `liquid`,
+`minimax-cn`, `moonshotai`, `moonshotai-cn`, `morph`, `nodecode`, `pioneer`,
+`privatemode-ai`, `runinfra`, and `wandb`; renamed `amd` to "AMD Token Lab
+(China)", `liquid` to "Architect Inference", `privatemode-ai` to "Privatemode",
+and `xai` to "SpaceXSI"; the `github-copilot` key variable to
+`COPILOT_GITHUB_TOKEN`; and output modalities for `alibaba-token-plan`,
+`alibaba-token-plan-cn`, `amazon-bedrock`, `cloudflare-workers-ai`, `databricks`,
+`deepinfra`, `empiriolabs`, `inference`, `minimax-cn-coding-plan`,
+`minimax-coding-plan`, `nvidia`, `ofox`, `qiniu-ai`, `tinfoil`, `tokenrouter`,
+`volcengine`, `watsonx`, and `zhipuai`.

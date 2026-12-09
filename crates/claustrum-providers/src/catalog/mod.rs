@@ -409,8 +409,6 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
     // The organization guide issues the same Umans Code keys as the existing umans row.
     ("umans-ai", "a duplicate offering of an existing row"),
     // These services have closed or their documented API/documentation hosts no longer resolve.
-    ("clarifai", "the service is discontinued or unreachable"),
-    ("llmtech", "the service is discontinued or unreachable"),
     ("neosmith", "the service is discontinued or unreachable"),
     ("routing-run", "the service is discontinued or unreachable"),
     // Public pages do not establish both where the key goes and how it is presented.
@@ -451,6 +449,10 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
         "its public documentation does not name both the API host and the key header",
     ),
     (
+        "tencent-token-plan-intl",
+        "its public documentation does not name both the API host and the key header",
+    ),
+    (
         "tencent-tokenhub",
         "its public documentation does not name both the API host and the key header",
     ),
@@ -477,7 +479,6 @@ pub const FUSIFORM_PROVIDER_SKIPS: &[(&str, &str)] = &[
         "humain",
         "its public documentation does not name both the API host and the key header",
     ),
-    ("jad-ai", "the service is discontinued or unreachable"),
     (
         "teapot-router",
         "its public documentation does not name both the API host and the key header",
@@ -1898,6 +1899,13 @@ mod tests {
             ("stepping-stone", "stepping stone documents the service on stepping-stone.ch and uses llm.stoney-cloud.com for AI on Demand"),
             ("uplinkswitch", "UplinkSwitch publishes docs on uplinkswitch.ai and documents the gateway on uplinkswitch.com"),
             ("zerogpu", "ZeroGPU now publishes its docs and inference endpoint under the HeroGPU name at herogpu.com"),
+            ("crusoe", "Crusoe moved its serverless inference docs to crusoe.ai; keys still go to api.inference.crusoecloud.com"),
+            ("liquid", "Liquid Inference rebranded to Architect Inference at liquidinference.ai; keys still go to router.inference.ai.exchange"),
+            ("moonshot", "Moonshot moved its platform docs to kimi.ai; keys still go to api.moonshot.ai"),
+            ("moonshotai-cn", "Moonshot moved its China platform docs to kimi.com; keys still go to api.moonshot.cn"),
+            ("runinfra", "RunInfra moved its docs to rightnowai.co; keys still go to api.runinfra.ai"),
+            ("wandb", "W&B inference docs moved to CoreWeave; keys still go to api.inference.wandb.ai"),
+            ("gnani", "Gnani documents its Evon API on gnani.ai; keys go to api.vachana.ai"),
         ];
         let mut unchecked_exemptions = std::collections::BTreeSet::new();
         for &(key, reason) in EXEMPTIONS {
@@ -2837,7 +2845,6 @@ mod tests {
             ("agentrouter", &["agentrouter"]),
             ("agnes", &["agnes"]),
             ("ai-router", &["ai-router"]),
-            ("ai21", &["ai21"]),
             ("aihubmix", &["aihubmix"]),
             ("aimlapi", &["aimlapi"]),
             ("ainetcafe", &["ainetcafe"]),
@@ -3070,6 +3077,12 @@ mod tests {
             ("meragpt", &["meragpt"]),
             ("nodecode", &["nodecode"]),
             ("rayline", &["rayline"]),
+            ("amd-tokenlab", &["amd-tokenlab"]),
+            ("gnani", &["gnani"]),
+            ("kimchi", &["kimchi"]),
+            ("saygm", &["saygm"]),
+            ("subq", &["subq"]),
+            ("tokenharbor", &["tokenharbor"]),
             ("klingai", &[]),
         ];
         assert_eq!(
@@ -3111,9 +3124,9 @@ mod tests {
     fn both_catalogs_have_exact_owner_supplied_assignments() {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
-        // 9 search APIs, ElevenLabs for media, Voyage for embeddings, and 239 more
+        // 9 search APIs, ElevenLabs for media, Voyage for embeddings, and 244 more
         // rows from the Fusiform provider list (see docs/provider-key-evidence.md).
-        assert_eq!(API_KEY_PROVIDERS.len(), 307);
+        assert_eq!(API_KEY_PROVIDERS.len(), 312);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -3278,7 +3291,6 @@ mod tests {
         "agentrouter",
         "agnes",
         "ai-router",
-        "ai21",
         "aihubmix",
         "aimlapi",
         "ainetcafe",
@@ -3292,6 +3304,7 @@ mod tests {
         "alibaba-token-plan-cn",
         "ambient",
         "amd",
+        "amd-tokenlab",
         "anyapi",
         "arcee",
         "auriko",
@@ -3322,6 +3335,7 @@ mod tests {
         "freemodel",
         "friendli",
         "frogbot",
+        "gnani",
         "google-vertex",
         "greenpt",
         "helicone",
@@ -3340,6 +3354,7 @@ mod tests {
         "jiekou",
         "kenari",
         "kilo",
+        "kimchi",
         "kimi-code-plan-cn",
         "klokintegration",
         "kosmik",
@@ -3385,18 +3400,21 @@ mod tests {
         "salad-cloud",
         "sambanova",
         "sarvam",
+        "saygm",
         "standardcompute",
         "stepfun-cn",
         "stepfun-ai-step-plan",
         "stepfun-step-plan",
         "subconscious",
         "submodel",
+        "subq",
         "tempr",
         "tensorx",
         "the-grid-ai",
         "thinkingmachines",
         "tinfoil",
         "tokengo",
+        "tokenharbor",
         "trustedrouter",
         "unorouter",
         "upstage",
@@ -3540,6 +3558,7 @@ mod tests {
         "inference-coop",
         "steadyrouter",
         "zerogpu",
+        "saygm",
     ];
 
     /// Catalogued keys used by both model and web-search consumers.
@@ -3800,6 +3819,8 @@ mod tests {
                 "zerogpu",
                 "zro",
                 "decisionmodels",
+                "gnani",
+                "kimchi",
             ]
         );
     }
@@ -4333,7 +4354,6 @@ mod source_ownership_tests {
                 ("agentrouter", vec![]),
                 ("agnes", vec![]),
                 ("ai-router", vec![]),
-                ("ai21", vec![]),
                 ("aihubmix", vec![]),
                 ("aimlapi", vec![]),
                 ("ainetcafe", vec![]),
@@ -4566,6 +4586,12 @@ mod source_ownership_tests {
                 ("meragpt", vec![]),
                 ("nodecode", vec![]),
                 ("rayline", vec![]),
+                ("amd-tokenlab", vec![]),
+                ("gnani", vec![]),
+                ("kimchi", vec![]),
+                ("saygm", vec![]),
+                ("subq", vec![]),
+                ("tokenharbor", vec![]),
                 ("klingai", vec![]),
             ]
         );

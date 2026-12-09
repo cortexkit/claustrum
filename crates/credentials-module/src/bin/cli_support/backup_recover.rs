@@ -840,20 +840,126 @@ pub(crate) mod supported {
         }
 
         fn browse_with_vault() -> Value {
-            let mut response = sample(BACKUP_SAMPLES, "browse-entries");
-            let items = response["result"]["items"].as_array_mut().unwrap();
-            let sample = items.pop().unwrap();
-            for entry in [
+            browse_entries(&[
                 "claustrum/recovery",
                 "claustrum/signed-envelopes",
                 "claustrum/logs",
                 "claustrum/store",
-            ] {
+            ])
+        }
+
+        fn browse_entries(entries: &[&str]) -> Value {
+            let mut response = sample(BACKUP_SAMPLES, "browse-entries");
+            let items = response["result"]["items"].as_array_mut().unwrap();
+            let sample = items.pop().unwrap();
+            for &entry in entries {
                 let mut item = sample.clone();
                 item["entry"] = entry.into();
                 items.push(item);
             }
             response
+        }
+
+        async fn select_from_one_computer(
+            points: &[(u64, &[&str])],
+        ) -> Result<Candidate, CliError> {
+            let (mut route, mut server) = opened_management_route().await;
+            let (result, ()) = tokio::join!(
+                async move { choose_backup(&mut route, None).await },
+                async {
+                    let mut computer = sample(BACKUP_SAMPLES, "computers");
+                    computer["result"]["items"][0]["thisComputer"] = false.into();
+                    computer["result"]["items"][0]["restorePoints"] = points.len().into();
+                    respond(
+                        &mut server,
+                        "backup.computers",
+                        json!({}),
+                        FrameType::Response,
+                        computer,
+                    )
+                    .await;
+
+                    let listed: Vec<_> = points
+                        .iter()
+                        .map(|(generation, _)| {
+                            let mut item = point(*generation, "kept");
+                            item["thisComputer"] = false.into();
+                            item
+                        })
+                        .collect();
+                    respond(
+                        &mut server,
+                        "backup.list",
+                        json!({"computer":FIRST,"limit":100}),
+                        FrameType::Response,
+                        json!({"result":{"items":listed}}),
+                    )
+                    .await;
+
+                    for &(generation, entries) in points.iter().rev() {
+                        let request = tokio::time::timeout(
+                            route_client::RPC_TIMEOUT,
+                            subc_transport::read_frame(&mut server),
+                        )
+                        .await
+                        .expect("expected a browse request or route closure")
+                        .unwrap();
+                        let Some(request) = request else { return };
+                        assert_eq!(request.header.ty, FrameType::Request);
+                        assert_eq!((request.header.channel, request.header.epoch), (7, 3));
+                        let body: Value = serde_json::from_slice(&request.body).unwrap();
+                        assert_eq!(
+                            body,
+                            json!({"method":"backup.browse","params":{"computer":FIRST,"generation":generation}})
+                        );
+                        reply(
+                            &mut server,
+                            &request,
+                            FrameType::Response,
+                            &serde_json::to_vec(&browse_entries(entries)).unwrap(),
+                        )
+                        .await;
+                    }
+                    // Closing the route confirms that the last browse did not trigger a restore request.
+                    assert_closed_without_frame(&mut server).await;
+                }
+            );
+            result
+        }
+
+        #[tokio::test]
+        async fn backup_selection_requires_both_entries_skips_newest_store_only_point() {
+            let candidate = select_from_one_computer(&[
+                (3, &["claustrum/store", "claustrum/recovery"]),
+                (5, &["claustrum/store"]),
+            ])
+            .await
+            .unwrap();
+            assert_eq!(candidate.generation, 3);
+            assert_eq!(candidate.entries, ["claustrum/store", "claustrum/recovery"]);
+        }
+
+        #[tokio::test]
+        async fn backup_selection_requires_both_entries_rejects_all_store_only_points() {
+            refusal(
+                select_from_one_computer(&[(3, &["claustrum/store"]), (5, &["claustrum/store"])])
+                    .await,
+                38,
+                "backup_vault_not_found",
+            );
+        }
+
+        #[tokio::test]
+        async fn backup_selection_requires_both_entries_rejects_all_recovery_only_points() {
+            refusal(
+                select_from_one_computer(&[
+                    (3, &["claustrum/recovery"]),
+                    (5, &["claustrum/recovery"]),
+                ])
+                .await,
+                38,
+                "backup_vault_not_found",
+            );
         }
 
         #[tokio::test]

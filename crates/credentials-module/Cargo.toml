@@ -52,6 +52,10 @@ path = "tests/engram_fixture_digests.rs"
 name = "ckdev-recover-from-backup"
 path = "tests/recover_from_backup.rs"
 
+[[test]]
+name = "ckdev-recover-from-backup-refusals"
+path = "tests/recover_from_backup_refusals.rs"
+
 [features]
 default = []
 test-support = ["credentials-core/test-support"]

@@ -1,12 +1,18 @@
 use super::*;
-use crate::recovery_status_route::{DISCARD, STATUS};
+use crate::{
+    recovery_passkey_route as passkey,
+    recovery_status_route::{DISCARD, STATUS},
+};
+use credentials_core::AuditEntry;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt::Write as _};
 
 const DISCARD_PROMPT: &str = "Discard this vault's unfinished recovery key change";
 const REPLACE_PROMPT: &str = "Replace this vault's unreadable recovery key";
+const SEAL_PROMPT: &str = "Make a recovery file that your passkey opens";
 const FIXED_OPENED: i64 = 1_800_000_000_000;
 const FIXED_KEPT: i64 = 1_800_000_000_001;
+const FIXED_PASSKEY_FILE_MADE: i64 = 1_800_000_000_002;
 const SAMPLE_KEY_ID: &str = "00000000000000000000000000000002";
 
 async fn request(rig: &Rig, method: &str, params: Value) -> mpsc::Receiver<Frame> {
@@ -22,6 +28,99 @@ fn stage_replacement(rig: &Rig) -> RecoveryKey {
         .publish_recovery_wrap(rig.dir(), &pending)
         .unwrap();
     pending
+}
+
+fn confirm_replacement(rig: &Rig) -> String {
+    let id = recovery_key_id(&stage_replacement(rig));
+    rig.store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .unwrap();
+    id
+}
+
+async fn desktop_export(rig: &Rig, prompts: &mut mpsc::UnboundedReceiver<Prompt>) -> AuditEntry {
+    let prepared = result(request(rig, passkey::PREPARE, json!({})).await, 1).await;
+    let params = json!({
+        "request_id": prepared["request_id"],
+        "credential_id_b64url": URL_SAFE_NO_PAD.encode([1, 2, 3]),
+        "prf_output_b64url": URL_SAFE_NO_PAD.encode([19; 32]),
+    });
+    let mut replies = request(rig, passkey::SEAL, params).await;
+    approve(expect_prompt(prompts, &mut replies, SEAL_PROMPT, 1).await);
+    let sealed = result(replies, 1).await;
+    assert!(sealed["file_b64url"].is_string());
+    let audit = rig.store.read_audit(None).unwrap().pop().unwrap();
+    assert_eq!(audit.op, "recovery_key_passkey_exported");
+    assert_eq!(audit.actor, "operator_app:alfonso-desktop");
+    assert_eq!(
+        audit.payload_hash.as_deref(),
+        sealed["recovery_key_id"].as_str()
+    );
+    audit
+}
+
+#[tokio::test]
+async fn status_uses_the_newest_passkey_export_for_the_kept_key() {
+    let rig = Rig::new(ConfirmHooks::default());
+    rig.seed_key();
+    let mut prompts = rig.prompts();
+    let first = desktop_export(&rig, &mut prompts).await;
+    let report = result(request(&rig, STATUS, json!({})).await, 1).await;
+    assert_eq!(report["passkey_file_made_at_ms"], first.ts_ms);
+
+    let second = desktop_export(&rig, &mut prompts).await;
+    assert!(second.seq > first.seq);
+    // Distinguish the rows even if the two exports were made in the same millisecond.
+    sql(
+        rig.dir(),
+        &format!(
+            "UPDATE audit_log SET ts_ms = 31 WHERE seq = {}; \
+             UPDATE audit_log SET ts_ms = 32 WHERE seq = {}",
+            first.seq, second.seq
+        ),
+    );
+    let report = result(request(&rig, STATUS, json!({})).await, 1).await;
+    assert_eq!(report["passkey_file_made_at_ms"], 32);
+}
+
+#[tokio::test]
+async fn status_ignores_passkey_exports_for_the_replaced_key() {
+    let rig = Rig::new(ConfirmHooks::default());
+    let old_id = rig.seed_key();
+    let exported = desktop_export(&rig, &mut rig.prompts()).await;
+    assert_eq!(exported.payload_hash.as_deref(), Some(old_id.as_str()));
+
+    let new_id = confirm_replacement(&rig);
+    let report = result(request(&rig, STATUS, json!({})).await, 1).await;
+    assert_ne!(new_id, old_id);
+    assert_eq!(report["recovery_key_id"], new_id);
+    assert_eq!(report.get("passkey_file_made_at_ms"), Some(&Value::Null));
+}
+
+#[tokio::test]
+async fn status_shows_older_key_files_until_the_kept_key_has_an_export() {
+    let rig = Rig::new(ConfirmHooks::default());
+    let old_id = rig.seed_key();
+    let status = || async { result(request(&rig, STATUS, json!({})).await, 1).await };
+    assert_eq!(status().await["passkey_file_older_key"], false);
+
+    let mut prompts = rig.prompts();
+    desktop_export(&rig, &mut prompts).await;
+    let new_id = confirm_replacement(&rig);
+    assert_ne!(new_id, old_id);
+    let replaced = status().await;
+    assert_eq!(replaced["recovery_key_id"], new_id);
+    assert_eq!(replaced["passkey_file_older_key"], true);
+
+    let exported = desktop_export(&rig, &mut prompts).await;
+    let current = status().await;
+    assert_eq!(current["passkey_file_older_key"], false);
+    assert_eq!(current["passkey_file_made_at_ms"], exported.ts_ms);
+
+    damage_confirmed_row(rig.dir());
+    let unreadable = status().await;
+    assert_eq!(unreadable["recovery_key_unreadable"], true);
+    assert_eq!(unreadable["passkey_file_older_key"], false);
 }
 
 #[tokio::test]
@@ -60,10 +159,11 @@ async fn discard_restores_the_confirmed_wrap_and_audits_atomically() {
     let rig = Rig::new(ConfirmHooks::default());
     let old = rig.seed_key();
     let old_key = RecoveryKey::new([42; 32]);
+    let mut prompts = rig.prompts();
+    let exported = desktop_export(&rig, &mut prompts).await;
     let pending = stage_replacement(&rig);
     assert_wrap_opens(&rig, &pending);
     let before = rig.store.audit_tip().unwrap();
-    let mut prompts = rig.prompts();
     sql(
         rig.dir(),
         "CREATE TRIGGER reject_discard_audit BEFORE INSERT ON audit_log \
@@ -90,6 +190,7 @@ async fn discard_restores_the_confirmed_wrap_and_audits_atomically() {
     );
     assert_eq!(report["recovery_key_id"], old);
     assert_eq!(report["recovery_change_pending"], false);
+    assert_eq!(report["passkey_file_made_at_ms"], exported.ts_ms);
     assert_wrap_opens(&rig, &old_key);
     assert!(!rig.health().contains("recovery maintenance failed"));
     let audit = rig.store.read_audit(None).unwrap();
@@ -158,15 +259,31 @@ impl Samples {
         assert!(self.0.insert(format!("{name}.json"), body).is_none());
     }
 
-    fn report(&mut self, name: &str, frame: Frame, opened_at: i64, kept_at: Option<i64>) {
+    fn report(
+        &mut self,
+        name: &str,
+        frame: Frame,
+        opened_at: i64,
+        kept_at: Option<i64>,
+        passkey_file_made_at: Option<i64>,
+        passkey_file_older_key: bool,
+    ) {
         assert_eq!(frame.header.ty, FrameType::Response);
         let mut body: Value = serde_json::from_slice(&frame.body).unwrap();
         let report = &mut body["result"];
         assert_eq!(report["vault_opened_at_ms"], opened_at);
         assert_eq!(report["kept_at_ms"], json!(kept_at));
+        assert_eq!(
+            report.get("passkey_file_made_at_ms"),
+            Some(&json!(passkey_file_made_at))
+        );
+        assert_eq!(report["passkey_file_older_key"], passkey_file_older_key);
         report["vault_opened_at_ms"] = json!(FIXED_OPENED);
         if kept_at.is_some() {
             report["kept_at_ms"] = json!(FIXED_KEPT);
+        }
+        if passkey_file_made_at.is_some() {
+            report["passkey_file_made_at_ms"] = json!(FIXED_PASSKEY_FILE_MADE);
         }
         self.record(name, serde_json::to_vec(&body).unwrap());
     }
@@ -333,6 +450,8 @@ async fn capture_unreadable_replace(
         reply(request(rig, STATUS, json!({})).await, DESKTOP, 1).await,
         rig.store.opened_at_ms(),
         None,
+        None,
+        false,
     );
     samples
         .refusal(
@@ -383,7 +502,7 @@ async fn desktop_recovery_status_samples_match_the_handlers() {
     let opened = rig.store.opened_at_ms();
     capture_admission(&mut samples, &rig).await;
     let status = || async { reply(request(&rig, STATUS, json!({})).await, DESKTOP, 1).await };
-    samples.report("status.no-key", status().await, opened, None);
+    samples.report("status.no-key", status().await, opened, None, None, false);
     samples
         .refusal(
             "discard",
@@ -399,21 +518,44 @@ async fn desktop_recovery_status_samples_match_the_handlers() {
     let fleet = rig.admin.fleet_recovery();
     assert_ne!(kept_id, SAMPLE_KEY_ID);
     fleet.set_for_test(Some(SAMPLE_KEY_ID), false);
-    samples.report("status.kept", status().await, opened, Some(kept));
+    samples.report("status.kept", status().await, opened, Some(kept), None, false);
     samples.report(
         "status.this-computer-differs",
         status().await,
         opened,
         Some(kept),
+        None,
+        false,
     );
     fleet.set_for_test(Some(&kept_id), false);
-    samples.report("status.kept-agreeing", status().await, opened, Some(kept));
+    samples.report(
+        "status.kept-agreeing",
+        status().await,
+        opened,
+        Some(kept),
+        None,
+        false,
+    );
     fleet.set_for_test(None, true);
-    samples.report("status.fleet-conflict", status().await, opened, Some(kept));
+    samples.report(
+        "status.fleet-conflict",
+        status().await,
+        opened,
+        Some(kept),
+        None,
+        false,
+    );
     fleet.set_for_test(None, false);
 
     stage_replacement(&rig);
-    samples.report("status.pending", status().await, opened, Some(kept));
+    samples.report(
+        "status.pending",
+        status().await,
+        opened,
+        Some(kept),
+        None,
+        false,
+    );
     sql(
         rig.dir(),
         "ALTER TABLE vault_secrets RENAME TO unavailable_vault_secrets",
@@ -443,9 +585,32 @@ async fn desktop_recovery_status_samples_match_the_handlers() {
         reply(discarded, DESKTOP, 1).await,
         opened,
         Some(kept),
+        None,
+        false,
     );
 
+    let exported = desktop_export(&rig, &mut prompts).await;
+    samples.report(
+        "status.passkey-file-made",
+        status().await,
+        opened,
+        Some(kept),
+        Some(exported.ts_ms),
+        false,
+    );
     capture_unreadable_replace(&mut samples, &rig, &mut prompts).await;
+
+    let replacement_id = confirm_replacement(&rig);
+    assert_ne!(replacement_id, kept_id);
+    let replaced_at = rig.store.read_audit(None).unwrap().last().unwrap().ts_ms;
+    samples.report(
+        "status.passkey-file-older-key",
+        status().await,
+        opened,
+        Some(replaced_at),
+        None,
+        true,
+    );
     capture_fenced_discard(&mut samples).await;
     samples.pin();
 }

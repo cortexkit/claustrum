@@ -7766,6 +7766,8 @@ fields:
 | `recovery_change_pending` | Boolean: an unfinished change exists, even if its pending row cannot be opened. |
 | `recovery_key_unreadable` | Boolean: a confirmed row exists but the vault cannot open it. Its id is `null`. |
 | `kept_at_ms` | Unix milliseconds from the newest keep audit row whose recorded id matches the readable key. Creation, replacement, import and adoption on recovery count; master-key rotation does not. `null` if there is no readable key or no matching audit row. |
+| `passkey_file_made_at_ms` | Unix milliseconds when the newest passkey file was made for the readable kept key, on this computer or by the paired phone. `null` if there is no readable kept key or no matching export record. This does not mean the file is still kept. |
+| `passkey_file_older_key` | Boolean: a passkey file was made for a different key, but none has been made for the readable kept key. `false` if there is no readable kept key. |
 | `fleet_recovery_key_id` | 32 lowercase hex characters when the verified peers agree on a key id, or `null`. |
 | `fleet_recovery_key_conflict` | Boolean: verified peers report different key ids. |
 | `vault_opened_at_ms` | Unix milliseconds when this daemon opened its store; stable until the vault reopens. |

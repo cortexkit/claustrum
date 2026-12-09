@@ -8849,6 +8849,15 @@ mod tests {
             let audit = phone.exports();
             assert_eq!(audit.len(), 1);
             assert_eq!(audit[0].actor, format!("fed-phone:{SC_FP}"));
+            let db = phone.rig.db();
+            let data_dir = std::path::Path::new(db.path().unwrap()).parent().unwrap();
+            let status = phone
+                .rig
+                .store
+                .live_recovery_status(data_dir, (None, false))
+                .unwrap();
+            assert_eq!(status.key_id.as_deref(), Some(key_id.as_str()));
+            assert_eq!(status.passkey_file_made_at_ms, Some(audit[0].ts_ms));
             assert_eq!(phone.rig.store.verify_audit_chain().unwrap(), None);
         }
 

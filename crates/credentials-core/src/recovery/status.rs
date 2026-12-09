@@ -3,7 +3,7 @@ use super::{
     RecoveryRowError, WrapRead,
 };
 use crate::{audit::AuditOp, federation::is_lower_hex_16_bytes, usable, MasterKey};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use std::{io, path::Path};
 
 pub struct RecoveryStatus {
@@ -12,6 +12,8 @@ pub struct RecoveryStatus {
     pub wrap: Option<RecoveryWrapStatus>,
     pub unreadable: bool,
     pub kept_at_ms: Option<i64>,
+    pub passkey_file_made_at_ms: Option<i64>,
+    pub passkey_file_older_key: bool,
     pub fleet_key_id: Option<String>,
     pub fleet_key_conflict: bool,
 }
@@ -59,29 +61,28 @@ pub(crate) fn read_status_with_context(
     let read = conn.transaction().map_err(io::Error::other)?;
     let confirmed = has_recovery_key(&read).map_err(io::Error::other)?;
     let change_pending = has_pending_recovery_key(&read).map_err(io::Error::other)?;
-    let (key_id, kept_at_ms, unreadable) = if let Some(master_key) = master_key {
+    let (key_id, times, unreadable) = if let Some(master_key) = master_key {
         match read_recovery_key(&read, master_key) {
             Ok(Some(key)) => {
                 let id = recovery_key_id(&key);
-                let kept_at = kept_audit(&read, Some(&id), |row| row.get(1))?;
-                (Some(id), kept_at, false)
+                let times = audit_times(&read, &id).map_err(io::Error::other)?;
+                (Some(id), times, false)
             }
-            Ok(None) => (None, None, false),
-            Err(RecoveryRowError::Unreadable) => (None, None, true),
+            Ok(None) => (None, AuditTimes::default(), false),
+            Err(RecoveryRowError::Unreadable) => (None, AuditTimes::default(), true),
             Err(error) => return Err(io::Error::other(error)),
         }
     } else if confirmed {
-        let id: String = kept_audit(&read, None, |row| row.get(0))?
-            .ok_or_else(|| io::Error::other(rusqlite::Error::QueryReturnedNoRows))?;
+        let id = last_kept_key_id(&read).map_err(io::Error::other)?;
         if !is_lower_hex_16_bytes(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid recovery key id",
             ));
         }
-        (Some(id), None, false)
+        (Some(id), AuditTimes::default(), false)
     } else {
-        (None, None, false)
+        (None, AuditTimes::default(), false)
     };
     let wrap = (master_key.is_none() && confirmed).then(|| {
         // Status checks the structure and public header id, not whether the wrap opens.
@@ -99,7 +100,9 @@ pub(crate) fn read_status_with_context(
         change_pending,
         wrap,
         unreadable,
-        kept_at_ms,
+        kept_at_ms: times.kept_at_ms,
+        passkey_file_made_at_ms: times.passkey_file_made_at_ms,
+        passkey_file_older_key: times.passkey_file_made_at_ms.is_none() && times.other_key_exported,
         fleet_key_id: fleet_key_id
             .filter(|id| !fleet_key_conflict && is_lower_hex_16_bytes(id))
             .map(str::to_owned),
@@ -107,26 +110,59 @@ pub(crate) fn read_status_with_context(
     })
 }
 
-fn kept_audit<T>(
-    conn: &Connection,
-    current_id: Option<&str>,
-    decode: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> io::Result<Option<T>> {
-    // The keyless CLI needs the last kept id, not the timestamp. A live read
-    // can report the time only for the specific key it opened.
+fn last_kept_key_id(conn: &Connection) -> rusqlite::Result<String> {
     conn.query_row(
-        "SELECT payload_hash, ts_ms FROM audit_log WHERE op IN (?1, ?2, ?3) \
-         AND (?4 IS NULL OR payload_hash = ?4) ORDER BY seq DESC LIMIT 1",
+        "SELECT payload_hash FROM audit_log WHERE op IN (?1, ?2, ?3) \
+         ORDER BY seq DESC LIMIT 1",
         params![
             AuditOp::RecoveryKeyCreated.as_str(),
             AuditOp::RecoveryKeyReplaced.as_str(),
             AuditOp::RecoveryKeyImported.as_str(),
-            current_id,
         ],
-        decode,
+        |row| row.get(0),
     )
-    .optional()
-    .map_err(io::Error::other)
+}
+
+#[derive(Default)]
+struct AuditTimes {
+    kept_at_ms: Option<i64>,
+    passkey_file_made_at_ms: Option<i64>,
+    other_key_exported: bool,
+}
+
+fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> {
+    // Both keep and passkey export records store the recovery key id in payload_hash.
+    let mut statement = conn.prepare(
+        "SELECT op = ?4, ts_ms, payload_hash FROM audit_log \
+         WHERE (op IN (?1, ?2, ?3) AND payload_hash = ?5) \
+            OR (op = ?4 AND payload_hash IS NOT NULL) ORDER BY seq DESC",
+    )?;
+    let mut rows = statement.query(params![
+        AuditOp::RecoveryKeyCreated.as_str(),
+        AuditOp::RecoveryKeyReplaced.as_str(),
+        AuditOp::RecoveryKeyImported.as_str(),
+        AuditOp::RecoveryKeyPasskeyExported.as_str(),
+        key_id,
+    ])?;
+    let mut times = AuditTimes::default();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, bool>(0)? {
+            if times.passkey_file_made_at_ms.is_none() {
+                let exported_id: String = row.get(2)?;
+                if exported_id == key_id {
+                    times.passkey_file_made_at_ms = Some(row.get(1)?);
+                } else if is_lower_hex_16_bytes(&exported_id) {
+                    times.other_key_exported = true;
+                }
+            }
+        } else if times.kept_at_ms.is_none() {
+            times.kept_at_ms = Some(row.get(1)?);
+        }
+        if times.kept_at_ms.is_some() && times.passkey_file_made_at_ms.is_some() {
+            break;
+        }
+    }
+    Ok(times)
 }
 
 impl RecoveryStatus {

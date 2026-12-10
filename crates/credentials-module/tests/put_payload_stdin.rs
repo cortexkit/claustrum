@@ -7,8 +7,8 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 use cortexkit_test_support::ckdev_binary;
 use credentials_core::record::CredentialKind;
 use credentials_core::store::EncryptedStore;
+use credentials_core::test_support::TestTempDir;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,16 +16,18 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const CAP: usize = 524_288;
 
-struct Fixture(PathBuf);
+// The key file's parent must be private to this user, or Windows refuses it.
+// TestTempDir lives under the user's temp folder, which is; the build tree's
+// tmp folder is not. It also removes the folder on drop.
+struct Fixture(TestTempDir);
 
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        let root = TestTempDir::new(format!(
             "ck-put-stdin-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).unwrap();
         let fixture = Self(root);
         let output = fixture.command(&["bootstrap"]).output().unwrap();
         assert!(
@@ -89,12 +91,6 @@ impl Fixture {
             .write_all(stdin_bytes)
             .expect("write stdin payload");
         child.wait_with_output().expect("wait for ck-auth")
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -99,7 +99,9 @@ fn windows_roaming_cli_refuses_the_default_vault_with_move_help() {
     std::fs::create_dir_all(&roaming).unwrap();
     std::fs::File::create(roaming.join("store.db")).unwrap();
 
-    for args in [&["status"][..], &["bootstrap"], &["recovery-key", "create"]] {
+    // `recovery-key create` is not listed: it refuses without a terminal before it
+    // resolves the vault folder, and this test runs without one.
+    for args in [&["status"][..], &["bootstrap"], &["list"]] {
         let mut command = dev_command(ckdev_binary(AUTH));
         let output = isolated_cli::isolate_in(&mut command, &home.0)
             .env_remove("XDG_DATA_HOME")

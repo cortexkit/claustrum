@@ -433,11 +433,10 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
-        crate::secret_phone::serve(
+        crate::secret_phone::serve_approver(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
-            &phone.fingerprint,
-            phone.peer_build.as_deref(),
+            phone,
             method,
             params,
         )
@@ -706,7 +705,7 @@ impl AdminSurface {
         }
     }
 
-    /// Identify a phone carrier even when a mapping gate is off. Its existing
+    /// Identify a paired approver carrier even when a mapping gate is off. Its existing
     /// gate refusal is not a desktop admission failure.
     #[allow(dead_code)] // Only the daemon dispatch uses the carrier classification.
     pub(crate) fn is_phone_bind(&self, channel: u16, epoch: u32) -> bool {
@@ -1556,15 +1555,16 @@ impl AdminSurface {
                     budget,
                 )
                 .await;
-                let pairing_id = match crate::federation::lookup_paired_device(&reply, &member) {
-                    crate::federation::Lookup::Found(pairing_id) => pairing_id,
-                    crate::federation::Lookup::Absent => {
-                        return refused("member_not_paired", "permanent", Some(&member))
-                    }
-                    crate::federation::Lookup::Unavailable => {
-                        return refused("callosum_unavailable", "transient", None)
-                    }
-                };
+                let pairing_id =
+                    match crate::federation::ingress::lookup_paired_device(&reply, &member) {
+                        crate::federation::Lookup::Found(pairing_id) => pairing_id,
+                        crate::federation::Lookup::Absent => {
+                            return refused("member_not_paired", "permanent", Some(&member))
+                        }
+                        crate::federation::Lookup::Unavailable => {
+                            return refused("callosum_unavailable", "transient", None)
+                        }
+                    };
                 match approval.write(|guard| {
                     store.create_member_grant_audited_approved(
                         &member,
@@ -1640,7 +1640,7 @@ impl AdminSurface {
         }) {
             return Ok(this_vault());
         }
-        match crate::federation::lookup_paired_device(&reply, member) {
+        match crate::federation::ingress::lookup_paired_device(&reply, member) {
             crate::federation::Lookup::Found(_) => Ok(member.to_string()),
             crate::federation::Lookup::Absent => {
                 Err(refused("member_not_paired", "permanent", Some(member)))

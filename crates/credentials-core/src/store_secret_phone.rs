@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent_secret::{SecretError, SecretScope};
+use crate::federation::{ApproverClass, ApproverDevice, ApproverPairing};
 use serde_json::{json, Value};
 
 pub const PHONE_MAPPING_SETTING: &str = "secret.phone_mapping";
@@ -462,13 +463,13 @@ impl EncryptedStore {
         list(tx)
     }
 
-    /// Read the approval key for a paired phone without recording an observation.
+    /// Read the approval key for a paired approver without recording an observation.
     /// Check the deadline after acquiring the connection, and never disclose the
     /// vault's home to an unpaired caller.
-    pub fn secret_phone_approval_key(
+    pub fn secret_approver_approval_key(
         &self,
-        fingerprint: &str,
-        pairing: Option<&str>,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
         before_deadline: impl FnOnce() -> bool,
     ) -> Result<Vec<u8>, Value> {
         self.store
@@ -480,38 +481,27 @@ impl EncryptedStore {
                     return Ok(Err(SecretError::PhoneNotRegistered.body()));
                 };
                 let read = conn.unchecked_transaction()?;
-                if let Some(refusal) = super::operator::secret_home_role_conn(&read).phone_deposit_refusal() {
+                if let Some(refusal) =
+                    super::operator::secret_home_role_conn(&read).phone_deposit_refusal()
+                {
                     return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
                 }
-                let key = read.query_row(
-                    "SELECT approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
-                    rusqlite::params![fingerprint, pairing],
-                    |row| row.get(0),
-                ).optional()?;
-                Ok(key.ok_or_else(|| SecretError::PhoneNotRegistered.body()))
+                Ok(registered_approval_key(&read, device, pairing)?.map_err(SecretError::body))
             })
             .map_err(|_| SecretError::StoreError.body())?
     }
 
-    /// Test whether a current Callosum pairing has registered its phone keys.
-    pub fn secret_phone_keys_registered(
+    /// Test whether a current Callosum pairing can answer with its registered key.
+    pub fn secret_approver_keys_registered(
         &self,
-        fingerprint: &str,
-        pairing: &str,
+        device: ApproverDevice<'_>,
+        pairing: &ApproverPairing,
     ) -> Result<bool, SecretError> {
         self.store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2)",
-                    rusqlite::params![fingerprint, pairing],
-                    |row| row.get(0),
-                )
-            })
+            .with_conn(|conn| Ok(registered_approval_key(conn, device, pairing)?.is_ok()))
             .map_err(|_| SecretError::StoreError)
     }
 
-    /// The admission predicate is checked after obtaining the serializing write transaction.
-    /// Once admitted, no asynchronous deadline can cancel a partially committed operation.
     pub fn secret_phone_operation(
         &self,
         fingerprint: &str,
@@ -521,6 +511,55 @@ impl EncryptedStore {
         before_deadline: impl FnOnce() -> bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
+        self.secret_approver_operation(
+            ApproverDevice {
+                class: ApproverClass::Phone,
+                fingerprint,
+            },
+            pairing
+                .map(|id| ApproverPairing {
+                    id: id.to_owned(),
+                    approval_key_fingerprint: None,
+                })
+                .as_ref(),
+            observed_at_ms,
+            op,
+            before_deadline,
+            clock,
+        )
+    }
+
+    /// The admission predicate is checked after obtaining the serializing write transaction.
+    /// Once admitted, no asynchronous deadline can cancel a partially committed operation.
+    pub fn secret_approver_operation(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        op: &PhoneOperation,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        let fingerprint = device.fingerprint;
+        if device.class == ApproverClass::App
+            && matches!(
+                op,
+                PhoneOperation::Deposit(_) | PhoneOperation::KeyDeposit(_)
+            )
+        {
+            return Err(SecretError::NotFound);
+        }
+        let check_app_proof = device.class == ApproverClass::App
+            && matches!(
+                op,
+                PhoneOperation::Register { .. }
+                    | PhoneOperation::Approve { .. }
+                    | PhoneOperation::ManifestApprove { .. }
+                    | PhoneOperation::BrokerActionApprove { .. }
+                    | PhoneOperation::AccessApprove { .. }
+                    | PhoneOperation::DeleteCommit { .. }
+                    | PhoneOperation::DeleteRequest { .. }
+            );
         let answer = self.fenced_write(|tx| {
             let admitted = before_deadline();
             // Disabled local deposits must not update even phone observations. The
@@ -535,6 +574,21 @@ impl EncryptedStore {
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
             let role_refusal = if discovering_remote_home { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
+            if check_app_proof && role_refusal.is_none() {
+                // Refuse unproven signing operations and delete statement requests
+                // before writing a pairing observation. Phone operations that record a
+                // pairing lookup still do so even if registration or admission fails.
+                if !admitted { return Ok(Err(SecretError::PairingUnavailable)); }
+                let Some(pairing) = pairing else { return Ok(Err(SecretError::PhoneNotRegistered)); };
+                if let PhoneOperation::Register { approval_pub, .. } = op {
+                    if !pairing.proves_approval_key(approval_pub) {
+                        return Ok(Err(SecretError::ApprovalKeyUnproven));
+                    }
+                } else if let Err(error) = registered_approval_key(tx, device, pairing)? {
+                    return Ok(Err(error));
+                }
+            }
+            let pairing = pairing.map(|pairing| pairing.id.as_str());
             // Neither action nor access approval updates phone observations, even on replay.
             if !broker_action && !matches!(op, PhoneOperation::AccessApprove { .. } | PhoneOperation::DepositKeys) && role_refusal.is_none() {
                 observation(tx, fingerprint, pairing, observed_at_ms)?;
@@ -574,30 +628,31 @@ impl EncryptedStore {
                 }
                 tx.execute("INSERT INTO secret_phone_keys (fingerprint,pairing_id,deposit_pub,approval_pub,created_at_ms) VALUES (?1,?2,?3,?4,?5)",
                     rusqlite::params![fingerprint,pairing,deposit_pub,approval_pub,op_now])?;
-                let actor = format!("fed-phone:{fingerprint}");
+                let actor = device.route_id();
                 audit(tx, &self.audit_key, AuditOp::SecretPhoneRegister, Some(format!("secret-phone|{fingerprint}")), &actor,
                     &[pairing.as_bytes(),deposit_pub,approval_pub])?;
                 return Ok(Ok(json!({"status":"stored"})));
             }
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };
+            let authority = |signature| super::desktop::ApprovalAuthority::Paired { class: device.class, public_key: &approval_pub, signature };
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::ConnectedProviders(catalog, providers) => self.connected_catalog_providers_conn(tx, *catalog, providers).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
-                PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, card_ref.as_deref(), false, op_now),
-                PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
-                PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
-                PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, op_now),
-                PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, super::desktop::ApprovalAuthority::Phone { public_key: &approval_pub, signature }, envelope, None, true, op_now),
+                PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
+                PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
+                PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
+                PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
+                PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
-                PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &format!("fed-phone:{fingerprint}"), op_now).map(Ok),
+                PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &device.route_id(), op_now).map(Ok),
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }
         }).map_err(|_| SecretError::StoreError)?;
         if answer == Err(SecretError::PhoneKeyConflict) {
             // Diagnostics cannot turn the stable conflict reply into a storage error.
-            let actor = format!("fed-phone:{fingerprint}");
+            let actor = device.route_id();
             let _ = self.fenced_write(|tx| {
                 append_secret_auth_event_tx(
                     tx,
@@ -778,6 +833,29 @@ impl EncryptedStore {
 
 /// Build the shared role fields for `secret.home`. If the role is unknown,
 /// return a refusal rather than letting either app mistake a broken setup for a home.
+fn registered_approval_key(
+    conn: &rusqlite::Connection,
+    device: ApproverDevice<'_>,
+    pairing: &ApproverPairing,
+) -> rusqlite::Result<Result<Vec<u8>, SecretError>> {
+    let app = device.class == ApproverClass::App;
+    if app && pairing.approval_key_fingerprint.is_none() {
+        return Ok(Err(SecretError::ApprovalKeyUnproven));
+    }
+    let key: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
+            rusqlite::params![device.fingerprint, pairing.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match key {
+        Some(key) if !app || pairing.proves_approval_key(&key) => Ok(key),
+        Some(_) => Err(SecretError::ApprovalKeyUnproven),
+        None => Err(SecretError::PhoneNotRegistered),
+    })
+}
+
 pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
     use super::operator::SecretHomeRole;
     match role {

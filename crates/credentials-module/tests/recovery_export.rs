@@ -2,6 +2,8 @@
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/recovery_destination.rs"]
+mod recovery_destination;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
@@ -381,7 +383,7 @@ fn recovery_export_json_accepts_1024_password_bytes_and_refuses_1025() {
                 stdout
                     == format!(
                         "{{\"recovery_key_id\":\"{id}\",\"path\":\"{}\"}}\n",
-                        dest.display()
+                        recovery_destination::printed_destination(&dest).display()
                     )
                     .as_bytes()
             );

@@ -1401,8 +1401,9 @@ fn complete_create(
             let kept = match publish_wrap(data_dir, store, &key) {
                 Ok(()) => confirm_change(store, &[]),
                 Err(error) => {
-                    // A parent sync can fail after rename. Only a conclusive read
-                    // that the new key does not open the wrap makes the words disposable.
+                    // Syncing the folder that holds the wrap can fail after the wrap is renamed.
+                    // Only a conclusive read that the new key does not open the wrap
+                    // makes the words disposable.
                     match recovery::read_wrap_file(data_dir, store.key_id()) {
                         Ok(WrapRead::Absent | WrapRead::Invalid) => return Err(not_saved(error)),
                         Ok(WrapRead::Present(wrap)) if wrap.open(&key).is_err() => {

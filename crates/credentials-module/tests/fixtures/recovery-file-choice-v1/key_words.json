@@ -1,0 +1,28 @@
+[
+  {
+    "operator_confirm": {
+      "reply": {
+        "response": {
+          "op": "operator.confirm",
+          "outcome": "confirmed"
+        }
+      },
+      "request": {
+        "op": "operator.confirm",
+        "route_channel": 1,
+        "route_epoch": 1,
+        "summary": "Show this vault's recovery key words"
+      }
+    },
+    "request": {
+      "method": "recovery.key_words",
+      "params": {}
+    },
+    "response": {
+      "result": {
+        "recovery_key_id": "34113bfccacd07804a40390223604c55",
+        "words": "clay eyebrow melody february pencil bench post earn clay eyebrow melody february pencil bench post earn clay eyebrow melody february pencil bench post enhance"
+      }
+    }
+  }
+]

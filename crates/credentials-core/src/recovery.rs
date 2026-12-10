@@ -30,6 +30,20 @@ pub use derive::{derive_engram_key, derive_wrap_key, recovery_key_id};
 pub use export_file::{
     read_export_file, seal_export_file, ExportFile, ExportSealError, RecoveryFileInvalid,
 };
+
+/// Seal a fixture using its published, synthetic salt and nonce.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[doc(hidden)]
+pub fn seal_export_file_with_entropy_for_test(
+    recovery_key: &RecoveryKey,
+    password: &Secret<String>,
+    salt: &[u8; 16],
+    nonce: &[u8; 24],
+) -> Result<Vec<u8>, ExportSealError> {
+    export_file::seal_export_file_with_entropy(recovery_key, password, salt, nonce)
+        .map(|bytes| bytes.to_vec())
+}
+
 pub(crate) use heal::heal_recovery_with_files;
 pub use heal::{heal_recovery, RecoveryHealError};
 pub use passkey_file::{

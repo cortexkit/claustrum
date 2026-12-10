@@ -1,4 +1,9 @@
 use super::*;
+
+#[cfg(debug_assertions)]
+mod samples {
+    include!("recovery_file_choice_samples.rs");
+}
 use crate::{
     recovery_file_route::{password_file_request, FileHooks, KEY_WORDS, PASSWORD_FILE_CREATE},
     recovery_passkey_route as passkey,

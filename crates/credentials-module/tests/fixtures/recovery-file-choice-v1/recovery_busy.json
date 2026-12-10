@@ -1,0 +1,18 @@
+[
+  {
+    "request": {
+      "method": "recovery.password_file_create",
+      "params": {
+        "password": "fixture-password"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "recovery_busy"
+        }
+      }
+    }
+  }
+]

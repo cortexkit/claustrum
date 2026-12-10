@@ -37,6 +37,32 @@ pub fn run_with_stdout_before_answer(
     run_terminal(command, steps, true, deadline, before_answer)
 }
 
+#[cfg(target_os = "macos")]
+fn stream_long_input(slave: &File) {
+    let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
+    let fd = slave.as_raw_fd();
+    // SAFETY: fd is a live PTY slave; settings points to writable storage.
+    assert_eq!(unsafe { libc::tcgetattr(fd, settings.as_mut_ptr()) }, 0);
+    // SAFETY: the successful call initialized settings.
+    let mut settings = unsafe { settings.assume_init() };
+    settings.c_lflag &= !libc::ICANON;
+    settings.c_cc[libc::VMIN] = 1;
+    settings.c_cc[libc::VTIME] = 0;
+    // SAFETY: fd is a live PTY slave; settings is initialized.
+    assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &settings) }, 0);
+}
+
+#[cfg(target_os = "macos")]
+fn input_drained(slave: &File) -> bool {
+    let mut pending: libc::c_int = 0;
+    // SAFETY: fd belongs to a live PTY slave and FIONREAD writes a c_int.
+    assert_eq!(
+        unsafe { libc::ioctl(slave.as_raw_fd(), libc::FIONREAD, &mut pending) },
+        0
+    );
+    pending == 0
+}
+
 fn run_terminal(
     mut command: Command,
     steps: &[(&str, &[u8], bool)],
@@ -63,6 +89,14 @@ fn run_terminal(
     // SAFETY: openpty returned two distinct owned descriptors.
     let (mut master, slave) =
         unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) };
+    // A long scripted answer can fill macOS's line buffer before the newline
+    // reaches the CLI. Let it read chunks immediately, without changing echo.
+    #[cfg(target_os = "macos")]
+    let long_input = steps.iter().any(|(_, answer, _)| answer.len() > 1024);
+    #[cfg(target_os = "macos")]
+    if long_input {
+        stream_long_input(&slave);
+    }
     for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
         // SAFETY: fd is owned by a live File.
         assert_ne!(
@@ -160,7 +194,20 @@ fn run_terminal(
                     before_answer(step);
                     started = true;
                 }
-                match master.write(&answer[written..]) {
+                let remaining = &answer[written..];
+                // Wait for the CLI to drain each chunk before filling the queue again.
+                #[cfg(target_os = "macos")]
+                let remaining = if long_input {
+                    let chunk_len = if input_drained(&held_slave) {
+                        remaining.len().min(256)
+                    } else {
+                        0
+                    };
+                    &remaining[..chunk_len]
+                } else {
+                    remaining
+                };
+                match master.write(remaining) {
                     Ok(n) => {
                         written += n;
                         if written == answer.len() {

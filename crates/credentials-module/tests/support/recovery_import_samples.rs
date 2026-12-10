@@ -112,6 +112,7 @@ impl ImportSamples {
                 "recovery_change_pending": false,
                 "recovery_key_unreadable": false,
                 "kept_at_ms": kept_at,
+                "password_file_made_at_ms": null,
                 "passkey_file_made_at_ms": null,
                 "passkey_file_older_key": false,
                 "fleet_recovery_key_id": params["expect_id"],

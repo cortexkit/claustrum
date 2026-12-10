@@ -1,0 +1,100 @@
+[
+  {
+    "operator_confirm": {
+      "reply": {
+        "response": {
+          "op": "operator.confirm",
+          "outcome": "confirmed"
+        }
+      },
+      "request": {
+        "op": "operator.confirm",
+        "route_channel": 1,
+        "route_epoch": 1,
+        "summary": "Create a recovery key for this vault"
+      }
+    },
+    "request": {
+      "method": "recovery.key_create_prepare",
+      "params": {
+        "replace": false
+      }
+    },
+    "response": {
+      "result": {
+        "expires_at_ms": 1800000600000,
+        "recovery_key_id": "00000000000000000000000000000003",
+        "request_id": "00000000000000000000000000000001",
+        "words": "<prepared-recovery-words>"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "recovery.passkey_prepare",
+      "params": {
+        "create_request_id": "00000000000000000000000000000001"
+      }
+    },
+    "response": {
+      "result": {
+        "expires_at_ms": 1800000600000,
+        "prf_input_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "recovery_key_id": "00000000000000000000000000000003",
+        "request_id": "00000000000000000000000000000002",
+        "rp_id": "recovery.cortexkit.io"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "recovery.passkey_seal",
+      "params": {
+        "credential_id_b64url": "AQID",
+        "prf_output_b64url": "ExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExM",
+        "request_id": "00000000000000000000000000000002"
+      }
+    },
+    "response": {
+      "result": {
+        "file_b64url": "<sealed-passkey-file>",
+        "file_name": "cortexkit-recovery-00000000-039058c6.ckrec",
+        "recovery_key_id": "00000000000000000000000000000003"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "recovery.key_create_confirm",
+      "params": {
+        "recovery_key_id": "00000000000000000000000000000003",
+        "request_id": "00000000000000000000000000000001"
+      }
+    },
+    "response": {
+      "result": {
+        "recovery_key_id": "00000000000000000000000000000003"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "recovery.status",
+      "params": {}
+    },
+    "response": {
+      "result": {
+        "fleet_recovery_key_conflict": false,
+        "fleet_recovery_key_id": null,
+        "kept_at_ms": 1800000000001,
+        "passkey_file_made_at_ms": 1800000000002,
+        "passkey_file_older_key": false,
+        "password_file_made_at_ms": null,
+        "recovery_change_pending": false,
+        "recovery_key_id": "00000000000000000000000000000003",
+        "recovery_key_unreadable": false,
+        "vault_opened_at_ms": 1800000000000
+      }
+    }
+  }
+]

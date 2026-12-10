@@ -282,6 +282,7 @@ impl Samples {
             Some(&json!(passkey_file_made_at))
         );
         assert_eq!(report["passkey_file_older_key"], passkey_file_older_key);
+        assert_eq!(report.get("password_file_made_at_ms"), Some(&Value::Null));
         report["vault_opened_at_ms"] = json!(FIXED_OPENED);
         if kept_at.is_some() {
             report["kept_at_ms"] = json!(FIXED_KEPT);

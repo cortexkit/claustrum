@@ -1,0 +1,48 @@
+[
+  {
+    "request": {
+      "method": "recovery.passkey_prepare",
+      "params": {}
+    },
+    "response": {
+      "result": {
+        "expires_at_ms": 1800000600000,
+        "prf_input_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "recovery_key_id": "34113bfccacd07804a40390223604c55",
+        "request_id": "00000000000000000000000000000002",
+        "rp_id": "recovery.cortexkit.io"
+      }
+    }
+  },
+  {
+    "operator_confirm": {
+      "reply": {
+        "response": {
+          "op": "operator.confirm",
+          "outcome": "confirmed"
+        }
+      },
+      "request": {
+        "op": "operator.confirm",
+        "route_channel": 1,
+        "route_epoch": 1,
+        "summary": "Make a recovery file that your passkey opens"
+      }
+    },
+    "request": {
+      "method": "recovery.passkey_seal",
+      "params": {
+        "credential_id_b64url": "AQID",
+        "prf_output_b64url": "ExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExM",
+        "request_id": "00000000000000000000000000000002"
+      }
+    },
+    "response": {
+      "result": {
+        "file_b64url": "<sealed-passkey-file>",
+        "file_name": "cortexkit-recovery-34113bfc-039058c6.ckrec",
+        "recovery_key_id": "34113bfccacd07804a40390223604c55"
+      }
+    }
+  }
+]

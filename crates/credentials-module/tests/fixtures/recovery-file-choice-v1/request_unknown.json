@@ -1,0 +1,19 @@
+[
+  {
+    "request": {
+      "method": "recovery.password_file_create",
+      "params": {
+        "create_request_id": "00000000000000000000000000000001",
+        "password": "fixture-password"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "request_unknown"
+        }
+      }
+    }
+  }
+]

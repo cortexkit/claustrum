@@ -2,6 +2,8 @@
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/recovery_destination.rs"]
+mod recovery_destination;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
@@ -623,7 +625,7 @@ fn recovery_create_to_keeps_the_file_key_and_audits_each_change() {
         stdout
             == format!(
                 "{{\"recovery_key_id\":\"{old_id}\",\"path\":\"{}\"}}\n",
-                dest.display()
+                recovery_destination::printed_destination(&dest).display()
             )
             .as_bytes()
     );
@@ -649,7 +651,14 @@ fn recovery_create_to_keeps_the_file_key_and_audits_each_change() {
         .unwrap();
     let id = recovery::recovery_key_id(&new);
     assert_ne!(id, old_id);
-    assert!(stdout == format!("created {id}\nsaved {}\n", replacement.display()).as_bytes());
+    assert!(
+        stdout
+            == format!(
+                "created {id}\nsaved {}\n",
+                recovery_destination::printed_destination(&replacement).display()
+            )
+            .as_bytes()
+    );
     vault.assert_keeps(&new, &id);
     assert!(!vault.wrap_opens(&old));
     assert_eq!(fs::read_dir(wrap.parent().unwrap()).unwrap().count(), 1);
@@ -1030,7 +1039,7 @@ fn recovery_create_to_keeps_the_file_and_pending_change_when_export_audit_fails(
     let id = recovery::recovery_key_id(&key);
     assert!(screen.expose().contains(&format!(
         "Keep the file at {} (recovery key {id})",
-        dest.display()
+        recovery_destination::printed_destination(&dest).display()
     )));
     assert!(vault.wrap_opens(&key));
     let status = recovery::read_status(&vault.data).unwrap();

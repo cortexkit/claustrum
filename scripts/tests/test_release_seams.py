@@ -24,6 +24,14 @@ def source_seams() -> int:
 
 
 class ReleaseSeamPin(unittest.TestCase):
+    def test_password_file_vector_seam_requires_debug_and_test_support(self):
+        path = ROOT / 'crates/credentials-core/src/recovery.rs'
+        self.assertRegex(
+            path.read_text(),
+            r'#\[cfg\(all\(debug_assertions, feature = "test-support"\)\)\]\n'
+            r'#\[doc\(hidden\)\]\npub fn seal_export_file_with_entropy_for_test\(',
+        )
+
     def test_pinned_count_matches_the_source(self):
         script = (ROOT / 'scripts/release-build.sh').read_text()
         pinned = re.search(r'^KNOWN_DEBUG_SEAMS=(\d+)$', script, re.M)

@@ -126,6 +126,9 @@ text. None of these refusals writes the requested change. `approval_requires_vau
 is an offline refusal, not a route error; see the
 [operator runbook](operator-runbook.md#vault-safety-settings).
 
+The authenticated recovery operations are listed in [§ 19g](#19g-authenticated-admin-recovery-operations).
+They also use `admin_refused` frames, but include a reason in the decline message.
+
 **On an unknown class:** render a generic degraded state. Do not fall back to the
 nearest known class — each known class carries an actionable remedy, and applying the
 wrong one (prompting a human for a transient network failure) is worse than saying
@@ -7514,7 +7517,7 @@ are `null` and `false`. See the
 
 Both operations are `Mutate`, with no grant selector. Prepare allocates a
 request and can evict an older one, so it is not a retryable query. Seal makes
-an encrypted recovery file and records an audit row.
+an encrypted recovery file for the kept key or for an open create request.
 
 **Admission and frames.** Both operations require the daemon's
 `operator_app: alfonso-desktop` stamp (§ 20) on a `Direct` bind with no Callosum
@@ -7533,23 +7536,28 @@ can carry the extra fields described below. All `_b64url` fields are canonical,
 unpadded RFC 4648 § 5 base64url. `request_id` and `recovery_key_id` are each 32
 lowercase hex characters.
 
-**Prepare.** Send `{"method":"recovery.passkey_prepare","params":{}}`. Only
-an empty object is valid. The vault checks, in order, for a pending recovery
-change, a confirmed recovery key, and whether that key opens. On success,
-`result` contains:
+**Prepare.** Send `recovery.passkey_prepare` with exactly `{}` for the kept
+key. The vault checks, in order, for a pending recovery change, a confirmed
+recovery key, and whether that key opens. To make a file during creation, send
+exactly `{"create_request_id":"<32 lowercase hex>"}`, using the `request_id`
+returned by `recovery.key_create_prepare` (§ 19c). This binds the passkey
+request to the prepared key instead and skips the checks for pending and kept
+keys. An unknown, expired or other-surface create request is `request_unknown`.
+An explicit `null` is `invalid_params`. On success, `result` contains:
 
 | Field | Value |
 |---|---|
 | `request_id` | Random id for this prepare. |
 | `rp_id` | `recovery.cortexkit.io`. |
 | `prf_input_b64url` | 32 random bytes (43 characters encoded). |
-| `recovery_key_id` | The confirmed recovery key id shown by `ck auth status`. |
+| `recovery_key_id` | The kept key's id, or the prepared key's id for a create-bound request. |
 | `expires_at_ms` | Prepare's Unix wall-clock time in milliseconds plus 600,000, for display only. |
 
 The vault writes no row. It keeps at most four open requests in memory, and a
 fifth prepare evicts the oldest. Each expires after 600,000 ms on the daemon's
-monotonic clock; a restart forgets them all. A request is not bound to the route
-that prepared it. Any admitted desktop route may seal it by id.
+monotonic clock; a create-bound request ends earlier if its create request ends
+first. A restart forgets them all. A request is not bound to the route that
+prepared it. Any admitted desktop route may seal it by id.
 
 **Passkey step.** The app creates or selects a recovery credential for
 `recovery.cortexkit.io` and passes the decoded `prf_input_b64url` bytes unchanged
@@ -7570,8 +7578,15 @@ holding both the file and its PRF output can open it.
 2. Look up and remove the open request as one operation. Unknown, stale,
    evicted and consumed ids all get `request_unknown`. Only one seal can claim
    an id, and it stops counting toward the cap immediately.
-3. Check pending and confirmed rows as in prepare, then require the confirmed
-   key id to match the one saved at prepare.
+3. If bound to a create request, check that the create request is still open
+   for this surface and has recorded fewer than eight files. Seal for its
+   prepared key and record one passkey file only after sealing succeeds. These
+   steps happen under one hold of the create table lock. There is no second
+   `operator.confirm` check and no audit row yet. A failed seal records nothing
+   and leaves the create request confirmable. If confirm takes the create request
+   first, seal returns `request_unknown` and no file. Skip steps 4–6.
+   For a kept-key request, check pending and confirmed rows as in prepare,
+   then require the confirmed key id to match the one saved at prepare.
 4. On the still-live sealing route, ask the supervisor on channel 0 for
    `operator.confirm`, with `summary` exactly `Make a recovery file that your
    passkey opens` (one line), that route's `route_channel` and `route_epoch`, and
@@ -7602,7 +7617,8 @@ for the byte layout and wrap-key derivation.
 |---|---|---|
 | `not_found` | `permanent` | The captured bind did not admit the request. |
 | `invalid_params` | `permanent` | The closed parameter object or one of its values was invalid. |
-| `request_unknown` | `permanent` | Seal did not find an open request with that id. |
+| `request_unknown` | `permanent` | No matching open passkey or create request on this surface. |
+| `file_limit_reached` | `permanent` | The create request has already recorded eight files. |
 | `recovery_change_unfinished` | `transient` | A pending recovery row exists, even if there is no confirmed key. |
 | `no_recovery_key` | `permanent` | No confirmed recovery key is kept. |
 | `recovery_key_unreadable` | `permanent` | The confirmed recovery key did not open. |
@@ -7672,19 +7688,24 @@ epoch has retired by delivery time.
 
 Prepare writes nothing to the store, audit log or `recovery/` directory. The
 vault holds at most four open create requests, separate from passkey requests;
-a fifth evicts the oldest. Each expires after 600,000 ms on the daemon's
-monotonic clock, even without another request. A restart forgets them all.
+a fifth evicts the oldest across desktop and authenticated admin requests.
+Each expires after 600,000 ms on the daemon's monotonic clock, even without
+another request. A restart forgets them all. Each request belongs to the
+surface that opened it. It can record up to eight files, counting passkey and
+password files together. Hitting the file cap does not consume the request.
 
-**Confirm.** After the person says they kept the words, send
+**Confirm.** After the person says they kept the words, or after the app has
+saved a recovery file made for the create request, send
 `recovery.key_create_confirm` with exactly `request_id` and `recovery_key_id`
 in `params`. Both values must be strings of 32 lowercase hex characters. After
 admission:
 
 1. Validate the entire object before touching the request. An admitted
-   confirm with valid params looks up and removes the request atomically.
-   Unknown, expired, evicted and consumed ids all get `request_unknown`.
-   Any live admitted desktop route may claim the request, including after
-   reconnecting.
+   confirm with valid params checks the request's surface and removes it
+   atomically. Unknown, expired, evicted, consumed and other-surface ids all get
+   `request_unknown`. An other-surface confirm leaves the request untouched.
+   Any live admitted route on the opening surface may claim the request,
+   including after reconnecting.
 2. Refuse if `recovery_key_id` does not match the id in that request. This
    consumes the request, so a valid retry on the same id gets `request_unknown`.
 3. Hand the change off only while the route epoch is live. Under the recovery
@@ -7694,22 +7715,25 @@ admission:
    leaves the vault unchanged; after hand-off the change can commit even if
    the reply is lost. The request remains consumed in either case.
 4. Stage the change, publish the master-key wrap, and commit with audit actor
-   `operator_app:alfonso-desktop`. The vault retries a failed wrap publication
+   `operator_app:alfonso-desktop` (or `route-admin` for authenticated admin).
+   The keep and one export audit row per recorded file commit together, with
+   the same actor and new key id. A file only counts if it was recorded before
+   confirm took the request. The vault retries a failed wrap publication
    once; if the retry fails, startup repair settles the pending change. If the
-   commit fails after publication, the vault tries to heal and then re-reads
-   the store. It returns success only if it can establish that the request's
-   key was confirmed, or `store_error` only if it can establish that the words
-   are void. A fenced-out writer leaves settlement to the lease holder.
+   commit fails after publication, the live heal retries the keep with the
+   same file rows. A startup heal has no in-memory file record and keeps only
+   the key and its keep row. Confirm returns success only if the vault can
+   establish that the request's key was kept. A fenced-out writer leaves
+   settlement to the lease holder.
    On successful replacement, the vault prunes old wraps; a prune failure
    does not invalidate the new key.
 
-Success is `{"result":{"recovery_key_id":"<32 lowercase hex>"}}`: keep the words
-and their id. A fleet fingerprint publication failure does not change this reply.
+Success is `{"result":{"recovery_key_id":"<32 lowercase hex>"}}`: keep the file
+or words and their id. Failure to publish the new key's fingerprint to peers
+does not change this reply.
 
-**Refusals.** Prepare refusals leave no words outstanding. For confirm, “retry”
-means send valid params on a stamped, admitted route using the same open
-request. “Discard” applies to the words from this request, not any previously
-kept words. “Resolve” means follow the indeterminate-outcome rule below.
+**Refusals.** Prepare refusals leave no words outstanding. For confirm,
+resolve the outcome using the rule below; do not resend confirm.
 
 | Code | Class | Operation | What the app does |
 |---|---|---|---|
@@ -7723,34 +7747,38 @@ kept words. “Resolve” means follow the indeterminate-outcome rule below.
 | `store_error` | `transient` | Prepare | Offer a fresh prepare after the failure clears. |
 | `operator_carrier_required` | classless route `Error` | Prepare | Start from the trusted Alfonso desktop route. |
 | `not_found` | `permanent` | Prepare | Start a new prepare on the live route without `enrollment_token`. |
-| `invalid_params` | `permanent` | Confirm | Retry with corrected params; the request was not consumed. |
-| `request_unknown` | `permanent` | Confirm | Discard and prepare again only if every earlier confirm for this request received a reply; otherwise resolve. |
-| `recovery_key_mismatch` | `permanent` | Confirm | Discard and prepare again. |
-| `recovery_change_unfinished` | `transient` | Confirm | Resolve; the words may still become usable. |
-| `recovery_key_changed` | `permanent` | Confirm | Discard and prepare again against the current state. |
-| `store_error` | `transient` | Confirm | Discard and prepare again after the failure clears. |
-| `operator_carrier_required` | classless route `Error` | Confirm | Retry from the trusted Alfonso desktop route; the request was not consumed. |
-| `not_found` | `permanent` | Confirm | Retry on a live route without `enrollment_token`; the request was not consumed. |
+| `invalid_params` | `permanent` | Confirm | The params were invalid; the request was not consumed. |
+| `request_unknown` | `permanent` | Confirm | No open request with that id on this surface. |
+| `recovery_key_mismatch` | `permanent` | Confirm | The id did not match the prepared key. |
+| `recovery_change_unfinished` | `transient` | Confirm | A pending change remains; the new key may still be kept. |
+| `recovery_key_changed` | `permanent` | Confirm | The kept key state changed after prepare. |
+| `store_error` | `transient` | Confirm | The store operation failed. |
+| `operator_carrier_required` | classless route `Error` | Confirm | The trusted Alfonso desktop route was required; the request was not consumed. |
+| `not_found` | `permanent` | Confirm | The bind did not admit the request; it was not consumed. |
 
-Definite confirm outcomes (success, discard, or retry in the table) do not
-require a restart or status check. If confirm was never sent, prepare alone
-cannot make the words usable.
+**Client rule.** Save the file before sending confirm. If saving fails, or the
+person cancels, abandon the request without confirming. Send confirm at most
+once for a create request. Never retry confirm to settle an unknown outcome:
+a refusal of a later confirm cannot clear an earlier lost or indeterminate one.
 
-**Indeterminate confirm.** A lost confirm reply, confirm's
-`recovery_change_unfinished`, or `request_unknown` after an unanswered confirm
-for the same request means the change may have committed. Keep the words while
-restarting the vault to let startup heal run, then read `recovery.status`.
-If the post-open status shows the request's id as `recovery_key_id`, keep the
-words. If the kept key is unreadable, resolve that state before discarding the
-words. Otherwise, discard them only when a post-open read shows
-`recovery_change_pending: false` and a different id or no id. A status read
-before the next open can show the old id while the change is pending or still
-running; it is not evidence to discard. If the read fails or still shows a
-pending change, continue holding the words. If it is still pending after the
-restart, offer to discard the unfinished change. A successful discard voids the
-discarded change's words, not the previously kept words. The terminal equivalent
-is `ck auth recovery-key create --replace --discard-pending`, which also starts
-a new replacement after the discard.
+After confirm, keep the file or words if the vault shows the prepared
+`recovery_key_id` kept. A client may declare its saved copy safe to discard
+only after a definitive refusal of the request's only confirm and a readable
+status from that vault showing `recovery_key_unreadable: false`,
+`recovery_change_pending: false`, and a different or `null` `recovery_key_id`.
+This never applies to a copy of the previously kept key.
+
+**Indeterminate confirm.** If the reply is lost or unusable, and status does
+not show the prepared id kept, keep the copy. Also keep it if status fails,
+the kept key is unreadable, or a change is pending and the prepared id is not
+yet kept. A handed-off confirm may still commit, so the old id alone is not
+evidence to discard. Stop the vault, wait for it to exit, start it to let startup
+heal finish, and check status again. Only a readable status with no pending
+change and a different or `null` id makes the new copy safe to discard then.
+If the change is still pending after restart, offer to discard it. A successful
+discard voids the discarded change's copy, not the previously kept one. The
+terminal equivalent is `ck auth recovery-key create --replace --discard-pending`,
+which also starts a new replacement after the discard.
 
 Pinned frame bodies and a test-only words-to-id sample:
 [recovery-create-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-create-desktop-v1/).
@@ -7766,14 +7794,17 @@ fields:
 | `recovery_change_pending` | Boolean: an unfinished change exists, even if its pending row cannot be opened. |
 | `recovery_key_unreadable` | Boolean: a confirmed row exists but the vault cannot open it. Its id is `null`. |
 | `kept_at_ms` | Unix milliseconds from the newest keep audit row whose recorded id matches the readable key. Creation, replacement, import and adoption on recovery count; master-key rotation does not. `null` if there is no readable key or no matching audit row. |
-| `passkey_file_made_at_ms` | Unix milliseconds when the newest passkey file was made for the readable kept key, on this computer or by the paired phone. `null` if there is no readable kept key or no matching export record. This does not mean the file is still kept. |
+| `passkey_file_made_at_ms` | Unix milliseconds from the newest passkey export row for the readable kept key, or `null` if there is no readable kept key or matching row. |
+| `password_file_made_at_ms` | Unix milliseconds from the newest password export row for the readable kept key, including offline exports, or `null` if there is no readable kept key or matching row. |
 | `passkey_file_older_key` | Boolean: a passkey file was made for a different key, but none has been made for the readable kept key. `false` if there is no readable kept key. |
 | `fleet_recovery_key_id` | 32 lowercase hex characters when the verified peers agree on a key id, or `null`. |
 | `fleet_recovery_key_conflict` | Boolean: verified peers report different key ids. |
 | `vault_opened_at_ms` | Unix milliseconds when this daemon opened its store; stable until the vault reopens. |
 
-The desktop's `recovery_key_id` is the readable kept key, while `ck auth status`
-reports the last kept id from the audit log without opening the key.
+Both file times are read from the same snapshot. They record that a file was
+sealed for the kept key, not that it was saved. The desktop's `recovery_key_id`
+is the readable kept key, while the offline `ck auth status` read reports the
+last kept id from the audit log without opening the key.
 
 **Discard an unfinished change.** Send
 `{"method":"recovery.key_change_discard","params":{}}`. After admission and
@@ -8004,7 +8035,7 @@ of these sources. No other members are accepted.
 | Source | Members and limits |
 |---|---|
 | Recovery words | `words`: the 24-word phrase, at most 512 UTF-8 bytes. |
-| Password file | `password_file_b64url`: the bytes of a `ck auth recovery-key export` file, at most 16,384 bytes decoded. `password`: at most 4,096 UTF-8 bytes. |
+| Password file | `password_file_b64url`: the bytes of a § 19f file, at most 16,384 bytes decoded. `password`: at most 4,096 UTF-8 bytes. |
 | Passkey file | `passkey_file_b64url`: the bytes of a § 19b file, at most 16,384 bytes decoded, whether sealed on the desktop (§ 19b) or phone (§ 19d). `prf_output_b64url`: the 32-byte PRF output (43 encoded characters) obtained by passing the file header's PRF-input bytes unchanged as WebAuthn PRF `eval.first`. |
 
 Every `_b64url` member is canonical unpadded RFC 4648 § 5 base64url. The
@@ -8116,6 +8147,131 @@ and the retry starts again at step 1 without waiting for another reply.
 
 Pinned frame bodies:
 [recovery-import-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-import-desktop-v1/).
+
+## 19f. Desktop password recovery files and words (`recovery.password_file_create`, `recovery.key_words`)
+
+Both operations are `Mutate`, with no grant selector. They use the desktop
+admission, route lifetime and framing in § 19c, including the classless
+`operator_carrier_required` route `Error` before decoding and in-result
+`not_found` on a mismatched bind. `invalid_params` is also in `result.error`.
+Only the channels and epochs of live routes can start a kept-key operation.
+
+**Password file.** Send exactly `{"password":"…"}` for the kept key or add
+`create_request_id` (prepare's `request_id`, 32 lowercase hex characters) for
+a key being created. An explicit `null` is invalid. The password must have at
+least 12 Unicode scalar values and at most 1,024 UTF-8 bytes. The vault uses
+those bytes as sent. Treat the password as a secret.
+
+1. Validate the params. For a kept-key request, then check for a pending
+   change, a confirmed key and whether it opens.
+2. Take the shared password key derivation permit without waiting. A busy
+   refusal comes before any `operator.confirm` check. The permit stays held
+   through the check, if any, and the blocking seal. After hand-off, a closed
+   route does not release the permit early.
+3. For the kept key, ask for `operator.confirm` as in § 19c, with `summary`
+   exactly `Make a password-protected file of this vault's recovery key`.
+   Before sealing, check that the route is still live. Under the recovery
+   change lock, recheck for a pending change and the same readable kept key.
+   Seal the file and commit `recovery_key_exported` before returning it.
+4. For a create request, skip `operator.confirm`. Check the request and its
+   file cap before sealing, and again before recording the file. If confirm
+   takes the request first, return `request_unknown` and no file. A failed
+   seal records nothing and leaves the request confirmable. No audit row is
+   written until confirm keeps the key (§ 19c).
+
+Success is `{file_b64url, file_name, recovery_key_id}` in `result`.
+`file_b64url` is the complete `ck-recovery-export/v1` file, encoded as canonical
+unpadded base64url. The suggested name is
+`cortexkit-recovery-<first 8 hex of recovery_key_id>-password.ckrec`. The vault
+does not save the file. Save it before confirming a create request. Files
+from both paths open with the existing password import and recovery readers.
+
+**Words.** Send `recovery.key_words` with exactly `{}` to show the kept key's
+words. Check the pending and kept rows as for a kept-key password file, then
+ask for `operator.confirm`, with `summary` exactly `Show this vault's recovery
+key words` (one line). Recheck the route and recovery rows before committing
+`recovery_key_words_shown`; return `{words, recovery_key_id}` in `result`.
+Treat the 24 words as a secret. This operation does not take the KDF permit.
+
+Both immediate audit rows have actor `operator_app:alfonso-desktop`, the key
+id as `payload_hash`, and the `AdminWrite` alarm. A route that retires before
+hand-off cannot write a row. A handed-off worker can finish after the route
+closes, but the reply is dropped.
+
+| Code | Class | Meaning |
+|---|---|---|
+| `invalid_params` | `permanent` | The parameter object or one of its members is invalid. |
+| `not_found` | `permanent` | The captured bind did not admit the request. |
+| `password_rejected` | `permanent` | The password is outside the scalar or byte bounds. |
+| `recovery_busy` | `transient` | Another operation holds the password key derivation permit. |
+| `recovery_change_unfinished` | `transient` | A pending recovery key change exists. |
+| `no_recovery_key` | `permanent` | No confirmed key is kept. |
+| `recovery_key_unreadable` | `permanent` | The confirmed key cannot be opened. |
+| `recovery_key_changed` | `permanent` | The kept key changed after the check was requested. |
+| `request_unknown` | `permanent` | No matching open create request on this surface. |
+| `file_limit_reached` | `permanent` | The create request has already recorded eight files. |
+| `approval_declined` | `permanent` | The check was declined; see `reason` and, for backoff, `retry_after_ms` when present. |
+| `approval_unavailable` | `transient` | The check was unavailable; see `reason`. |
+| `store_error` | `transient` | The read, seal or audit append failed, or the supervisor refused the vault's check request as invalid or not permitted. |
+
+When no confirmer is attached, an operation that needs a check refuses with
+`approval_unavailable` and `reason: "unsupported_platform"`. Attachment is
+determined by whether the daemon's hello ack offers `operator.confirm`, not
+by platform. When the supervisor answers `operator_presence_unavailable`,
+its reason is passed through (for example `no_presence`,
+`operator_prompt_setup_required`, `unsupported_platform`, `provider_error` or
+`root_user`). Neither refusal affects an open create request's ability to make
+files and confirm without another check.
+
+Pinned frame bodies and a test-only password file:
+[recovery-file-choice-v1](../crates/credentials-module/tests/fixtures/recovery-file-choice-v1/).
+
+## 19g. Authenticated admin recovery operations
+
+Send these signed `AdminOpBody` objects through `admin.op`, not as direct route
+methods or through `operator.op`. Use `v: 2` for all three.
+
+| `op` | Other members | Success `result` |
+|---|---|---|
+| `recovery.key_create_prepare` | `replace` (boolean) | `{request_id, words, recovery_key_id, expires_at_ms}` |
+| `recovery.password_file_create` | `password` (string), optional `create_request_id` (32 lowercase hex characters) | `{file_b64url, file_name, recovery_key_id}` |
+| `recovery.key_create_confirm` | `request_id` and `recovery_key_id` (both 32 lowercase hex characters) | `{recovery_key_id}` |
+
+The bodies are closed: unknown members and an explicit `create_request_id:
+null` fail decoding. The usual gates still apply: MAC, nonce, challenge,
+size, decoding, and schema version. Those refusals keep their existing text;
+an unsupported schema version is not an unknown variant. Only direct admin
+admission can run these bodies; exempt operator admission refuses them as
+`operator_op_not_allowed` before a recovery request is touched. There are no
+admin equivalents of desktop `recovery.key_words` or desktop passkey prepare
+and seal. See § 19d for the separate phone request and status ops.
+
+The operations share the checks, limits, replies and client save/confirm rule
+of §§ 19c and 19f. Use prepare's `request_id` as `create_request_id` for a file
+and as `request_id` for confirm. An admin create request cannot be used from
+the desktop surface, nor the reverse. Prepare and kept-key password export
+ask for `operator.confirm` even at Open safety, without an approval
+preview. A file bound to create and its confirm ask no additional check.
+Audit rows from these ops have actor `route-admin` and alarm `AdminWrite`.
+
+Classified refusals are **route `Error` frames**, not success results. The
+outer `code` is `admin_refused` and the `message` is `code/class` or
+`code/class: detail`, using the recovery codes and classes in §§ 19c and 19f
+as the message prefix. For example, a decline is
+`approval_declined/permanent: reason=person` or
+`approval_declined/permanent: reason=backoff`; an unavailable check is
+`approval_unavailable/transient: reason=<reason>` (including `route_closed`
+when the route is no longer live). Desktop admission errors do not apply to
+these admin ops.
+
+**Read status for the outcome.** The `v: 1` `admin.status` result optionally
+includes `recovery_key_id` (32 lowercase hex characters or `null`),
+`recovery_change_pending` (boolean), and `recovery_key_unreadable` (boolean).
+They come from the same live recovery snapshot used by desktop
+`recovery.status` and are omitted together when it is unavailable. Omission
+is not evidence that no key is kept. To settle confirm use status from the
+vault that received it, not a local store read, and apply the single-confirm
+and discard rules in § 19c.
 
 ## 20. `operator.op` — desktop vault operations
 

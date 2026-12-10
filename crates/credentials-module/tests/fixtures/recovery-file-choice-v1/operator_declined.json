@@ -1,0 +1,36 @@
+[
+  {
+    "operator_confirm": {
+      "reply": {
+        "error": {
+          "code": "operator_declined",
+          "detail": {
+            "reason": "person"
+          },
+          "message": "fixture refusal"
+        }
+      },
+      "request": {
+        "op": "operator.confirm",
+        "route_channel": 1,
+        "route_epoch": 1,
+        "summary": "Make a password-protected file of this vault's recovery key"
+      }
+    },
+    "request": {
+      "method": "recovery.password_file_create",
+      "params": {
+        "password": "fixture-password"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "approval_declined",
+          "reason": "person"
+        }
+      }
+    }
+  }
+]

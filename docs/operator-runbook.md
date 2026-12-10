@@ -149,7 +149,7 @@ operate on the store as a whole:
 |------|------------------------|
 | `bootstrap` | creates the vault; there is no daemon yet |
 | `rotate-master-key` | re-wraps every record and the sealed audit key in one transaction |
-| `recovery-key create`, `recovery-key export`, `recovery-key import`, `recover` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
+| `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
 
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable.
@@ -159,7 +159,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 | code | meaning | what to do |
 |-----:|---------|------------|
 | 0 | success | — |
-| 3 | the daemon holds the lease and this verb is offline-only | stop the daemon, retry |
+| 3 | the daemon holds the lease and this verb needs it, or recovery-key create or export has no connection file | stop the daemon and retry, or supply `--subc` for online create or export |
 | 4 | master key could not be resolved (OS credential store locked, key absent, or wrong) | unlock the OS credential store (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), or check `--key-path` |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
@@ -173,9 +173,18 @@ or `ck auth audit` (is there an entry for it?), then act on what you find.
 Interactive import identifies the uncertain credential and stops the batch immediately;
 later selected accounts are not written. Earlier successful rows remain committed.
 
-The other outcomes are unambiguous. A **refusal** from a live daemon is terminal and safe:
-nothing was written and the CLI never falls back. **No reachable daemon** means nothing
-was dispatched, which is why falling back to the offline path cannot double-execute.
+A **refusal** from a live daemon is terminal: the CLI never retries it offline.
+**No reachable daemon** means nothing was dispatched, which is why falling back to the
+offline path cannot double-execute.
+
+**Recovery-key exception.** A `recovery-key create` confirm refusal can arrive
+after a recovery file was written or the words were shown. The CLI never removes
+a written file after confirm. Exit 45 is not exit 5: keep the file or words and
+their key id. Stop the vault, wait for it to exit, start it again so it can finish
+any pending change, and run `ck auth status`. If it shows that id kept, keep the
+copy. Discard it only when status is readable, no change is pending, and the
+vault reports a different id or no kept key. If you have an older copy, keep it
+until you know which key the vault kept.
 
 ---
 
@@ -1913,50 +1922,64 @@ included, so the backup alone cannot open the vault. Keep the words on paper or 
 password manager, keep a password-protected export with the password stored separately,
 or make a passkey file through Alfonso on your desktop or paired phone.
 
-On macOS, use the Alfonso desktop app to create or replace a recovery key while
-the vault is running. Approve the system prompt and save the 24 words when the
-app shows them. Keep the words and their id when the app confirms that the key
-was kept. If the confirm reply is lost or the app reports an unfinished
-change, hold on to the new words and any old words. Restart the vault, then
-read `ck auth status --json`. The new words are usable if `recovery_key_id`
-matches their id; discard them only if this post-restart status reports
-`recovery_change_pending: false` with a different id or no id. If status cannot
-be read, keep waiting; if the change is still pending after restart, use the
-terminal repair below. That repair voids the words from the desktop attempt.
+Use the Alfonso desktop app to create or replace a recovery key while the
+vault is running and this computer's check is available. Approve the prompt
+once, then save a passkey file, a password-protected file, or the 24 words.
+Keep the copy and its id when the app confirms that the key was kept. If the
+confirm reply is lost or the app reports an unfinished change, keep both the
+new and old copies and follow the stop, wait, start and status procedure above.
+If the change is still pending after restart, use the repair below. That
+repair voids the new copy from the unfinished attempt. The phone cannot create
+or replace a key.
 
-Where desktop approval is unavailable, use `ck auth recovery-key create` in a
-terminal. Add `--replace` when replacing a kept key, including an unreadable
-one. The phone cannot create or replace a key.
+**In a terminal**, use `ck auth recovery-key create` or
+`ck auth recovery-key export --to <file>` with the vault running or stopped.
+The commands first try the offline writer lease. If the vault holds it, they
+use its authenticated admin connection (`--subc`, or connection-file discovery
+with the default data directory). With an explicit `--data-dir` and no
+`--subc`, a running vault cannot be reached this way and the command exits 3.
+Online, create and export each ask for this computer's check once. If it is
+unavailable, exit 8 tells you to stop the vault and run the command again.
+With the vault stopped, neither command asks for that check. `--replace`
+allows replacing a kept key, including an unreadable one. If there is no kept
+key, online `create --replace` refuses with exit 12; offline it creates one.
 
-**When running `ck auth recover` or a `ck auth recovery-key` subcommand (`create`,
-`export`, `import`) yourself, stop the `claustrum` vault module in the supervisor first.**
-Keep it stopped until the command finishes. These commands require an existing `store.db`
-and the offline writer lease. If the running vault holds the lease, the command exits 3.
+An older running daemon does not advertise support for these recovery ops.
+Online `export --to` can send its password before finding out the daemon is
+too old. The older daemon rejects the unknown operation in memory; the refusal
+names the operation, not the password. Exit 47 means to update the vault or
+stop it before rerunning the command.
+
+**Stop the vault module before running `ck auth recover`, `recovery-key import`
+or `recovery-key create --replace --discard-pending`.** Keep it stopped until
+the command finishes. An import or recovery command that needs the writer
+lease exits 3 if the vault holds it; the pending-change repair exits 46.
 While the module is stopped, agents that read their model logins from this vault
 can't run, so start it again as soon as the command finishes. An agent must never
 stop the vault in one step and plan to start it in a later one: once the vault is
 down, the agent may have no model left to run the start.
 
-Set `DATA_DIR` to the vault directory and `RECOVERY_FILE` to the path for the export:
+For example, with the default data directory, choose a new destination outside
+the vault directory for either command:
 
 ```sh
-ck auth recovery-key create --data-dir "$DATA_DIR"
-ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"
+ck auth recovery-key create --to "$NEW_RECOVERY_FILE"
+ck auth recovery-key export --to "$RECOVERY_FILE" --json
 ```
 
-Run `create` at a terminal with stdout unredirected. It shows the 24 words once,
+Run `create` without `--to` at a terminal with stdout unredirected. It shows the 24 words once,
 numbered, then `Key ID: <32 hex>`, then a reminder to write the words on paper and
 keep them somewhere safe. Once the key is committed it prints `Saved. These words now
 recover this vault's key.` (with `--replace`, `Saved. These words replace your old
 recovery key.`). Keep the non-secret id with the words. If it prints `Not saved:
 <reason>` instead, throw those words away and run the command again. **If neither
-appears** (for example, the command was killed), let the vault open again and check
-`ck auth status` after that open. Keep the newly printed words only if status shows
-their id; don't discard the previously kept words before checking.
+appears** (for example, the command exited 45 or was killed), keep the words
+until the stop, wait, start and status procedure settles the outcome.
 
 Scripts that drive a terminal can pass `--format lines`. It prints the words on one
 line, then `recovery key id <32 hex>` and, on completion, `done <32 hex>` with the
-same id; keep the words only if `done` appears. It still needs a terminal on stdout.
+same id. If `done` is missing, check the outcome before discarding the words.
+This form still needs a terminal on stdout.
 
 If status still reports an unfinished recovery change after the vault opens, stop the
 module again and run `ck auth recovery-key create --replace --discard-pending` against
@@ -1968,15 +1991,23 @@ The Alfonso desktop app can make both repairs with the vault running: discard
 an unfinished change without creating a key, or replace a kept key that the
 vault cannot open. Both repairs require this computer's confirmation.
 
-`export` writes a new file outside the vault data directory, in an existing parent
-directory. It won't overwrite a file. Enter a strong passphrase of at least 12 characters
-twice at the hidden prompt. `export` needs a terminal on stdin, as do `import` and
-`recover` by default. Never put words or passwords on a command line or in an environment
+`create --to` and `export --to` write a new password-protected file outside the
+vault data directory, in an existing parent directory. Neither overwrites a
+file. Enter a strong passphrase twice at the hidden prompt: at least 12 Unicode
+scalar values and at most 1,024 UTF-8 bytes. `--to` needs a terminal on stdin,
+not stdout, and prints no recovery words. `create --to` writes the file before
+confirming the new key; `export --to` does not change the kept key. Online or
+offline, add `--json` to either file command to print exactly one line:
+`{"recovery_key_id":"<32 hex>","path":"<absolute path>"}`. `--json` requires
+`--to`, and `--format` cannot be used with `--to`.
+
+`import` and `recover` need a terminal on stdin by default. Never put words or
+passwords on a command line or in an environment
 variable. When setup runs without a terminal, the Alfonso desktop app pipes the words to
 `import --words-stdin`, or the password to `import --recovery-file <file> --password-stdin`.
 For a passkey file it uses `--recovery-file` and `--passkey-secret-stdin` with `import` or
-`recover`. `create` deliberately has no stdin or pipe form; it shows the words only on a
-terminal.
+`recover`. `create` shows words only on a terminal and never reads a password
+from a pipe.
 
 Make a passkey file in the Alfonso desktop app on a computer where the daemon marks
 the app as a trusted local caller. To make one without the desktop app, including on
@@ -2148,12 +2179,16 @@ whether one backup entry covers a path, but whether any backup tool reaches it.
 
 ### Recovery exit statuses
 
-These refusals print `refused: <code>` to stderr. General exit statuses still apply,
-including 3 for a held writer lease and 4 for a rejected `--key-path`.
+Classified recovery refusals print `refused: <code>` to stderr. General exit
+statuses still apply, including 3 for a held writer lease without an online
+path and 4 for a rejected `--key-path`. An online computer's check that is
+declined exits 7; an unavailable check exits 8 and gives the reason and the
+stopped-vault fallback.
 
 | Exit status | Refusal code | Meaning |
 |------------:|--------------|---------|
-| 10 | `needs_terminal` | `create` needs a terminal on stdout. `export` needs a terminal on stdin, as do `import` and `recover` when you enter words or a password. |
+| 1 | — | Unusable vault reply: `the vault's reply could not be used; no new recovery key was kept` (create) or `the vault's reply could not be used; no file was written` (export). |
+| 10 | `needs_terminal` | Words-only `create` needs a terminal on stdout. `create --to` and `export --to` need a terminal on stdin, not stdout, as do `import` and `recover` when you enter words or a password. |
 | 11 | `recovery_key_exists` | The vault already keeps a recovery key; no replacement was requested. |
 | 12 | `no_recovery_key` | The vault has no confirmed recovery key to export. |
 | 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, the passkey input is invalid, or the recovery file didn't open with the password or passkey. |
@@ -2168,7 +2203,7 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 22 | `export_destination_exists` | The export destination already exists. |
 | 23 | `export_destination_in_vault` | The export destination resolves inside the vault data directory. |
 | 24 | `export_destination_invalid` | The export destination's parent directory could not be resolved. |
-| 25 | `password_rejected` | The export passwords don't match or the password is shorter than 12 characters. |
+| 25 | `password_rejected` | The passwords don't match, or the password has fewer than 12 Unicode scalar values or more than 1,024 UTF-8 bytes. |
 | 26 | `recovery_change_unfinished` | An unresolved recovery key change remains; follow the `--discard-pending` repair above. |
 | 27 | `export_write_failed` | The export could not be written durably; an export audit row may already exist. |
 | 28 | `recovery_wrap_unreadable` | The wrap could not be read; check access to `recovery/` and retry. |
@@ -2182,6 +2217,13 @@ including 3 for a held writer lease and 4 for a rejected `--key-path`.
 | 37 | `backup_computer_ambiguous` | More than one computer has a recoverable vault. Choose one of the listed computer IDs with `--computer`. |
 | 38 | `backup_vault_not_found` | No eligible computer has a restorable backup containing both the vault store and recovery entries. |
 | 39 | `backup_restore_failed` | Engram refused the request, or the backup preview, restore, assembly or publication failed. Check stderr for details. |
+| 42 | `recovery_busy` | Another password operation is using the vault's password derivation slot. Try again later. |
+| 43 | `request_unknown` | The vault no longer has the create request. If confirm was sent, check its outcome before discarding a copy. |
+| 44 | `file_limit_reached` | This create request has already made eight files. |
+| 45 | `recovery_outcome_unknown` | The outcome could not be established. If a file was written or words were shown, keep them and check status after stopping and restarting the vault. |
+| 46 | `discard_pending_needs_stopped_vault` | Stop the vault before using `--replace --discard-pending`. |
+| 47 | `vault_too_old` | The running vault does not recognize this recovery operation. Update it or stop it and rerun the command. |
+| 48 | `recovery_key_changed` | The kept key changed while preparing, confirming, or exporting. Check the current key before starting again. |
 
 `recovery-key passkey-file --phone` also exits 40 for a decline or expiry, with
 instructions for making a password file instead. This is not a `refused: <code>` line.

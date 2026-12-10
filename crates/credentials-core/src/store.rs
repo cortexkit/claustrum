@@ -2073,6 +2073,17 @@ impl EncryptedStore {
         recovery::heal_recovery(data_dir, self, &self.key, actor)
     }
 
+    /// Reconcile recovery state after a failed keep. If heal keeps the pending key,
+    /// commit its already-sealed file records with the keep row.
+    pub fn heal_recovery_with_files(
+        &self,
+        data_dir: &std::path::Path,
+        actor: recovery::RecoveryChangeActor,
+        files: &[recovery::RecoveryFileKind],
+    ) -> Result<(), RecoveryHealError> {
+        recovery::heal_recovery_with_files(data_dir, self, &self.key, actor, files)
+    }
+
     /// Compare all bytes of the confirmed recovery key without exposing it or the master key.
     /// An absent row returns false; a row that cannot be opened returns an error.
     pub fn confirmed_recovery_key_matches(

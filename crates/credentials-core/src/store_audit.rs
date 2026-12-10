@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::recovery::{
-    RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError,
-    RecoveryTransaction,
+    RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryKey,
+    RecoveryRowError, RecoveryTransaction,
 };
 
 /// Load the vault's sealed audit key, or create it on a brand-new vault.
@@ -913,7 +913,17 @@ impl EncryptedStore {
     /// After durable wrap publication (or heal validating that wrap), keep the pending key,
     /// delete the pending row and audit its stored op in one commit.
     pub fn confirm_recovery_key(&self, actor: RecoveryChangeActor) -> Result<(), RecoveryRowError> {
-        self.with_recovery_transaction(|tx| tx.confirm_pending(actor))
+        self.confirm_recovery_key_with_files(actor, &[])
+    }
+
+    /// Keep a pending key after durable wrap publication. Record one export per
+    /// already-sealed file in the same commit, in the order supplied.
+    pub fn confirm_recovery_key_with_files(
+        &self,
+        actor: RecoveryChangeActor,
+        files: &[RecoveryFileKind],
+    ) -> Result<(), RecoveryRowError> {
+        self.with_recovery_transaction(|tx| tx.confirm_pending_with_files(actor, files))
     }
 
     /// Commit pending deletion during heal or repair without changing the kept key.
@@ -921,7 +931,7 @@ impl EncryptedStore {
         self.with_recovery_transaction(|tx| tx.discard_pending())
     }
 
-    /// Commit an export or derived-key audit event before releasing its result. Restore may
+    /// Commit a recovery audit event before releasing its result. Restore may
     /// combine its audit event with row changes using [`Self::with_recovery_transaction`].
     pub fn append_recovery_audit(
         &self,

@@ -867,7 +867,10 @@ fn finalize_export(
     let sealed = recovery::seal_export_file(key, password)
         .map_err(|_| CliError::Io("could not seal the recovery key export".into()))?;
     store
-        .append_recovery_audit(RecoveryAudit::Exported(key))
+        .append_recovery_audit(RecoveryAudit::Exported {
+            key,
+            actor: RecoveryChangeActor::OfflineCli,
+        })
         .map_err(|_| CliError::Io("could not audit the recovery key export".into()))?;
     publish_export(path, &sealed, before)
 }

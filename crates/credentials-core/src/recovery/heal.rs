@@ -1,6 +1,6 @@
 use super::{
     read_pending_recovery_key, read_recovery_key, read_wrap_file, write_wrap_file,
-    RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapRead,
+    RecoveryChangeActor, RecoveryFileKind, RecoveryKey, RecoveryRowError, WrapRead,
 };
 use crate::{store::EncryptedStore, usable::open_store_read_only, MasterKey};
 use claustrum_model::key::KeyId;
@@ -54,11 +54,21 @@ pub fn heal_recovery(
     master_key: &MasterKey,
     actor: RecoveryChangeActor,
 ) -> Result<(), RecoveryHealError> {
+    heal_recovery_with_files(data_dir, store, master_key, actor, &[])
+}
+
+pub(crate) fn heal_recovery_with_files(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    master_key: &MasterKey,
+    actor: RecoveryChangeActor,
+    files: &[RecoveryFileKind],
+) -> Result<(), RecoveryHealError> {
     let conn =
         open_store_read_only(&data_dir.join("store.db")).map_err(|_| RecoveryHealError::Io)?;
     // A failed pending stage can leave a published wrap that only the pending
     // key opens. The confirmed stage must not overwrite that wrap.
-    heal_pending(data_dir, store, master_key, actor, &conn)?;
+    heal_pending(data_dir, store, master_key, actor, files, &conn)?;
     let Some(kept) = read_recovery_key(&conn, master_key)
         .map_err(|err| classify_row_error(err, RecoveryHealError::UnopenableConfirmed))?
     else {
@@ -75,6 +85,7 @@ fn heal_pending(
     store: &EncryptedStore,
     master_key: &MasterKey,
     actor: RecoveryChangeActor,
+    files: &[RecoveryFileKind],
     conn: &Connection,
 ) -> Result<(), RecoveryHealError> {
     let Some(pending) = read_pending_recovery_key(conn, master_key)
@@ -85,7 +96,7 @@ fn heal_pending(
 
     if wrap_opens(data_dir, master_key.key_id(), &pending.key).map_err(|_| RecoveryHealError::Io)? {
         store
-            .confirm_recovery_key(actor)
+            .confirm_recovery_key_with_files(actor, files)
             .map_err(|err| classify_row_error(err, RecoveryHealError::UnopenablePending))
     } else {
         store

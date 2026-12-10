@@ -55,6 +55,58 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+// Serde does not support deny_unknown_fields on individual variants. Decode the
+// selected recovery variant's fields as a strict struct without changing legacy ops.
+fn recovery_key_create_prepare_fields<'de, D>(deserializer: D) -> Result<(u32, bool), D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        v: u32,
+        replace: bool,
+    }
+    let Fields { v, replace } = Fields::deserialize(deserializer)?;
+    Ok((v, replace))
+}
+
+fn recovery_password_file_create_fields<'de, D>(
+    deserializer: D,
+) -> Result<(u32, String, Option<String>), D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        v: u32,
+        password: String,
+        #[serde(default, deserialize_with = "present_string")]
+        create_request_id: Option<String>,
+    }
+    let Fields {
+        v,
+        password,
+        create_request_id,
+    } = Fields::deserialize(deserializer)?;
+    Ok((v, password, create_request_id))
+}
+
+fn recovery_key_create_confirm_fields<'de, D>(deserializer: D) -> Result<(u32, String), D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        v: u32,
+        request_id: String,
+    }
+    let Fields { v, request_id } = Fields::deserialize(deserializer)?;
+    Ok((v, request_id))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GitHubBindingChange {
@@ -186,6 +238,20 @@ pub enum AdminOpBody {
     RecoveryPasskeyPhoneRequest { v: u32 },
     #[serde(rename = "recovery.passkey_phone_status")]
     RecoveryPasskeyPhoneStatus { v: u32, request_id: String },
+    #[serde(rename = "recovery.key_create_prepare")]
+    #[serde(deserialize_with = "recovery_key_create_prepare_fields")]
+    RecoveryKeyCreatePrepare { v: u32, replace: bool },
+    #[serde(rename = "recovery.password_file_create")]
+    #[serde(deserialize_with = "recovery_password_file_create_fields")]
+    RecoveryPasswordFileCreate {
+        v: u32,
+        password: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        create_request_id: Option<String>,
+    },
+    #[serde(rename = "recovery.key_create_confirm")]
+    #[serde(deserialize_with = "recovery_key_create_confirm_fields")]
+    RecoveryKeyCreateConfirm { v: u32, request_id: String },
     #[serde(rename = "admin.agent_policy_sign")]
     AgentPolicySign {
         v: u32,
@@ -721,7 +787,14 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::GitHubAppRelaySlotOpen { v } => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
-            AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. } => f
+            AdminOpBody::RecoveryKeyCreatePrepare { v, replace } => f
+                .debug_struct(self.op_name())
+                .field("v", v)
+                .field("replace", replace)
+                .finish(),
+            AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { v, .. } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .finish_non_exhaustive(),
@@ -1288,6 +1361,9 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppRelaySlotOpen { v }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
+            | AdminOpBody::RecoveryKeyCreatePrepare { v, .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
@@ -1399,6 +1475,9 @@ impl AdminOpBody {
             | AdminOpBody::ApprovalPreview { .. }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
+            | AdminOpBody::RecoveryKeyCreatePrepare { .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1540,6 +1619,9 @@ impl AdminOpBody {
             | AdminOpBody::SigningPublicKey { .. }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
+            | AdminOpBody::RecoveryKeyCreatePrepare { .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubBindingPreview { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
@@ -1651,6 +1733,9 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppRelaySlotOpen { .. } => "admin.github_app_relay_slot_open",
             AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => "recovery.passkey_phone_request",
             AdminOpBody::RecoveryPasskeyPhoneStatus { .. } => "recovery.passkey_phone_status",
+            AdminOpBody::RecoveryKeyCreatePrepare { .. } => "recovery.key_create_prepare",
+            AdminOpBody::RecoveryPasswordFileCreate { .. } => "recovery.password_file_create",
+            AdminOpBody::RecoveryKeyCreateConfirm { .. } => "recovery.key_create_confirm",
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
@@ -1834,6 +1919,9 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
+            | AdminOpBody::RecoveryKeyCreatePrepare { .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. } => true,
@@ -2798,6 +2886,9 @@ fn apply_inner(
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
         | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
+        | AdminOpBody::RecoveryKeyCreatePrepare { .. }
+        | AdminOpBody::RecoveryPasswordFileCreate { .. }
+        | AdminOpBody::RecoveryKeyCreateConfirm { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
         | AdminOpBody::GitHubAppRelayRetry { .. }
         | AdminOpBody::GitHubAppWebhookRotate { .. }
@@ -3705,6 +3796,57 @@ mod admin_schema_v2_tests {
     }
 
     #[test]
+    fn recovery_admin_bodies_round_trip_as_v2_daemon_ops() {
+        for raw in [
+            r#"{"op":"recovery.key_create_prepare","v":2,"replace":true}"#,
+            r#"{"op":"recovery.password_file_create","v":2,"password":"fixture"}"#,
+            r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","create_request_id":"00112233445566778899aabbccddeeff"}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff"}"#,
+        ] {
+            let body: AdminOpBody = serde_json::from_str(raw).unwrap();
+            assert!(body.to_bytes().unwrap() == raw.as_bytes());
+            assert!(body.has_valid_schema_version());
+            assert!(body.requires_daemon());
+            assert!(!format!("{body:?}").contains("fixture"));
+
+            for v in [ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V3] {
+                let mut wrong_version: serde_json::Value = serde_json::from_str(raw).unwrap();
+                wrong_version["v"] = v.into();
+                let body: AdminOpBody = serde_json::from_value(wrong_version).unwrap();
+                assert!(!body.has_valid_schema_version());
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_admin_bodies_reject_unknown_members_and_explicit_null() {
+        for raw in [
+            r#"{"op":"recovery.key_create_prepare","v":2,"replace":true,"extra":false}"#,
+            r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","extra":false}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"fixture","extra":false}"#,
+        ] {
+            let error = serde_json::from_str::<AdminOpBody>(raw).unwrap_err();
+            assert!(error.to_string().contains("unknown field `extra`"));
+        }
+        for raw in [
+            r#"{"op":"recovery.key_create_prepare","v":2}"#,
+            r#"{"op":"recovery.key_create_prepare","v":2,"replace":"false"}"#,
+            r#"{"op":"recovery.password_file_create","v":2}"#,
+            r#"{"op":"recovery.password_file_create","v":2,"password":false}"#,
+            r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","create_request_id":null}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":false}"#,
+        ] {
+            assert!(serde_json::from_str::<AdminOpBody>(raw).is_err());
+        }
+        // Legacy bodies still ignore unknown fields.
+        assert!(serde_json::from_str::<AdminOpBody>(
+            r#"{"op":"recovery.passkey_phone_request","v":2,"extra":false}"#,
+        )
+        .is_ok());
+    }
+
+    #[test]
     fn every_admin_variant_is_listed_in_version_and_lock_tables() {
         let v1 = ADMIN_OP_SCHEMA_V1;
         let v2 = ADMIN_OP_SCHEMA_V2;
@@ -4136,6 +4278,34 @@ mod admin_schema_v2_tests {
                 AdminOpBody::RecoveryPasskeyPhoneStatus {
                     v: v2,
                     request_id: "00112233445566778899aabbccddeeff".into(),
+                },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryKeyCreatePrepare",
+                AdminOpBody::RecoveryKeyCreatePrepare {
+                    v: v2,
+                    replace: false,
+                },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryPasswordFileCreate",
+                AdminOpBody::RecoveryPasswordFileCreate {
+                    v: v2,
+                    password: "fixture".into(),
+                    create_request_id: None,
+                },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryKeyCreateConfirm",
+                AdminOpBody::RecoveryKeyCreateConfirm {
+                    v: v2,
+                    request_id: "fixture".into(),
                 },
                 v2,
                 None,

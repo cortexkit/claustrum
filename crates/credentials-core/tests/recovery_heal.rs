@@ -4,9 +4,10 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     recovery::{
-        heal_recovery, inject_wrap_file_fault, read_recovery_key, read_wrap_file, recovery_key_id,
-        seal_wrap_file, write_wrap_file, RecoveryChange, RecoveryChangeActor, RecoveryHealError,
-        RecoveryKey, WrapFileFault, WrapRead,
+        heal_recovery, inject_wrap_file_fault, read_recovery_key, read_status, read_wrap_file,
+        recovery_key_id, seal_wrap_file, write_wrap_file, RecoveryChange, RecoveryChangeActor,
+        RecoveryFileKind, RecoveryHealError, RecoveryKey, RecoveryRowError, WrapFileFault,
+        WrapRead,
     },
     store::EncryptedStore,
     test_support::TestTempDir,
@@ -401,6 +402,120 @@ fn audit_append_failure_rolls_back_confirmation_and_does_not_rewrite_wrap() {
     assert_eq!(vault.row(PENDING), pending);
     assert_eq!(fs::read(vault.wrap_path()).unwrap(), wrap);
     assert_eq!(vault.store.read_audit(None).unwrap(), audit);
+}
+
+#[test]
+fn deferred_file_rows_commit_with_the_keep_in_confirm_and_heal() {
+    let files = [
+        RecoveryFileKind::Passkey,
+        RecoveryFileKind::Password,
+        RecoveryFileKind::Passkey,
+    ];
+    for (name, fail_confirm, fail_live_heal) in [
+        ("confirm-files", false, false),
+        ("heal-files", true, false),
+        ("heal-without-file-record", true, true),
+    ] {
+        let vault = Vault::new(name);
+        let old_key = RecoveryKey::new([1; 32]);
+        let key = RecoveryKey::new([2; 32]);
+        vault.keep(&old_key);
+        vault.stage(RecoveryChange::Replaced, &key);
+        vault.publish(&key);
+        let before = vault.store.read_audit(None).unwrap();
+        let kept = vault.row(KEPT);
+        let pending = vault.row(PENDING);
+        let assert_rolled_back = || {
+            assert!(vault.row(KEPT) == kept);
+            assert!(vault.row(PENDING) == pending);
+            assert_eq!(vault.store.read_audit(None).unwrap(), before);
+        };
+        let conn = vault.sabotage_connection();
+        if fail_confirm {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_second_file_row AFTER INSERT ON audit_log \
+                 WHEN NEW.op = 'recovery_key_exported' \
+                 BEGIN SELECT RAISE(FAIL, 'second file row rejected'); END;",
+            )
+            .unwrap();
+        }
+
+        let actor = RecoveryChangeActor::RouteAdmin;
+        let confirmed = vault.store.confirm_recovery_key_with_files(actor, &files);
+        if fail_confirm {
+            assert!(matches!(confirmed, Err(RecoveryRowError::Store(error))
+                if error.to_string().contains("second file row rejected")));
+            assert_rolled_back();
+            let heal = || {
+                vault
+                    .store
+                    .heal_recovery_with_files(&vault.dir, actor, &files)
+            };
+            if fail_live_heal {
+                assert_eq!(heal(), Err(RecoveryHealError::Io));
+                assert_rolled_back();
+                // Startup does not have the live caller's file record.
+                vault.heal().unwrap();
+            } else {
+                conn.execute_batch("DROP TRIGGER reject_second_file_row")
+                    .unwrap();
+                heal().unwrap();
+            }
+        } else {
+            confirmed.unwrap();
+        }
+
+        vault.assert_keeps(&key);
+        let id = recovery_key_id(&key);
+        let rows = vault.store.read_audit(None).unwrap();
+        let rows = &rows[before.len()..];
+        let expected: &[&str] = if fail_live_heal {
+            &["recovery_key_replaced"]
+        } else {
+            &[
+                "recovery_key_replaced",
+                "recovery_key_passkey_exported",
+                "recovery_key_exported",
+                "recovery_key_passkey_exported",
+            ]
+        };
+        assert_eq!(
+            rows.iter().map(|row| row.op.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        for row in rows {
+            assert_eq!(
+                row.actor,
+                if fail_live_heal {
+                    "vault"
+                } else {
+                    "route-admin"
+                }
+            );
+            assert!(row.alarm);
+            assert_eq!(row.alarm_reason.as_deref(), Some("admin_write"));
+            assert_eq!(row.payload_hash.as_deref(), Some(id.as_str()));
+            assert!(row.credential_id.is_none());
+        }
+        let status = vault
+            .store
+            .live_recovery_status(&vault.dir, (None, false))
+            .unwrap();
+        assert_eq!(status.key_id.as_deref(), Some(id.as_str()));
+        assert_eq!(
+            status.password_file_made_at_ms,
+            rows.get(2).map(|row| row.ts_ms)
+        );
+        assert_eq!(
+            status.passkey_file_made_at_ms,
+            rows.get(3).map(|row| row.ts_ms)
+        );
+        assert_eq!(
+            read_status(&vault.dir).unwrap().password_file_made_at_ms,
+            None
+        );
+        assert_eq!(vault.store.verify_audit_chain().unwrap(), None);
+    }
 }
 
 #[test]

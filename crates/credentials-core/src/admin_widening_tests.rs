@@ -189,6 +189,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
+        (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
     ];
     let mut tested = BTreeSet::new();
     for (class, names) in rows {
@@ -229,6 +230,17 @@ fn every_admin_variant_matches_the_widening_table() {
                 "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {
                     fields["v"] = json!(crate::admin_ops::ADMIN_OP_SCHEMA_V2);
                     fields["request_id"] = json!("00112233445566778899aabbccddeeff");
+                }
+                "recovery.key_create_prepare" => {
+                    fields = json!({"v": crate::admin_ops::ADMIN_OP_SCHEMA_V2, "replace": false});
+                }
+                "recovery.password_file_create" => {
+                    fields =
+                        json!({"v": crate::admin_ops::ADMIN_OP_SCHEMA_V2, "password": "fixture"});
+                }
+                "recovery.key_create_confirm" => {
+                    fields =
+                        json!({"v": crate::admin_ops::ADMIN_OP_SCHEMA_V2, "request_id": "fixture"});
                 }
                 _ => {}
             }

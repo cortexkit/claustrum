@@ -13,6 +13,7 @@ pub struct RecoveryStatus {
     pub unreadable: bool,
     pub kept_at_ms: Option<i64>,
     pub passkey_file_made_at_ms: Option<i64>,
+    pub password_file_made_at_ms: Option<i64>,
     pub passkey_file_older_key: bool,
     pub fleet_key_id: Option<String>,
     pub fleet_key_conflict: bool,
@@ -102,6 +103,7 @@ pub(crate) fn read_status_with_context(
         unreadable,
         kept_at_ms: times.kept_at_ms,
         passkey_file_made_at_ms: times.passkey_file_made_at_ms,
+        password_file_made_at_ms: times.password_file_made_at_ms,
         passkey_file_older_key: times.passkey_file_made_at_ms.is_none() && times.other_key_exported,
         fleet_key_id: fleet_key_id
             .filter(|id| !fleet_key_conflict && is_lower_hex_16_bytes(id))
@@ -127,14 +129,15 @@ fn last_kept_key_id(conn: &Connection) -> rusqlite::Result<String> {
 struct AuditTimes {
     kept_at_ms: Option<i64>,
     passkey_file_made_at_ms: Option<i64>,
+    password_file_made_at_ms: Option<i64>,
     other_key_exported: bool,
 }
 
 fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> {
-    // Both keep and passkey export records store the recovery key id in payload_hash.
+    // Keep and file export records store the recovery key id in payload_hash.
     let mut statement = conn.prepare(
-        "SELECT op = ?4, ts_ms, payload_hash FROM audit_log \
-         WHERE (op IN (?1, ?2, ?3) AND payload_hash = ?5) \
+        "SELECT op, ts_ms, payload_hash FROM audit_log \
+         WHERE (op IN (?1, ?2, ?3, ?5) AND payload_hash = ?6) \
             OR (op = ?4 AND payload_hash IS NOT NULL) ORDER BY seq DESC",
     )?;
     let mut rows = statement.query(params![
@@ -142,11 +145,13 @@ fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> 
         AuditOp::RecoveryKeyReplaced.as_str(),
         AuditOp::RecoveryKeyImported.as_str(),
         AuditOp::RecoveryKeyPasskeyExported.as_str(),
+        AuditOp::RecoveryKeyExported.as_str(),
         key_id,
     ])?;
     let mut times = AuditTimes::default();
     while let Some(row) = rows.next()? {
-        if row.get::<_, bool>(0)? {
+        let op: String = row.get(0)?;
+        if op == AuditOp::RecoveryKeyPasskeyExported.as_str() {
             if times.passkey_file_made_at_ms.is_none() {
                 let exported_id: String = row.get(2)?;
                 if exported_id == key_id {
@@ -155,10 +160,17 @@ fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> 
                     times.other_key_exported = true;
                 }
             }
+        } else if op == AuditOp::RecoveryKeyExported.as_str() {
+            if times.password_file_made_at_ms.is_none() {
+                times.password_file_made_at_ms = Some(row.get(1)?);
+            }
         } else if times.kept_at_ms.is_none() {
             times.kept_at_ms = Some(row.get(1)?);
         }
-        if times.kept_at_ms.is_some() && times.passkey_file_made_at_ms.is_some() {
+        if times.kept_at_ms.is_some()
+            && times.passkey_file_made_at_ms.is_some()
+            && times.password_file_made_at_ms.is_some()
+        {
             break;
         }
     }
@@ -191,4 +203,31 @@ impl RecoveryStatus {
 /// Render the recovery portion of status from plaintext only, without key access or a lease.
 pub fn status_lines(data_dir: &Path) -> io::Result<Vec<String>> {
     Ok(read_status(data_dir)?.lines())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_times_use_the_newest_password_export_for_the_kept_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE audit_log (seq INTEGER PRIMARY KEY, op TEXT, ts_ms INTEGER, payload_hash TEXT);
+             INSERT INTO audit_log (op, ts_ms, payload_hash) VALUES
+                ('recovery_key_created', 10, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+                ('recovery_key_exported', 20, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+                ('recovery_key_passkey_exported', 30, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+                ('recovery_key_exported', 40, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+                ('recovery_key_exported', 50, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
+                ('recovery_key_words_shown', 60, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');",
+        )
+        .unwrap();
+
+        let times = audit_times(&conn, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        assert_eq!(times.kept_at_ms, Some(10));
+        assert_eq!(times.passkey_file_made_at_ms, Some(30));
+        assert_eq!(times.password_file_made_at_ms, Some(40));
+        assert!(!times.other_key_exported);
+    }
 }

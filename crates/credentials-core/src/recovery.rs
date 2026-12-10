@@ -30,6 +30,7 @@ pub use derive::{derive_engram_key, derive_wrap_key, recovery_key_id};
 pub use export_file::{
     read_export_file, seal_export_file, ExportFile, ExportSealError, RecoveryFileInvalid,
 };
+pub(crate) use heal::heal_recovery_with_files;
 pub use heal::{heal_recovery, RecoveryHealError};
 pub use passkey_file::{
     read_passkey_file, seal_passkey_file, validate_passkey_credential_id, PasskeyFile,
@@ -45,7 +46,7 @@ pub use rows::overwrite_confirmed_recovery_envelope_for_test;
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     ConfirmedRecoveryKeyState, PendingRecoveryKey, RecoveryAudit, RecoveryChange,
-    RecoveryChangeActor, RecoveryRowError, RecoveryTransaction,
+    RecoveryChangeActor, RecoveryFileKind, RecoveryRowError, RecoveryTransaction,
 };
 pub(crate) use status::read_status_with_context;
 pub use status::{

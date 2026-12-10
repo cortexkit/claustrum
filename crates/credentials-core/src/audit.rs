@@ -133,6 +133,8 @@ pub enum AuditOp {
     RecoveryKeyExported,
     /// A recovery key was sealed for a passkey file, whether or not the file was delivered.
     RecoveryKeyPasskeyExported,
+    /// The vault released the words of its kept recovery key.
+    RecoveryKeyWordsShown,
     /// The vault kept a recovery key imported by the operator.
     RecoveryKeyImported,
     /// The operator authenticated a wrapped master key for recovery.
@@ -355,6 +357,7 @@ impl AuditOp {
             AuditOp::RecoveryKeyChangeDiscarded => "recovery_key_change_discarded",
             AuditOp::RecoveryKeyExported => "recovery_key_exported",
             AuditOp::RecoveryKeyPasskeyExported => "recovery_key_passkey_exported",
+            AuditOp::RecoveryKeyWordsShown => "recovery_key_words_shown",
             AuditOp::RecoveryKeyImported => "recovery_key_imported",
             AuditOp::RecoveryUsed => "recovery_used",
             AuditOp::RecoveryDerivedKeyServed => "recovery_derived_key_served",
@@ -1151,6 +1154,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::RecoveryKeyChangeDiscarded => AuditOp::RecoveryKeyChangeDiscarded.as_str(),
                 AuditOp::RecoveryKeyExported => AuditOp::RecoveryKeyExported.as_str(),
                 AuditOp::RecoveryKeyPasskeyExported => AuditOp::RecoveryKeyPasskeyExported.as_str(),
+                AuditOp::RecoveryKeyWordsShown => AuditOp::RecoveryKeyWordsShown.as_str(),
                 AuditOp::RecoveryKeyImported => AuditOp::RecoveryKeyImported.as_str(),
                 AuditOp::RecoveryUsed => AuditOp::RecoveryUsed.as_str(),
                 AuditOp::RecoveryDerivedKeyServed => AuditOp::RecoveryDerivedKeyServed.as_str(),
@@ -1229,6 +1233,11 @@ mod vocabulary_documentation_tests {
         assert_documented(section, "audit_log.op", value(AuditOp::LearnOrg));
         assert_documented(section, "audit_log.op", value(AuditOp::Invalidate));
         assert_documented(section, "audit_log.op", value(AuditOp::RotateMasterKey));
+        assert_documented(
+            section,
+            "audit_log.op",
+            value(AuditOp::RecoveryKeyWordsShown),
+        );
         assert_documented(section, "audit_log.op", value(AuditOp::RefreshCommit));
         assert_documented(section, "audit_log.op", value(AuditOp::ReportAuthFailure));
         assert_documented(section, "audit_log.op", value(AuditOp::ReportCondition));

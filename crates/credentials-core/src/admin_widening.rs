@@ -258,6 +258,9 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | GitHubAppWebhookRotate { .. }
         | RecoveryPasskeyPhoneRequest { .. }
         | RecoveryPasskeyPhoneStatus { .. }
+        | RecoveryKeyCreatePrepare { .. }
+        | RecoveryPasswordFileCreate { .. }
+        | RecoveryKeyCreateConfirm { .. }
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
         GrantCreateV2 {
@@ -449,6 +452,7 @@ impl AdminOpBody {
             SecretPut {
                 material_b64url, ..
             } => material_b64url.zeroize(),
+            RecoveryPasswordFileCreate { password, .. } => password.zeroize(),
             GitHubAppCreateComplete { code, .. } => code.zeroize(),
             Store { record, .. }
             | StoreWithCategories { record, .. }
@@ -507,6 +511,8 @@ impl AdminOpBody {
             | GitHubAppRelaySlotOpen { .. }
             | RecoveryPasskeyPhoneRequest { .. }
             | RecoveryPasskeyPhoneStatus { .. }
+            | RecoveryKeyCreatePrepare { .. }
+            | RecoveryKeyCreateConfirm { .. }
             | GitHubAppRelayRetry { .. }
             | GitHubAppWebhookRotate { .. }
             | GrantCreate { .. }

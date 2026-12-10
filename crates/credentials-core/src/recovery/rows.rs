@@ -48,12 +48,13 @@ pub struct PendingRecoveryKey {
     pub key: RecoveryKey,
 }
 
-/// Who kept a recovery key or explicitly discarded an unfinished change.
+/// Who performed an audited recovery-key operation.
 #[derive(Clone, Copy)]
 pub enum RecoveryChangeActor {
     OfflineCli,
     Vault,
     AlfonsoDesktop,
+    RouteAdmin,
 }
 
 impl RecoveryChangeActor {
@@ -69,18 +70,36 @@ impl RecoveryChangeActor {
                 actor: "operator_app:alfonso-desktop",
                 ..admin
             },
+            Self::RouteAdmin => AuditCtx {
+                actor: "route-admin",
+                ..admin
+            },
         }
     }
+}
+
+/// The kind of a file already sealed for the pending key.
+#[derive(Clone, Copy)]
+pub enum RecoveryFileKind {
+    Passkey,
+    Password,
 }
 
 /// Audit events that do not themselves keep a new recovery key.
 /// The writer computes the public identifier; callers cannot supply an arbitrary payload.
 pub enum RecoveryAudit<'a> {
-    Exported(&'a RecoveryKey),
+    Exported {
+        key: &'a RecoveryKey,
+        actor: RecoveryChangeActor,
+    },
     /// A passkey file was sealed but has not yet been returned to the caller.
     PasskeyExported {
         key: &'a RecoveryKey,
         actor: &'a str,
+    },
+    WordsShown {
+        key: &'a RecoveryKey,
+        actor: RecoveryChangeActor,
     },
     Used,
     DerivedKeyServed(&'a RecoveryKey),
@@ -304,6 +323,14 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
     /// Finish create, replace, import or heal after the wrap is known to open under the pending key.
     /// Read the op from the sealed row, not from caller input.
     pub fn confirm_pending(&self, actor: RecoveryChangeActor) -> Result<(), RecoveryRowError> {
+        self.confirm_pending_with_files(actor, &[])
+    }
+
+    pub(crate) fn confirm_pending_with_files(
+        &self,
+        actor: RecoveryChangeActor,
+        files: &[RecoveryFileKind],
+    ) -> Result<(), RecoveryRowError> {
         let pending = read_pending_recovery_key(self.tx, self.master_key)?
             .ok_or(RecoveryRowError::MissingPending)?;
         write_secret_tx(
@@ -314,6 +341,13 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         )?;
         self.discard_pending()?;
         self.audit_kept_key(pending.change, actor, &pending.key)?;
+        for file in files {
+            let op = match file {
+                RecoveryFileKind::Passkey => AuditOp::RecoveryKeyPasskeyExported,
+                RecoveryFileKind::Password => AuditOp::RecoveryKeyExported,
+            };
+            self.append_record(actor.audit_context(op), Some(recovery_key_id(&pending.key)))?;
+        }
         Ok(())
     }
 
@@ -364,12 +398,12 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         Ok(())
     }
 
-    /// Record an export before publication, a recovery attempt before changing custody, or a
-    /// derived-key release before responding. No path or key bytes become audit fields.
+    /// Record an export, display of words, recovery attempt or derived-key release before
+    /// proceeding. No path or key bytes become audit fields.
     pub fn append_audit(&self, event: RecoveryAudit<'_>) -> Result<AuditEntry, RecoveryRowError> {
         let (ctx, id) = match event {
-            RecoveryAudit::Exported(key) => (
-                AuditCtx::admin(AuditOp::RecoveryKeyExported),
+            RecoveryAudit::Exported { key, actor } => (
+                actor.audit_context(AuditOp::RecoveryKeyExported),
                 recovery_key_id(key),
             ),
             RecoveryAudit::PasskeyExported { key, actor } => (
@@ -378,6 +412,10 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                     actor,
                     alarm: Some(AlarmReason::AdminWrite),
                 },
+                recovery_key_id(key),
+            ),
+            RecoveryAudit::WordsShown { key, actor } => (
+                actor.audit_context(AuditOp::RecoveryKeyWordsShown),
                 recovery_key_id(key),
             ),
             RecoveryAudit::Used => (
@@ -758,7 +796,22 @@ mod tests {
             .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
             .unwrap();
         store
-            .append_recovery_audit(RecoveryAudit::Exported(&first))
+            .append_recovery_audit(RecoveryAudit::Exported {
+                key: &first,
+                actor: RecoveryChangeActor::OfflineCli,
+            })
+            .unwrap();
+        store
+            .append_recovery_audit(RecoveryAudit::Exported {
+                key: &first,
+                actor: RecoveryChangeActor::RouteAdmin,
+            })
+            .unwrap();
+        store
+            .append_recovery_audit(RecoveryAudit::WordsShown {
+                key: &first,
+                actor: RecoveryChangeActor::AlfonsoDesktop,
+            })
             .unwrap();
         store
             .append_recovery_audit(RecoveryAudit::PasskeyExported {
@@ -799,6 +852,18 @@ mod tests {
                 "recovery_key_exported",
                 &first_id,
                 "offline-cli",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_exported",
+                &first_id,
+                "route-admin",
+                Some("admin_write"),
+            ),
+            (
+                "recovery_key_words_shown",
+                &first_id,
+                "operator_app:alfonso-desktop",
                 Some("admin_write"),
             ),
             (

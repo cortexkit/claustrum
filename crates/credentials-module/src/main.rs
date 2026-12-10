@@ -125,7 +125,7 @@ use subc_transport::{authenticate_client, connection_file, read_frame, write_fra
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufWriter},
     net::TcpStream,
-    sync::mpsc,
+    sync::{mpsc, OwnedSemaphorePermit, Semaphore},
 };
 
 use engram_catalog::ENGRAM_CATALOG_JSON;
@@ -562,7 +562,6 @@ struct Egress {
 /// lifecycle effect. A mismatched or unknown slot is a silent drop — never an
 /// Error frame (only the daemon's relay emits `unknown_channel`), because erroring
 /// would inject into the slot's NEW binding's corr space.
-#[derive(Default)]
 struct RouteEpochs(
     operator_admission::RouteEpochMap,
     /// `(channel, epoch)` pairs already reported as dropped, so a repeat is bounded by
@@ -575,12 +574,38 @@ struct RouteEpochs(
     recovery_change_lock::RecoveryChangeLock,
     recovery_create_table::CreateRequests,
     #[cfg(test)] recovery_create_route::ConfirmHooks,
+    Arc<Semaphore>,
 );
+
+impl Default for RouteEpochs {
+    fn default() -> Self {
+        Self(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            #[cfg(test)]
+            Default::default(),
+            Arc::new(Semaphore::new(1)),
+        )
+    }
+}
 
 type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    // The password-file import route will move this permit into its blocking KDF task.
+    #[allow(dead_code)]
+    fn try_acquire_kdf_permit(&self) -> Option<OwnedSemaphorePermit> {
+        let Self(.., permits) = self;
+        Arc::clone(permits).try_acquire_owned().ok()
+    }
+
     fn recovery_change_lock(&self) -> &recovery_change_lock::RecoveryChangeLock {
         &self.6
     }

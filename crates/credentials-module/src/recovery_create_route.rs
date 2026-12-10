@@ -22,7 +22,7 @@ use crate::{
     admin_surface::AdminSurface,
     blocking_task, desktop_confirm, operator_admission,
     read_surface::ReadSurface,
-    recovery_create_table::{CreateRequest, RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
+    recovery_create_table::{RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
     RouteEpochs,
 };
 
@@ -264,7 +264,20 @@ pub(crate) async fn confirm(
                 .recovery_change_lock()
                 .lock()
                 .map_err(|_| Refusal::Store)?;
-            keep_key(&surface, &task_routes, &data_dir, &request, &id)?;
+            let change = if request.replace {
+                RecoveryChange::Replaced
+            } else {
+                RecoveryChange::Created
+            };
+            keep_key(
+                &surface,
+                &task_routes,
+                &data_dir,
+                &request.key,
+                &request.baseline,
+                change,
+                &id,
+            )?;
             Ok(json!({"recovery_key_id": id}))
         })
     })?;
@@ -283,22 +296,25 @@ pub(crate) fn require_lease(store: &EncryptedStore) -> Result<(), Refusal> {
     }
 }
 
-fn keep_key(
+/// Keep a recovery key while the caller holds the recovery change lock.
+pub(crate) fn keep_key(
     surface: &ReadSurface,
     routes: &RouteEpochs,
     data_dir: &Path,
-    request: &CreateRequest,
+    key: &RecoveryKey,
+    baseline: &RecoveryBaseline,
+    change: RecoveryChange,
     id: &str,
 ) -> Result<(), Refusal> {
     let store = surface.store();
     require_lease(store)?;
-    if let Err(refusal) = check_baseline(store, &request.baseline) {
+    if let Err(refusal) = check_baseline(store, baseline) {
         require_lease(store)?;
         return Err(refusal);
     }
     require_lease(store)?;
     let mut heal_detail = None;
-    let result = stage_and_commit(store, routes, data_dir, request, id, &mut heal_detail);
+    let result = stage_and_commit(store, routes, data_dir, key, change, id, &mut heal_detail);
     let no_key = no_key_detail(data_dir);
     let result = require_lease(store).and(result);
     surface.update_recovery_health_details(no_key, heal_detail, result.is_ok());
@@ -309,16 +325,12 @@ fn stage_and_commit(
     store: &EncryptedStore,
     _routes: &RouteEpochs,
     data_dir: &Path,
-    request: &CreateRequest,
+    key: &RecoveryKey,
+    change: RecoveryChange,
     id: &str,
     heal_detail: &mut Option<&'static str>,
 ) -> Result<(), Refusal> {
-    let change = if request.replace {
-        RecoveryChange::Replaced
-    } else {
-        RecoveryChange::Created
-    };
-    if store.stage_recovery_key(change, &request.key).is_err() {
+    if store.stage_recovery_key(change, key).is_err() {
         require_lease(store)?;
         return Err(Refusal::Store);
     }
@@ -327,7 +339,7 @@ fn stage_and_commit(
         hook(store);
     }
     require_lease(store)?;
-    if store.publish_recovery_wrap(data_dir, &request.key).is_err() {
+    if store.publish_recovery_wrap(data_dir, key).is_err() {
         require_lease(store)?;
         #[cfg(test)]
         if let Some(hook) = &_routes.confirm_hooks().after_first_publish_error {
@@ -335,7 +347,7 @@ fn stage_and_commit(
         }
         // A visible rename is not necessarily durable. Retry publication, not heal.
         require_lease(store)?;
-        if store.publish_recovery_wrap(data_dir, &request.key).is_err() {
+        if store.publish_recovery_wrap(data_dir, key).is_err() {
             return Err(Refusal::Unfinished);
         }
     }
@@ -368,7 +380,7 @@ fn stage_and_commit(
             return Err(Refusal::Store);
         }
     }
-    if request.replace {
+    if change == RecoveryChange::Replaced {
         require_lease(store)?;
         if prune_other_wraps(data_dir, store.key_id()).is_err() {
             tracing::warn!(target: "claustrum.recovery", "could not prune obsolete recovery wraps");

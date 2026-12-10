@@ -119,8 +119,8 @@ async fn request_phone_file(
         passkey_file::read_key(store)
             .map(|key| recovery_key_id(&key))
             .map_err(|error| {
-                let (code, class) = error.parts();
-                refused(code, class, None)
+                let (code, class, reason) = error.parts();
+                refused(code, class, reason)
             })
     })
     .await??;
@@ -301,7 +301,7 @@ fn complete_seal(
         let _lock = routes
             .recovery_change_lock()
             .lock()
-            .map_err(|_| passkey_file::Refusal::Store)?;
+            .map_err(|_| crate::recovery_create_route::Refusal::Store)?;
         let key = passkey_file::read_matching_key(store, &material.recovery_key_id)?;
         passkey_file::seal_and_record(
             store,
@@ -319,7 +319,7 @@ fn complete_seal(
             Ok(reply)
         }
         Err(refusal) => {
-            claim.fail(refusal.code());
+            claim.fail(refusal.parts().0);
             Err(refusal.body())
         }
     }

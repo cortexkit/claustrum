@@ -10,7 +10,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
         recovery_key_id, seal_passkey_file, validate_passkey_credential_id, RecoveryAudit,
-        RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
+        RecoveryFileKind, RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -22,7 +22,12 @@ use ring::{
 use serde_json::{json, Value};
 use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader};
 
-use crate::{blocking_task, desktop_confirm, operator_admission, ModuleError, RouteEpochs};
+use crate::{
+    blocking_task, desktop_confirm, operator_admission,
+    recovery_create_route::{is_key_id, Refusal},
+    recovery_create_table::CreateSurface,
+    ModuleError, RouteEpochs,
+};
 
 pub(crate) const PREPARE: &str = "recovery.passkey_prepare";
 pub(crate) const SEAL: &str = "recovery.passkey_seal";
@@ -30,44 +35,12 @@ const PASSKEY_REQUEST_LIFETIME_LIMIT_MS: u64 = 600_000;
 const PASSKEY_REQUESTS_MAX: usize = 4;
 const SEAL_SUMMARY: &str = "Make a recovery file that your passkey opens";
 
-pub(crate) enum Refusal {
-    InvalidParams,
-    RequestUnknown,
-    Unfinished,
-    NoRecoveryKey,
-    Unreadable,
-    KeyChanged,
-    Store,
-}
-
-impl Refusal {
-    pub(crate) fn parts(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::InvalidParams => ("invalid_params", "permanent"),
-            Self::RequestUnknown => ("request_unknown", "permanent"),
-            Self::Unfinished => ("recovery_change_unfinished", "transient"),
-            Self::NoRecoveryKey => ("no_recovery_key", "permanent"),
-            Self::Unreadable => ("recovery_key_unreadable", "permanent"),
-            Self::KeyChanged => ("recovery_key_changed", "permanent"),
-            Self::Store => ("store_error", "transient"),
-        }
-    }
-
-    pub(crate) fn code(&self) -> &'static str {
-        self.parts().0
-    }
-
-    pub(crate) fn body(self) -> Value {
-        let (code, class) = self.parts();
-        json!({"error": {"code": code, "class": class}})
-    }
-}
-
 struct PasskeyRequest {
     id: String,
     prf_input: [u8; 32],
     recovery_key_id: String,
     prepared_at: Instant,
+    create_request_id: Option<String>,
 }
 
 type DrawRequest = dyn Fn() -> Result<([u8; 16], [u8; 32]), Refusal> + Send + Sync;
@@ -80,6 +53,8 @@ pub(crate) struct PasskeyRequests {
     draw: Box<DrawRequest>,
     #[cfg(test)]
     pub(crate) before_seal: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) fail_create_seal: bool,
 }
 
 impl Default for PasskeyRequests {
@@ -90,6 +65,8 @@ impl Default for PasskeyRequests {
             draw: Box::new(draw_request),
             #[cfg(test)]
             before_seal: None,
+            #[cfg(test)]
+            fail_create_seal: false,
         }
     }
 }
@@ -103,7 +80,11 @@ impl PasskeyRequests {
         (now, entries)
     }
 
-    fn insert(&self, recovery_key_id: String) -> Result<Value, Refusal> {
+    fn insert(
+        &self,
+        recovery_key_id: String,
+        create: Option<(&str, Duration)>,
+    ) -> Result<Value, Refusal> {
         let (id, prf_input) = (self.draw)()?;
         let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
         let (prepared_at, mut entries) = self.lock_open();
@@ -111,12 +92,15 @@ impl PasskeyRequests {
         if entries.iter().any(|entry| entry.id == id) {
             return Err(Refusal::Store);
         }
-        let expires_at_ms = display_expiry_ms()?;
+        let lifetime = Duration::from_millis(PASSKEY_REQUEST_LIFETIME_LIMIT_MS);
+        let expires_at_ms =
+            display_expiry_ms(create.map_or(lifetime, |(_, remaining)| remaining.min(lifetime)))?;
         let entry = PasskeyRequest {
             id,
             prf_input,
             recovery_key_id,
             prepared_at,
+            create_request_id: create.map(|(id, _)| id.into()),
         };
         let reply = json!({
             "request_id": entry.id,
@@ -147,13 +131,12 @@ fn draw_request() -> Result<([u8; 16], [u8; 32]), Refusal> {
     Ok((id, prf_input))
 }
 
-fn display_expiry_ms() -> Result<u64, Refusal> {
+fn display_expiry_ms(remaining: Duration) -> Result<u64, Refusal> {
     let wall_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Refusal::Store)?
         .as_millis();
-    u64::try_from(wall_ms + u128::from(PASSKEY_REQUEST_LIFETIME_LIMIT_MS))
-        .map_err(|_| Refusal::Store)
+    u64::try_from(wall_ms + remaining.as_millis()).map_err(|_| Refusal::Store)
 }
 
 pub(crate) async fn prepare(
@@ -166,16 +149,33 @@ pub(crate) async fn prepare(
     if operator_admission::admitted_bind(bind, &routes.0, header, params).is_none() {
         return Ok(None);
     }
-    if !params.as_object().is_some_and(|object| object.is_empty()) {
-        return Ok(Some(Refusal::InvalidParams.body()));
-    }
+    let create_id = match params.as_object() {
+        Some(object) if object.is_empty() => None,
+        Some(object) if object.len() == 1 => {
+            let Some(id) = object
+                .get("create_request_id")
+                .and_then(Value::as_str)
+                .filter(|id| is_key_id(id))
+            else {
+                return Ok(Some(Refusal::InvalidParams.body()));
+            };
+            Some(id.to_owned())
+        }
+        _ => return Ok(Some(Refusal::InvalidParams.body())),
+    };
     let store = Arc::clone(store);
     let routes = Arc::clone(routes);
     blocking_task(move || {
-        let reply = read_key(&store)
-            .map(|key| recovery_key_id(&key))
-            .and_then(|id| routes.5.insert(id))
-            .unwrap_or_else(Refusal::body);
+        let reply = if let Some(id) = create_id.as_deref() {
+            routes
+                .create_requests()
+                .with_open(id, CreateSurface::Desktop, |key, remaining| {
+                    routes.5.insert(recovery_key_id(key), Some((id, remaining)))
+                })
+        } else {
+            read_key(&store).and_then(|key| routes.5.insert(recovery_key_id(&key), None))
+        }
+        .unwrap_or_else(Refusal::body);
         Some(reply)
     })
     .await
@@ -196,6 +196,53 @@ pub(crate) async fn seal(
     let Some(request) = routes.5.claim(&id) else {
         return Some(Refusal::RequestUnknown.body());
     };
+
+    if let Some(create_id) = request.create_request_id {
+        let task_routes = Arc::clone(routes);
+        let task = bind.while_live(&routes.0, || {
+            tokio::task::spawn_blocking(move || {
+                task_routes
+                    .create_requests()
+                    .record_file(
+                        &create_id,
+                        CreateSurface::Desktop,
+                        RecoveryFileKind::Passkey,
+                        |key| {
+                            // A failed seal must not record a file for the pending create request.
+                            #[cfg(test)]
+                            if task_routes.5.fail_create_seal {
+                                return Err(Refusal::Store);
+                            }
+                            if recovery_key_id(key) != request.recovery_key_id {
+                                return Err(Refusal::RequestUnknown);
+                            }
+                            let file = Secret::new(
+                                seal_passkey_file(
+                                    key,
+                                    &inputs.credential_id,
+                                    &request.prf_input,
+                                    &inputs.prf_output,
+                                )
+                                .map_err(|_| Refusal::Store)?,
+                            );
+                            Ok(file)
+                        },
+                    )
+                    .map(|file| {
+                        file_reply(
+                            &request.recovery_key_id,
+                            &inputs.credential_id,
+                            file.expose(),
+                        )
+                    })
+            })
+        })?;
+        return Some(
+            task.await
+                .unwrap_or(Err(Refusal::Store))
+                .unwrap_or_else(Refusal::body),
+        );
+    }
 
     let read = Arc::clone(store);
     let expected_id = request.recovery_key_id.clone();
@@ -317,22 +364,27 @@ pub(crate) fn seal_and_record(
     prf_output: &Secret<[u8; 32]>,
     key: &RecoveryKey,
 ) -> Result<Value, Refusal> {
-    let file =
-        seal_passkey_file(key, credential_id, prf_input, prf_output).map_err(|_| Refusal::Store)?;
+    let file = Secret::new(
+        seal_passkey_file(key, credential_id, prf_input, prf_output).map_err(|_| Refusal::Store)?,
+    );
     store
         .append_recovery_audit(RecoveryAudit::PasskeyExported { key, actor })
         .map_err(|_| Refusal::Store)?;
 
+    Ok(file_reply(id, credential_id, file.expose()))
+}
+
+fn file_reply(id: &str, credential_id: &[u8], file: &[u8]) -> Value {
     let credential_hash = digest(&SHA256, credential_id);
     let suffix: String = credential_hash.as_ref()[..4]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok(json!({
+    json!({
         "file_b64url": URL_SAFE_NO_PAD.encode(file),
         "file_name": format!("cortexkit-recovery-{}-{suffix}.ckrec", &id[..8]),
         "recovery_key_id": id,
-    }))
+    })
 }
 
 pub(crate) fn read_key(store: &EncryptedStore) -> Result<RecoveryKey, Refusal> {

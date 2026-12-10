@@ -9,7 +9,7 @@ use std::{
 use credentials_core::{
     recovery::{
         encode_words, generate_recovery_key, has_recovery_key, prune_other_wraps, recovery_key_id,
-        RecoveryChange, RecoveryChangeActor, RecoveryKey,
+        RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryKey,
     },
     store::EncryptedStore,
     usable::open_store_read_only,
@@ -20,16 +20,17 @@ use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader};
 
 use crate::{
     admin_surface::AdminSurface,
-    blocking_task, desktop_confirm, operator_admission,
+    blocking_task,
+    desktop_confirm::{self, DesktopConfirmRefusal, OperatorConfirmation},
+    operator_admission,
     read_surface::ReadSurface,
-    recovery_create_table::{RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
+    recovery_create_table::{CreateSurface, RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
     RouteEpochs,
 };
 
 pub(crate) const PREPARE: &str = "recovery.key_create_prepare";
 pub(crate) const CONFIRM: &str = "recovery.key_create_confirm";
 pub(crate) const NO_KEY_DETAIL: &str = "no recovery key kept: run ck auth recovery-key create";
-const ACTOR: RecoveryChangeActor = RecoveryChangeActor::AlfonsoDesktop;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -41,11 +42,17 @@ pub(crate) enum Refusal {
     NoRecoveryKey,
     NoRecoveryChange,
     KeyChanged,
+    Unreadable,
+    PasswordRejected,
+    Busy,
+    FileLimitReached,
     Store,
+    Approval(DesktopConfirmRefusal),
+    RouteClosed,
 }
 
 impl Refusal {
-    pub(crate) fn body(self) -> Value {
+    pub(crate) fn parts(&self) -> (&'static str, &'static str, Option<&str>) {
         let (code, class) = match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
             Self::RequestUnknown => ("request_unknown", "permanent"),
@@ -55,9 +62,67 @@ impl Refusal {
             Self::NoRecoveryKey => ("no_recovery_key", "permanent"),
             Self::NoRecoveryChange => ("no_recovery_change", "permanent"),
             Self::KeyChanged => ("recovery_key_changed", "permanent"),
+            Self::Unreadable => ("recovery_key_unreadable", "permanent"),
+            Self::PasswordRejected => ("password_rejected", "permanent"),
+            Self::Busy => ("recovery_busy", "transient"),
+            Self::FileLimitReached => ("file_limit_reached", "permanent"),
             Self::Store => ("store_error", "transient"),
+            Self::Approval(refusal) => return refusal.parts(),
+            Self::RouteClosed => {
+                return ("approval_unavailable", "transient", Some("route_closed"))
+            }
         };
-        json!({"error": {"code": code, "class": class}})
+        (code, class, None)
+    }
+
+    pub(crate) fn body(self) -> Value {
+        if let Self::Approval(refusal) = self {
+            return refusal.body();
+        }
+        let (code, class, reason) = self.parts();
+        let mut reply = json!({"error": {"code": code, "class": class}});
+        if let Some(reason) = reason {
+            reply["error"]["reason"] = json!(reason);
+        }
+        reply
+    }
+}
+
+/// The caller supplies authority from its admitted route, never from request parameters.
+pub(crate) trait RecoveryRoute: Sync {
+    fn actor(&self) -> RecoveryChangeActor;
+    fn while_live<T>(&self, action: impl FnOnce() -> T) -> Option<T>;
+    async fn confirm(&self, summary: &'static str, method: &'static str) -> Result<(), Refusal>;
+}
+
+pub(crate) struct DesktopRoute<'a> {
+    pub(crate) routes: &'a RouteEpochs,
+    pub(crate) bind: &'a operator_admission::OperatorBind,
+    pub(crate) header: EnvelopeHeader,
+    pub(crate) confirmation: Option<&'a dyn OperatorConfirmation>,
+}
+
+impl RecoveryRoute for DesktopRoute<'_> {
+    fn actor(&self) -> RecoveryChangeActor {
+        RecoveryChangeActor::AlfonsoDesktop
+    }
+
+    fn while_live<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.bind.while_live(&self.routes.0, action)
+    }
+
+    async fn confirm(&self, summary: &'static str, method: &'static str) -> Result<(), Refusal> {
+        let prompt = OperatorConfirmRequest::new(summary, self.header.channel, self.header.epoch);
+        desktop_confirm::confirm_desktop(self.confirmation, prompt, method)
+            .await
+            .map_err(Refusal::Approval)
+    }
+}
+
+pub(crate) fn desktop_reply(result: Result<Value, Refusal>) -> Option<Value> {
+    match result {
+        Err(Refusal::RouteClosed) => None,
+        other => Some(other.unwrap_or_else(Refusal::body)),
     }
 }
 
@@ -93,46 +158,55 @@ pub(crate) async fn prepare(
     else {
         return Some(Refusal::InvalidParams.body());
     };
-    let Some(data_dir) = admin.login_data_dir().map(Path::to_path_buf) else {
-        return Some(Refusal::Store.body());
+    let route = DesktopRoute {
+        routes,
+        bind,
+        header,
+        confirmation: admin.desktop_confirmation(),
     };
+    desktop_reply(prepare_request(surface, routes, admin.login_data_dir(), &route, replace).await)
+}
+
+pub(crate) async fn prepare_request(
+    surface: &ReadSurface,
+    routes: &RouteEpochs,
+    data_dir: Option<&Path>,
+    route: &impl RecoveryRoute,
+    replace: bool,
+) -> Result<Value, Refusal> {
+    let data_dir = data_dir.ok_or(Refusal::Store)?.to_path_buf();
     let store = Arc::clone(surface.store());
     let read = Arc::clone(&store);
-    let baseline = match blocking_task(move || preflight(&read, &data_dir, replace))
+    let baseline = blocking_task(move || preflight(&read, &data_dir, replace))
         .await
-        .unwrap_or(Err(Refusal::Store))
-    {
-        Ok(baseline) => baseline,
-        Err(refusal) => return Some(refusal.body()),
-    };
+        .unwrap_or(Err(Refusal::Store))?;
 
-    bind.while_live(&routes.0, || ())?;
+    route.while_live(|| ()).ok_or(Refusal::RouteClosed)?;
     let summary = match &baseline {
         RecoveryBaseline::NoKey => "Create a recovery key for this vault",
         RecoveryBaseline::Readable(_) => "Replace this vault's recovery key",
         RecoveryBaseline::Unreadable(_) => "Replace this vault's unreadable recovery key",
     };
-    let prompt = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
-    if let Err(refusal) =
-        desktop_confirm::require_confirmation(admin.desktop_confirmation(), prompt, PREPARE).await
-    {
-        return Some(refusal);
-    }
+    route.confirm(summary, PREPARE).await?;
 
-    let checked = blocking_task(move || {
+    let (baseline, key) = blocking_task(move || {
         check_baseline(&store, &baseline)?;
         let key = generate_recovery_key().map_err(|_| Refusal::Store)?;
         Ok((baseline, key))
     })
     .await
-    .unwrap_or(Err(Refusal::Store));
-    let (baseline, key) = match checked {
-        Ok(checked) => checked,
-        Err(refusal) => return Some(refusal.body()),
-    };
-    bind.while_live(&routes.0, || {
-        prepare_reply(routes, key, replace, baseline).unwrap_or_else(Refusal::body)
-    })
+    .unwrap_or(Err(Refusal::Store))?;
+    route
+        .while_live(|| {
+            prepare_reply(
+                routes,
+                key,
+                replace,
+                baseline,
+                CreateSurface::for_actor(route.actor()),
+            )
+        })
+        .ok_or(Refusal::RouteClosed)?
 }
 
 fn confirmed_exists(data_dir: &Path) -> Result<bool, Refusal> {
@@ -167,6 +241,7 @@ fn prepare_reply(
     key: RecoveryKey,
     replace: bool,
     baseline: RecoveryBaseline,
+    surface: CreateSurface,
 ) -> Result<Value, Refusal> {
     let mut id = [0; 16];
     SystemRandom::new()
@@ -183,7 +258,7 @@ fn prepare_reply(
     let words = encode_words(&key);
     routes
         .create_requests()
-        .insert(request_id.clone(), key, replace, baseline)
+        .insert(request_id.clone(), key, replace, baseline, surface)
         .map_err(|_| Refusal::Store)?;
     Ok(json!({"request_id": request_id, "words": words.expose(),
         "recovery_key_id": recovery_key_id, "expires_at_ms": expires_at_ms}))
@@ -214,7 +289,7 @@ fn check_baseline(store: &EncryptedStore, baseline: &RecoveryBaseline) -> Result
     Ok(())
 }
 
-fn is_key_id(id: &str) -> bool {
+pub(crate) fn is_key_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -222,7 +297,7 @@ fn confirm_ids(params: &Value) -> Option<(&str, &str)> {
     let object = params.as_object().filter(|object| object.len() == 2)?;
     let request = object.get("request_id")?.as_str()?;
     let key = object.get("recovery_key_id")?.as_str()?;
-    (is_key_id(request) && is_key_id(key)).then_some((request, key))
+    Some((request, key))
 }
 
 pub(crate) async fn confirm(
@@ -237,16 +312,46 @@ pub(crate) async fn confirm(
     let Some((request_id, expected_id)) = confirm_ids(params) else {
         return Some(Refusal::InvalidParams.body());
     };
-    let Some(request) = routes.create_requests().take(request_id) else {
-        return Some(Refusal::RequestUnknown.body());
+    let route = DesktopRoute {
+        routes,
+        bind,
+        header,
+        confirmation: admin.desktop_confirmation(),
     };
+    desktop_reply(
+        confirm_request(
+            surface,
+            routes,
+            admin.login_data_dir(),
+            &route,
+            request_id,
+            expected_id,
+        )
+        .await,
+    )
+}
+
+pub(crate) async fn confirm_request(
+    surface: &Arc<ReadSurface>,
+    routes: &Arc<RouteEpochs>,
+    data_dir: Option<&Path>,
+    route: &impl RecoveryRoute,
+    request_id: &str,
+    expected_id: &str,
+) -> Result<Value, Refusal> {
+    if !is_key_id(request_id) || !is_key_id(expected_id) {
+        return Err(Refusal::InvalidParams);
+    }
+    let actor = route.actor();
+    let request = routes
+        .create_requests()
+        .take(request_id, CreateSurface::for_actor(actor))
+        .ok_or(Refusal::RequestUnknown)?;
     let id = recovery_key_id(&request.key);
     if id != expected_id {
-        return Some(Refusal::KeyMismatch.body());
+        return Err(Refusal::KeyMismatch);
     }
-    let Some(data_dir) = admin.login_data_dir().map(Path::to_path_buf) else {
-        return Some(Refusal::Store.body());
-    };
+    let data_dir = data_dir.ok_or(Refusal::Store)?.to_path_buf();
 
     #[cfg(test)]
     if let Some(hook) = &routes.confirm_hooks().before_handoff {
@@ -254,38 +359,39 @@ pub(crate) async fn confirm(
     }
     let surface = Arc::clone(surface);
     let task_routes = Arc::clone(routes);
-    let task = bind.while_live(&routes.0, || {
-        tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some(hook) = &task_routes.confirm_hooks().before_lock {
-                hook();
-            }
-            let _guard = task_routes
-                .recovery_change_lock()
-                .lock()
-                .map_err(|_| Refusal::Store)?;
-            let change = if request.replace {
-                RecoveryChange::Replaced
-            } else {
-                RecoveryChange::Created
-            };
-            keep_key(
-                &surface,
-                &task_routes,
-                &data_dir,
-                &request.key,
-                &request.baseline,
-                change,
-                &id,
-            )?;
-            Ok(json!({"recovery_key_id": id}))
+    let task = route
+        .while_live(|| {
+            tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                if let Some(hook) = &task_routes.confirm_hooks().before_lock {
+                    hook();
+                }
+                let _guard = task_routes
+                    .recovery_change_lock()
+                    .lock()
+                    .map_err(|_| Refusal::Store)?;
+                let change = if request.replace {
+                    RecoveryChange::Replaced
+                } else {
+                    RecoveryChange::Created
+                };
+                keep_key(
+                    &surface,
+                    &task_routes,
+                    &data_dir,
+                    &request.key,
+                    &request.baseline,
+                    change,
+                    KeepAudit {
+                        actor,
+                        files: &request.files,
+                    },
+                )?;
+                Ok(json!({"recovery_key_id": id}))
+            })
         })
-    })?;
-    Some(
-        task.await
-            .unwrap_or(Err(Refusal::Store))
-            .unwrap_or_else(Refusal::body),
-    )
+        .ok_or(Refusal::RouteClosed)?;
+    task.await.unwrap_or(Err(Refusal::Store))
 }
 
 pub(crate) fn require_lease(store: &EncryptedStore) -> Result<(), Refusal> {
@@ -296,6 +402,11 @@ pub(crate) fn require_lease(store: &EncryptedStore) -> Result<(), Refusal> {
     }
 }
 
+pub(crate) struct KeepAudit<'a> {
+    pub(crate) actor: RecoveryChangeActor,
+    pub(crate) files: &'a [RecoveryFileKind],
+}
+
 /// Keep a recovery key while the caller holds the recovery change lock.
 pub(crate) fn keep_key(
     surface: &ReadSurface,
@@ -304,7 +415,7 @@ pub(crate) fn keep_key(
     key: &RecoveryKey,
     baseline: &RecoveryBaseline,
     change: RecoveryChange,
-    id: &str,
+    audit: KeepAudit<'_>,
 ) -> Result<(), Refusal> {
     let store = surface.store();
     require_lease(store)?;
@@ -314,7 +425,15 @@ pub(crate) fn keep_key(
     }
     require_lease(store)?;
     let mut heal_detail = None;
-    let result = stage_and_commit(store, routes, data_dir, key, change, id, &mut heal_detail);
+    let result = stage_and_commit(
+        store,
+        routes,
+        data_dir,
+        key,
+        change,
+        audit,
+        &mut heal_detail,
+    );
     let no_key = no_key_detail(data_dir);
     let result = require_lease(store).and(result);
     surface.update_recovery_health_details(no_key, heal_detail, result.is_ok());
@@ -327,7 +446,7 @@ fn stage_and_commit(
     data_dir: &Path,
     key: &RecoveryKey,
     change: RecoveryChange,
-    id: &str,
+    audit: KeepAudit<'_>,
     heal_detail: &mut Option<&'static str>,
 ) -> Result<(), Refusal> {
     if store.stage_recovery_key(change, key).is_err() {
@@ -353,7 +472,10 @@ fn stage_and_commit(
     }
 
     require_lease(store)?;
-    if store.confirm_recovery_key(ACTOR).is_err() {
+    if store
+        .confirm_recovery_key_with_files(audit.actor, audit.files)
+        .is_err()
+    {
         require_lease(store)?;
         #[cfg(test)]
         if let Some(hook) = &_routes.confirm_hooks().before_heal {
@@ -361,7 +483,7 @@ fn stage_and_commit(
         }
         require_lease(store)?;
         *heal_detail = store
-            .heal_recovery(data_dir, ACTOR)
+            .heal_recovery_with_files(data_dir, audit.actor, audit.files)
             .err()
             .map(|error| error.health_detail());
         require_lease(store)?;
@@ -376,7 +498,7 @@ fn stage_and_commit(
             .read_confirmed_recovery_key()
             .map_err(|_| Refusal::Unfinished)?;
         require_lease(store)?;
-        if kept.as_ref().map(recovery_key_id).as_deref() != Some(id) {
+        if kept.as_ref().map(recovery_key_id).as_deref() != Some(recovery_key_id(key).as_str()) {
             return Err(Refusal::Store);
         }
     }
@@ -391,6 +513,10 @@ fn stage_and_commit(
 
 #[cfg(test)]
 mod tests {
+    mod file_choice {
+        include!("../tests/support/recovery_file_choice.rs");
+    }
+
     mod status_tests {
         include!("../tests/support/recovery_status.rs");
     }
@@ -747,7 +873,9 @@ mod tests {
             };
             approve(expect_prompt(prompts, &mut replies, summary, 1).await);
             let prepared = result(replies, 1).await;
-            assert!(confirm_ids(&params(&prepared)).is_some());
+            let confirm = params(&prepared);
+            let (request, key) = confirm_ids(&confirm).expect("prepare returns both ids");
+            assert!(is_key_id(request) && is_key_id(key));
             assert!(prepared["expires_at_ms"].as_u64().is_some());
             prepared
         }

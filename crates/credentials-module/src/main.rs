@@ -76,6 +76,7 @@ mod read_surface;
 mod recovery_change_lock;
 mod recovery_create_route;
 mod recovery_create_table;
+mod recovery_file_route;
 mod recovery_import_route;
 mod recovery_passkey_phone;
 mod recovery_passkey_route;
@@ -277,6 +278,11 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ),
     (recovery_create_route::PREPARE, "Prepare a recovery key"),
     (recovery_create_route::CONFIRM, "Keep a recovery key"),
+    (
+        recovery_file_route::PASSWORD_FILE_CREATE,
+        "Make a password recovery file",
+    ),
+    (recovery_file_route::KEY_WORDS, "Show recovery key words"),
     (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
     (
@@ -577,6 +583,7 @@ struct RouteEpochs(
     recovery_create_table::CreateRequests,
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
+    #[cfg(test)] recovery_file_route::FileHooks,
     Arc<Semaphore>,
 );
 
@@ -590,6 +597,8 @@ impl Default for RouteEpochs {
             Default::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
+            #[cfg(test)]
             Default::default(),
             #[cfg(test)]
             Default::default(),
@@ -625,6 +634,11 @@ impl RouteEpochs {
     #[cfg(test)]
     fn import_hooks(&self) -> &recovery_import_route::ImportHooks {
         &self.9
+    }
+
+    #[cfg(test)]
+    fn file_hooks(&self) -> &recovery_file_route::FileHooks {
+        &self.10
     }
 
     fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
@@ -1821,6 +1835,8 @@ async fn handle_frame(
                         | recovery_passkey_route::SEAL
                         | recovery_create_route::PREPARE
                         | recovery_create_route::CONFIRM
+                        | recovery_file_route::PASSWORD_FILE_CREATE
+                        | recovery_file_route::KEY_WORDS
                         | recovery_import_route::IMPORT
                         | recovery_status_route::STATUS
                         | recovery_status_route::DISCARD
@@ -2429,6 +2445,8 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_passkey_route::SEAL
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
+                | recovery_file_route::PASSWORD_FILE_CREATE
+                | recovery_file_route::KEY_WORDS
                 | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
@@ -2980,6 +2998,26 @@ async fn serve_operator(
         recovery_create_route::prepare(surface, routes, header, bind, admin, &params).await
     } else if method == recovery_create_route::CONFIRM {
         recovery_create_route::confirm(surface, routes, header, bind, admin, &params).await
+    } else if method == recovery_file_route::PASSWORD_FILE_CREATE {
+        recovery_file_route::password_file(
+            store,
+            routes,
+            header,
+            bind,
+            admin.desktop_confirmation(),
+            params,
+        )
+        .await
+    } else if method == recovery_file_route::KEY_WORDS {
+        recovery_file_route::key_words(
+            store,
+            routes,
+            header,
+            bind,
+            admin.desktop_confirmation(),
+            &params,
+        )
+        .await
     } else if method == recovery_import_route::IMPORT {
         recovery_import_route::serve(surface, routes, header, bind, admin, params).await
     } else if matches!(
@@ -4309,6 +4347,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_confirm".into(), description: Some("Keep a prepared recovery key in this vault.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.key_words".into(), description: Some("Show the words of this vault's kept recovery key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
@@ -5167,6 +5207,11 @@ mod tests {
             ),
             ("recovery.key_create_prepare", "Prepare a recovery key"),
             ("recovery.key_create_confirm", "Keep a recovery key"),
+            (
+                "recovery.password_file_create",
+                "Make a password recovery file",
+            ),
+            ("recovery.key_words", "Show recovery key words"),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
             (
@@ -23706,6 +23751,8 @@ mod tests {
             hub_recovery_key,
             recovery_create,
             include_str!("recovery_import_route.rs"),
+            include_str!("recovery_file_route.rs"),
+            include_str!("recovery_passkey_route.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");

@@ -6,16 +6,35 @@ use std::{
 };
 
 pub(crate) use credentials_core::recovery::ConfirmedRecoveryKeyState as RecoveryBaseline;
-use credentials_core::recovery::RecoveryKey;
+use credentials_core::recovery::{RecoveryChangeActor, RecoveryFileKind, RecoveryKey};
 use tokio::sync::watch;
+
+use crate::recovery_create_route::Refusal;
 
 pub(crate) const CREATE_REQUEST_LIFETIME_LIMIT_MS: u64 = 600_000;
 const CREATE_REQUESTS_MAX: usize = 4;
+const CREATE_FILES_MAX: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CreateSurface {
+    Desktop,
+    Admin,
+}
+
+impl CreateSurface {
+    pub(crate) fn for_actor(actor: RecoveryChangeActor) -> Self {
+        match actor {
+            RecoveryChangeActor::RouteAdmin => Self::Admin,
+            _ => Self::Desktop,
+        }
+    }
+}
 
 pub(crate) struct CreateRequest {
     pub(crate) key: RecoveryKey,
     pub(crate) replace: bool,
     pub(crate) baseline: RecoveryBaseline,
+    pub(crate) files: Vec<RecoveryFileKind>,
     #[cfg(test)]
     lifetime: std::sync::Arc<()>,
 }
@@ -29,6 +48,7 @@ impl fmt::Debug for CreateRequest {
 #[derive(Debug)]
 struct Entry {
     id: String,
+    surface: CreateSurface,
     prepared_at: Instant,
     request: CreateRequest,
 }
@@ -42,7 +62,7 @@ impl Entry {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DuplicateRequestId;
 
-/// In-memory create requests shared by Alfonso Desktop routes, independent of passkey requests.
+/// In-memory create requests shared by the desktop and admin surfaces.
 /// The table owns each unclaimed key; recovery words are never stored here.
 pub(crate) struct CreateRequests {
     entries: Mutex<VecDeque<Entry>>,
@@ -92,6 +112,7 @@ impl CreateRequests {
         key: RecoveryKey,
         replace: bool,
         baseline: RecoveryBaseline,
+        surface: CreateSurface,
     ) -> Result<(), DuplicateRequestId> {
         let (prepared_at, mut entries) = self.lock_open();
         if entries.iter().any(|entry| entry.id == id) {
@@ -102,11 +123,13 @@ impl CreateRequests {
         }
         entries.push_back(Entry {
             id,
+            surface,
             prepared_at,
             request: CreateRequest {
                 key,
                 replace,
                 baseline,
+                files: Vec::new(),
                 #[cfg(test)]
                 lifetime: Default::default(),
             },
@@ -115,12 +138,70 @@ impl CreateRequests {
         Ok(())
     }
 
-    pub(crate) fn take(&self, id: &str) -> Option<CreateRequest> {
+    pub(crate) fn take(&self, id: &str, surface: CreateSurface) -> Option<CreateRequest> {
         let (_, mut entries) = self.lock_open();
-        let position = entries.iter().position(|entry| entry.id == id)?;
+        let position = entries
+            .iter()
+            .position(|entry| entry.id == id && entry.surface == surface)?;
         let entry = entries.remove(position)?;
         self.changed.send_replace(());
         Some(entry.request)
+    }
+
+    pub(crate) fn with_open<T>(
+        &self,
+        id: &str,
+        surface: CreateSurface,
+        action: impl FnOnce(&RecoveryKey, Duration) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let (now, entries) = self.lock_open();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == id && entry.surface == surface)
+            .ok_or(Refusal::RequestUnknown)?;
+        action(&entry.request.key, entry.deadline() - now)
+    }
+
+    fn with_file_slot<T>(
+        &self,
+        id: &str,
+        surface: CreateSurface,
+        action: impl FnOnce(&mut CreateRequest) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let (_, mut entries) = self.lock_open();
+        let entry = entries
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.surface == surface)
+            .ok_or(Refusal::RequestUnknown)?;
+        if entry.request.files.len() >= CREATE_FILES_MAX {
+            return Err(Refusal::FileLimitReached);
+        }
+        action(&mut entry.request)
+    }
+
+    pub(crate) fn copy_key_for_file(
+        &self,
+        id: &str,
+        surface: CreateSurface,
+    ) -> Result<RecoveryKey, Refusal> {
+        self.with_file_slot(id, surface, |request| {
+            Ok(RecoveryKey::new(*request.key.expose()))
+        })
+    }
+
+    /// Record the file only after the supplied action succeeds, before confirm can take the entry.
+    pub(crate) fn record_file<T>(
+        &self,
+        id: &str,
+        surface: CreateSurface,
+        kind: RecoveryFileKind,
+        action: impl FnOnce(&RecoveryKey) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        self.with_file_slot(id, surface, |request| {
+            let result = action(&request.key)?;
+            request.files.push(kind);
+            Ok(result)
+        })
     }
 
     pub(crate) fn sweep(&self, now: Instant) {
@@ -179,6 +260,7 @@ mod tests {
                 RecoveryKey::new([42; 32]),
                 false,
                 RecoveryBaseline::NoKey,
+                CreateSurface::Desktop,
             )
             .unwrap();
     }
@@ -225,7 +307,7 @@ mod tests {
 
         add(&requests, "fifth");
         assert_eq!(open_ids(&requests), ["second", "third", "fourth", "fifth"]);
-        assert!(requests.take("first").is_none());
+        assert!(requests.take("first", CreateSurface::Desktop).is_none());
         assert!(first.upgrade().is_none());
         assert!(second.upgrade().is_some());
     }
@@ -255,7 +337,7 @@ mod tests {
         let first = lifetime(&requests, "first");
         elapsed_ms.store(600_000, Ordering::Relaxed);
 
-        assert!(requests.take("first").is_none());
+        assert!(requests.take("first", CreateSurface::Desktop).is_none());
         assert!(first.upgrade().is_none());
     }
 
@@ -271,13 +353,14 @@ mod tests {
                 "fourth".into(),
                 RecoveryKey::new([43; 32]),
                 false,
-                RecoveryBaseline::NoKey
+                RecoveryBaseline::NoKey,
+                CreateSurface::Admin,
             ),
             Err(DuplicateRequestId)
         );
         assert_eq!(open_ids(&requests), ["first", "second", "third", "fourth"]);
         assert!(first.upgrade().is_some());
-        let fourth = requests.take("fourth").unwrap();
+        let fourth = requests.take("fourth", CreateSurface::Desktop).unwrap();
         assert!(fourth.key.expose() == &[42; 32]);
     }
 
@@ -291,12 +374,13 @@ mod tests {
                 RecoveryKey::new([87; 32]),
                 true,
                 RecoveryBaseline::Readable("previous-key-id".into()),
+                CreateSurface::Desktop,
             )
             .unwrap();
         let result = std::thread::scope(|scope| {
             let take = || {
                 gate.wait();
-                requests.take("request")
+                requests.take("request", CreateSurface::Desktop)
             };
             let first = scope.spawn(take);
             let second = scope.spawn(take);
@@ -320,13 +404,19 @@ mod tests {
         let decimal = format!("{:?}", key.expose());
         let hex = format!("{:x?}", key.expose());
         requests
-            .insert("id".into(), key, false, RecoveryBaseline::NoKey)
+            .insert(
+                "id".into(),
+                key,
+                false,
+                RecoveryBaseline::NoKey,
+                CreateSurface::Desktop,
+            )
             .unwrap();
         let entry_debug = format!("{:?}", requests.lock().front().unwrap());
         for debug in [
             format!("{requests:?}"),
             entry_debug,
-            format!("{:?}", requests.take("id").unwrap()),
+            format!("{:?}", requests.take("id", CreateSurface::Desktop).unwrap()),
         ] {
             assert!(
                 !debug.contains(words.expose().as_str()),

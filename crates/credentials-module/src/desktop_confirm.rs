@@ -61,8 +61,7 @@ fn admin_confirmation_refusal(error: ErrorBody) -> AdminConfirmRefusal {
             Some(reason @ ("route_closed" | "caller_cancelled" | "module_closed")),
         ) => reason,
         (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some(reason))
-            if (1..=MAX_CONFIRM_REASON_LEN).contains(&reason.len())
-                && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+            if valid_presence_reason(reason) =>
         {
             reason
         }
@@ -71,6 +70,11 @@ fn admin_confirmation_refusal(error: ErrorBody) -> AdminConfirmRefusal {
         _ => "provider_error",
     };
     AdminConfirmRefusal::Unavailable(unavailable.to_owned())
+}
+
+fn valid_presence_reason(reason: &str) -> bool {
+    (1..=MAX_CONFIRM_REASON_LEN).contains(&reason.len())
+        && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 #[cfg(test)]
@@ -203,13 +207,59 @@ pub(crate) async fn require_confirmation(
     request: OperatorConfirmRequest,
     method: &str,
 ) -> Result<(), Value> {
+    confirm_desktop(daemon, request, method)
+        .await
+        .map_err(DesktopConfirmRefusal::body)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DesktopConfirmRefusal {
+    Declined {
+        reason: String,
+        retry_after_ms: Option<u64>,
+    },
+    Unavailable(String),
+    Store,
+}
+
+impl DesktopConfirmRefusal {
+    pub(crate) fn parts(&self) -> (&'static str, &'static str, Option<&str>) {
+        match self {
+            Self::Declined { reason, .. } => ("approval_declined", "permanent", Some(reason)),
+            Self::Unavailable(reason) => ("approval_unavailable", "transient", Some(reason)),
+            Self::Store => ("store_error", "transient", None),
+        }
+    }
+
+    pub(crate) fn body(self) -> Value {
+        let (code, class, reason) = self.parts();
+        let mut reply = json!({"error": {"code": code, "class": class}});
+        if let Some(reason) = reason {
+            reply["error"]["reason"] = json!(reason);
+        }
+        if let Self::Declined {
+            retry_after_ms: Some(delay),
+            ..
+        } = self
+        {
+            reply["error"]["retry_after_ms"] = json!(delay);
+        }
+        reply
+    }
+}
+
+pub(crate) async fn confirm_desktop(
+    daemon: Option<&dyn OperatorConfirmation>,
+    request: OperatorConfirmRequest,
+    method: &str,
+) -> Result<(), DesktopConfirmRefusal> {
     let result = match daemon {
         Some(daemon) => daemon.confirm(request).await,
         None => Err(ConfirmFailure::Unavailable("unsupported_platform")),
     };
     let result = match result {
         Ok(reply) if reply.outcome == "confirmed" => Ok(()),
-        Ok(_) => Err(unavailable("provider_error")),
+        Ok(_) => Err(DesktopConfirmRefusal::Unavailable("provider_error".into())),
         Err(error) => Err(confirmation_refusal(method, error)),
     };
     let outcome = if result.is_ok() {
@@ -221,15 +271,11 @@ pub(crate) async fn require_confirmation(
     result
 }
 
-fn unavailable(reason: &str) -> Value {
-    json!({"error": {
-        "code": "approval_unavailable", "class": "transient", "reason": reason,
-    }})
-}
-
-fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> Value {
+fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> DesktopConfirmRefusal {
     let error = match failure {
-        ConfirmFailure::Unavailable(reason) => return unavailable(reason),
+        ConfirmFailure::Unavailable(reason) => {
+            return DesktopConfirmRefusal::Unavailable(reason.into())
+        }
         ConfirmFailure::Refused(error) => error,
     };
     let reason = error
@@ -245,41 +291,27 @@ fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> Value {
                 | "module_closed"),
             ),
         ) => {
-            let mut reply =
-                json!({"code": "approval_declined", "class": "permanent", "reason": reason});
-            if reason == "backoff" {
-                if let Some(delay) = error
-                    .detail
-                    .as_ref()
-                    .and_then(|body| body.get("retry_after_ms"))
-                    .and_then(Value::as_u64)
-                {
-                    reply["retry_after_ms"] = json!(delay);
-                }
+            let retry_after_ms = (reason == "backoff")
+                .then(|| error.detail.as_ref()?.get("retry_after_ms")?.as_u64())
+                .flatten();
+            DesktopConfirmRefusal::Declined {
+                reason: reason.into(),
+                retry_after_ms,
             }
-            json!({"error": reply})
         }
-        (
-            error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
-            Some(
-                reason @ ("no_presence"
-                | "timeout"
-                | "module_limit"
-                | "queue_full"
-                | "queue_wait"
-                | "provider_stuck"
-                | "unsupported_platform"
-                | "provider_error"),
-            ),
-        ) => unavailable(reason),
+        (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some(reason))
+            if valid_presence_reason(reason) =>
+        {
+            DesktopConfirmRefusal::Unavailable(reason.into())
+        }
         (
             code @ (error_codes::OPERATOR_SUMMARY_INVALID
             | error_codes::OPERATOR_REQUEST_NOT_PERMITTED),
             _,
         ) => {
             tracing::warn!(target: "approvals", operation = method, code, "daemon refused the vault's confirmation request");
-            SecretError::StoreError.body()
+            DesktopConfirmRefusal::Store
         }
-        _ => unavailable("provider_error"),
+        _ => DesktopConfirmRefusal::Unavailable("provider_error".into()),
     }
 }

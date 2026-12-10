@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
-        read_words, recovery_key_id, ExportFile, PasskeyFile, RecoveryChange, RecoveryKey,
-        RecoveryRowError,
+        read_words, recovery_key_id, ExportFile, PasskeyFile, RecoveryChange, RecoveryChangeActor,
+        RecoveryKey, RecoveryRowError,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -20,7 +20,7 @@ use crate::{
     federation::hub_recovery_key::FleetRecovery,
     operator_admission,
     read_surface::ReadSurface,
-    recovery_create_route::{keep_key, require_lease, Refusal},
+    recovery_create_route::{keep_key, require_lease, KeepAudit, Refusal},
     recovery_create_table::RecoveryBaseline,
     recovery_status_route, RouteEpochs,
 };
@@ -347,7 +347,10 @@ fn commit(
                 key,
                 baseline,
                 change,
-                expect_id,
+                KeepAudit {
+                    actor: RecoveryChangeActor::AlfonsoDesktop,
+                    files: &[],
+                },
             );
             require_lease(store)?;
             kept?;

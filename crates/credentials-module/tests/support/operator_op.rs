@@ -333,6 +333,8 @@ async fn claude_token_inventory_samples_are_recorded_through_handlers() {
             assert_eq!(result["token_ends_soon"], 1);
             assert_eq!(result["token_ends_soon_ids"], json!([DATED_ID]));
             historical_status_projection(&mut reply["result"]);
+        } else if filename == "connectors-list.json" {
+            crate::connectors::project_historical_inventory(&mut reply["result"]);
         }
         pin_sample(
             filename,

@@ -5064,21 +5064,24 @@ and the vault's health counts.
 |---|---|
 | `id`, `incarnation` | The credential id and its current incarnation. |
 | `kind` | `account`, `api_key` or `token_key`. |
-| `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
+| `name` | Catalog connector name, matched by the credential id before any `:<label>` suffix, without a trailing ` (API Key)` label. If no catalog connector name is available, use the Model Catalog name of the first matching stored provider id (in ascending order), then the credential id. Capped at 80 characters. The sign-in catalog keeps its full labels. |
+| `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
+| `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
+| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
-| `plan?` | `{tier, source}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. |
+| `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 
+Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
 
 Status maps `active` to `ok`, `needs_reauth` to `needs_sign_in` for accounts and
@@ -5125,8 +5128,13 @@ publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF
 Admission is rechecked before each watch snapshot; changing the phone setting Off
 ends an existing phone watch with the same `phone_access_off` refusal.
 
-Generated samples and their `SHA256SUMS` are in
-`crates/credentials-module/tests/vectors/connectors-v1/`. `inventory.json` includes
+The current inventory recording and its `SHA256SUMS` are in
+`crates/credentials-module/tests/vectors/connectors-v2/`. It shows an embeddings
+key, two individually labeled and dated OpenAI keys, recognized and unlisted
+plan tiers, and a retired key with a Model Catalog name.
+
+Earlier recordings and their `SHA256SUMS` remain in
+`crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes
 an Anthropic login with identity and plan, a refused OpenAI key with its reason,
 unmapped signed-out and damaged accounts, a home copy with its `home_computer`,
 and no row for the signing key. The Anthropic login and its copy carry
@@ -5134,10 +5142,10 @@ and no row for the signing key. The Anthropic login and its copy carry
 carries `embedding-provider` among its `groups`; the unmapped key carries `[]`.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other admitted
 shapes. The `*.refused.unstamped.json` samples record carrier refusals here and in § 16a.
-`gateway.metadata.json` shows the current gateway row beside a catalog API key;
+`gateway.metadata.json` shows the gateway metadata beside a catalog API key;
 `gateway.json` is the original recording without the added fields.
-`CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
-only the random watch epoch is normalized to the sample's fixed value.
+Both sets are tested through the real route handler. The v1 drift test projects
+the live rows back to the original display shape and fixes the random watch epoch.
 
 ## 16a. Plugins list and sign-in catalog (`enrollment.list`, `login.providers`)
 

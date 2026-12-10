@@ -93,6 +93,7 @@ impl EncryptedStore {
         let mut local = Vec::new();
         let schema_version = read_schema_version(conn)?;
         let token_end = metadata::token_ends_at_column(schema_version);
+        let provider_ids = metadata::provider_ids_column(schema_version);
         let mut stmt = conn.prepare(&format!(
             "SELECT credential_id, record_version, envelope, incarnation, state,
                 COALESCE((SELECT group_concat(category, ',') FROM (
@@ -100,7 +101,7 @@ impl EncryptedStore {
                     WHERE credential_id=credentials.credential_id ORDER BY category
                 )), ''),
                 (SELECT plan_tier FROM credential_plan_tiers WHERE credential_id=credentials.credential_id),
-                {token_end}
+                {token_end}, created_at_ms, {provider_ids}
              FROM credentials ORDER BY credential_id",
         ))?;
         let mut rows = stmt.query([])?;
@@ -157,8 +158,10 @@ impl EncryptedStore {
                 record: ConnectorRecordMetadata {
                     id,
                     incarnation,
+                    created_at_ms: row.get(8)?,
                     state,
                     categories,
+                    provider_ids: metadata::split_provider_ids(row.get(9)?),
                     kind,
                     identity: record.identity,
                     detected_plan: record.detected_plan,

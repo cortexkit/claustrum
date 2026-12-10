@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use credentials_core::{
     catalog::{connector_metadata, CatalogKeyKind, PROVIDER_CATALOG},
+    fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
     record::RecordIdentity,
     store::{Condition, EncryptedStore},
@@ -22,6 +23,29 @@ use crate::{
 
 const MAX_CONNECTOR_NAME_CHARS: usize = 80;
 const MAX_CONNECTOR_IDENTITY_BYTES: usize = 254;
+
+// (Model Catalog provider id, effective tier, display name)
+const PLAN_NAMES: &[(&str, &str, &str)] = &[
+    ("anthropic", "pro", "Pro"),
+    ("anthropic", "max_5x", "Max 5x"),
+    ("anthropic", "max_20x", "Max 20x"),
+    ("openai", "plus", "Plus"),
+    ("openai", "pro_100", "Pro Lite"),
+    ("openai", "pro_200", "Pro"),
+    ("openai", "pro_500", "Pro Max"),
+    ("google", "ultra_5x", "AI Ultra"),
+    ("xai", "premium", "Premium"),
+    ("meta", "power_usage", "Power usage"),
+    ("kimi-code-plan-global", "allegro", "Allegro"),
+    ("ollama-cloud", "free", "Free"),
+    ("opencode-go", "go", "Go"),
+];
+
+fn plan_name(provider_id: &str, tier: &str) -> Option<&'static str> {
+    PLAN_NAMES
+        .iter()
+        .find_map(|&(provider, tag, name)| (provider == provider_id && tag == tier).then_some(name))
+}
 
 pub(crate) fn is_op(method: &str) -> bool {
     matches!(method, "connectors.list" | "connectors.watch")
@@ -164,14 +188,10 @@ async fn answer_admission(
 fn category(groups: &[String], catalog: Option<&str>) -> Option<String> {
     for (names, category) in [
         (
-            &[
-                "llm-provider",
-                "llm-gateway",
-                "media-provider",
-                "embedding-provider",
-            ][..],
+            &["llm-provider", "llm-gateway", "media-provider"][..],
             "ai_models",
         ),
+        (&["embedding-provider"][..], "embeddings"),
         (&["web-search"][..], "search"),
         (&["cloud-infrastructure"][..], "infrastructure"),
         (&["connector"][..], "connector"),
@@ -183,10 +203,33 @@ fn category(groups: &[String], catalog: Option<&str>) -> Option<String> {
     catalog.map(str::to_owned)
 }
 
+struct ConnectorIdentity<'a> {
+    id: &'a str,
+    kind: &'a str,
+    incarnation: &'a str,
+    provider_ids: &'a [String],
+}
+
+fn catalog_connector_name(name: &str) -> &str {
+    name.strip_suffix(" (API Key)").unwrap_or(name)
+}
+
+fn model_catalog_name(provider_ids: &[String]) -> Option<&'static str> {
+    provider_ids.iter().find_map(|id| {
+        fusiform_providers()
+            .iter()
+            .find(|provider| &provider.id == id)
+            .map(|provider| provider.name.as_str())
+    })
+}
+
 fn row(
-    id: &str,
-    kind: &str,
-    incarnation: &str,
+    ConnectorIdentity {
+        id,
+        kind,
+        incarnation,
+        provider_ids,
+    }: ConnectorIdentity<'_>,
     groups: &[String],
     (state, reason): (&str, Option<String>),
     permissions: Vec<String>,
@@ -204,6 +247,10 @@ fn row(
     } else {
         connector_metadata(id)
     };
+    let name = name
+        .map(catalog_connector_name)
+        .or_else(|| model_catalog_name(provider_ids))
+        .unwrap_or(id);
     let key_kind = matches!(kind, "api_key" | "token_key");
     let status = match state {
         "active" => "ok",
@@ -224,10 +271,13 @@ fn row(
     setup.extend(extra_setup);
     let mut value = json!({
         "id":id, "kind":kind, "incarnation":incarnation,
-        "name":name.unwrap_or(id).chars().take(MAX_CONNECTOR_NAME_CHARS).collect::<String>(),
+        "name":name.chars().take(MAX_CONNECTOR_NAME_CHARS).collect::<String>(),
         "status":{"state":status}, "permissions":permissions,
         "setup":setup,
     });
+    if let Some(label) = id.splitn(3, ':').nth(2).filter(|label| !label.is_empty()) {
+        value["label"] = json!(label);
+    }
     if let Some(provider) = token_key {
         value["provider"] = json!(provider.key);
     }
@@ -280,19 +330,41 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     let inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;
-    let attach_provider = |row: &mut Value, id: &str, incarnation: &str, local: bool| {
+    let attach_provider = |row: &mut Value,
+                           id: &str,
+                           incarnation: &str,
+                           provider_ids: &[String],
+                           local: bool| {
         // Login adapters supply receiving hosts, not the Fusiform provider id.
-        let provider = project_inventory_provider(
-            id,
-            incarnation,
-            None,
-            &inventory.providers,
-            &inventory.gateways,
-        );
-        if let Some(id) = provider.fusiform_provider_id() {
+        let provider = (row["kind"] != "token_key").then(|| {
+            project_inventory_provider(
+                id,
+                incarnation,
+                None,
+                &inventory.providers,
+                &inventory.gateways,
+            )
+        });
+        let fusiform_id = provider
+            .as_ref()
+            .and_then(InventoryProviderProjection::fusiform_provider_id);
+        if let Some(id) = fusiform_id {
             row["fusiform_provider_id"] = json!(id);
         }
-        if let (true, InventoryProviderProjection::Gateway(gateway)) = (local, provider) {
+        if let Some(tier) = row["plan"]["tier"].as_str() {
+            let name = match provider.as_ref() {
+                Some(InventoryProviderProjection::Provider { catalog, .. })
+                    if catalog.catalogued =>
+                {
+                    fusiform_id.and_then(|id| plan_name(id, tier))
+                }
+                _ => provider_ids.iter().find_map(|id| plan_name(id, tier)),
+            };
+            if let Some(name) = name {
+                row["plan"]["name"] = json!(name);
+            }
+        }
+        if let (true, Some(InventoryProviderProjection::Gateway(gateway))) = (local, provider) {
             // The gateway validator matches this service to the stored provider id.
             if let Some((vendor, name)) = id.split(':').nth(1).and_then(|s| s.split_once("-gw-")) {
                 let settings = &gateway.settings;
@@ -310,22 +382,32 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     for entry in inventory.local {
         let record = entry.record;
         let mut value = row(
-            &record.id,
-            record.kind,
-            &record.incarnation,
+            ConnectorIdentity {
+                id: &record.id,
+                kind: record.kind,
+                incarnation: &record.incarnation,
+                provider_ids: &record.provider_ids,
+            },
             &record.categories,
             (record.state.as_str(), entry.auth_reason),
             entry.permissions,
             None,
         );
-        if record.kind != "token_key" {
-            attach_provider(&mut value, &record.id, &record.incarnation, true);
+        if let Some(added_at_ms) = record.created_at_ms {
+            value["added_at_ms"] = json!(added_at_ms);
         }
         labels(
             &mut value,
             &record.identity,
             record.plan_tier,
             record.detected_plan.as_ref(),
+        );
+        attach_provider(
+            &mut value,
+            &record.id,
+            &record.incarnation,
+            &record.provider_ids,
+            true,
         );
         if let Some(ends_at_ms) = record
             .token_ends_at_ms
@@ -339,9 +421,12 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     for entry in inventory.remote {
         let record = entry.record.record;
         let mut value = row(
-            &record.credential_id,
-            "account",
-            &record.incarnation,
+            ConnectorIdentity {
+                id: &record.credential_id,
+                kind: "account",
+                incarnation: &record.incarnation,
+                provider_ids: &entry.record.provider_ids,
+            },
             &entry.record.categories,
             (record.last_home_state.as_str(), entry.auth_reason),
             entry.permissions,
@@ -349,17 +434,19 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                 json!({"step":"home", "state":match record.last_fetch_outcome.as_deref() {None => "unknown", Some("ok") => "done", Some(_) => "needed"}, "where":"computer"}),
             ),
         );
-        attach_provider(
-            &mut value,
-            &record.credential_id,
-            &record.incarnation,
-            false,
-        );
+        value["added_at_ms"] = json!(record.created_at_ms);
         labels(
             &mut value,
             &record.identity,
             entry.record.plan_tier,
             record.detected_plan.as_ref(),
+        );
+        attach_provider(
+            &mut value,
+            &record.credential_id,
+            &record.incarnation,
+            &entry.record.provider_ids,
+            false,
         );
         attach_condition(&mut value, entry.condition);
         // A copy names the computer that holds the login, so the desktop can say where
@@ -381,4 +468,78 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
         reply["computer"] = json!(computer);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+pub(crate) fn project_historical_inventory(result: &mut Value) {
+    use sha2::{Digest, Sha256};
+
+    // Historical recordings predate the optional display fields. Preserve their
+    // row shape and hash while still testing the real handler and unchanged fields.
+    let rows = result["rows"].as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        let row = row.as_object_mut().unwrap();
+        row.remove("label");
+        row.remove("added_at_ms");
+        if let Some(plan) = row.get_mut("plan") {
+            plan.as_object_mut().unwrap().remove("name");
+        }
+    }
+    let version = format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap()));
+    result["version"] = json!(version);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use credentials_core::catalog::{API_KEY_PROVIDERS, LOGIN_PROVIDERS, TOKEN_KEY_PROVIDERS};
+
+    #[test]
+    fn connectors_catalog_names_strip_only_the_credential_kind() {
+        for provider in API_KEY_PROVIDERS {
+            let expected = match provider.key {
+                "openai" => "OpenAI",
+                "anthropic" => "Anthropic",
+                "google" => "Google AI Studio",
+                "xai" => "xAI",
+                _ => provider.display_name,
+            };
+            assert_eq!(
+                catalog_connector_name(provider.display_name),
+                expected,
+                "{}",
+                provider.key
+            );
+        }
+        for provider in LOGIN_PROVIDERS {
+            if let Some(name) = provider.connector_display_name {
+                assert_eq!(catalog_connector_name(name), name, "{}", provider.key);
+            }
+        }
+        for provider in TOKEN_KEY_PROVIDERS {
+            assert_eq!(
+                catalog_connector_name(provider.display_name),
+                provider.display_name,
+                "{}",
+                provider.key
+            );
+        }
+    }
+
+    #[test]
+    fn connectors_plan_names_refer_to_published_providers() {
+        let mut keys = std::collections::BTreeSet::new();
+        for &(id, tier, _) in PLAN_NAMES {
+            assert!(
+                fusiform_providers()
+                    .iter()
+                    .any(|provider| provider.id == id),
+                "{id}"
+            );
+            assert!(
+                keys.insert((id, tier)),
+                "duplicate plan name for {id}:{tier}"
+            );
+        }
+    }
 }

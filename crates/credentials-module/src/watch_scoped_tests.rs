@@ -912,7 +912,7 @@ mod scoped_watch {
         assert_eq!(connectors["result"]["version"], notices[&2]["version"]);
         let row = connectors["result"]["rows"].as_array().unwrap().iter()
             .find(|row| row["id"] == LONG_LIVED_ID).unwrap();
-        assert_eq!(row["plan"], json!({"tier":"max_5x","source":"detected"}));
+        assert_eq!(row["plan"], json!({"tier":"max_5x","source":"detected","name":"Max 5x"}));
     }
 
     #[tokio::test]

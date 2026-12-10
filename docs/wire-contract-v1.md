@@ -146,9 +146,9 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
-`recovery.derived_key`, both passkey recovery operations, and both desktop
-recovery-key creation operations use the same classified refusal shape
-(§ 19a, § 19b and § 19c).
+`recovery.derived_key`, both passkey recovery operations, and desktop
+recovery-key creation and import use the same classified refusal shape
+(§ 19a, § 19b, § 19c and § 19e).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
 `invalid_params`/`permanent` (§ 20 and § 21). Desktop carrier refusals use the
@@ -7975,6 +7975,147 @@ the id is still tracked.
 
 Pinned frame bodies and a seed-based ML-KEM transport example:
 [recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/).
+
+## 19e. Desktop recovery-key import (`recovery.key_import`)
+
+With the vault running, Alfonso's **Sign-ins & keys** can import the recovery
+key kept by the person's other computers. The app offers import when
+`recovery.status` (§ 19c) shows a non-null `fleet_recovery_key_id` different
+from `recovery_key_id` and `fleet_recovery_key_conflict: false`. A null local
+id can mean either no key or an unreadable kept key. The vault does not
+enforce that display rule or fetch the key from a peer. The person supplies
+the key, and the app supplies the id it expects.
+
+**Admission and frames.** As in § 19c, the daemon must have stamped the route
+`operator_app: alfonso-desktop` on a `Direct` bind with no Callosum identity,
+scope or federated scope (§ 20). Other routes get the classless
+`operator_carrier_required` route `Error` before parameter decoding. A
+captured bind that does not match the channel and live epoch, or a request
+that carries `enrollment_token` (even `null`), gets the uniform `not_found`.
+Send a route `Request` body with `method: "recovery.key_import"` and `params`.
+Success and classified refusals are `Response` bodies wrapped in `result`;
+refusals use `result.error.{code, class}` (including `invalid_params`) and
+never echo secret inputs. Approval refusals can carry extra fields as below.
+The vault drops a reply if its route's epoch has retired by delivery time.
+
+**Params.** Supply `expect_id` (32 lowercase hex characters) and exactly one
+of these sources. No other members are accepted.
+
+| Source | Members and limits |
+|---|---|
+| Recovery words | `words`: the 24-word phrase, at most 512 UTF-8 bytes. |
+| Password file | `password_file_b64url`: the bytes of a `ck auth recovery-key export` file, at most 16,384 bytes decoded. `password`: at most 4,096 UTF-8 bytes. |
+| Passkey file | `passkey_file_b64url`: the bytes of a § 19b file, at most 16,384 bytes decoded, whether sealed on the desktop (§ 19b) or phone (§ 19d). `prf_output_b64url`: the 32-byte PRF output (43 encoded characters) obtained by passing the file header's PRF-input bytes unchanged as WebAuthn PRF `eval.first`. |
+
+Every `_b64url` member is canonical unpadded RFC 4648 § 5 base64url. The
+vault bounds encoded lengths before allocating decode buffers and rejects
+padding, non-alphabet characters and nonzero trailing bits.
+
+**Order after admission.**
+
+1. Validate the params, including exact members, encodings and lengths.
+   Failure is `invalid_params`.
+2. Check for a pending recovery row. If one exists, return
+   `recovery_change_unfinished`; a failed read returns `store_error`.
+3. Open the source in memory without writing anything:
+   - Pass the whole `words` string to the terminal recovery word decoder
+     in one call. Its whitespace and case handling is unchanged; extra
+     input after the phrase is not ignored.
+   - Parse the password file before trying to take the daemon's single
+     password KDF permit. If the permit is held, return `recovery_busy`
+     without waiting. Otherwise open the file in a blocking task with the
+     password's UTF-8 bytes exactly as sent, without stripping line
+     terminators. The task holds the permit until the open returns, even if
+     the caller goes away, and releases it before any computer check.
+   - Parse the passkey file, then open it with the supplied PRF output.
+
+   A file that fails parsing (wrong length, tag or fixed password KDF
+   parameters) gives `recovery_file_invalid`. A word-decoding or file-open
+   failure gives `recovery_input_invalid`. File authentication cannot tell a
+   wrong password or PRF output from altered salt, nonce or ciphertext that
+   passed parsing.
+4. Compare the opened key's id with `expect_id`; a mismatch gives
+   `recovery_key_mismatch`. Never use the unauthenticated passkey file header
+   id for this comparison.
+5. Under the recovery change lock, check again for a pending row, then read
+   the confirmed key's baseline (no key, readable key id, or unreadable row
+   digest) and a status snapshot. A pending row gives
+   `recovery_change_unfinished`; a failed read gives `store_error`. If the
+   readable key already has id `expect_id`, return the snapshot without a
+   computer check or a write.
+6. On the still-live route, ask the supervisor for `operator.confirm` on
+   channel 0, with the summary for the baseline:
+   - No key: `Use your other computers' recovery key on this vault`
+   - Readable key: `Replace this vault's recovery key with your other computers' key`
+   - Unreadable key: `Replace this vault's unreadable recovery key with your other computers' key`
+
+   Only `confirmed` proceeds. The approval refusal mapping, including
+   `reason` and `retry_after_ms` where present, is the same as desktop
+   creation (§ 19c). Refusals at steps 1–5 never ask for confirmation, and
+   a refusal at step 6 writes nothing.
+7. Schedule the blocking commit task while the route is live. If the epoch
+   retires before scheduling, nothing is written; once scheduled, the task
+   runs to completion even if the route retires. Under the recovery change lock:
+   1. A writer fence the store has observed takes precedence over every
+      other commit outcome, including read-only exits, and gives
+      `recovery_change_unfinished`. This is the same lease guarantee as
+      desktop creation: a change of writer not yet observed by the store
+      is not detected, and wrap publication is not itself fenced.
+   2. Check again for a pending row; if one exists, return
+      `recovery_change_unfinished`. If the expected key is now confirmed,
+      skip the write and read status under the lock.
+      A failed status read on this path is `store_error`. If the confirmed
+      key is different, missing or unreadable, proceed to the baseline
+      check; other store read errors give `store_error`.
+   3. Recheck the whole step-5 baseline, including the digest for an
+      unreadable row. If it changed, return `recovery_key_changed`. Otherwise
+      use the desktop creation stage, wrap publication and confirm sequence
+      (§ 19c), including one publication retry and heal-and-reread on a
+      failed confirm. A failed stage or a heal that shows the key was not
+      kept gives `store_error`. If publication fails twice or the post-heal
+      read is inconclusive, return `recovery_change_unfinished`. If heal kept
+      the key, continue to the status read. Joining records
+      `recovery_key_imported`; replacing a readable or unreadable key records
+      `recovery_key_replaced`, both with actor `operator_app:alfonso-desktop`.
+      Replacement prunes obsolete wraps; a prune failure only logs a warning.
+   4. After a successful commit, read status before releasing the lock. A
+      read failure here gives `recovery_change_unfinished`, even if the key
+      was kept. Both commit success paths require status to show
+      `recovery_key_id == expect_id` and `recovery_change_pending: false`;
+      anything else gives `recovery_change_unfinished`.
+8. Return the snapshot in the `recovery.status` shape (§ 19c). The vault's
+   fleet fingerprint publisher can publish the new id without a restart.
+
+**Refusals.**
+
+| Code | Class | What the app does |
+|---|---|---|
+| `operator_carrier_required` | classless route `Error` | Start from the trusted Alfonso desktop route. |
+| `not_found` | `permanent` | Start again on a live route without `enrollment_token`. |
+| `invalid_params` | `permanent` | Correct the params before resending. |
+| `recovery_change_unfinished` | `transient` | Read status on the current vault process. If a change is pending, let restart heal it; offer Discard (§ 19c) if it remains pending. Resend according to the rule below. |
+| `recovery_file_invalid` | `permanent` | Ask for a valid file of the selected type. |
+| `recovery_input_invalid` | `permanent` | Ask for the correct words, password or recovery passkey; an altered file may need to be replaced. |
+| `recovery_busy` | `transient` | Retry later with backoff on a live route, without waiting for any other call's reply. |
+| `recovery_key_mismatch` | `permanent` | Ask for the key matching the expected id; do not silently accept the supplied key instead. |
+| `recovery_key_changed` | `permanent` | Refresh status and start over against the vault's current recovery state. |
+| `approval_declined` | `permanent` | Stop the flow and show `reason`; respect `retry_after_ms` if present. |
+| `approval_unavailable` | `transient` | Show `reason` and offer to retry when approval is available. |
+| `store_error` | `transient` | Offer to resend after the failure clears. The supervisor rejecting the check as invalid or not permitted also maps to `store_error`. |
+
+**Resend.** Resending is a state-based no-op only if the expected key is
+confirmed and there is no pending row (step 5). It is not request
+deduplication: the store's state, not the earlier reply, decides what happens.
+While a change is pending, steps 2 and 5 refuse with
+`recovery_change_unfinished` until a restart heals the change or it is
+discarded. If a different key or an unreadable row is confirmed, a resend
+requires a new confirmation to replace it. The app may resend after
+`store_error`, `recovery_change_unfinished` or `recovery_busy`. A busy refusal
+asked no computer check and wrote nothing; any route may hold the permit,
+and the retry starts again at step 1 without waiting for another reply.
+
+Pinned frame bodies:
+[recovery-import-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-import-desktop-v1/).
 
 ## 20. `operator.op` — desktop vault operations
 

@@ -5581,6 +5581,7 @@ mod error_class_tests {
             section("## 19a. Engram's recovery-copy key"),
             section("## 19b. Passkey recovery files"),
             section("## 19c. Desktop recovery-key creation"),
+            section("## 19e. Desktop recovery-key import"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
             section("## 22. Desktop key creation"),

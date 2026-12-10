@@ -1996,26 +1996,43 @@ fallback. Use the same fallback if phone approval is unavailable: stop the vault
 run `ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`, and
 start the module again as soon as the export finishes.
 
-To use a passkey file, you need the recovery passkey on a device with the Alfonso app.
-The desktop app stops the vault module before running `recover` or `import` and starts
-it again afterwards.
+### Import a recovery key from another computer
 
-To use the same recovery key on a second computer, start its provisioned vault and
-read `fleet_recovery_key_id` from `ck auth status --json` there. If no peers have reported,
-get the 32-hex id from `ck auth status` on the first vault instead. If
-`fleet_recovery_key_conflict` is `true`, confirm which recovery key you intend to use
-before importing. Stop the second vault's module, then run:
+**Live import on macOS.** Leave the destination vault running and open **Sign-ins & keys**
+in the Alfonso desktop app. The app offers import when the other computers agree on a
+recovery key id that differs from this vault's readable key id. A vault with no key or
+an unreadable key can also import. Enter the 24 words, choose a password-protected export
+and enter its password, or choose a passkey file and use its recovery passkey. The passkey
+file can have been made on the desktop or on a paired phone. The vault checks that the
+supplied key matches the other computers' id before asking you to approve the system prompt.
+If the key is already kept and no change is pending, the vault returns status without
+prompting or writing again.
+
+If the reply is lost or the app reports an unfinished change, keep your recovery material
+and check status. A matching `recovery_key_id` with `recovery_change_pending: false`
+means the import was kept. If a change is pending, let the vault heal it on restart. If
+it remains pending, you can discard the unfinished change from the app before trying
+again. See [the import wire contract](wire-contract-v1.md#19e-desktop-recovery-key-import-recoverykey_import)
+for the resend rules.
+
+**Offline import in a terminal or during setup.** For a terminal import, start the
+provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.
+If no peers have reported, get the 32-hex id from `ck auth status` on the first vault
+instead. If `fleet_recovery_key_conflict` is `true`, confirm which recovery key you intend
+to use before importing. Stop the destination vault's module, then run:
 
 ```sh
 ck auth recovery-key import --data-dir "$DATA_DIR" --expect-id "$RECOVERY_KEY_ID"
 ```
 
 Enter the words, or add `--recovery-file "$RECOVERY_FILE"` and enter its password.
-For a passkey file, use the Alfonso desktop app to import instead.
+For a passkey file, use the Alfonso desktop app (live import above, or offline setup
+using the passkey pipe described earlier).
 `--expect-id` is required: if the input's id does not match, import refuses without
-installing it. Use `--replace` only if you intend to change a recovery key already kept
-by the second vault. Successful import prints `imported <32 hex>`, or `unchanged <32 hex>`
-if the key is already kept and you specified `--replace`.
+installing it. Use `--replace` only if you intend to change a recovery key already kept by
+the destination vault. Successful import prints `imported <32 hex>`, or `unchanged <32 hex>`
+if the key is already kept and you specified `--replace`. When the app runs an offline
+`import` or `recover`, it stops the module first and starts it again afterwards.
 
 ### Restore the vault
 

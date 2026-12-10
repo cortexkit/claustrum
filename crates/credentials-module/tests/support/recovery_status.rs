@@ -7,6 +7,10 @@ use credentials_core::AuditEntry;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt::Write as _};
 
+mod import_samples {
+    include!("recovery_import_samples.rs");
+}
+
 const DISCARD_PROMPT: &str = "Discard this vault's unfinished recovery key change";
 const REPLACE_PROMPT: &str = "Replace this vault's unreadable recovery key";
 const SEAL_PROMPT: &str = "Make a recovery file that your passkey opens";

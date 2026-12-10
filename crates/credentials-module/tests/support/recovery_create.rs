@@ -206,14 +206,18 @@ impl Daemon {
     }
 
     pub async fn read_prompt(&mut self, route: Route, replace: bool) -> u64 {
-        let frame = read_frame_timeout(&mut self.peer).await;
-        assert_eq!(frame.header.ty, FrameType::Request);
-        assert_eq!((frame.header.channel, frame.header.epoch), (0, 0));
         let summary = if replace {
             "Replace this vault's recovery key"
         } else {
             "Create a recovery key for this vault"
         };
+        self.read_prompt_with_summary(route, summary).await
+    }
+
+    pub async fn read_prompt_with_summary(&mut self, route: Route, summary: &str) -> u64 {
+        let frame = read_frame_timeout(&mut self.peer).await;
+        assert_eq!(frame.header.ty, FrameType::Request);
+        assert_eq!((frame.header.channel, frame.header.epoch), (0, 0));
         let body: Value = serde_json::from_slice(&frame.body).unwrap();
         assert!(
             body == json!({

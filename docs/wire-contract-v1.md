@@ -7723,8 +7723,8 @@ admission:
    commit fails after publication, the live heal retries the keep with the
    same file rows. A startup heal has no in-memory file record and keeps only
    the key and its keep row. Confirm returns success only if the vault can
-   establish that the request's key was kept. A fenced-out writer leaves
-   settlement to the lease holder.
+   establish that the request's key was kept. A writer that has lost the
+   store's write lease leaves settlement to the process that now holds it.
    On successful replacement, the vault prunes old wraps; a prune failure
    does not invalidate the new key.
 

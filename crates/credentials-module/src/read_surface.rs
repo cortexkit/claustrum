@@ -5565,7 +5565,9 @@ mod error_class_tests {
         // A code table may list invalid_params (the agent-secrets table does, to show
         // its full refusal set), but only as a transport Error. A row presenting it as
         // an in-result code with a class would tell consumers to branch on it there.
-        // The listed exceptions really do answer invalid_params in the result.
+        // The listed sections are the exceptions: those operations really do answer
+        // invalid_params in the result, and their tables are pinned against the live
+        // code by their own sample tests.
         let section = |start: &str| {
             doc.split(start)
                 .nth(1)

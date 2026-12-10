@@ -24,6 +24,7 @@ use std::{
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::Duration,
 };
 
 const PASSWORD_PROMPT: &str = "Recovery export password (hidden): ";
@@ -347,6 +348,60 @@ fn export_password_accepts_12_scalars_and_refuses_11() {
 }
 
 #[test]
+fn recovery_export_json_accepts_1024_password_bytes_and_refuses_1025() {
+    let vault = Vault::initialized("json-password-bytes");
+    let key = vault.keep();
+    let id = recovery::recovery_key_id(&key);
+    let dest = vault.root.join("export.ckrec");
+    for (suffix, length, exit) in [("a", 1025, 25), ("", 1024, 0)] {
+        let password = Secret::new(format!("{}{suffix}", "é".repeat(512)));
+        assert_eq!(password.expose().len(), length);
+        let input = Secret::new(format!("{}\n", password.expose()));
+        let mut command = vault.export(&dest);
+        command.arg("--json");
+        let (status, screen, stdout) = terminal_cli::run_with_stdout(
+            command,
+            &[
+                (PASSWORD_PROMPT, input.expose().as_bytes(), true),
+                (CONFIRM_PROMPT, input.expose().as_bytes(), true),
+            ],
+            Duration::from_secs(30),
+        );
+        let screen = Secret::new(screen);
+        assert_eq!(status.code(), Some(exit));
+        assert!(screen.expose().contains(CONFIRM_PROMPT));
+        assert!(!screen.expose().contains(password.expose()));
+        if exit == 25 {
+            assert!(screen.expose().contains("refused: password_rejected"));
+            assert!(stdout.is_empty());
+            assert!(!dest.exists());
+            assert_eq!(vault.audit().len(), 1);
+        } else {
+            assert!(
+                stdout
+                    == format!(
+                        "{{\"recovery_key_id\":\"{id}\",\"path\":\"{}\"}}\n",
+                        dest.display()
+                    )
+                    .as_bytes()
+            );
+            let opened = recovery::read_export_file(&dest)
+                .unwrap()
+                .open(&password)
+                .unwrap();
+            assert!(
+                opened.expose() == key.expose(),
+                "export contains a different key"
+            );
+            let audit = vault.audit();
+            assert_eq!(audit.len(), 2);
+            assert_eq!(audit[1].op, AuditOp::RecoveryKeyExported.as_str());
+            assert_eq!(audit[1].actor, "offline-cli");
+        }
+    }
+}
+
+#[test]
 fn recovery_export_rejects_mismatched_password_bytes_without_audit() {
     let vault = Vault::initialized("mismatch");
     let _key = vault.keep();
@@ -365,20 +420,23 @@ fn recovery_export_rejects_mismatched_password_bytes_without_audit() {
 #[test]
 fn recovery_export_is_listed_in_offline_help() {
     let vault = Vault::new("help");
-    for (args, expected) in [
+    for (args, usage, note) in [
         (
             &["recovery-key", "--help"][..],
             "export   write a password-protected",
+            "Create and export work whether the vault module is running or stopped.",
         ),
         (
             &["recovery-key", "export", "--help"][..],
             "ck auth recovery-key export --to <path>",
+            "Use at least 12 Unicode scalar values and at most 1,024 UTF-8 bytes.",
         ),
     ] {
         let output = vault.command(args).output().unwrap();
         assert!(output.status.success());
         let page = String::from_utf8(output.stdout).unwrap();
-        assert!(page.contains(expected));
+        assert!(page.contains(usage));
+        assert!(page.contains(note));
         assert!(page.lines().all(|line| line.chars().count() <= 80));
     }
     assert!(!vault.data.exists());

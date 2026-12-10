@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// terminal echo to be disabled, so the harness cannot echo a value before the
 /// password widget has started reading it.
 pub fn run(command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, String) {
-    let (status, terminal, _) = run_terminal(command, steps, false, Duration::from_secs(8));
+    let (status, terminal, _) = run_terminal(command, steps, false, Duration::from_secs(8), |_| {});
     (status, terminal)
 }
 
@@ -23,7 +23,18 @@ pub fn run_with_stdout(
     steps: &[(&str, &[u8], bool)],
     deadline: Duration,
 ) -> (ExitStatus, String, Vec<u8>) {
-    run_terminal(command, steps, true, deadline)
+    run_terminal(command, steps, true, deadline, |_| {})
+}
+
+/// Change the fixture after an input prompt appears, but before answering it.
+#[allow(dead_code)] // Only tests that change a fixture during input need this driver.
+pub fn run_with_stdout_before_answer(
+    command: Command,
+    steps: &[(&str, &[u8], bool)],
+    deadline: Duration,
+    before_answer: impl FnMut(usize),
+) -> (ExitStatus, String, Vec<u8>) {
+    run_terminal(command, steps, true, deadline, before_answer)
 }
 
 fn run_terminal(
@@ -31,6 +42,7 @@ fn run_terminal(
     steps: &[(&str, &[u8], bool)],
     pipe_stdout: bool,
     timeout: Duration,
+    mut before_answer: impl FnMut(usize),
 ) -> (ExitStatus, String, Vec<u8>) {
     let (mut master_fd, mut slave_fd) = (-1, -1);
     // SAFETY: both output pointers are valid; optional arguments request defaults.
@@ -95,6 +107,7 @@ fn run_terminal(
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut step = 0;
+    let mut started = false;
     let mut written = 0;
     let mut prompt_start = 0;
     let mut status = None;
@@ -143,11 +156,16 @@ fn run_terminal(
                 true
             };
             if seen && echo_off {
+                if !started {
+                    before_answer(step);
+                    started = true;
+                }
                 match master.write(&answer[written..]) {
                     Ok(n) => {
                         written += n;
                         if written == answer.len() {
                             step += 1;
+                            started = false;
                             written = 0;
                             prompt_start = bytes.len();
                         }

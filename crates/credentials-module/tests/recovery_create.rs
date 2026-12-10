@@ -23,9 +23,10 @@ use credentials_core::{
 use rusqlite::{config::DbConfig, Connection};
 use std::{
     fs, io,
-    os::unix::fs::symlink,
+    os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::Duration,
 };
 
 const CREATE: &[&str] = &["recovery-key", "create"];
@@ -94,6 +95,38 @@ impl Vault {
     fn person(&self, args: &[&str]) -> (Option<i32>, Secret<String>) {
         let (status, screen) = terminal_cli::run(self.command_at(args, &self.key), &[]);
         (status.code(), Secret::new(screen))
+    }
+
+    fn create_to(
+        &self,
+        args: &[&str],
+        dest: &Path,
+        password: &Secret<String>,
+        before_answer: impl FnMut(usize),
+    ) -> (Option<i32>, Secret<String>, Vec<u8>) {
+        let mut command = self.command_at(args, &self.key);
+        command.arg("--to").arg(dest);
+        let input = Secret::new(format!("{}\n", password.expose()));
+        let (status, screen, stdout) = terminal_cli::run_with_stdout_before_answer(
+            command,
+            &[
+                (
+                    "Recovery export password (hidden): ",
+                    input.expose().as_bytes(),
+                    true,
+                ),
+                (
+                    "Confirm recovery export password (hidden): ",
+                    input.expose().as_bytes(),
+                    true,
+                ),
+            ],
+            Duration::from_secs(30),
+            before_answer,
+        );
+        let screen = Secret::new(screen);
+        assert!(!screen.expose().contains(password.expose()));
+        (status.code(), screen, stdout)
     }
 
     fn terminal_with_redirect(
@@ -564,6 +597,129 @@ fn recovery_create_and_replace_publish_the_shown_key_and_audit_only_public_ids()
         .any(|line| line == "recovery wrap missing for the current master key"));
 }
 
+#[test]
+fn recovery_create_to_keeps_the_file_key_and_audits_each_change() {
+    let vault = Vault::initialized("create-to-file");
+    let password = Secret::new("offline test password".into());
+    let dest = vault.root.join("new.ckrec");
+    let (exit, screen, stdout) = vault.create_to(
+        &["recovery-key", "create", "--replace", "--json"],
+        &dest,
+        &password,
+        |_| {},
+    );
+    assert_eq!(
+        exit,
+        Some(0),
+        "--replace must work on a keyless offline vault"
+    );
+    assert!(!screen.expose().contains("24 words"));
+    let old = recovery::read_export_file(&dest)
+        .unwrap()
+        .open(&password)
+        .unwrap();
+    let old_id = recovery::recovery_key_id(&old);
+    assert!(
+        stdout
+            == format!(
+                "{{\"recovery_key_id\":\"{old_id}\",\"path\":\"{}\"}}\n",
+                dest.display()
+            )
+            .as_bytes()
+    );
+    assert_eq!(
+        fs::metadata(&dest).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    vault.assert_keeps(&old, &old_id);
+
+    let wrap = vault.wrap_path();
+    let obsolete = wrap.with_file_name("master-key.0000000000000000.wrapped");
+    fs::copy(&wrap, &obsolete).unwrap();
+    let replacement = vault.root.join("replacement.ckrec");
+    let (exit, screen, stdout) = vault.create_to(REPLACE, &replacement, &password, |_| {});
+    assert_eq!(exit, Some(0));
+    assert!(screen
+        .expose()
+        .contains("Previous words and exported files still open backups"));
+    assert!(!screen.expose().contains("24 words"));
+    let new = recovery::read_export_file(&replacement)
+        .unwrap()
+        .open(&password)
+        .unwrap();
+    let id = recovery::recovery_key_id(&new);
+    assert_ne!(id, old_id);
+    assert!(stdout == format!("created {id}\nsaved {}\n", replacement.display()).as_bytes());
+    vault.assert_keeps(&new, &id);
+    assert!(!vault.wrap_opens(&old));
+    assert_eq!(fs::read_dir(wrap.parent().unwrap()).unwrap().count(), 1);
+    assert!(!obsolete.exists());
+
+    let audit = vault.audit();
+    assert_eq!(audit.len(), 4);
+    for (row, op, id) in [
+        (&audit[0], AuditOp::RecoveryKeyCreated, &old_id),
+        (&audit[1], AuditOp::RecoveryKeyExported, &old_id),
+        (&audit[2], AuditOp::RecoveryKeyReplaced, &id),
+        (&audit[3], AuditOp::RecoveryKeyExported, &id),
+    ] {
+        assert_eq!(row.op, op.as_str());
+        assert_eq!(row.payload_hash.as_deref(), Some(id.as_str()));
+        assert_eq!(row.actor, "offline-cli");
+        assert!(row.alarm);
+        assert_eq!(
+            row.alarm_reason.as_deref(),
+            Some(AlarmReason::AdminWrite.as_str())
+        );
+    }
+    let store = vault.store();
+    assert!(store
+        .live_recovery_status(&vault.data, (None, false))
+        .unwrap()
+        .password_file_made_at_ms
+        .is_some());
+    drop(store);
+    assert!(vault.output(&["verify-audit"]).status.success());
+}
+
+#[test]
+fn recovery_create_to_write_failure_leaves_the_previous_key_wrap_and_audit() {
+    let vault = Vault::initialized("create-to-failed-write");
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(0));
+    let (old, old_id) = recovery_output(&screen, None, false);
+    let wrap = vault.wrap_path();
+    let old_wrap = fs::read(&wrap).unwrap();
+    let obsolete = wrap.with_file_name("master-key.0000000000000000.wrapped");
+    fs::copy(&wrap, &obsolete).unwrap();
+    let (rows, audit) = (vault.rows(), vault.audit());
+    let password = Secret::new("offline test password".into());
+    let parent = vault.root.join("out");
+    let moved = vault.root.join("moved");
+    fs::create_dir(&parent).unwrap();
+    let dest = parent.join("key.ckrec");
+    let (exit, screen, stdout) = vault.create_to(REPLACE, &dest, &password, |step| {
+        if step == 1 {
+            // The path has passed preflight, but creating a file there must now fail.
+            fs::rename(&parent, &moved).unwrap();
+            fs::File::create(&parent).unwrap();
+        }
+    });
+    assert_eq!(exit, Some(27));
+    assert!(screen.expose().contains("no new recovery key was kept"));
+    assert!(stdout.is_empty());
+    assert!(!dest.exists());
+    assert!(!moved.join("key.ckrec").exists());
+    assert!(
+        vault.rows() == rows,
+        "file write failure changed recovery rows"
+    );
+    assert!(vault.audit() == audit);
+    assert_eq!(fs::read(wrap).unwrap(), old_wrap);
+    assert_eq!(fs::read(obsolete).unwrap(), old_wrap);
+    vault.assert_keeps(&old, &old_id);
+}
+
 #[derive(Clone, Copy)]
 enum Unfinished {
     OpenableWithInconclusiveRead,
@@ -852,8 +1008,56 @@ fn recovery_create_person_form_shows_numbered_words_then_saved() {
 }
 
 #[test]
-fn recovery_create_person_form_says_not_saved_when_the_commit_fails() {
-    let vault = Vault::initialized("person-not-saved");
+fn recovery_create_to_keeps_the_file_and_pending_change_when_export_audit_fails() {
+    let vault = Vault::initialized("create-to-audit-failure");
+    vault
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER cut BEFORE INSERT ON audit_log \
+         WHEN NEW.op = 'recovery_key_exported' \
+         BEGIN SELECT RAISE(ABORT, 'recovery export audit failure'); END;",
+        )
+        .unwrap();
+    let dest = vault.root.join("save.ckrec");
+    let password = Secret::new("offline test password".into());
+    let (exit, screen, stdout) = vault.create_to(CREATE, &dest, &password, |_| {});
+    assert_eq!(exit, Some(45));
+    assert!(stdout.is_empty());
+    let key = recovery::read_export_file(&dest)
+        .unwrap()
+        .open(&password)
+        .unwrap();
+    let id = recovery::recovery_key_id(&key);
+    assert!(screen.expose().contains(&format!(
+        "Keep the file at {} (recovery key {id})",
+        dest.display()
+    )));
+    assert!(vault.wrap_opens(&key));
+    let status = recovery::read_status(&vault.data).unwrap();
+    assert!(status.change_pending);
+    assert!(status.key_id.is_none());
+    assert!(
+        vault.audit().is_empty(),
+        "the failed export row must roll back the keep row"
+    );
+
+    vault
+        .connection()
+        .execute_batch("DROP TRIGGER cut")
+        .unwrap();
+    let (exit, _) = vault.person(CREATE);
+    assert_eq!(
+        exit,
+        Some(11),
+        "the next offline open heals before checking for an existing key"
+    );
+    vault.assert_keeps(&key, &id);
+    let audit = vault.audit();
+    assert_eq!(audit.len(), 1, "heal must not claim the file was made");
+    assert_eq!(audit[0].op, AuditOp::RecoveryKeyCreated.as_str());
+}
+
+fn refuse_confirmation(vault: &Vault) {
     // Confirming deletes the pending row, so this makes the commit fail after the
     // words are shown and the wrap is published.
     vault
@@ -864,19 +1068,68 @@ fn recovery_create_person_form_says_not_saved_when_the_commit_fails() {
              BEGIN SELECT RAISE(ABORT, 'recovery test cut'); END;",
         )
         .unwrap();
+}
+
+#[test]
+fn recovery_create_person_form_says_keep_words_after_published_confirm_failure() {
+    let vault = Vault::initialized("person-confirm-failure");
+    refuse_confirmation(&vault);
+    let (exit, screen) = vault.person(CREATE);
+    let mut lines = screen.expose().lines();
+    let (key, id) = person_key(&mut lines, "Your recovery key: 24 words");
+    assert!(!screen.expose().contains("Throw these words away"));
+    assert!(
+        !screen.expose().contains("Saved."),
+        "a failed confirmation printed a success line"
+    );
+    assert!(!lines.clone().any(|line| line.starts_with("done ")));
+    assert_eq!(exit, Some(45));
+    assert!(lines.any(|line| line.contains(&format!("Keep these words (recovery key {id})"))));
+    let status = recovery::read_status(&vault.data).unwrap();
+    assert!(status.change_pending);
+    assert!(status.key_id.is_none());
+    assert!(vault.wrap_opens(&key));
+
+    vault
+        .connection()
+        .execute_batch("DROP TRIGGER cut")
+        .unwrap();
+    let (exit, _) = vault.person(CREATE);
+    assert_eq!(exit, Some(11));
+    vault.assert_keeps(&key, &id);
+}
+
+#[test]
+fn recovery_create_lines_form_propagates_published_confirm_failure() {
+    let vault = Vault::initialized("lines-confirm-failure");
+    refuse_confirmation(&vault);
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(1));
+    let mut lines = screen.expose().lines().skip(2);
+    let (key, _) = shown_key(&mut lines);
+    assert!(lines.eq(["error: could not confirm the recovery key change"]));
+    assert!(vault.wrap_opens(&key));
+}
+
+#[test]
+fn recovery_create_person_form_says_not_saved_when_wrap_is_not_published() {
+    let vault = Vault::initialized("person-publish-failure");
+    let wrap = vault.wrap_path();
+    let folder = wrap.parent().unwrap();
+    fs::create_dir(folder).unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    // The writer cannot remove a directory at its temporary file name to publish the wrap.
+    let name = wrap.file_name().unwrap().to_str().unwrap();
+    fs::create_dir(folder.join(format!(".{name}.tmp"))).unwrap();
     let (exit, screen) = vault.person(CREATE);
     assert_eq!(exit, Some(1));
     let mut lines = screen.expose().lines();
     person_key(&mut lines, "Your recovery key: 24 words");
     assert!(
-        lines.eq(["Not saved: could not confirm the recovery key change. \
-         Throw these words away and run the command again."])
+        lines.eq(["Not saved: could not publish the master key wrap. \
+        Throw these words away and run the command again."])
     );
-    let conn = vault.read_only();
-    assert!(recovery::has_pending_recovery_key(&conn).unwrap());
-    assert!(recovery::read_recovery_key(&conn, &vault.master())
-        .unwrap()
-        .is_none());
+    assert!(!wrap.exists());
 }
 
 #[test]

@@ -22,8 +22,8 @@ use credentials_core::{
     usable::open_store_read_only,
 };
 use recovery::{
-    ExportFile, PasskeyFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey,
-    RecoveryRowError, PASSKEY_FILE_READ_CAP_BYTES, PASSKEY_FILE_TAG,
+    ExportFile, PasskeyFile, RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryFileKind,
+    RecoveryKey, RecoveryRowError, WrapRead, PASSKEY_FILE_READ_CAP_BYTES, PASSKEY_FILE_TAG,
 };
 use std::{
     fs::{self, File},
@@ -36,6 +36,7 @@ use std::{
 pub(super) const UNFINISHED_REPAIR: &str = "a recovery key change is unfinished: run \
     ck auth recovery-key create --replace --discard-pending";
 const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
+const MAX_EXPORT_PASSWORD_BYTES: usize = 1_024;
 const MAX_RECOVERY_STDIN_BYTES: usize = 4096;
 const PHONE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const PHONE_FALLBACK: &str = "Make a password file instead: stop the vault, then run ck auth recovery-key export --to <file>";
@@ -297,7 +298,8 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             A vault is required. If it is running, approve this computer's check;\n\
             with an explicit --data-dir, also pass --subc <connection-file>.\n\
             Without --to, stdout must be a terminal. It shows the 24 words once.\n\
-            With --to the vault must be running, and stdin must be a terminal.\n\
+            With --to, enter the password twice at a terminal on stdin. Use at least\n\
+            12 Unicode scalar values and at most 1,024 UTF-8 bytes.\n\
             If the save is uncertain, keep the words or file. Stop the vault and\n\
             wait for it to exit, start it, then run ck auth status to check the id.\n\
             --discard-pending requires --replace.\n\
@@ -309,10 +311,10 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         "recovery-key export" => {
             "ck auth recovery-key export --to <path> [--json]\n\n\
             \x20 --to <path>  new file outside the vault data directory\n\
-            \x20 --json       print the key id and path as JSON (running vault only)\n\n\
+            \x20 --json       print the key id and path as JSON\n\n\
             NOTES\n\
             A terminal on stdin is required. Enter the password twice, without echo.\n\
-            Use at least 12 characters (at most 1,024 UTF-8 bytes with a running vault).\n\
+            Use at least 12 Unicode scalar values and at most 1,024 UTF-8 bytes.\n\
             If the vault is running, approve this computer's check; with an explicit\n\
             --data-dir, also pass --subc <connection-file>.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
@@ -348,7 +350,8 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 create   create or replace a recovery key (words or password file)\n\
             \x20 export   write a password-protected recovery key file\n\
             \x20 import   use another vault's recovery key (prompt or stdin)\n\
-            \x20 passkey-file  ask your phone to make a recovery passkey file"
+            \x20 passkey-file  ask your phone to make a recovery passkey file\n\n\
+            Create and export work whether the vault module is running or stopped."
         }
     }
 }
@@ -783,12 +786,17 @@ fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
         }
         result => result?,
     };
-    if path.is_some() {
-        return Err(CliError::Usage(
-            "create --to requires a running vault".into(),
-        ));
-    }
     let change = preflight_change(&data_dir, replace, discard)?;
+    if let Some(path) = path {
+        return complete_create_to(
+            &data_dir,
+            &store,
+            change,
+            &path,
+            replace,
+            options.has_flag("--json"),
+        );
+    }
     complete_create(
         &data_dir,
         &store,
@@ -858,18 +866,21 @@ fn cmd_export(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
         }
         result => result?,
     };
-    if json {
-        return Err(CliError::Usage(
-            "export --json requires a running vault".into(),
-        ));
-    }
     let key = preflight_export(&data_dir, &store, &path)?;
     let password = prompt_export_password()?;
     finalize_export(&store, &key, &password, &path, |_| Ok(()))?;
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "exported {}", recovery::recovery_key_id(&key))
-        .and_then(|()| stdout.flush())
-        .map_err(output_failed)
+    write_receipt(
+        FileAction::Export,
+        &recovery::recovery_key_id(&key),
+        &path,
+        json,
+    )
+}
+
+fn new_export_destination(data_dir: &Path, path: &Path) -> Result<PathBuf, CliError> {
+    let path = export_destination(data_dir, path)?;
+    require_new_export_path(&path)?;
+    Ok(path)
 }
 
 fn export_destination(data_dir: &Path, path: &Path) -> Result<PathBuf, CliError> {
@@ -948,6 +959,11 @@ fn finalize_export(
         })
         .map_err(|_| CliError::Io("could not audit the recovery key export".into()))?;
     publish_export(path, &sealed, before)
+}
+
+fn create_file_write_failed() -> CliError {
+    RecoveryRefusal::ExportWriteFailed
+        .with_detail("could not write the file; no new recovery key was kept")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1167,6 +1183,7 @@ fn prompt_export_password() -> Result<Secret<String>, CliError> {
     let confirmation = hidden.password("Confirm recovery export password (hidden)", rejected)?;
     if password.expose().chars().count() < MIN_EXPORT_PASSWORD_SCALARS
         || password.expose() != confirmation.expose()
+        || password.expose().len() > MAX_EXPORT_PASSWORD_BYTES
     {
         return Err(rejected.into());
     }
@@ -1304,14 +1321,11 @@ const WORD_COLUMNS: usize = 4;
 /// Pad each word to the longest English BIP39 word so the columns stay aligned.
 const WORD_WIDTH: usize = 8;
 
-fn complete_create(
+fn prepare_offline_change(
     data_dir: &Path,
     store: &EncryptedStore,
     change: ChangePreflight,
-    output: CreateOutput,
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
-) -> Result<(), CliError> {
+) -> Result<(RecoveryChange, RecoveryKey), CliError> {
     if change.repair_pending {
         store
             .repair_pending_recovery_change(data_dir)
@@ -1321,12 +1335,51 @@ fn complete_create(
     }
     let key = recovery::generate_recovery_key()
         .map_err(|_| CliError::Io("could not generate a recovery key".into()))?;
-    let id = recovery::recovery_key_id(&key);
     let op = if change.confirmed {
         RecoveryChange::Replaced
     } else {
         RecoveryChange::Created
     };
+    Ok((op, key))
+}
+
+fn complete_create_to(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    change: ChangePreflight,
+    destination: &Path,
+    replace: bool,
+    json_output: bool,
+) -> Result<(), CliError> {
+    let path = new_export_destination(data_dir, destination)?;
+    let password = prompt_export_password()?;
+    let (op, key) = prepare_offline_change(data_dir, store, change)?;
+    let id = recovery::recovery_key_id(&key);
+    let sealed = recovery::seal_export_file(&key, &password)
+        .map_err(|_| CliError::Io("could not seal the recovery key export".into()))?;
+    drop(password);
+    // A failed file write must leave the vault as it was after any pending repair.
+    publish_export(&path, &sealed, |_| Ok(())).map_err(|_| create_file_write_failed())?;
+    stage_change(store, op, &key)
+        .and_then(|()| publish_wrap(data_dir, store, &key))
+        .and_then(|()| confirm_change(store, &[RecoveryFileKind::Password]))
+        .or_else(|error| settle_offline_keep(data_dir, &id, Some(&path), error))?;
+    if replace {
+        finish_replacement(data_dir, store, &mut io::stderr().lock())?;
+    }
+    write_receipt(FileAction::Create, &id, &path, json_output)
+}
+
+fn complete_create(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    change: ChangePreflight,
+    output: CreateOutput,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let (op, key) = prepare_offline_change(data_dir, store, change)?;
+    let id = recovery::recovery_key_id(&key);
     stage_change(store, op, &key)?;
 
     match output.form {
@@ -1341,12 +1394,25 @@ fn complete_create(
                 .map_err(output_failed)
         }
         CreateForm::Person => {
-            // Every failure from here up to the commit leaves shown words that open
-            // nothing, so the person is told to throw them away.
+            let not_saved = |error| CliError::RecoveryNotSaved(Box::new(error));
             show_for_person(&key, &id, output.replace, stdout, stderr)
                 .map_err(output_failed)
-                .and_then(|()| publish_change(data_dir, store, &key))
-                .map_err(|error| CliError::RecoveryNotSaved(Box::new(error)))?;
+                .map_err(not_saved)?;
+            let kept = match publish_wrap(data_dir, store, &key) {
+                Ok(()) => confirm_change(store, &[]),
+                Err(error) => {
+                    // A parent sync can fail after rename. Only a conclusive read
+                    // that the new key does not open the wrap makes the words disposable.
+                    match recovery::read_wrap_file(data_dir, store.key_id()) {
+                        Ok(WrapRead::Absent | WrapRead::Invalid) => return Err(not_saved(error)),
+                        Ok(WrapRead::Present(wrap)) if wrap.open(&key).is_err() => {
+                            return Err(not_saved(error));
+                        }
+                        _ => Err(error),
+                    }
+                }
+            };
+            kept.or_else(|error| settle_offline_keep(data_dir, &id, None, error))?;
             let saved = if output.replace {
                 "Saved. These words replace your old recovery key."
             } else {
@@ -1442,12 +1508,105 @@ fn publish_change(
     store: &EncryptedStore,
     key: &RecoveryKey,
 ) -> Result<(), CliError> {
+    publish_wrap(data_dir, store, key)?;
+    confirm_change(store, &[])
+}
+
+fn publish_wrap(
+    data_dir: &Path,
+    store: &EncryptedStore,
+    key: &RecoveryKey,
+) -> Result<(), CliError> {
     store
         .publish_recovery_wrap(data_dir, key)
-        .map_err(|_| CliError::Io("could not publish the master key wrap".into()))?;
+        .map_err(|_| CliError::Io("could not publish the master key wrap".into()))
+}
+
+fn confirm_change(store: &EncryptedStore, files: &[RecoveryFileKind]) -> Result<(), CliError> {
     store
-        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .confirm_recovery_key_with_files(RecoveryChangeActor::OfflineCli, files)
         .map_err(|_| CliError::Io("could not confirm the recovery key change".into()))
+}
+
+fn settle_offline_keep(
+    data_dir: &Path,
+    id: &str,
+    path: Option<&Path>,
+    error: CliError,
+) -> Result<(), CliError> {
+    match recovery::read_status(data_dir) {
+        Ok(status) if !status.unreadable => {
+            if status.key_id.as_deref() == Some(id) {
+                return Ok(());
+            }
+            if !status.change_pending {
+                return Err(copy_not_kept(error, path));
+            }
+        }
+        _ => {}
+    }
+    Err(keep_copy(id, path))
+}
+
+fn keep_copy(id: &str, path: Option<&Path>) -> CliError {
+    let what = match path {
+        Some(path) => format!("the file at {}", path.display()),
+        None => "these words".into(),
+    };
+    RecoveryRefusal::RecoveryOutcomeUnknown.with_detail(format!(
+        "Keep {what} (recovery key {id}). Stop the vault and wait for it to exit, \
+         start it again, then run `ck auth status`. Discard this copy only if status is \
+         readable, no change is pending, and the vault keeps no key or a different key."
+    ))
+}
+
+fn copy_not_kept(error: CliError, path: Option<&Path>) -> CliError {
+    let hint = match path {
+        Some(path) => format!(
+            "{} opens a key this vault does not keep and can be deleted.",
+            path.display()
+        ),
+        None => "Discard these words: they open a key this vault does not keep.".into(),
+    };
+    error.with_hint(hint)
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    Create,
+    Export,
+}
+
+fn write_receipt(
+    action: FileAction,
+    id: &str,
+    path: &Path,
+    json_output: bool,
+) -> Result<(), CliError> {
+    let mut stdout = io::stdout().lock();
+    if json_output {
+        #[derive(serde::Serialize)]
+        struct Receipt<'a> {
+            recovery_key_id: &'a str,
+            path: &'a Path,
+        }
+        serde_json::to_writer(
+            &mut stdout,
+            &Receipt {
+                recovery_key_id: id,
+                path,
+            },
+        )
+        .map_err(|error| output_failed(error.into()))?;
+        writeln!(stdout).map_err(output_failed)?;
+    } else {
+        match action {
+            FileAction::Create => writeln!(stdout, "created {id}\nsaved {}", path.display()),
+            FileAction::Export => writeln!(stdout, "exported {id}"),
+        }
+        .map_err(output_failed)?;
+    }
+    stdout.flush().map_err(output_failed)
 }
 
 fn finish_replacement(
@@ -1668,8 +1827,9 @@ mod tests {
     #[cfg(unix)]
     mod export_publication {
         use super::super::{
-            finalize_export, fs, io, CliError, EncryptedStore, ExportPhase, RecoveryKey,
-            RecoveryRefusal, Secret,
+            complete_create, finalize_export, fs, io, recovery, ChangePreflight, CliError,
+            CreateForm, CreateOutput, EncryptedStore, ExportPhase, RecoveryKey, RecoveryRefusal,
+            Secret,
         };
         use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
         use credentials_core::{
@@ -1727,6 +1887,85 @@ mod tests {
                     assert_eq!(row.payload_hash.as_deref(), Some(id.as_str()));
                 }
             }
+        }
+
+        #[test]
+        fn recovery_create_output_failure_before_publication_preserves_each_forms_error() {
+            struct BrokenOutput;
+
+            impl io::Write for BrokenOutput {
+                fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                }
+
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+
+            for (label, form) in [("person", CreateForm::Person), ("lines", CreateForm::Lines)] {
+                let fixture = ExportFixture::new(label);
+                let data_dir = fixture.db.parent().unwrap();
+                let result = complete_create(
+                    data_dir,
+                    &fixture.store,
+                    ChangePreflight {
+                        confirmed: false,
+                        repair_pending: false,
+                    },
+                    CreateOutput {
+                        replace: false,
+                        form,
+                    },
+                    &mut BrokenOutput,
+                    &mut io::sink(),
+                );
+                let error = result.unwrap_err();
+                let error = match (form, error) {
+                    (CreateForm::Person, CliError::RecoveryNotSaved(cause)) => *cause,
+                    (CreateForm::Lines, direct @ CliError::Io(_)) => direct,
+                    _ => panic!("wrong error for {label} output failure"),
+                };
+                assert!(
+                    matches!(error, CliError::Io(reason) if reason == "could not write recovery key output")
+                );
+                assert!(!data_dir.join("recovery").exists());
+                assert!(read_audit_read_only(&fixture.db, None).unwrap().is_empty());
+            }
+        }
+
+        #[test]
+        fn recovery_create_person_form_keeps_words_if_publish_failed_after_rename() {
+            let fixture = ExportFixture::new("after-rename");
+            let data_dir = fixture.db.parent().unwrap();
+            let _fault = recovery::inject_wrap_file_fault(
+                data_dir,
+                recovery::WrapFileFault::ParentSyncAfterRename,
+            );
+            let result = complete_create(
+                data_dir,
+                &fixture.store,
+                ChangePreflight {
+                    confirmed: false,
+                    repair_pending: false,
+                },
+                CreateOutput {
+                    replace: false,
+                    form: CreateForm::Person,
+                },
+                &mut io::sink(),
+                &mut io::sink(),
+            );
+            assert!(matches!(
+                result,
+                Err(CliError::Recovery {
+                    code: RecoveryRefusal::RecoveryOutcomeUnknown,
+                    ..
+                })
+            ));
+            let status = recovery::read_status(data_dir).unwrap();
+            assert!(status.change_pending);
+            assert!(status.key_id.is_none());
         }
 
         #[test]

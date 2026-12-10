@@ -1,9 +1,10 @@
 //! Recovery files and words from an authenticated running vault.
 
 use super::{
-    admin_client, export_destination, output_failed, prompt_export_password, publish_export,
-    recovery, require_new_export_path, resolve_subc_connection, resolver, show_for_person,
-    show_lines, AdminOpBody, CliError, CreateForm, CreateOutput, ExportFile, ParsedOptions,
+    admin_client, copy_not_kept, create_file_write_failed, keep_copy, new_export_destination,
+    output_failed, prompt_export_password, publish_export, recovery, require_new_export_path,
+    resolve_subc_connection, resolver, show_for_person, show_lines, write_receipt, AdminOpBody,
+    CliError, CreateForm, CreateOutput, ExportFile, FileAction as Action, ParsedOptions,
     RecoveryRefusal, ResolverConfig, RouteCommit, Secret, ADMIN_OP_SCHEMA_V2, URL_SAFE_NO_PAD,
 };
 use crate::{ApprovalRefusal, ADMIN_OP_SCHEMA_V1};
@@ -14,18 +15,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_EXPORT_PASSWORD_BYTES: usize = 1_024;
 const WAITING: &str = "waiting for this computer's check";
 const STOP_HINT: &str = "Stop the vault and run the command again.";
 const PREPARE: &str = "recovery.key_create_prepare";
 const FILE: &str = "recovery.password_file_create";
 const CONFIRM: &str = "recovery.key_create_confirm";
-
-#[derive(Clone, Copy)]
-enum Action {
-    Create,
-    Export,
-}
 
 impl Action {
     fn unusable(self) -> CliError {
@@ -82,9 +76,8 @@ impl Vault {
         let action = Action::Create;
         let file = destination
             .map(|path| {
-                let path = export_destination(&self.config.data_dir, path)?;
-                require_new_export_path(&path)?;
-                Ok::<_, CliError>((path, prompt_password()?))
+                let path = new_export_destination(&self.config.data_dir, path)?;
+                Ok::<_, CliError>((path, prompt_export_password()?))
             })
             .transpose()?;
 
@@ -152,7 +145,7 @@ impl Vault {
 
     pub(super) fn export(&self, path: &Path, json_output: bool) -> Result<(), CliError> {
         require_new_export_path(path)?;
-        let password = prompt_password()?;
+        let password = prompt_export_password()?;
         eprintln!("{WAITING}");
         let id = self.write_file(path, &password, None)?;
         write_receipt(Action::Export, &id, path, json_output)
@@ -197,8 +190,7 @@ impl Vault {
         }
         publish_export(path, bytes.expose(), |_| Ok(())).map_err(|_| {
             if create.is_some() {
-                RecoveryRefusal::ExportWriteFailed
-                    .with_detail("could not write the file; no new recovery key was kept")
+                create_file_write_failed()
             } else {
                 RecoveryRefusal::ExportWriteFailed.into()
             }
@@ -253,23 +245,8 @@ impl Vault {
             return Err(keep_copy(id, path));
         }
         let error = refused.ok_or_else(|| keep_copy(id, path))?;
-        let hint = match path {
-            Some(path) => format!(
-                "{} opens a key this vault does not keep and can be deleted.",
-                path.display()
-            ),
-            None => "Discard these words: they open a key this vault does not keep.".into(),
-        };
-        Err(error.with_hint(hint))
+        Err(copy_not_kept(error, path))
     }
-}
-
-fn prompt_password() -> Result<Secret<String>, CliError> {
-    let password = prompt_export_password()?;
-    if password.expose().len() > MAX_EXPORT_PASSWORD_BYTES {
-        return Err(RecoveryRefusal::PasswordRejected.into());
-    }
-    Ok(password)
 }
 
 fn take_secret(reply: &mut Value, member: &str) -> Option<Secret<String>> {
@@ -326,43 +303,4 @@ fn refusal(method: &str, message: String) -> CliError {
         _ => return CliError::RouteRefused(message),
     }
     .into()
-}
-
-fn keep_copy(id: &str, path: Option<&Path>) -> CliError {
-    let what = match path {
-        Some(path) => format!("the file at {}", path.display()),
-        None => "these words".into(),
-    };
-    RecoveryRefusal::RecoveryOutcomeUnknown.with_detail(format!(
-        "Keep {what} (recovery key {id}). Stop the vault and wait for it to exit, \
-         start it again, then run `ck auth status`. Discard this copy only if status is \
-         readable, no change is pending, and the vault keeps no key or a different key."
-    ))
-}
-
-fn write_receipt(action: Action, id: &str, path: &Path, json_output: bool) -> Result<(), CliError> {
-    let mut stdout = io::stdout().lock();
-    if json_output {
-        #[derive(serde::Serialize)]
-        struct Receipt<'a> {
-            recovery_key_id: &'a str,
-            path: &'a Path,
-        }
-        serde_json::to_writer(
-            &mut stdout,
-            &Receipt {
-                recovery_key_id: id,
-                path,
-            },
-        )
-        .map_err(|error| output_failed(error.into()))?;
-        writeln!(stdout).map_err(output_failed)?;
-    } else {
-        match action {
-            Action::Create => writeln!(stdout, "created {id}\nsaved {}", path.display()),
-            Action::Export => writeln!(stdout, "exported {id}"),
-        }
-        .map_err(output_failed)?;
-    }
-    stdout.flush().map_err(output_failed)
 }

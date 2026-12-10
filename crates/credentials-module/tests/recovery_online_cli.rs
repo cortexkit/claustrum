@@ -998,7 +998,7 @@ async fn recovery_online_creates_and_exports_against_running_authenticated_daemo
         )
         .await;
         assert_eq!(confirm.result()["recovery_key_id"], id);
-        // The real keep has committed, but the CLI only learns that from admin.status.
+        // The vault has kept the new recovery key, but the CLI learns that only from admin.status.
         drop(confirm);
         let status = relay(
             &rig,

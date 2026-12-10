@@ -2647,7 +2647,7 @@ this mapping:
 |---|---|---|
 | exactly `callosum-self` | ordinary callosum grants | ordinary callosum grants |
 | `fed-computer:<32 lowercase hex>` | refused principal | federation member channel |
-| exactly `fed-phone:<32 lowercase hex>` | no principal; legacy bearer behavior | phone channel only if `secret.phone_mapping` is also on; otherwise refused |
+| exactly `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | no principal; legacy bearer behavior | approver channel only if `secret.phone_mapping` is also on; otherwise refused |
 | any other `fed-` harness, including sim/unknown or malformed hex | refused | refused |
 | empty or any other harness | ordinary callosum grants | refused |
 
@@ -2681,9 +2681,9 @@ With the gate off, release-1 bearer-scoped reads remain possible even on a refus
 principal; that rollback boundary does not apply the access-token projection. Do not send
 handles or enrollment tokens to another vault.
 
-The phone setting defaults off and must stay off until callosum derives `fed-phone:`
-from the authenticated phone peer on **every call**, never from request params. An
-unreadable member gate never enables phone mapping, even when the phone setting is on.
+The phone setting defaults off and must stay off until Callosum derives `fed-phone:`
+or `fed-app:` from the authenticated peer on **every call**, never from request params.
+An unreadable member gate never enables approver mapping, even when the phone setting is on.
 
 ### Auth-mode HPKE and exact aad bytes
 
@@ -3166,9 +3166,9 @@ flow run can use one without waking an agent. Three kinds of caller reach this s
   `secret.request_flow_approval`, releases one with `secret.use` from a flow run, and
   revokes grants with `secret.revoke_flow_grants`. This is the only caller of those three
   operations, and the only caller whose `secret.use` serves a flow.
-* **A paired phone** (through callosum, harness `fed-phone:<fp>`) registers its keys,
-  deposits sealed secrets, approves or refuses use, lists and deletes secrets, and
-  revokes grants with the seven phone operations.
+* **A paired approver** (through Callosum, harness `fed-phone:<fp>` or `fed-app:<fp>`)
+  registers its keys, approves or refuses use, lists and deletes secrets, and revokes
+  grants. Only a phone can deposit keys or secrets.
 
 Agent secrets are separate from credentials and cannot be addressed by credential ids,
 handles, scoped lists, federation reads or transfers. The reserved `kem:secret-deposit:*`
@@ -3202,15 +3202,17 @@ with the caller, the gates or the stored state.
   `{"code":"permissions_operator_required","message":"permissions operations need reserved:cingulate or the local operator's direct route"}`.
 * **OCR**: the desktop carrier `Error` frame in [§ 20](#20-operatorop--desktop-vault-operations).
 
-The phone operations include `secret.phone_keys_register`, `secret.deposit_keys`,
+The paired-device operations include `secret.phone_keys_register`, `secret.deposit_keys`,
 `secret.deposit`, `key.deposit`, `connect.describe`, `secret.approve`,
 `manifest.approve`, `secret.list`, `secret.delete` and `secret.revoke_grant`.
+`secret.deposit` and `key.deposit` remain phone-only; an app route gets NF on those
+two writes, even with both keys registered. `secret.deposit_keys` is a shared read.
 `policy.approve_action` follows the same routing matrix,
 but also requires the exact `production` build mark on a phone route and admits a
 trusted desktop on the development path only while its switch is on (see
 [Approve a broker action](#approve-a-broker-action)).
 For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
-`access.approve`, `policy.approve_action` and `connect.describe`, a non-phone route
+`access.approve`, `policy.approve_action` and `connect.describe`, a non-approver route
 without the trusted desktop stamp gets the operator-carrier refusal (OCR) instead
 of uniform `not_found` (NF). Phone-gate refusals stay as shown.
 "Credential get" is `credential.get` with a valid `handle`;
@@ -3220,14 +3222,14 @@ Rows name the route principal and, for `reserved:callosum`, the opener harness. 
 is `federation.member_mapping`; phone setting is `secret.phone_mapping`. Each is On, Off or
 Unreadable (a store read that fails), so every row below covers all nine combinations.
 
-| Caller | Gates | Eight phone ops | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` |
+| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` |
 |---|---|---|---|---|---|---|---|
 | callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR |
-| callosum, `fed-phone:<32 lowercase hex>` | member On, phone On | served (phone preflight) | NF | POR | IP | NF | served, unless federated scope (POR) |
-| callosum, `fed-phone:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF |
-| callosum, `fed-phone:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF |
-| callosum, malformed `fed-phone:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
-| callosum, malformed `fed-phone:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | POR | IP | NF | served, unless federated scope (POR) |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
+| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
 | callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR |
 | callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
 | callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR |
@@ -3493,7 +3495,7 @@ replies, with one sample per mode; the `secret-home-desktop-v1` tag retains the 
 samples. The desktop sample tests record them through the real route handler with
 `CK_EMIT_SECRET_VECTORS=1`.
 
-### Ordered phone preflight and transaction admission
+### Ordered paired-device preflight and transaction admission
 
 The vault declares `peer-build/v1`. On `route.bind`, the daemon stamps
 `peer_build: "production"` only for Callosum sessions whose production app build
@@ -3512,6 +3514,17 @@ diagnostics and audit rows. A valid signature from an already registered key doe
 not replace the route mark, and a second route from the same fingerprint needs
 its own mark.
 
+A `fed-app:` route does not use the phone's build mark. Callosum records
+`approval_key_fingerprint` on its current `app` row after platform attestation or
+one confirmation on the desktop's own computer. The field is lowercase hex SHA-256
+of the raw uncompressed SEC1 approval public key (64 hex characters). To register,
+the sent key must match that field. On every signed answer, including a retry, the
+stored key must still match it for the same fingerprint and current pairing id.
+Requesting a `secret.delete` statement with `{name}` also requires that match.
+A missing or nonmatching proof is permanent `approval_key_unproven`; the vault
+writes nothing, including no pairing observation, request decision or audit row.
+Phones do not use this field.
+
 `secret.list`, `secret.home` and `secret.deposit_keys` remain available without the
 mark because they read inventory, home location or public deposit keys rather
 than grant authority. `secret.deposit` is unchanged: its authenticated Hybrid
@@ -3529,9 +3542,11 @@ they expose connector inventory, not signing authority or approvals.
    Error frames with no class, fixed content-free messages. Other exceeded limits use
    `limit_exceeded` result errors.
 2. Except for `deposit_keys`, perform an uncached `callosum.paired_devices_read` lookup
-   for `fed-phone:<fp>`. No answer/transient refusal gives `pairing_unavailable`; an absent
-   device gives `phone_not_registered`. Persist each answered pairing/absence observation
-   with its lookup time. `ck auth secret phone-gate status` performs no pairing lookup.
+   for the route identity (`fed-phone:<fp>` or `fed-app:<fp>`). No answer/transient
+   refusal gives `pairing_unavailable`; an absent device gives `phone_not_registered`.
+   Persist answered pairing/absence observations where the operation uses them;
+   refuse unproven app registrations and answers before writing an observation.
+   `ck auth secret phone-gate status` performs no pairing lookup.
 3. Except for `deposit_keys` and registration, require keys under the current
    `(fingerprint, pairing_id)`, otherwise `phone_not_registered`.
 4. Run operation checks and mutation in one serializing store write transaction. The
@@ -3552,7 +3567,7 @@ ULIDs. Hex is lowercase.
 
 #### `secret.phone_keys_register`
 
-Request `{deposit_pub, approval_pub}`: 64 hex characters for the X25519 deposit key, 130
+Both classes send `{deposit_pub, approval_pub}`: 64 hex characters for the X25519 deposit key, 130
 for an on-curve uncompressed SEC1 P-256 approval key. Reply `{status}`, `stored` or
 `already_stored`.
 
@@ -3569,7 +3584,7 @@ for an on-curve uncompressed SEC1 P-256 approval key. Reply `{status}`, `stored`
 Registration is create-only per pairing. An identical retry answers
 `{"status":"already_stored"}`. Different keys give `phone_key_conflict`, no chain row,
 and one best-effort `secret_use_refusal` diagnostic under `secret-phone|<fp>` with
-principal kind `phone`, id `fed-phone:<fp>`, detail `phone_key_conflict`.
+principal kind `phone`, id `fed-phone:<fp>` or `fed-app:<fp>`, detail `phone_key_conflict`.
 
 #### `secret.deposit_keys`
 
@@ -3681,10 +3696,10 @@ group; add it in Settings.
 
 #### `connect.describe`
 
-Send the closed object `{providers}` on the registered `fed-phone:` route or the
+Send the closed object `{providers}` on a registered `fed-phone:` or `fed-app:` route or the
 trusted desktop route (the same `operator_app` admission as `apikey.create`).
-On the phone, pairing, home-role and registration checks are the same as for
-`key.deposit`; the desktop checks its own vault without requiring phone keys or
+Paired routes check pairing, home role and registration; the trusted desktop
+checks its own vault without requiring paired-device keys or
 a local secrets home. Other routes cannot use this operation. There is no
 `connectors.connected` operation.
 
@@ -4503,9 +4518,10 @@ the message is fixed text and never echoes the request.
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |
-| `phone_not_registered` | `permanent` | result error | the phone is absent from callosum, or has no keys under its current pairing |
+| `phone_not_registered` | `permanent` | result error | the device is absent from Callosum, or has no keys under its current pairing |
 | `phone_not_attested` | `permanent` | result error | a key registration, secret approval/delete or manifest approval arrived without the route's production build mark |
 | `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) |
+| `approval_key_unproven` | `permanent` | result error | an app registration, signed approval or delete statement request has no matching Callosum proof for the current pairing's approval key |
 | `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, a different member or operation, or an incarnation that no longer exists |
 | `name_exists` | `permanent` | result error | a new deposit for a name that already has a record, corrupt included |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
@@ -4540,7 +4556,7 @@ material or its digest. Vault-global rows have no target.
 | `secret_local_programs_set` | offline-cli or route-admin | none | enabled (`true`/`false`) |
 | `ssh_key_agent_allow` | offline-cli or route-admin | signing credential id | keyed fingerprint of the resulting enrollment JSON |
 | `ssh_key_agent_deny` | offline-cli or route-admin | signing credential id | keyed fingerprint of JSON `null` |
-| `secret_phone_register` | fed-phone:<fp> | secret-phone\|<fp> | pairing_id, raw deposit_pub, raw approval_pub |
+| `secret_phone_register` | `fed-phone:<fp>` or `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, raw deposit_pub, raw approval_pub |
 | `secret_store` | fed-phone:<fp> | secret\|<name> | kind, incarnation, scope fields, deposit_id |
 | `secret_grant_expire` | vault | secret\|<name> | grant_id, incarnation, expires_at_ms (u64 LE) |
 
@@ -5025,12 +5041,12 @@ Both management operations are queries. `connectors.watch` additionally declares
 are the closed empty object `{}`; admitted callers with other parameters receive
 `invalid_params` on the Error lane. Admission precedes parameter decoding.
 
-Only the trusted desktop (§ 20), `reserved:cingulate`, and the phone route in the
+Only the trusted desktop (§ 20), `reserved:cingulate`, and the approver routes in the
 matrix above may read connectors.
 
-A phone bind must be `reserved:callosum`, have exactly `fed-phone:` plus 32 lowercase
-hex digits as its harness, and carry no `ScopeKind::Federated` stamp. It uses the
-same live member-mapping and phone-setting snapshot as the seven phone operations.
+An approver bind must be `reserved:callosum`, have exactly `fed-phone:` or `fed-app:`
+plus 32 lowercase hex digits as its harness, and carry no `ScopeKind::Federated` stamp.
+It uses the same live member-mapping and phone-setting snapshot as the other paired operations.
 With member mapping On and the phone setting Off it receives `phone_access_off`
 (permanent); other gate failures receive the phone operations' uniform NF. Every
 other non-admitted caller receives the desktop carrier refusal (OCR in the table).
@@ -5067,21 +5083,24 @@ and the vault's health counts.
 |---|---|
 | `id`, `incarnation` | The credential id and its current incarnation. |
 | `kind` | `account`, `api_key` or `token_key`. |
-| `name` | Catalog display name using the existing boundary-aware id matcher, otherwise the credential id; capped at 80 characters. |
+| `name` | Catalog connector name, matched by the credential id before any `:<label>` suffix, without a trailing ` (API Key)` label. If no catalog connector name is available, use the Model Catalog name of the first matching stored provider id (in ascending order), then the credential id. Capped at 80 characters. The sign-in catalog keeps its full labels. |
+| `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
+| `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway`, `media-provider` or `embedding-provider` → `ai_models`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
+| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
-| `plan?` | `{tier, source}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. |
+| `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 
+Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
 
 Status maps `active` to `ok`, `needs_reauth` to `needs_sign_in` for accounts and
@@ -5128,8 +5147,13 @@ publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF
 Admission is rechecked before each watch snapshot; changing the phone setting Off
 ends an existing phone watch with the same `phone_access_off` refusal.
 
-Generated samples and their `SHA256SUMS` are in
-`crates/credentials-module/tests/vectors/connectors-v1/`. `inventory.json` includes
+The current inventory recording and its `SHA256SUMS` are in
+`crates/credentials-module/tests/vectors/connectors-v2/`. It shows an embeddings
+key, two individually labeled and dated OpenAI keys, recognized and unlisted
+plan tiers, and a retired key with a Model Catalog name.
+
+Earlier recordings and their `SHA256SUMS` remain in
+`crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes
 an Anthropic login with identity and plan, a refused OpenAI key with its reason,
 unmapped signed-out and damaged accounts, a home copy with its `home_computer`,
 and no row for the signing key. The Anthropic login and its copy carry
@@ -5137,10 +5161,10 @@ and no row for the signing key. The Anthropic login and its copy carry
 carries `embedding-provider` among its `groups`; the unmapped key carries `[]`.
 `empty.json`, `watch.json`, and `phone-access-off.json` cover the other admitted
 shapes. The `*.refused.unstamped.json` samples record carrier refusals here and in § 16a.
-`gateway.metadata.json` shows the current gateway row beside a catalog API key;
+`gateway.metadata.json` shows the gateway metadata beside a catalog API key;
 `gateway.json` is the original recording without the added fields.
-`CK_EMIT_CONNECTOR_VECTORS=1` regenerates them through the real route handler;
-only the random watch epoch is normalized to the sample's fixed value.
+Both sets are tested through the real route handler. The v1 drift test projects
+the live rows back to the original display shape and fixes the random watch epoch.
 
 ## 16a. Plugins list and sign-in catalog (`enrollment.list`, `login.providers`)
 
@@ -5309,7 +5333,7 @@ over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
 | Operation | Kind | Admitted caller | Exact params |
 |---|---|---|---|
 | `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
-| `manifest.approve` | Mutate | phone route only, through the phone-operation pipeline | `{envelope_b64url, signature_b64url}` |
+| `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
 | `manifest.latest` | Query | `reserved:aft` | `{}` |
 | `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
 | `manifest.report_active` | Mutate | `reserved:aft` | `{version, payload_sha256, verdict, reason}` |
@@ -5463,6 +5487,7 @@ sends nothing to the vault. `statement_sha256` commits the exact statement bytes
 The phone route must carry the recorded `peer_build: "production"` mark. Otherwise
 `phone_not_attested` is returned before parsing the envelope, with no store or
 audit changes, even for a valid signature from a registered phone.
+An app route instead checks the registered approval key against the current Callosum proof.
 
 Domain separation runs both ways. `manifest.approve` refuses a non-manifest `v`
 with `approval_invalid` **before signature verification**.
@@ -6656,9 +6681,10 @@ or its audit row.
 ### Approve a broker action
 
 `policy.approve_action` is a Mutate operation on the Single or Home vault. It
-admits an authenticated `fed-phone:` route marked `peer_build: "production"`
-or the trusted desktop while its development approval switch is on. A caller
-without either carrier gets the desktop carrier refusal (§ 20). The phone must
+admits an authenticated `fed-phone:` route marked `peer_build: "production"`,
+an authenticated `fed-app:` route with current approval-key proof, or the trusted
+desktop while its development approval switch is on. A caller without one of
+these carriers gets the desktop carrier refusal (§ 20). A paired approver must
 have a current pairing and a registered approval key for that pairing.
 
 The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
@@ -6671,7 +6697,7 @@ The decoded envelope is exact RFC 8785 JSON, with only these members:
 `{v, request_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
 `v` is `ck-broker-action-envelope/v1`, `request_id` is a ULID, `statement_sha256`
 is 64 lowercase hexadecimal digits, and `decision` is `allow`. The fingerprint
-must match the route. On the phone route the registered P-256 key must verify a
+must match the route. On a paired approver route the registered P-256 key must verify a
 DER signature over the exact decoded envelope. The unsigned `issued_at_ms` must
 be a safe JSON integer within the same clock-skew window as `manifest.approve`.
 
@@ -6680,8 +6706,9 @@ later than `issued_at_ms`. A first approval must be recorded before the request'
 expiry, and its `issued_at_ms` must also precede expiry. An already recorded
 approval returns the same reply only for an exact envelope hash and fingerprint
 match, after signature and time-window verification. It does not extend the
-request or write another row. Any other refusal on an admitted route with a
-well-formed body returns `{"error":{"code":"approval_invalid","class":"permanent"}}`.
+request or write another row. An app with a missing or nonmatching approval-key
+proof gets `approval_key_unproven`; other refusals on an admitted route with a
+well-formed body return `{"error":{"code":"approval_invalid","class":"permanent"}}`.
 No refusal writes an approval, audit row, or phone observation.
 
 For `not_found`, use the serving vault and an admitted approval route. For
@@ -7863,11 +7890,12 @@ The statement hash is SHA-256 of the decoded canonical JSON bytes, not of the
 base64url text. A `vault_recovery_passkey` decline in `consent.answers` settles
 only a pending request matching those statement bytes by SHA-256. An expired
 bodiless tombstone settles only a pending request with that elicitation id.
-An allow record does not seal a file; only the phone operation does that.
+An allow record does not seal a file; only the paired-device seal operation does that.
 
 **Envelope and request.** Send `recovery.passkey_seal_phone` as a route
 `Request` with `method` and `params`. The operation is `Mutate`, with no grant
-selector, and is only served on an admitted `fed-phone:<fingerprint>` route.
+selector, and is only served on an admitted `fed-phone:<fingerprint>` or
+`fed-app:<fingerprint>` route.
 The five required params below are unpadded base64url; no others are accepted.
 
 | Param | Decoded bytes |
@@ -7885,7 +7913,7 @@ member is required and unknown members are refused:
 |---|---|
 | `v` | `ck-vault-recovery-passkey-envelope/v1` |
 | `decision` | `allow` |
-| `device_fingerprint` | The caller's fingerprint without the `fed-phone:` prefix |
+| `device_fingerprint` | The caller's fingerprint without the `fed-phone:` or `fed-app:` prefix |
 | `request_id` | 32 lowercase hex characters, from the statement |
 | `statement_sha256` | 64 lowercase hex characters |
 | `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
@@ -7918,10 +7946,11 @@ still drive its own desktop app (§ 19b). The phone binding does not cover that
 case.
 
 **Admission, claim and replay.** In order, the vault requires a production
-peer build, refuses bearer params (`handle`, `enrollment_token`), checks all
+peer build on phones, refuses bearer params (`handle`, `enrollment_token`), checks all
 param encodings and lengths, then looks up the current pairing. It refuses an
 unpaired caller before checking secret-home role, and checks that role before
-looking up the approval key for this fingerprint and pairing. It then verifies
+looking up the approval key for this fingerprint and pairing. An app's stored
+key must match the current Callosum proof. The vault then verifies
 the envelope and signature and compares the payload hash before looking up the
 request. An absent request returns `request_unknown` even if the envelope's
 time is out of window. A pending request requires the matching statement hash,
@@ -7937,7 +7966,7 @@ claiming, the vault decapsulates and opens the PRF output, checks the confirmed
 recovery key again under the recovery change lock, and seals the existing § 19b
 file format. Success is `{"result":{"file_b64url":"…","file_name":"…","recovery_key_id":"…"}}`.
 It appends one `recovery_key_passkey_exported` audit row with actor
-`fed-phone:<device fingerprint>`. A resend creates neither another file nor
+`fed-phone:<device fingerprint>` or `fed-app:<device fingerprint>`. A resend creates neither another file nor
 another audit row. A refusal after claiming ends the request as `failed`.
 
 **Seal refusals.** Classified refusals are `Response` bodies wrapped in
@@ -7951,6 +7980,7 @@ another audit row. A refusal after claiming ends the request as `failed`.
 | `invalid_params` | classless transport Error | Bearer params, wrong members, bad base64url or a decoded length outside the table. |
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing, or it has no approval key registered for that pairing. |
+| `approval_key_unproven` | `permanent` | An app's stored approval key lacks matching Callosum proof. |
 | `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
@@ -7974,11 +8004,14 @@ confirmation and write no store or audit rows.
 | `recovery.passkey_phone_status` | `v: 2`, `request_id` (32 lowercase hex characters) | `{outcome}`; `failed` also includes its `code` |
 
 Request first checks the confirmed key, then the member-mapping and phone
-gates and the secret-home role. One Callosum lookup must show a currently
-paired phone with a registered approval key and the vault's own computer id.
+gates and the secret-home role. One Callosum lookup must show the vault's own
+computer id and at least one currently paired phone or app with a registered
+approval key. An app's key must still match its Callosum proof. The first
+eligible row is enough to file one card; the request is not bound to that row
+and any eligible paired approver can answer it.
 An absolute 10,000 ms deadline includes every read, lookup and filing. The
 recovery key and role refusals above also apply to request. It can also return
-`phone_unavailable` (gates, lookup or current phone registration),
+`phone_unavailable` (gates, lookup or no eligible paired approver),
 `computer_unavailable` (no usable `self`), `card_unavailable` (filing failure
 or deadline), `request_busy` (no room), or `store_error` (including a randomness
 failure or id collision); these five refusals are transient.
@@ -8469,7 +8502,7 @@ unchanged by this section.
 `operator.request` and `operator.request_status` use the desktop admission gate
 of § 20. `operator.op` still refuses `admin.enroll_approve` and
 `admin.grant_create_v2` with `operator_op_not_allowed`: the desktop widens access
-only through a signed approval. `access.approve` is served on the phone route and
+only through a signed approval. `access.approve` is served on paired approver routes and
 on the development route (below).
 
 The management manifest declares `operator.request` and `access.approve` as
@@ -8548,7 +8581,7 @@ No Cingulate call is made while it is open.
    op's result and no card: `{"grant_created":false,"already_granted":true}`,
    plus `"declared_covers":true` when a module's declared grants cover it. The
    request is stored as `approved` and its key replays that result.
-7. **Approver.** With no paired phone approval key and both desktop approval
+7. **Approver.** With no registered paired-device approval key and both local desktop approval
    switches off: `no_approver`, nothing stored.
 8. **One per target.** A live request for the same pending enrollment, or with the
    same op bytes for a grant: `access_request_pending`.
@@ -8653,7 +8686,7 @@ approval key. The 120 000 ms issue-time window applies as described below.
 
 ### `access.approve`
 
-**Phone route.** Params are exactly `{envelope_b64url, signature_b64url}` (unpadded
+**Paired approver route.** Params are exactly `{envelope_b64url, signature_b64url}` (unpadded
 base64url). The bind is the paired phone's, as for the other phone operations, in
 this order: a paired build whose `peer_build` is not `production` gets
 `phone_not_attested`; params that are not exactly those keys (`card_ref`
@@ -8663,6 +8696,8 @@ an unavailable pairing lookup gets `pairing_unavailable`; an unpaired or
 unregistered phone gets `phone_not_registered`; then the role refusal; then the
 approval-key lookup and the envelope checks. `access.approve` never writes the phone
 observation row, whether it succeeds, is refused or replays.
+An app does not need the phone's build mark; after pairing and role checks its
+registered key must match the current Callosum proof or it gets `approval_key_unproven`.
 
 **Daemon-confirmed desktop route.** With `secret.desktop_confirm` on, the stamped
 `alfonso-desktop` route serves `access.approve` with exactly `{envelope_b64url}`
@@ -8728,7 +8763,7 @@ sets cannot be read). A failed decision answers its refusal
 second audit row. Every decision stores the envelope's SHA-256, the fingerprint,
 the decision time and the reply.
 
-On the phone route the reply travels as the phone operations' `Response` under
+On a paired approver route the reply travels as the paired operations' `Response` under
 `result`; on the development route it is wrapped the same way. Refusals are
 `Response` frames except the transport `invalid_params` `Error`:
 
@@ -8736,8 +8771,9 @@ On the phone route the reply travels as the phone operations' `Response` under
 |---|---|---|
 | `invalid_params` | (transport Error frame, no class) | Params are not exactly the route's keys. |
 | `phone_not_attested` | `permanent` | Phone route, the paired build is not `production` (simulator, development). |
-| `pairing_unavailable` | `transient` | Phone route, the pairing lookup failed. |
-| `phone_not_registered` | `permanent` | Phone route, the phone is not paired or has no approval key. |
+| `pairing_unavailable` | `transient` | Paired approver route, the pairing lookup failed. |
+| `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
+| `approval_key_unproven` | `permanent` | App route, Callosum proof is missing or does not match the stored key. |
 | `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. |
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
@@ -8748,8 +8784,8 @@ On the phone route the reply travels as the phone operations' `Response` under
 | `store_error` | `transient` | The store failed; the request stays pending. |
 
 **Actors and audit.** The requester is `operator_app:alfonso-desktop`. The approver
-is `fed-phone:<fingerprint>` on the phone route and `desktop-development` on the
-development route. An approval writes an `access_approval` audit row (credential id
+is `fed-phone:<fingerprint>` or `fed-app:<fingerprint>` on paired-device routes,
+and `desktop-development` on the development route. An approval writes an `access_approval` audit row (credential id
 = the request id) with the approver as actor; the op's own audit rows and the
 `approved_by` value of the new enrollment carry the same approver. A failed
 decision writes no `access_approval` row.

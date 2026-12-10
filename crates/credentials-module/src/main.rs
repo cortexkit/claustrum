@@ -30,6 +30,9 @@ mod access_cingulate;
 mod access_request;
 mod account_token_mint;
 mod admin_surface;
+#[cfg(test)]
+#[path = "../tests/support/app_approval_samples.rs"]
+mod app_approval_samples;
 mod broker_action;
 #[cfg(test)]
 #[path = "../tests/support/claude_token_samples.rs"]
@@ -2848,12 +2851,11 @@ async fn dispatch_request(
             };
             let answer = if request.method == secret_phone::OP_PASSKEY_SEAL_PHONE {
                 let store = surface.store();
-                let fingerprint = phone.fingerprint.as_str();
+                let device = phone.device();
                 secret_phone::serve_with_passkey(
                     Arc::clone(store),
                     admin.home().outbound(),
-                    fingerprint,
-                    phone.peer_build.as_deref(),
+                    &phone,
                     &request.method,
                     &request.params,
                     Some(Box::new(|params, key, clock| {
@@ -2861,7 +2863,7 @@ async fn dispatch_request(
                             let reply = recovery_passkey_phone::seal(
                                 Arc::clone(store),
                                 routes,
-                                fingerprint,
+                                device,
                                 params,
                                 key,
                                 clock,
@@ -7817,7 +7819,7 @@ mod tests {
 
     /// Bind a route through the real `route.bind` control request, so the harness is
     /// recorded the way the daemon's bind records it rather than through a test seam.
-    async fn bind_reserved_route(
+    pub(super) async fn bind_reserved_route(
         surface: &Arc<ReadSurface>,
         admin: &Arc<admin_surface::AdminSurface>,
         routes: &Arc<RouteEpochs>,
@@ -8381,6 +8383,7 @@ mod tests {
                     assert_eq!(
                         admin.route_caller(90),
                         federation::RouteCaller::Phone(federation::ingress::PhoneCaller {
+                            class: credentials_core::federation::ApproverClass::Phone,
                             fingerprint: fp.into(),
                             peer_build: Some("production".into()),
                         })
@@ -23996,7 +23999,7 @@ mod tests {
             (
                 6,
                 "secret_phone.rs",
-                "//! The isolated phone channel: grammar, an uncached pairing lookup",
+                "//! The isolated paired-device channel: grammar, an uncached pairing lookup",
             ),
             (
                 7,

@@ -1,0 +1,15 @@
+# connectors-v2
+
+`inventory.json` is a `connectors.list` Response body (§ 16 of
+`docs/wire-contract-v1.md`). It shows a Voyage embeddings key, two OpenAI keys
+with different labels and dates, named and unlisted Claude plans, and a retired
+key whose name comes from the Model Catalog. The test fixes the stored timestamps
+and incarnations before calling the real route handler. `SHA256SUMS` pins the
+recording, including its canonical rows hash. The other route recordings remain
+in `connectors-v1`.
+
+Regenerate on Linux with:
+
+```sh
+CK_EMIT_CONNECTOR_V2_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum connectors_v2_vectors_are_generated_by_handler_and_pinned_to_sha256sums
+```

@@ -487,7 +487,11 @@ async fn desktop_vault_actions_samples_are_producer_generated_and_pinned() {
             "sample unexpectedly contains private input or diagnostics"
         );
     }
-    let keys = serde_json::to_string_pretty(&super::key_samples::capture().await).unwrap() + "\n";
+    let mut keys = super::key_samples::capture().await;
+    crate::connectors::project_historical_inventory(
+        &mut keys["apikey.create"]["inventory"]["body"]["result"],
+    );
+    let keys = serde_json::to_string_pretty(&keys).unwrap() + "\n";
     pin_samples(
         "desktop-vault-actions-v1",
         &[

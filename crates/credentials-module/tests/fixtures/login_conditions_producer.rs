@@ -333,7 +333,7 @@ async fn login_condition_surface_samples_are_producer_generated_and_pinned() {
     assert_eq!(dated["result"]["credentials"][0]["plan_tier_since_ms"], 11);
     assert_eq!(dated["result"]["credentials"][0]["condition"], projection);
     rig.admin.record_bind_at(56, 1, reserved("cingulate"), "");
-    let connector = routed_json(&rig.surface, &rig.admin, 56, "connectors.list", json!({})).await;
+    let mut connector = routed_json(&rig.surface, &rig.admin, 56, "connectors.list", json!({})).await;
     let rows = connector["result"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(
@@ -341,6 +341,7 @@ async fn login_condition_surface_samples_are_producer_generated_and_pinned() {
         json!({"reason":VERIFY, "since_ms":7, "action_url":link})
     );
     assert_eq!(rows[0]["status"], json!({"state":"ok"}));
+    crate::connectors::project_historical_inventory(&mut connector["result"]);
     pin_samples(
         "surfaces.json",
         &BTreeMap::from([

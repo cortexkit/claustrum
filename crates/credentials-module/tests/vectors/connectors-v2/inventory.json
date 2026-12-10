@@ -1,0 +1,160 @@
+{
+  "result": {
+    "rows": [
+      {
+        "added_at_ms": 1767484800000,
+        "groups": [],
+        "id": "apikey:muse",
+        "incarnation": "00000000000000000000000000000004",
+        "kind": "api_key",
+        "name": "Meta",
+        "permissions": [],
+        "setup": [
+          {
+            "remedy": "replace_key",
+            "state": "needed",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "signed_out"
+        }
+      },
+      {
+        "added_at_ms": 1767225600000,
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:personal",
+        "incarnation": "00000000000000000000000000000001",
+        "kind": "api_key",
+        "label": "personal",
+        "name": "OpenAI",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 1767312000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:studio",
+        "incarnation": "00000000000000000000000000000002",
+        "kind": "api_key",
+        "label": "studio",
+        "name": "OpenAI",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 1767398400000,
+        "category": "embeddings",
+        "fusiform_provider_id": "voyage",
+        "groups": [
+          "embedding-provider"
+        ],
+        "id": "apikey:voyage",
+        "incarnation": "00000000000000000000000000000003",
+        "kind": "api_key",
+        "name": "Voyage AI",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 1767571200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:personal",
+        "incarnation": "00000000000000000000000000000005",
+        "kind": "account",
+        "label": "personal",
+        "name": "Claude",
+        "permissions": [],
+        "plan": {
+          "name": "Pro",
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 1767571200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic:studio",
+        "incarnation": "00000000000000000000000000000006",
+        "kind": "account",
+        "label": "studio",
+        "name": "Claude",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "unlisted"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "fe1bc360b65dcba3755e1e7828dbfbe80f7eb83e03d3b0c8a8549ad5bd547801",
+    "watch": true
+  }
+}

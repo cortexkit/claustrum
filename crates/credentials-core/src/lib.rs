@@ -121,8 +121,10 @@ pub use record::{CredentialKind, VaultRecord, RECORD_SCHEMA_VERSION};
 pub struct ConnectorRecordMetadata {
     pub id: String,
     pub incarnation: String,
+    pub created_at_ms: Option<i64>,
     pub state: record::RecordState,
     pub categories: Vec<String>,
+    pub provider_ids: Vec<String>,
     pub kind: &'static str,
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,

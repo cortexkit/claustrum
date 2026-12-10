@@ -1780,6 +1780,7 @@ secret_error_golden! {
     Ambiguous => "ambiguous", "permanent", "result error";
     PairingUnavailable => "pairing_unavailable", "transient", "result error";
     PhoneNotAttested => "phone_not_attested", "permanent", "result error";
+    ApprovalKeyUnproven => "approval_key_unproven", "permanent", "result error";
     PhoneNotRegistered => "phone_not_registered", "permanent", "result error";
     PhoneKeyConflict => "phone_key_conflict", "permanent", "result error";
     DepositConflict => "deposit_conflict", "permanent", "result error";

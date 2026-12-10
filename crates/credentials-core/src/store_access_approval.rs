@@ -43,9 +43,10 @@ impl ApprovalAuthority<'_> {
         fingerprint: &str,
     ) -> Result<BrokerActionEnvelope, SecretError> {
         match self {
-            Self::Phone {
+            Self::Paired {
                 public_key,
                 signature,
+                ..
             } => BrokerActionEnvelope::verify_for_replay(
                 bytes,
                 signature,

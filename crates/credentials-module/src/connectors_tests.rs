@@ -1633,6 +1633,12 @@ mod connectors_contract {
     async fn connectors_rows_exclude_internal_kinds_and_payloads_and_map_states() {
         let (surface, admin, store, db, _root) = rig(219);
         let payloads = seed(&store, &db);
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute(
+            "UPDATE remote_records SET created_at_ms = 100, updated_at_ms = 200
+             WHERE credential_id = 'oauth:anthropic:copy'",
+            [],
+        ).unwrap();
         let body = reply(&surface, &admin).await;
         assert_eq!(
             body["computer"],
@@ -1658,13 +1664,15 @@ mod connectors_contract {
         assert_eq!(by_id("oauth:anthropic")["kind"], "account");
         assert_eq!(
             by_id("oauth:anthropic")["plan"],
-            json!({"tier":"pro","source":"detected"})
+            json!({"tier":"pro","source":"detected","name":"Pro"})
         );
         assert_eq!(
             by_id("oauth:anthropic")["identity"],
             "person@example.invalid"
         );
         assert_eq!(by_id("apikey:openai")["kind"], "api_key");
+        assert_eq!(by_id("apikey:openai")["name"], "OpenAI");
+        assert!(by_id("apikey:openai").get("label").is_none());
         assert_eq!(
             by_id("apikey:openai")["status"],
             json!({"state":"key_refused","reason":"invalid_api_key"})
@@ -1689,6 +1697,8 @@ mod connectors_contract {
             by_id("oauth:anthropic:copy")["setup"][1],
             json!({"step":"home","state":"unknown","where":"computer"})
         );
+        assert_eq!(by_id("oauth:anthropic:copy")["label"], "copy");
+        assert_eq!(by_id("oauth:anthropic:copy")["added_at_ms"], 100);
         assert_eq!(
             by_id("opaque:id-is-not-kind")["name"],
             "opaque:id-is-not-kind"
@@ -1715,7 +1725,6 @@ mod connectors_contract {
             body["version"],
             format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap()))
         );
-        let conn = rusqlite::Connection::open(db).unwrap();
         conn.execute("UPDATE credentials SET envelope=x'010203', state='corrupt' WHERE credential_id='opaque:id-is-not-kind'", []).unwrap();
         assert_eq!(
             reply(&surface, &admin).await["rows"]
@@ -2036,9 +2045,13 @@ mod connectors_contract {
                 vec!["cloud-infrastructure", "web-search", "media-provider"],
                 "ai_models",
             ),
-            (vec!["embedding-provider"], "ai_models"),
+            (vec!["embedding-provider"], "embeddings"),
             (
                 vec!["cloud-infrastructure", "web-search", "embedding-provider"],
+                "embeddings",
+            ),
+            (
+                vec!["embedding-provider", "llm-provider"],
                 "ai_models",
             ),
             (vec!["llm-provider"], "ai_models"),
@@ -2522,6 +2535,109 @@ mod connectors_contract {
         }
     }
 
+    fn connector_v1_inventory(body: &mut serde_json::Value) {
+        // The v1 recordings show the former catalog label for the OpenAI API key.
+        let rows = body["result"]["rows"].as_array_mut().unwrap();
+        for row in rows {
+            if row["id"] == "apikey:openai" && row["name"] == "OpenAI" {
+                row["name"] = json!("OpenAI (API Key)");
+            }
+        }
+        crate::connectors::project_historical_inventory(&mut body["result"]);
+    }
+
+    #[tokio::test]
+    async fn connectors_v2_vectors_are_generated_by_handler_and_pinned_to_sha256sums() {
+        use credentials_core::store::SetProvidersMode;
+
+        let (surface, admin, store, db, _root) = rig(232);
+        let key = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "vector",
+            b"synthetic-vector-key".to_vec(),
+            None,
+        );
+        let rows = [
+            ("apikey:openai:personal", &key, 1_767_225_600_000i64),
+            ("apikey:openai:studio", &key, 1_767_312_000_000),
+            ("apikey:voyage", &key, 1_767_398_400_000),
+            ("apikey:muse", &key, 1_767_484_800_000),
+        ];
+        let conn = rusqlite::Connection::open(db).unwrap();
+        for (index, (id, record, created_at_ms)) in rows.into_iter().enumerate() {
+            store.create(id, record).unwrap();
+            store.force_credential_incarnation_for_test(id, &format!("{:032x}", index + 1));
+            conn.execute(
+                "UPDATE credentials SET created_at_ms = ?2 WHERE credential_id = ?1",
+                rusqlite::params![id, created_at_ms],
+            )
+            .unwrap();
+        }
+        store
+            .set_providers_audited(
+                "apikey:muse",
+                SetProvidersMode::Set,
+                &["meta".into()],
+                AuditCtx::admin(AuditOp::SetProviders),
+            )
+            .unwrap();
+        conn.execute("UPDATE credentials SET state = 'retired' WHERE credential_id = 'apikey:muse'", [])
+            .unwrap();
+        let account = oauth_record_with_adapter("anthropic");
+        for (index, (id, tier)) in [
+            ("oauth:anthropic:personal", "pro"),
+            ("oauth:anthropic:studio", "unlisted"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store.create(id, &account).unwrap();
+            store.force_credential_incarnation_for_test(id, &format!("{:032x}", index + 5));
+            store
+                .set_plan_audited(id, Some(tier), AuditCtx::admin(AuditOp::SetPlan))
+                .unwrap();
+            conn.execute(
+                "UPDATE credentials SET created_at_ms = 1767571200000 WHERE credential_id = ?1",
+                [id],
+            )
+            .unwrap();
+        }
+        let body = reply(&surface, &admin).await;
+        let by_id = |id: &str| {
+            body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(by_id("apikey:voyage")["category"], "embeddings");
+        assert_eq!(by_id("apikey:voyage")["groups"], json!(["embedding-provider"]));
+        for (id, label, date) in [
+            ("apikey:openai:personal", "personal", 1_767_225_600_000i64),
+            ("apikey:openai:studio", "studio", 1_767_312_000_000),
+        ] {
+            assert_eq!(by_id(id)["name"], "OpenAI");
+            assert_eq!(by_id(id)["label"], label);
+            assert_eq!(by_id(id)["added_at_ms"], date);
+        }
+        assert_eq!(by_id("apikey:muse")["name"], "Meta");
+        assert_eq!(by_id("apikey:muse")["status"]["state"], "signed_out");
+        assert_eq!(
+            by_id("oauth:anthropic:personal")["plan"],
+            json!({"tier":"pro","source":"operator","name":"Pro"})
+        );
+        assert_eq!(
+            by_id("oauth:anthropic:studio")["plan"],
+            json!({"tier":"unlisted","source":"operator"})
+        );
+        connector_vectors(
+            [("inventory.json", json!({"result":body}))].into(),
+            "connectors-v2",
+            "CK_EMIT_CONNECTOR_V2_VECTORS",
+        );
+    }
+
     #[tokio::test]
     async fn connectors_vectors_are_generated_by_handler_and_pinned_to_sha256sums() {
         let (surface, admin, store, db, _root) = rig(224);
@@ -2537,16 +2653,16 @@ mod connectors_contract {
         );
         let _ = seed(&store, &db);
         let (_, inventory) = routed_reply(&surface, &admin, 77, "connectors.list", json!({})).await;
-        samples.insert(
-            "inventory.json",
-            serde_json::from_slice::<serde_json::Value>(&inventory).unwrap(),
-        );
+        let mut inventory: serde_json::Value = serde_json::from_slice(&inventory).unwrap();
         let (ty, notice) = routed_reply(&surface, &admin, 77, "connectors.watch", json!({})).await;
         assert_eq!(ty, FrameType::StreamData);
         surface.watches.close(77);
         let mut notice: serde_json::Value = serde_json::from_slice(&notice).unwrap();
-        assert_eq!(notice["version"], samples["inventory.json"]["result"]["version"]);
-        // The process epoch is random; only that field is normalized for the sample.
+        assert_eq!(notice["version"], inventory["result"]["version"]);
+        connector_v1_inventory(&mut inventory);
+        notice["version"] = inventory["result"]["version"].clone();
+        samples.insert("inventory.json", inventory);
+        // The process epoch is random, so use a fixed sample value.
         assert_eq!(notice["epoch"].as_str().unwrap().len(), 32);
         notice["epoch"] = json!("cccccccccccccccccccccccccccccccc");
         samples.insert("watch.json", notice);
@@ -2643,7 +2759,7 @@ mod connectors_contract {
         let (_, gateway) =
             routed_reply(&gateway_surface, &gateway_admin, 77, "connectors.list", json!({}))
                 .await;
-        let gateway: serde_json::Value = serde_json::from_slice(&gateway).unwrap();
+        let mut gateway: serde_json::Value = serde_json::from_slice(&gateway).unwrap();
         let gateway_row = &gateway["result"]["rows"][1];
         assert_eq!(gateway_row["id"], "apikey:openai-gw-acme");
         assert_eq!(gateway_row["category"], "ai_models");
@@ -2655,6 +2771,7 @@ mod connectors_contract {
             "auth":{"header":"authorization","scheme":"bearer"},
             "header_names":["x-acme-tenant"],
         }));
+        connector_v1_inventory(&mut gateway);
         // Keep the published recording in its original shape, including its rows hash.
         let mut original = gateway.clone();
         let rows = &mut original["result"]["rows"];
@@ -2664,9 +2781,18 @@ mod connectors_contract {
         original["result"]["version"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap())));
         samples.insert("gateway.json", original);
         samples.insert("gateway.metadata.json", gateway);
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/connectors-v1");
-        let emit = std::env::var_os("CK_EMIT_CONNECTOR_VECTORS").is_some();
+        connector_vectors(samples, "connectors-v1", "CK_EMIT_CONNECTOR_VECTORS");
+    }
+
+    fn connector_vectors(
+        samples: std::collections::BTreeMap<&str, serde_json::Value>,
+        version: &str,
+        emit_var: &str,
+    ) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors")
+            .join(version);
+        let emit = std::env::var_os(emit_var).is_some();
         if emit {
             std::fs::create_dir_all(&dir).unwrap();
         }

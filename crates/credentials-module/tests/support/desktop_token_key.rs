@@ -183,11 +183,20 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
     assert_eq!(writes.len(), 1);
     assert_eq!((&*writes[0].op, &*writes[0].actor), ("put", "conn-7"));
 
+    let added_at_ms: i64 = rig
+        .db()
+        .query_row(
+            "SELECT created_at_ms FROM credentials WHERE credential_id = ?1",
+            [ID],
+            |row| row.get(0),
+        )
+        .unwrap();
     let before = call(&rig, "connectors.list", json!({})).await;
     assert_eq!(
         connector(&before),
         &json!({
             "id":ID,"kind":"token_key","incarnation":first,"name":"App Store Connect",
+            "added_at_ms":added_at_ms,
             "provider":PROVIDER,"groups":["connector"],"category":"connector","permissions":[],
             "status":{"state":"ok"},"setup":[{"step":"key","state":"done","where":"computer"}],
         })
@@ -430,7 +439,8 @@ async fn desktop_token_key_samples_are_producer_generated_and_pinned() {
     label["label"] = json!("work");
     let (_, labelled) = created(&rig, label, &format!("{ID}:work")).await;
     cases.insert("create_labelled".into(), labelled);
-    let reply = call(&rig, "connectors.list", json!({})).await;
+    let mut reply = call(&rig, "connectors.list", json!({})).await;
+    crate::connectors::project_historical_inventory(&mut reply);
     let mut connector = connector(&reply).clone();
     connector["incarnation"] = json!("<incarnation>");
     let corpus = json!({

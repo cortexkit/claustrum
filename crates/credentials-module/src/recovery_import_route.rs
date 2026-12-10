@@ -462,5 +462,26 @@ mod tests {
         ] {
             assert!(parse_params(params).is_none());
         }
+
+        let mut password_with_words = password_params("AA".into(), "password".into());
+        password_with_words["words"] = json!("phrase");
+        assert!(
+            parse_params(password_with_words).is_none(),
+            "a complete password-file source cannot include words"
+        );
+
+        let mut passkey_with_password = passkey_params("AA".into(), prf_bytes(32));
+        passkey_with_password["password"] = json!("password");
+        assert!(
+            parse_params(passkey_with_password).is_none(),
+            "a complete passkey-file source cannot include a password"
+        );
+
+        let mut passkey_with_unknown_member = passkey_params("AA".into(), prf_bytes(32));
+        passkey_with_unknown_member["x"] = json!(1);
+        assert!(
+            parse_params(passkey_with_unknown_member).is_none(),
+            "a complete passkey-file source cannot include an unknown member"
+        );
     }
 }

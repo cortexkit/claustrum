@@ -158,6 +158,9 @@ async fn capture_early_refusals(samples: &mut ImportSamples, rig: &Rig, inputs: 
     assert_operator_carrier_required(denied.header.ty, &denied.body, IMPORT);
     samples.exchange("operator_carrier_required", &invalid, denied.body);
 
+    let mut not_recovery_file = inputs.password();
+    not_recovery_file["password_file_b64url"] =
+        json!(URL_SAFE_NO_PAD.encode(b"hello, this is not a recovery file\n"));
     let mut bad_password = inputs.password();
     bad_password["password"] = json!("wrong test password");
     let mut bad_prf = inputs.passkey();
@@ -168,9 +171,14 @@ async fn capture_early_refusals(samples: &mut ImportSamples, rig: &Rig, inputs: 
         ("invalid_params", "invalid_params", invalid),
         ("not_found", "not_found", json!({"enrollment_token": null})),
         (
-            "recovery_file_invalid",
+            "recovery_file_invalid.truncated",
             "recovery_file_invalid",
             json!({"expect_id": inputs.id(), "password_file_b64url": "AA", "password": ""}),
+        ),
+        (
+            "recovery_file_invalid.not-a-recovery-file",
+            "recovery_file_invalid",
+            not_recovery_file,
         ),
         (
             "recovery_input_invalid.bad-words",

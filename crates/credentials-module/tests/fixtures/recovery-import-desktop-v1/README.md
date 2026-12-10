@@ -13,7 +13,8 @@ classless route `Error` from an unstamped route. All other replies are
 | `already-kept` | Resend `words-joining` after that import succeeds. No confirmation, audit entry, or wrap rewrite. |
 | `invalid_params`, `not_found`, `operator_carrier_required` | No source, a forbidden `enrollment_token` member on a stamped route, and the same missing-source request on an unstamped route, respectively. |
 | `recovery_change_unfinished`, `recovery_busy` | A pending row exists, or the real password-file KDF permit is already held, respectively. |
-| `recovery_file_invalid` | A truncated password file. |
+| `recovery_file_invalid.truncated` | A truncated password file. |
+| `recovery_file_invalid.not-a-recovery-file` | A plain-text file submitted as a password file. |
 | `recovery_input_invalid.bad-words`, `.bad-password`, `.bad-prf` | Invalid phrase, wrong password for the valid file, or wrong PRF output for the valid file. |
 | `recovery_key_mismatch` | Valid words with an unrelated expected id. |
 | `approval_declined`, `approval_unavailable`, `store_error` | The stand-in supervisor replies with `operator_declined` (`person`), `operator_presence_unavailable` (`no_presence`), or `operator_request_not_permitted`. |
@@ -22,7 +23,7 @@ classless route `Error` from an unstamped route. All other replies are
 All secret inputs are **public, fixed test values**. Never use them for a real
 vault. The valid words and their id are from the committed
 [recovery-key-v1 vector](../../../../credentials-core/tests/vectors/recovery-key-v1/vectors.json).
-The password-file requests use that vector's complete `outputs.export_file_hex`
+The well-formed password files use that vector's complete `outputs.export_file_hex`
 as unpadded base64url and its password `  public cúre fixture  ` (two spaces on
 each side). The passkey-file requests use `outputs.file_hex` and
 `inputs.prf_output_hex` from the committed

@@ -545,8 +545,10 @@ and name prompts and paste only the value (`--kind` still defaults to `api_key`,
 cookie ids).
 
 For scripts, keep `--id` and `--payload-file <path>` so the secret never appears in the
-process list or shell history. Key files lose surrounding whitespace. Cookie files
-and cookies entered in the hidden prompt keep their surrounding whitespace:
+process list or shell history. `--payload-file -` reads the payload from stdin instead
+of a file, with the same whitespace rules and the same 512 KiB cap. Key files and
+stdin input lose surrounding whitespace. Cookie files, cookie stdin bytes, and cookies
+entered in the hidden prompt keep their surrounding whitespace:
 
 ```sh
 ck auth put --id apikey:openai --payload-file ~/.config/openai.key --kind api_key
@@ -565,8 +567,9 @@ repeat `--category` to replace the defaults at creation; change categories on an
 record with `ck auth set-category`.
 
 Inline `--payload` input is refused because command-line arguments can expose secrets.
-Use a payload file or `--generate-hex` for scripts, or omit both flags at a terminal to
-enter the value in the hidden interactive prompt. `put` does not read payloads from stdin.
+Use a payload file (`-` for stdin) or `--generate-hex` for scripts, or omit both flags
+at a terminal to enter the value in the hidden interactive prompt. File and stdin
+payloads are limited to 512 KiB.
 Every value-taking flag needs a following value; an incomplete flag is a usage error
 before any write. Flag-looking filenames remain values: `--payload-file --replace`
 reads the file named `--replace` and does not request replacement. To replace with that

@@ -22,7 +22,7 @@
 //!
 //! ```text
 //!   bootstrap                                  provision a new master key
-//!   put       --id <id> [--payload-file <path> | --generate-hex <n>]
+//!   put       --id <id> [--payload-file <path|-> | --generate-hex <n>]
 //!             [--kind api_key|dsn|opaque] [--expires-ms N] [--category <name>]... [--replace]
 //!             cookie:<domain> records are always `CredentialKind::Cookie`, preserve
 //!             `--payload-file` bytes exactly, and do not accept `--expires-ms`.
@@ -1501,7 +1501,7 @@ fn help_verb(verb: &str) -> String {
              \x20 --no-browser           skip the browser action picker and just show the URL\n\
              \x20 --device               select headless device authorization for openai/xai\n\
              \x20 --payload-file <path>  api-key logins: read the key from a file instead of\n\
-             \x20                        prompting\n\
+             \x20                        prompting; - reads stdin, up to 512 KiB\n\
              \x20 --account-id <id>      cloudflare-workers-ai only: the Cloudflare account id\n\
              \x20                        (32 lowercase hex characters) instead of prompting\n\
              \n\
@@ -1871,10 +1871,11 @@ fn help_verb(verb: &str) -> String {
              \x20           [--gateway-header <name=value>]...\n\
              \n\
              \x20 --id <id>                    vault credential id to create or rotate\n\
-             \x20 --payload-file <path>        keep the secret out of argv; cookie bytes are\n\
-             \x20                              preserved exactly; for every other kind strip\n\
-             \x20                              TRAILING whitespace (any amount: newlines, CR,\n\
-             \x20                              spaces, tabs), keeping LEADING whitespace\n\
+             \x20 --payload-file <path>        keep the secret out of argv; - reads stdin;\n\
+             \x20                              cookie bytes are preserved exactly, up to\n\
+             \x20                              512 KiB; for every other kind strip TRAILING\n\
+             \x20                              whitespace (any amount: newlines, CR, spaces,
+             \x20                              tabs), keeping LEADING whitespace\n\
              \x20 --generate-hex <n>           generate 16 to 256 random bytes and store\n\
              \x20                              them as lowercase hex without printing them\n\
              \x20 --category <name>            set a category at creation (repeatable);\n\
@@ -1947,9 +1948,12 @@ fn help_verb(verb: &str) -> String {
              GitHub App ids must be github_app:<GitHub slug>. The App JWT checks\n\
              the slug with GitHub before storing; an unavailable check refuses.\n\
              \n\
-             Unlike shell command substitution, non-cookie file input also trims trailing\n\
-             spaces and tabs. A value that must END in whitespace cannot come from a file;\n\
-             cookie: ids take file bytes verbatim."
+             Unlike shell command substitution, non-cookie file and stdin input also
+             trim trailing\n\
+             spaces and tabs. A value that must END in whitespace cannot come from a
+             file or stdin;\n\
+             cookie: ids take file and stdin bytes verbatim. File and stdin payloads
+             are limited to 512 KiB."
         }
         "import" => {
             "ck auth import --source <opencode|pi|gemini-cli|antigravity> --id <id>\n\

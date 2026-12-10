@@ -19,6 +19,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 const MIN_GENERATE_HEX_BYTES: usize = 16;
 const MAX_GENERATE_HEX_BYTES: usize = 256;
 
+// Largest put payload the CLI reads from a file or stdin. 512 KiB leaves room
+// for the admin envelope under the 1 MiB `MAX_OP_BODY_LEN` cap online.
+const MAX_PUT_PAYLOAD: usize = 524_288;
+
 pub(super) fn has_gateway_flags(options: &ParsedOptions) -> bool {
     [
         "--gateway-base-url",
@@ -172,14 +176,38 @@ fn generate_hex_payload(n: usize) -> Result<Vec<u8>, CliError> {
     Ok(std::mem::take(&mut *payload))
 }
 
+fn read_capped_payload_bytes(path: &str) -> Result<Vec<u8>, CliError> {
+    use std::io::Read;
+
+    // Keep the in-flight bytes in the scrubbing secret buffer and never echo them.
+    // A literal "-" reads stdin so a relay credential never needs a temp file.
+    let mut buf = Secret::new(Vec::with_capacity(MAX_PUT_PAYLOAD + 1)).into_inner();
+    if path == "-" {
+        std::io::stdin()
+            .take(MAX_PUT_PAYLOAD as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| CliError::Io(format!("reading stdin: {e}")))?;
+    } else {
+        std::fs::File::open(path)
+            .map_err(|e| CliError::Io(format!("reading {path}: {e}")))?
+            .take(MAX_PUT_PAYLOAD as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| CliError::Io(format!("reading {path}: {e}")))?;
+    }
+    if buf.len() > MAX_PUT_PAYLOAD {
+        return Err(CliError::Io(
+            "payload exceeds the 512 KiB put cap (524288 bytes)".into(),
+        ));
+    }
+    Ok(std::mem::take(&mut *buf))
+}
+
 fn read_put_payload(options: &ParsedOptions, is_cookie: bool) -> Result<Vec<u8>, CliError> {
-    // Keep secret bytes out of argv: read a file or use the hidden terminal prompt.
-    // Ordinary key files lose trailing whitespace, but a cookie header is sent
-    // verbatim upstream, so its file bytes cannot be trimmed or normalized.
+    // Keep secret bytes out of argv: read a file or stdin, or use the hidden prompt.
+    // Ordinary key files lose surrounding whitespace, but a cookie header is sent
+    // verbatim upstream, so its bytes cannot be trimmed or normalized.
     match options.optional("--payload-file") {
-        Some(path) if is_cookie => {
-            std::fs::read(&path).map_err(|e| CliError::Io(format!("reading {path}: {e}")))
-        }
+        Some(path) if is_cookie => read_capped_payload_bytes(&path),
         Some(path) => Ok(read_key_file(&path)?.into_bytes()),
         None if put_prompt::is_terminal() => put_prompt::payload(is_cookie),
         None => Err(CliError::Usage(
@@ -881,7 +909,13 @@ pub(super) fn cmd_remove(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
 }
 
 pub(super) fn read_key_file(path: &str) -> Result<String, CliError> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|error| CliError::Io(format!("reading {path}: {error}")))?;
+    let bytes = read_capped_payload_bytes(path)?;
+    let label = if path == "-" {
+        "stdin".into()
+    } else {
+        path.to_owned()
+    };
+    let raw = String::from_utf8(bytes)
+        .map_err(|error| CliError::Io(format!("reading {label}: {error}")))?;
     Ok(raw.trim().to_owned())
 }

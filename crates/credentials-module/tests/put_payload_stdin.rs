@@ -1,0 +1,287 @@
+//! `ck auth put --payload-file -` reads the payload from stdin.
+
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
+
+use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_test_support::ckdev_binary;
+use credentials_core::record::CredentialKind;
+use credentials_core::store::EncryptedStore;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+const CAP: usize = 524_288;
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "ck-put-stdin-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let fixture = Self(root);
+        let output = fixture.command(&["bootstrap"]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fixture
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        command
+            .args(args)
+            .arg("--data-dir")
+            .arg(self.0.join("vault"))
+            .arg("--key-path")
+            .arg(self.0.join("master.key"));
+        command
+    }
+
+    fn store(&self) -> EncryptedStore {
+        let data = self.0.join("vault");
+        let key = credentials_core::resolver::resolve(
+            &credentials_core::resolver::ResolverConfig {
+                data_dir: data.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: self.0.join("master.key"),
+                },
+            },
+            None,
+        )
+        .unwrap();
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: data.join("store.db").to_string_lossy().into_owned(),
+            },
+        };
+        let sqlite = open_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+        EncryptedStore::open(sqlite, key).unwrap()
+    }
+
+    fn put_stdin(&self, args: &[&str], stdin_bytes: &[u8]) -> std::process::Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ck-auth");
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(stdin_bytes)
+            .expect("write stdin payload");
+        child.wait_with_output().expect("wait for ck-auth")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn put_stdin_round_trip_stores_piped_bytes() {
+    let fixture = Fixture::new();
+    let id = "apikey:stdin-roundtrip";
+    let output = fixture.put_stdin(
+        &["put", "--id", id, "--payload-file", "-"],
+        b"stdin-canary-7f3a",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let record = fixture.store().get(id).unwrap();
+    assert_eq!(record.kind, CredentialKind::ApiKey);
+    assert_eq!(record.payload.expose(), b"stdin-canary-7f3a");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("stdin-canary-7f3a"),
+        "payload echoed on stdout"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("stdin-canary-7f3a"),
+        "payload echoed on stderr"
+    );
+}
+
+#[test]
+fn put_stdin_trims_trailing_whitespace_like_a_key_file() {
+    let fixture = Fixture::new();
+    let id = "apikey:stdin-trim";
+    let output = fixture.put_stdin(
+        &["put", "--id", id, "--payload-file", "-"],
+        b"  stdin-trim-canary  \r\n",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Same rule as a key file: surrounding whitespace is stripped.
+    assert_eq!(
+        fixture.store().get(id).unwrap().payload.expose(),
+        b"stdin-trim-canary"
+    );
+}
+
+#[test]
+fn put_stdin_keeps_cookie_bytes_verbatim() {
+    let fixture = Fixture::new();
+    let id = "cookie:example.com:stdin";
+    let output = fixture.put_stdin(
+        &["put", "--id", id, "--payload-file", "-"],
+        b"  sid=stdin-verbatim \r\n",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.store().get(id).unwrap().payload.expose(),
+        b"  sid=stdin-verbatim \r\n"
+    );
+}
+
+#[test]
+fn put_stdin_refuses_an_over_cap_payload() {
+    let fixture = Fixture::new();
+    let id = "apikey:stdin-over-cap";
+    let big = vec![b'a'; CAP + 1];
+    let output = fixture.put_stdin(&["put", "--id", id, "--payload-file", "-"], &big);
+    assert!(!output.status.success(), "over-cap stdin was accepted");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("512 KiB"),
+        "over-cap error must name the limit: {stderr}"
+    );
+    assert!(
+        fixture.store().get(id).is_err(),
+        "over-cap payload was stored"
+    );
+}
+
+#[test]
+fn put_payload_file_and_stdin_accept_524288_bytes_and_refuse_524289() {
+    let fixture = Fixture::new();
+    let at_cap = vec![b'a'; CAP];
+    let over_cap = vec![b'a'; CAP + 1];
+
+    // Stdin at the cap stores; one byte over refuses without writing.
+    let output = fixture.put_stdin(
+        &["put", "--id", "apikey:stdin-at-cap", "--payload-file", "-"],
+        &at_cap,
+    );
+    assert!(
+        output.status.success(),
+        "stdin at cap refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:stdin-at-cap")
+            .unwrap()
+            .payload
+            .expose()
+            .len(),
+        CAP
+    );
+    let output = fixture.put_stdin(
+        &[
+            "put",
+            "--id",
+            "apikey:stdin-over-cap-boundary",
+            "--payload-file",
+            "-",
+        ],
+        &over_cap,
+    );
+    assert!(!output.status.success(), "stdin one over cap was accepted");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("512 KiB"),
+        "stdin boundary refusal must name the limit"
+    );
+    assert!(
+        fixture
+            .store()
+            .get("apikey:stdin-over-cap-boundary")
+            .is_err(),
+        "over-cap stdin payload was stored"
+    );
+
+    // A file at the cap stores; one byte over refuses without writing.
+    let path = fixture.0.join("at-cap.key");
+    std::fs::write(&path, &at_cap).unwrap();
+    let output = fixture
+        .command(&[
+            "put",
+            "--id",
+            "apikey:file-at-cap",
+            "--payload-file",
+            path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "file at cap refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:file-at-cap")
+            .unwrap()
+            .payload
+            .expose()
+            .len(),
+        CAP
+    );
+    let over_path = fixture.0.join("over-cap.key");
+    std::fs::write(&over_path, &over_cap).unwrap();
+    let output = fixture
+        .command(&[
+            "put",
+            "--id",
+            "apikey:file-over-cap-boundary",
+            "--payload-file",
+            over_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "file one over cap was accepted");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("512 KiB"),
+        "file boundary refusal must name the limit"
+    );
+    assert!(
+        fixture
+            .store()
+            .get("apikey:file-over-cap-boundary")
+            .is_err(),
+        "over-cap file payload was stored"
+    );
+}

@@ -76,6 +76,7 @@ mod read_surface;
 mod recovery_change_lock;
 mod recovery_create_route;
 mod recovery_create_table;
+mod recovery_import_route;
 mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
@@ -276,6 +277,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ),
     (recovery_create_route::PREPARE, "Prepare a recovery key"),
     (recovery_create_route::CONFIRM, "Keep a recovery key"),
+    (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
     (
         recovery_status_route::DISCARD,
@@ -574,6 +576,7 @@ struct RouteEpochs(
     recovery_change_lock::RecoveryChangeLock,
     recovery_create_table::CreateRequests,
     #[cfg(test)] recovery_create_route::ConfirmHooks,
+    #[cfg(test)] recovery_import_route::ImportHooks,
     Arc<Semaphore>,
 );
 
@@ -590,6 +593,8 @@ impl Default for RouteEpochs {
             Default::default(),
             #[cfg(test)]
             Default::default(),
+            #[cfg(test)]
+            Default::default(),
             Arc::new(Semaphore::new(1)),
         )
     }
@@ -599,8 +604,6 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
-    // The password-file import route will move this permit into its blocking KDF task.
-    #[allow(dead_code)]
     fn try_acquire_kdf_permit(&self) -> Option<OwnedSemaphorePermit> {
         let Self(.., permits) = self;
         Arc::clone(permits).try_acquire_owned().ok()
@@ -617,6 +620,11 @@ impl RouteEpochs {
     #[cfg(test)]
     fn confirm_hooks(&self) -> &recovery_create_route::ConfirmHooks {
         &self.8
+    }
+
+    #[cfg(test)]
+    fn import_hooks(&self) -> &recovery_import_route::ImportHooks {
+        &self.9
     }
 
     fn access_card_wake(&self) -> &Arc<tokio::sync::Notify> {
@@ -1813,6 +1821,7 @@ async fn handle_frame(
                         | recovery_passkey_route::SEAL
                         | recovery_create_route::PREPARE
                         | recovery_create_route::CONFIRM
+                        | recovery_import_route::IMPORT
                         | recovery_status_route::STATUS
                         | recovery_status_route::DISCARD
                 ) || github_installations::is_picker_op(&r.method)
@@ -2420,6 +2429,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_passkey_route::SEAL
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
+                | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
         ) || login_daemon::Method::parse(&self.method).is_some()
@@ -2970,6 +2980,8 @@ async fn serve_operator(
         recovery_create_route::prepare(surface, routes, header, bind, admin, &params).await
     } else if method == recovery_create_route::CONFIRM {
         recovery_create_route::confirm(surface, routes, header, bind, admin, &params).await
+    } else if method == recovery_import_route::IMPORT {
+        recovery_import_route::serve(surface, routes, header, bind, admin, params).await
     } else if matches!(
         method.as_str(),
         recovery_status_route::STATUS | recovery_status_route::DISCARD
@@ -4297,6 +4309,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_confirm".into(), description: Some("Keep a prepared recovery key in this vault.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -5154,6 +5167,7 @@ mod tests {
             ),
             ("recovery.key_create_prepare", "Prepare a recovery key"),
             ("recovery.key_create_confirm", "Keep a recovery key"),
+            ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
             (
                 "recovery.key_change_discard",
@@ -23691,6 +23705,7 @@ mod tests {
             config_gate,
             hub_recovery_key,
             recovery_create,
+            include_str!("recovery_import_route.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");

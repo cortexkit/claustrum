@@ -79,7 +79,7 @@ pub(crate) async fn serve(
     )
 }
 
-fn status(
+pub(crate) fn status(
     store: &EncryptedStore,
     data_dir: &Path,
     fleet: &FleetRecovery,

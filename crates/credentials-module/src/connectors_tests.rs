@@ -1263,6 +1263,7 @@ mod connectors_contract {
                 | crate::secret_phone::OP_PASSKEY_SEAL_PHONE
                 | crate::recovery_create_route::PREPARE
                 | crate::recovery_create_route::CONFIRM
+                | crate::recovery_import_route::IMPORT
                 | crate::recovery_status_route::DISCARD => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
                     None

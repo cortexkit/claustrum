@@ -22,6 +22,8 @@
 //! can never interleave with a refresh for the same credential.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -39,6 +41,7 @@ use credentials_core::federation::{
     VAULT_TRANSFER_ID,
 };
 use credentials_core::key::KeyId;
+use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     parse_declared_grants, DeclaredGrantSet, EncryptedStore, SettingsRefSet, StoreOpError,
@@ -227,6 +230,46 @@ type AdminBinds = Mutex<HashMap<u16, BindState>>;
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
     Direct(DirectApproval),
+}
+
+#[allow(dead_code)] // Only the daemon reads these fields; the probe refuses recovery ops.
+pub(crate) enum RecoveryAdminOp {
+    Prepare {
+        replace: bool,
+    },
+    PasswordFile {
+        password: Secret<String>,
+        create_request_id: Option<String>,
+    },
+    Confirm {
+        request_id: String,
+        recovery_key_id: String,
+    },
+}
+
+impl RecoveryAdminOp {
+    fn split(op: AdminOpBody) -> ControlFlow<Self, AdminOpBody> {
+        ControlFlow::Break(match op {
+            AdminOpBody::RecoveryKeyCreatePrepare { replace, .. } => Self::Prepare { replace },
+            AdminOpBody::RecoveryPasswordFileCreate {
+                password,
+                create_request_id,
+                ..
+            } => Self::PasswordFile {
+                password: Secret::new(password),
+                create_request_id,
+            },
+            AdminOpBody::RecoveryKeyCreateConfirm {
+                request_id,
+                recovery_key_id,
+                ..
+            } => Self::Confirm {
+                request_id,
+                recovery_key_id,
+            },
+            other => return ControlFlow::Continue(other),
+        })
+    }
 }
 
 pub(crate) struct DirectApproval {
@@ -965,6 +1008,7 @@ impl AdminSurface {
     /// the caller's MAC over the transcript. Verify-then-claim-then-parse-then-execute:
     /// the nonce is claimed atomically only after the MAC verifies, and the body is
     /// parsed only after the nonce is claimed.
+    #[allow(dead_code)] // The probe has no recovery dispatcher.
     pub async fn execute_as(
         &self,
         channel: u16,
@@ -972,6 +1016,23 @@ impl AdminSurface {
         principal: Option<&Principal>,
         op_body: &[u8],
         tag_hex: &str,
+    ) -> AdminOutcome {
+        self.execute_as_with_recovery(channel, epoch, principal, op_body, tag_hex, |_| async {
+            approval_unavailable("unsupported_platform")
+        })
+        .await
+    }
+
+    /// Only the daemon supplies the shared recovery handlers. The callback receives
+    /// a typed op after Direct admission, MAC verification and schema validation.
+    pub(crate) async fn execute_as_with_recovery<F: Future<Output = AdminOutcome>>(
+        &self,
+        channel: u16,
+        epoch: u32,
+        principal: Option<&Principal>,
+        op_body: &[u8],
+        tag_hex: &str,
+        recover: impl FnOnce(RecoveryAdminOp) -> F,
     ) -> AdminOutcome {
         // Gate 1 uses the principal captured when the request was accepted.
         if !matches!(principal, Some(Principal::Direct)) {
@@ -1057,9 +1118,15 @@ impl AdminSurface {
             Ok(op) => op,
             Err(e) => return AdminOutcome::Refused(format!("admin op body not decodable: {e}")),
         };
-        if let Err(error) = validate_op(&op) {
+        let version = validate_op(&op);
+        let op = RecoveryAdminOp::split(op);
+        if let Err(error) = version {
             return AdminDispatch::Local(Err(error)).into_admin_outcome();
         }
+        let op = match op {
+            ControlFlow::Break(op) => return recover(op).await,
+            ControlFlow::Continue(op) => op,
+        };
         if let AdminOpBody::ApprovalPreview { body, .. } = op {
             if matches!(*body, AdminOpBody::ApprovalPreview { .. }) {
                 return refused("invalid_params", "permanent", None);
@@ -1106,7 +1173,7 @@ impl AdminSurface {
             let request = OperatorConfirmRequest::new(summary, channel, epoch);
             match confirm_admin(self.desktop_confirmation(), request).await {
                 Ok(()) => effects = plan.effects,
-                Err(AdminConfirmRefusal::Declined) => {
+                Err(AdminConfirmRefusal::Declined(_reason)) => {
                     return refused("approval_declined", "permanent", None);
                 }
                 Err(AdminConfirmRefusal::Unavailable(reason)) => {
@@ -1127,7 +1194,12 @@ impl AdminSurface {
         .into_admin_outcome()
     }
 
-    fn while_direct<T>(&self, channel: u16, epoch: u32, start: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn while_direct<T>(
+        &self,
+        channel: u16,
+        epoch: u32,
+        start: impl FnOnce() -> T,
+    ) -> Option<T> {
         let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
         if !binds
             .get(&channel)
@@ -1144,6 +1216,12 @@ impl AdminSurface {
         actor: &'static str,
         admission: AdminAdmission<'_>,
     ) -> AdminDispatch {
+        let ControlFlow::Continue(op) = RecoveryAdminOp::split(op) else {
+            return AdminDispatch::Daemon(match admission {
+                AdminAdmission::Exempt(_) => refused("operator_op_not_allowed", "permanent", None),
+                AdminAdmission::Direct(_) => approval_unavailable("unsupported_platform"),
+            });
+        };
         // Validate even the ops that take the asynchronous daemon path: a version
         // this build does not understand must never reach an outbound call.
         if let Err(error) = validate_op(&op) {
@@ -1755,7 +1833,7 @@ fn approval_unavailable(reason: &str) -> AdminOutcome {
 
 impl AdminOutcome {
     /// Append `detail` to a refusal's text; any other outcome is returned unchanged.
-    fn with_detail(self, detail: &str) -> Self {
+    pub(crate) fn with_detail(self, detail: &str) -> Self {
         match self {
             AdminOutcome::Refused(text) => AdminOutcome::Refused(format!("{text}: {detail}")),
             other => other,

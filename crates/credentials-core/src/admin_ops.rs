@@ -93,7 +93,9 @@ where
     Ok((v, password, create_request_id))
 }
 
-fn recovery_key_create_confirm_fields<'de, D>(deserializer: D) -> Result<(u32, String), D::Error>
+fn recovery_key_create_confirm_fields<'de, D>(
+    deserializer: D,
+) -> Result<(u32, String, String), D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -102,9 +104,14 @@ where
     struct Fields {
         v: u32,
         request_id: String,
+        recovery_key_id: String,
     }
-    let Fields { v, request_id } = Fields::deserialize(deserializer)?;
-    Ok((v, request_id))
+    let Fields {
+        v,
+        request_id,
+        recovery_key_id,
+    } = Fields::deserialize(deserializer)?;
+    Ok((v, request_id, recovery_key_id))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -251,7 +258,11 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "recovery.key_create_confirm")]
     #[serde(deserialize_with = "recovery_key_create_confirm_fields")]
-    RecoveryKeyCreateConfirm { v: u32, request_id: String },
+    RecoveryKeyCreateConfirm {
+        v: u32,
+        request_id: String,
+        recovery_key_id: String,
+    },
     #[serde(rename = "admin.agent_policy_sign")]
     AgentPolicySign {
         v: u32,
@@ -3801,7 +3812,7 @@ mod admin_schema_v2_tests {
             r#"{"op":"recovery.key_create_prepare","v":2,"replace":true}"#,
             r#"{"op":"recovery.password_file_create","v":2,"password":"fixture"}"#,
             r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","create_request_id":"00112233445566778899aabbccddeeff"}"#,
-            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff"}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff","recovery_key_id":"ffeeddccbbaa99887766554433221100"}"#,
         ] {
             let body: AdminOpBody = serde_json::from_str(raw).unwrap();
             assert!(body.to_bytes().unwrap() == raw.as_bytes());
@@ -3823,7 +3834,7 @@ mod admin_schema_v2_tests {
         for raw in [
             r#"{"op":"recovery.key_create_prepare","v":2,"replace":true,"extra":false}"#,
             r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","extra":false}"#,
-            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"fixture","extra":false}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff","recovery_key_id":"ffeeddccbbaa99887766554433221100","extra":false}"#,
         ] {
             let error = serde_json::from_str::<AdminOpBody>(raw).unwrap_err();
             assert!(error.to_string().contains("unknown field `extra`"));
@@ -3835,7 +3846,9 @@ mod admin_schema_v2_tests {
             r#"{"op":"recovery.password_file_create","v":2,"password":false}"#,
             r#"{"op":"recovery.password_file_create","v":2,"password":"fixture","create_request_id":null}"#,
             r#"{"op":"recovery.key_create_confirm","v":2}"#,
-            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":false}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":false,"recovery_key_id":"ffeeddccbbaa99887766554433221100"}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff"}"#,
+            r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff","recovery_key_id":false}"#,
         ] {
             assert!(serde_json::from_str::<AdminOpBody>(raw).is_err());
         }
@@ -4305,7 +4318,8 @@ mod admin_schema_v2_tests {
                 "RecoveryKeyCreateConfirm",
                 AdminOpBody::RecoveryKeyCreateConfirm {
                     v: v2,
-                    request_id: "fixture".into(),
+                    request_id: "00112233445566778899aabbccddeeff".into(),
+                    recovery_key_id: "ffeeddccbbaa99887766554433221100".into(),
                 },
                 v2,
                 None,

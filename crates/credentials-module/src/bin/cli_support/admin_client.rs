@@ -25,10 +25,16 @@ use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::key::{KeyId, MasterKey};
 use credentials_core::resolver::{self, MasterKeyError, ResolverConfig};
+use credentials_core::secret::Secret;
 use credentials_core::vault_id_for;
+use serde::Serialize;
 use serde_json::{json, Value};
-use subc_protocol::FrameType;
+use subc_protocol::{
+    decode_header, EnvelopeHeader, Flags, FrameType, Priority, HEADER_LEN, MAX_FRAME_BODY_LEN,
+    PROTOCOL_VERSION,
+};
 use subc_transport::write_frame;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::route_client;
@@ -159,7 +165,7 @@ pub(super) async fn commit_async(
         None => return RouteCommit::NoLiveModule("cannot derive vault id".into()),
     };
     let op_bytes = match op.to_bytes() {
-        Ok(b) => b,
+        Ok(b) => Secret::new(b),
         Err(e) => return RouteCommit::LocalFailure(format!("encoding op: {e}")),
     };
 
@@ -170,7 +176,7 @@ pub(super) async fn commit_async(
         let outcome = commit_route(
             conn_path,
             &vault_id,
-            &preview_bytes,
+            Secret::new(preview_bytes),
             preflighted_key,
             resolved_key,
             &resolve,
@@ -189,7 +195,7 @@ pub(super) async fn commit_async(
     commit_route(
         conn_path,
         &vault_id,
-        &op_bytes,
+        op_bytes,
         preflighted_key,
         resolved_key,
         &resolve,
@@ -221,7 +227,7 @@ fn run_async<F: std::future::Future<Output = RouteCommit>>(fut: F) -> RouteCommi
 async fn commit_route(
     conn_path: &std::path::Path,
     vault_id: &[u8; VAULT_ID_LEN],
-    op_bytes: &[u8],
+    op_bytes: Secret<Vec<u8>>,
     preflighted_key: Option<&MasterKey>,
     resolved_key: &mut Option<MasterKey>,
     resolve: impl FnOnce(KeyId) -> Result<MasterKey, RouteCommit>,
@@ -312,7 +318,7 @@ async fn commit_route(
         vault_id,
         key_id,
         nonce: &nonce,
-        op_body: op_bytes,
+        op_body: op_bytes.expose(),
     });
     if let SigningKey::Resolved(key) = key {
         *resolved_key = Some(key);
@@ -381,26 +387,25 @@ async fn admin_op(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     route_channel: u16,
     route_epoch: u32,
-    op_bytes: &[u8],
+    op_bytes: Secret<Vec<u8>>,
     tag_hex: &str,
     timeout: Duration,
 ) -> RouteCommit {
-    // The op body rides as a STRING so the exact MAC'd bytes survive the outer
-    // envelope verbatim (no JSON re-encoding of the authenticated bytes).
-    let op_body_str = match std::str::from_utf8(op_bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => return RouteCommit::LocalFailure("op body is not valid utf-8".into()),
+    let written = {
+        let mut frame = Secret::new(Vec::new()).into_inner();
+        if let Err(message) = encode_admin_op_frame(
+            &mut frame,
+            route_channel,
+            route_epoch,
+            op_bytes.expose(),
+            tag_hex,
+        ) {
+            return RouteCommit::LocalFailure(message.into());
+        }
+        drop(op_bytes);
+        stream.write_all(&frame).await
     };
-    let frame = route_client::route_request(
-        route_channel,
-        route_epoch,
-        101,
-        json!({
-            "method": "admin.op",
-            "params": { "op_body": op_body_str, "tag_hex": tag_hex },
-        }),
-    );
-    if let Err(e) = write_frame(stream, &frame).await {
+    if let Err(e) = written {
         // Failed BEFORE the bytes left us: safe to treat as not-dispatched.
         return RouteCommit::NoLiveModule(format!("write admin.op: {e}"));
     }
@@ -417,7 +422,7 @@ async fn admin_op(
             RouteCommit::Refused(route_client::error_reason(&resp.body))
         }
         Ok(resp) => match serde_json::from_slice::<Value>(&resp.body) {
-            Ok(v) => RouteCommit::Committed(v["result"].clone()),
+            Ok(mut v) => RouteCommit::Committed(v.get_mut("result").map_or(Value::Null, Value::take)),
             Err(e) => RouteCommit::Indeterminate(format!(
                 "op was sent but its response did not decode ({e}); verify with `list`/`verify-audit`"
             )),
@@ -427,6 +432,55 @@ async fn admin_op(
             "op was sent but no response arrived ({e}); it may have committed — verify with `list`/`verify-audit` before retrying"
         )),
     }
+}
+
+fn encode_admin_op_frame(
+    frame: &mut Vec<u8>,
+    channel: u16,
+    epoch: u32,
+    op_bytes: &[u8],
+    tag_hex: &str,
+) -> Result<(), &'static str> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        method: &'static str,
+        params: Params<'a>,
+    }
+    #[derive(Serialize)]
+    struct Params<'a> {
+        op_body: &'a str,
+        tag_hex: &'a str,
+    }
+    // Borrow the exact authenticated bytes as a string, without decoding the inner
+    // JSON. Serialize straight into a single protected wire buffer: write_frame
+    // would otherwise copy the body into an unprotected header-plus-body buffer.
+    let op_body = std::str::from_utf8(op_bytes).map_err(|_| "op body is not valid utf-8")?;
+    let request = Request {
+        method: "admin.op",
+        params: Params { op_body, tag_hex },
+    };
+    // JSON escapes can occupy six bytes per input byte. Reserve up front so an
+    // allocation holding part of a password is not freed during serialization.
+    frame.reserve_exact(HEADER_LEN + 64 + 6 * (op_body.len() + tag_hex.len()));
+    frame.resize(HEADER_LEN, 0);
+    serde_json::to_writer(&mut *frame, &request).map_err(|_| "encoding admin.op frame")?;
+    let len = frame.len() - HEADER_LEN;
+    if len > MAX_FRAME_BODY_LEN as usize {
+        return Err("admin.op frame body too large");
+    }
+    let header = EnvelopeHeader {
+        len: len as u32,
+        ver: PROTOCOL_VERSION,
+        ty: FrameType::Request,
+        flags: Flags::new(false, Priority::Interactive, false),
+        channel,
+        epoch,
+        corr: 101,
+    }
+    .encode();
+    decode_header(&header).map_err(|_| "invalid admin.op frame header")?;
+    frame[..HEADER_LEN].copy_from_slice(&header);
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -454,6 +508,66 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn malformed_admin_body_is_written_verbatim_and_the_refusal_is_preserved() {
+        // The inner JSON is malformed, but the outer frame must carry the exact
+        // bytes that were signed, including quotes and escapes in the password.
+        let body = br#"{"op":"recovery.password_file_create","v":2,"password":"fixture\"password""#;
+        let message = "admin op body not decodable: malformed fixture";
+        let (mut client, mut server) = tokio::io::duplex(512);
+        let peer = async {
+            let request = subc_transport::read_frame(&mut server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.header.ty, FrameType::Request);
+            assert_eq!(
+                (
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr
+                ),
+                (4, 17, 101)
+            );
+            let request_body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(request_body["method"], "admin.op");
+            assert_eq!(request_body["params"]["tag_hex"], "tag");
+            assert!(
+                request_body["params"]["op_body"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+                    == body
+            );
+            let error = subc_protocol::Frame::build(
+                FrameType::Error,
+                request.header.flags,
+                request.header.channel,
+                request.header.epoch,
+                request.header.corr,
+                serde_json::to_vec(&json!({"code":"admin_refused", "message":message})).unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut server, &error).await.unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(route_client::RPC_TIMEOUT, async {
+            tokio::join!(
+                admin_op(
+                    &mut client,
+                    4,
+                    17,
+                    Secret::new(body.to_vec()),
+                    "tag",
+                    APPROVAL_RPC_MAX_WAIT
+                ),
+                peer,
+            )
+        })
+        .await
+        .expect("the malformed request and refusal must cross the wire");
+        assert!(matches!(result, RouteCommit::Refused(text) if text == message));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn approval_rpc_reply_deadline_accepts_before_and_is_indeterminate_after() {
         for (delay_ms, in_time) in [(329_999, true), (330_001, false)] {
@@ -476,7 +590,14 @@ mod tests {
                 write_frame(&mut server, &response).await.unwrap();
             };
             let (result, ()) = tokio::join!(
-                admin_op(&mut client, 4, 17, b"{}", "tag", APPROVAL_RPC_MAX_WAIT),
+                admin_op(
+                    &mut client,
+                    4,
+                    17,
+                    Secret::new(b"{}".to_vec()),
+                    "tag",
+                    APPROVAL_RPC_MAX_WAIT
+                ),
                 peer,
             );
             if in_time {

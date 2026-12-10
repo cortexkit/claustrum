@@ -172,6 +172,15 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "recovery.passkey_phone_status",
             json!({"request_id":"00112233445566778899aabbccddeeff"}),
         ),
+        ("recovery.key_create_prepare", json!({"replace":false})),
+        (
+            "recovery.password_file_create",
+            json!({"password":"fixture-password"}),
+        ),
+        (
+            "recovery.key_create_confirm",
+            json!({"request_id":"00112233445566778899aabbccddeeff","recovery_key_id":"ffeeddccbbaa99887766554433221100"}),
+        ),
     ];
     let cases: Vec<_> = allowed
         .into_iter()

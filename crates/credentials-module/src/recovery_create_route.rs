@@ -1,4 +1,4 @@
-//! Generate and keep recovery keys on a daemon-stamped desktop route.
+//! Generate and keep recovery keys on admitted desktop and admin routes.
 
 use std::{
     path::Path,
@@ -19,9 +19,9 @@ use serde_json::{json, Value};
 use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader};
 
 use crate::{
-    admin_surface::AdminSurface,
+    admin_surface::{refused, AdminOutcome, AdminSurface, RecoveryAdminOp},
     blocking_task,
-    desktop_confirm::{self, DesktopConfirmRefusal, OperatorConfirmation},
+    desktop_confirm::{self, AdminConfirmRefusal, DesktopConfirmRefusal, OperatorConfirmation},
     operator_admission,
     read_surface::ReadSurface,
     recovery_create_table::{CreateSurface, RecoveryBaseline, CREATE_REQUEST_LIFETIME_LIMIT_MS},
@@ -116,6 +116,97 @@ impl RecoveryRoute for DesktopRoute<'_> {
         desktop_confirm::confirm_desktop(self.confirmation, prompt, method)
             .await
             .map_err(Refusal::Approval)
+    }
+}
+
+struct AdminRoute<'a> {
+    admin: &'a AdminSurface,
+    channel: u16,
+    epoch: u32,
+}
+
+impl RecoveryRoute for AdminRoute<'_> {
+    fn actor(&self) -> RecoveryChangeActor {
+        RecoveryChangeActor::RouteAdmin
+    }
+
+    fn while_live<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.admin.while_direct(self.channel, self.epoch, action)
+    }
+
+    async fn confirm(&self, summary: &'static str, _method: &'static str) -> Result<(), Refusal> {
+        let prompt = OperatorConfirmRequest::new(summary, self.channel, self.epoch);
+        desktop_confirm::confirm_admin(self.admin.desktop_confirmation(), prompt)
+            .await
+            .map_err(|error| {
+                Refusal::Approval(match error {
+                    AdminConfirmRefusal::Declined(reason) => DesktopConfirmRefusal::Declined {
+                        reason: reason.into(),
+                        retry_after_ms: None,
+                    },
+                    AdminConfirmRefusal::Unavailable(reason) => {
+                        DesktopConfirmRefusal::Unavailable(reason)
+                    }
+                })
+            })
+    }
+}
+
+pub(crate) async fn serve_admin(
+    op: RecoveryAdminOp,
+    surface: &Arc<ReadSurface>,
+    routes: &Arc<RouteEpochs>,
+    admin: &AdminSurface,
+    header: EnvelopeHeader,
+) -> AdminOutcome {
+    let route = AdminRoute {
+        admin,
+        channel: header.channel,
+        epoch: header.epoch,
+    };
+    let data_dir = admin.login_data_dir();
+    let result = match op {
+        RecoveryAdminOp::Prepare { replace } => {
+            prepare_request(surface, routes, data_dir, &route, replace).await
+        }
+        RecoveryAdminOp::PasswordFile {
+            password,
+            create_request_id,
+        } => {
+            crate::recovery_file_route::password_file_request(
+                surface.store(),
+                routes,
+                &route,
+                password,
+                create_request_id.as_deref(),
+            )
+            .await
+        }
+        RecoveryAdminOp::Confirm {
+            request_id,
+            recovery_key_id,
+        } => {
+            confirm_request(
+                surface,
+                routes,
+                data_dir,
+                &route,
+                &request_id,
+                &recovery_key_id,
+            )
+            .await
+        }
+    };
+    match result {
+        Ok(reply) => AdminOutcome::Ok(reply),
+        Err(error) => {
+            let (code, class, reason) = error.parts();
+            let refusal = refused(code, class, None);
+            match reason {
+                Some(reason) => refusal.with_detail(&format!("reason={reason}")),
+                None => refusal,
+            }
+        }
     }
 }
 
@@ -515,6 +606,10 @@ fn stage_and_commit(
 mod tests {
     mod file_choice {
         include!("../tests/support/recovery_file_choice.rs");
+
+        mod admin_plane {
+            include!("../tests/support/recovery_admin_plane.rs");
+        }
     }
 
     mod status_tests {
@@ -600,13 +695,23 @@ mod tests {
         summary: &str,
         epoch: u32,
     ) -> oneshot::Sender<Answer> {
+        expect_prompt_on(prompts, replies, summary, DESKTOP, epoch).await
+    }
+
+    async fn expect_prompt_on(
+        prompts: &mut mpsc::UnboundedReceiver<Prompt>,
+        replies: &mut mpsc::Receiver<Frame>,
+        summary: &str,
+        channel: u16,
+        epoch: u32,
+    ) -> oneshot::Sender<Answer> {
         let (prompt, answer) = with_hang_guard(&format!("operator.confirm for `{summary}`"), async {
             tokio::select! {
                 prompt = prompts.recv() => prompt.expect("the stand-in confirmer disconnected"),
                 _ = replies.recv() => panic!("the route finished without operator.confirm for `{summary}`"),
             }
         }).await;
-        let expected = OperatorConfirmRequest::new(summary, DESKTOP, epoch);
+        let expected = OperatorConfirmRequest::new(summary, channel, epoch);
         assert_eq!(
             serde_json::to_value(prompt).unwrap(),
             serde_json::to_value(expected).unwrap()

@@ -42,7 +42,7 @@ pub(crate) async fn confirm_admin(
 }
 
 pub(crate) enum AdminConfirmRefusal {
-    Declined,
+    Declined(&'static str),
     Unavailable(String),
 }
 
@@ -53,8 +53,11 @@ fn admin_confirmation_refusal(error: ErrorBody) -> AdminConfirmRefusal {
         .and_then(|d| d.get("reason"))
         .and_then(Value::as_str);
     let unavailable = match (error.code.as_str(), reason) {
-        (error_codes::OPERATOR_DECLINED, Some("person" | "backoff")) => {
-            return AdminConfirmRefusal::Declined;
+        (error_codes::OPERATOR_DECLINED, Some("person")) => {
+            return AdminConfirmRefusal::Declined("person");
+        }
+        (error_codes::OPERATOR_DECLINED, Some("backoff")) => {
+            return AdminConfirmRefusal::Declined("backoff");
         }
         (
             error_codes::OPERATOR_DECLINED,

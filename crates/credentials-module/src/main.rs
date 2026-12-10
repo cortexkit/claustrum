@@ -1883,6 +1883,7 @@ async fn handle_frame(
                     &surface,
                     &admin,
                     federation::ingress::ScopedCaller::hand_only(caller.principal()),
+                    routes,
                 )
                 .await?;
                 return Ok(true);
@@ -1897,7 +1898,8 @@ async fn handle_frame(
                             && request.params.as_object().is_some_and(|p| p.is_empty()))
                 }) {
                     let principal = principal.clone();
-                    serve_read_request(request, &route, &surface, &admin, principal).await?;
+                    serve_read_request(request, &route, &surface, &admin, principal, routes)
+                        .await?;
                     return Ok(true);
                 }
             }
@@ -2654,6 +2656,7 @@ async fn dispatch_request(
             surface,
             admin,
             federation::ingress::ScopedCaller::hand_only(caller.principal()),
+            routes,
         )
         .await;
     }
@@ -2781,7 +2784,7 @@ async fn dispatch_request(
             }) {
                 return send_route_result(writer, header, uniform_not_found()).await;
             }
-            serve_read_request(decoded, writer, surface, admin, principal).await
+            serve_read_request(decoded, writer, surface, admin, principal, routes).await
         }
         federation::RouteCaller::Refused => {
             send_route_result(writer, header, uniform_not_found()).await
@@ -3120,7 +3123,15 @@ async fn handle_read_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::ingress::ScopedCaller,
 ) -> Result<(), ModuleError> {
-    serve_read_request(RouteRequest::decode(frame), writer, surface, admin, caller).await
+    serve_read_request(
+        RouteRequest::decode(frame),
+        writer,
+        surface,
+        admin,
+        caller,
+        &Arc::default(),
+    )
+    .await
 }
 
 async fn serve_read_request(
@@ -3129,6 +3140,7 @@ async fn serve_read_request(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::ingress::ScopedCaller,
+    routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let RouteRequest { header, body } = decoded;
     let principal = caller.principal.clone();
@@ -3639,12 +3651,13 @@ async fn serve_read_request(
         },
         OP_ADMIN_OP => match serde_json::from_value::<AdminOpParams>(request.params) {
             Ok(p) => match admin
-                .execute_as(
+                .execute_as_with_recovery(
                     channel,
                     epoch,
                     principal.as_ref(),
                     p.op_body.as_bytes(),
                     &p.tag_hex,
+                    |op| recovery_create_route::serve_admin(op, surface, routes, admin, header),
                 )
                 .await
             {

@@ -239,8 +239,11 @@ fn every_admin_variant_matches_the_widening_table() {
                         json!({"v": crate::admin_ops::ADMIN_OP_SCHEMA_V2, "password": "fixture"});
                 }
                 "recovery.key_create_confirm" => {
-                    fields =
-                        json!({"v": crate::admin_ops::ADMIN_OP_SCHEMA_V2, "request_id": "fixture"});
+                    fields = json!({
+                        "v": crate::admin_ops::ADMIN_OP_SCHEMA_V2,
+                        "request_id": "00112233445566778899aabbccddeeff",
+                        "recovery_key_id": "ffeeddccbbaa99887766554433221100"
+                    });
                 }
                 _ => {}
             }

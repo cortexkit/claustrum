@@ -8,8 +8,8 @@
 //! 1. **Harness mapping** ([`map_route_caller`]): which caller a route bind speaks for.
 //!    With the member-mapping gate off this is vault release 1's answer exactly; with it
 //!    on, `callosum-self` keeps callosum's grants, `fed-computer:<fp>` becomes a
-//!    federation channel for that member, and every other harness on callosum's routes
-//!    is refused.
+//!    federation channel for that member, and a paired-device harness can become an
+//!    approver channel when its separate gate is on.
 //! 2. **The closed op allowlist**: a federation channel answers only the federation
 //!    ops on [`FEDERATION_OPS`], and refuses bearer params (handles, enrollment tokens)
 //!    so neither can stand in for a member grant. The federation ops answer the uniform
@@ -38,8 +38,9 @@ use credentials_core::agent_secret::SecretSender;
 use credentials_core::audit::{AuditCtx, AuditOp, AuthEventKind, ReporterSource};
 use credentials_core::engine::{EngineError, GetWithRefreshStatus, RefreshEngine};
 use credentials_core::federation::{
-    is_vault_transfer_id, valid_member_id, MemberGrant, MemberGrantOperation, MemberGrantSelector,
-    RemoteHomeState, RemoteWatchRow, MEMBER_ID_PREFIX,
+    is_vault_transfer_id, valid_member_id, ApproverClass, ApproverDevice, ApproverPairing,
+    MemberGrant, MemberGrantOperation, MemberGrantSelector, RemoteHomeState, RemoteWatchRow,
+    MEMBER_ID_PREFIX,
 };
 use credentials_core::plan_detection::DetectedPlan;
 use credentials_core::record::{RecordIdentity, RecordState, VaultRecord};
@@ -180,16 +181,27 @@ impl ScopedCaller {
     }
 }
 
-/// A phone's identity and build mark captured from the same route bind.
+/// A paired approver's identity and build mark captured from the same route bind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneCaller {
+    pub class: ApproverClass,
     pub fingerprint: String,
     pub peer_build: Option<String>,
+}
+
+impl PhoneCaller {
+    pub fn device(&self) -> ApproverDevice<'_> {
+        ApproverDevice {
+            class: self.class,
+            fingerprint: &self.fingerprint,
+        }
+    }
 }
 
 impl From<String> for PhoneCaller {
     fn from(fingerprint: String) -> Self {
         Self {
+            class: ApproverClass::Phone,
             fingerprint,
             peer_build: None,
         }
@@ -212,7 +224,7 @@ pub enum RouteCaller {
     /// A federation channel: callosum relaying a call from `member`. Only the
     /// federation ops answer, and only with the member's own grants.
     Member(String),
-    /// A callosum-authenticated phone, isolated from credential and federation reads.
+    /// A Callosum approver channel, isolated from credential and federation reads.
     Phone(PhoneCaller),
     /// A refused channel: every op, handle reads included, answers the uniform
     /// `not_found`.
@@ -259,14 +271,12 @@ pub fn map_route_caller_with_phone(
     }
     let keeps_grants = RouteCaller::Principal(ScopedCaller::hand_only(Some(principal.clone())));
     if gate == MappingGate::On && phone_gate == MappingGate::On {
-        if let Some(fp) = harness.strip_prefix("fed-phone:") {
-            if fp.len() == 32
-                && fp
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return RouteCaller::Phone(fp.into());
-            }
+        if let Some(device) = ApproverDevice::from_harness(harness) {
+            return RouteCaller::Phone(PhoneCaller {
+                class: device.class,
+                fingerprint: device.fingerprint.to_owned(),
+                peer_build: None,
+            });
         }
     }
     match gate {
@@ -347,20 +357,28 @@ fn refusal_code<'a>(body: &'a Value, reply_member: &str) -> Option<&'a str> {
 /// as unpaired, and so does any refusal except the two callosum names retryable
 /// (`fed_not_ready`, `fed_target_unavailable`), which are transient.
 pub fn decode_paired_devices(body: &Value, member_id: &str) -> Lookup<String> {
+    match decode_paired_device(body, member_id) {
+        Lookup::Found((_, id)) => Lookup::Found(id.to_owned()),
+        Lookup::Absent => Lookup::Absent,
+        Lookup::Unavailable => Lookup::Unavailable,
+    }
+}
+
+fn decode_paired_device<'a>(body: &'a Value, route_id: &str) -> Lookup<(&'a Value, &'a str)> {
     if let Some(code) = refusal_code(body, "devices") {
         return paired_devices_refusal(code);
     }
     let Some(devices) = body.get("devices").and_then(Value::as_array) else {
         return Lookup::Absent;
     };
-    let mut found: Option<String> = None;
+    let mut found = None;
     for device in devices {
         let class = device.get("class").and_then(Value::as_str);
         let fingerprint = device.get("fingerprint").and_then(Value::as_str);
         let (Some(class), Some(fingerprint)) = (class, fingerprint) else {
             continue;
         };
-        if format!("fed-{class}:{fingerprint}") != member_id {
+        if format!("fed-{class}:{fingerprint}") != route_id {
             continue;
         }
         let Some(pairing_id) = device
@@ -375,12 +393,29 @@ pub fn decode_paired_devices(body: &Value, member_id: &str) -> Lookup<String> {
             // so this is damage, and neither pairing id can be trusted.
             return Lookup::Absent;
         }
-        found = Some(pairing_id.to_string());
+        found = Some((device, pairing_id));
     }
     found.map_or(Lookup::Absent, Lookup::Found)
 }
 
-fn paired_devices_refusal(code: &str) -> Lookup<String> {
+pub(crate) fn decode_approver_pairing(
+    body: &Value,
+    device: ApproverDevice<'_>,
+) -> Lookup<ApproverPairing> {
+    match decode_paired_device(body, &device.route_id()) {
+        Lookup::Found((row, id)) => Lookup::Found(ApproverPairing {
+            id: id.to_owned(),
+            approval_key_fingerprint: row
+                .get("approval_key_fingerprint")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }),
+        Lookup::Absent => Lookup::Absent,
+        Lookup::Unavailable => Lookup::Unavailable,
+    }
+}
+
+fn paired_devices_refusal<T>(code: &str) -> Lookup<T> {
     match code {
         "fed_not_ready" | "fed_target_unavailable" => Lookup::Unavailable,
         _ => Lookup::Absent,
@@ -391,8 +426,22 @@ pub(crate) fn lookup_paired_device(
     reply: &Result<Value, OutboundError>,
     member: &str,
 ) -> Lookup<String> {
+    lookup_roster(reply, |body| decode_paired_devices(body, member))
+}
+
+pub(crate) fn lookup_approver_pairing(
+    reply: &Result<Value, OutboundError>,
+    device: ApproverDevice<'_>,
+) -> Lookup<ApproverPairing> {
+    lookup_roster(reply, |body| decode_approver_pairing(body, device))
+}
+
+fn lookup_roster<T>(
+    reply: &Result<Value, OutboundError>,
+    decode: impl FnOnce(&Value) -> Lookup<T>,
+) -> Lookup<T> {
     match reply {
-        Ok(body) => decode_paired_devices(body, member),
+        Ok(body) => decode(body),
         Err(OutboundError::ModuleRefused { code, .. }) => paired_devices_refusal(code),
         Err(_) => Lookup::Unavailable,
     }

@@ -1,9 +1,10 @@
-//! The isolated phone channel: grammar, an uncached pairing lookup, then dispatch.
+//! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
 use crate::federation::{self, Lookup, OutboundClient};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{self, SecretError, SecretScope},
     catalog::PROVIDER_CATALOG,
+    federation::{ApproverClass, ApproverDevice, ApproverPairing},
     recovery::passkey_phone::SealParams,
     store::{
         flow_entries::valid_connect_ref, EncryptedStore, KeyDeposit, KeyDepositEnvelope,
@@ -56,7 +57,7 @@ pub fn is_phone_op(method: &str) -> bool {
     PHONE_OPS.contains(&method)
 }
 
-/// These operations establish phone signing authority or act on it. Delete's
+/// These operations establish signing authority or act on it. Delete's
 /// statement request is gated too, so an untrusted build cannot create pending work.
 pub const ATTESTED_PHONE_OPS: [&str; 7] = [
     "secret.phone_keys_register",
@@ -182,11 +183,17 @@ fn answer_for_method(method: &str, result: Result<Value, SecretError>) -> PhoneA
     answer(result.map_err(|error| match (method, error) {
         (OP_APPROVE_ACTION, SecretError::InvalidParams) => SecretError::InvalidParams,
         (OP_APPROVE_ACTION, SecretError::NotFound) => SecretError::NotFound,
+        (OP_APPROVE_ACTION, SecretError::ApprovalKeyUnproven) => SecretError::ApprovalKeyUnproven,
         (OP_APPROVE_ACTION, _) => SecretError::ApprovalInvalid,
         (_, error) => error,
     }))
 }
 
+/// Serve a phone request from the federation probe library.
+#[allow(
+    dead_code,
+    reason = "the daemon dispatches both classes through serve_approver"
+)]
 pub async fn serve(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
@@ -195,7 +202,21 @@ pub async fn serve(
     method: &str,
     params: &Value,
 ) -> PhoneAnswer {
-    serve_with_passkey(store, client, fingerprint, peer_build, method, params, None).await
+    let caller = federation::ingress::PhoneCaller {
+        peer_build: peer_build.map(str::to_owned),
+        ..fingerprint.into()
+    };
+    serve_approver(store, client, &caller, method, params).await
+}
+
+pub(crate) async fn serve_approver(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+) -> PhoneAnswer {
+    serve_with_passkey(store, client, caller, method, params, None).await
 }
 
 type PasskeySealClock = Box<dyn FnOnce() -> i64 + Send>;
@@ -214,24 +235,24 @@ pub(crate) type PasskeySealContinuation<'a> = Box<
 pub(crate) async fn serve_with_passkey(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
-    fingerprint: &str,
-    peer_build: Option<&str>,
+    caller: &federation::ingress::PhoneCaller,
     method: &str,
     params: &Value,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
 ) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
+    let device = caller.device();
     serve_with_pairing(
         store,
-        fingerprint,
-        peer_build,
+        device,
+        caller.peer_build.as_deref(),
         method,
         params,
         deadline,
         async {
             let reply =
                 federation::callosum_lookup(client, "callosum.paired_devices_read", deadline).await;
-            federation::lookup_paired_device(&reply, &format!("fed-phone:{fingerprint}"))
+            federation::ingress::lookup_approver_pairing(&reply, device)
         },
         passkey_seal,
     )
@@ -344,18 +365,20 @@ pub(crate) async fn serve_with_lookup(
     deadline: tokio::time::Instant,
     lookup: impl std::future::Future<Output = Option<Value>>,
 ) -> PhoneAnswer {
+    let device = ApproverDevice {
+        class: ApproverClass::Phone,
+        fingerprint,
+    };
     serve_with_pairing(
         store,
-        fingerprint,
+        device,
         peer_build,
         method,
         params,
         deadline,
         async {
             match lookup.await {
-                Some(body) => {
-                    federation::decode_paired_devices(&body, &format!("fed-phone:{fingerprint}"))
-                }
+                Some(body) => federation::ingress::decode_approver_pairing(&body, device),
                 None => Lookup::Unavailable,
             }
         },
@@ -369,18 +392,24 @@ pub(crate) async fn serve_with_lookup(
 #[allow(clippy::too_many_arguments)]
 async fn serve_with_pairing(
     store: Arc<EncryptedStore>,
-    fingerprint: &str,
+    device: ApproverDevice<'_>,
     peer_build: Option<&str>,
     method: &str,
     params: &Value,
     deadline: tokio::time::Instant,
-    pairing: impl std::future::Future<Output = Lookup<String>>,
+    pairing: impl std::future::Future<Output = Lookup<ApproverPairing>>,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
 ) -> PhoneAnswer {
     if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
         return answer(Err(SecretError::NotFound));
     }
-    if ATTESTED_PHONE_OPS.contains(&method) && peer_build != Some("production") {
+    // Phones attest a release build on the route. An app may lack App Attest, so
+    // Callosum records its approval-key hash after platform attestation or a
+    // confirmation of the key on the desktop that holds it.
+    if device.class == ApproverClass::Phone
+        && ATTESTED_PHONE_OPS.contains(&method)
+        && peer_build != Some("production")
+    {
         return answer(Err(if method == OP_APPROVE_ACTION {
             SecretError::NotFound
         } else {
@@ -393,7 +422,10 @@ async fn serve_with_pairing(
     if matches!(method, "permissions.list" | "permissions.revoke") {
         return PhoneAnswer::PermissionsOperatorRequired;
     }
-    if !is_phone_route_op(method) {
+    if !is_phone_route_op(method)
+        || (device.class == ApproverClass::App
+            && matches!(method, "secret.deposit" | KEY_DEPOSIT_OP))
+    {
         return answer(Err(SecretError::NotFound));
     }
     let op = match parse_phone_operation(method, params) {
@@ -423,6 +455,7 @@ async fn serve_with_pairing(
             | DELETE_OP
             | KEY_DEPOSIT_OP
             | OP_CONNECT_DESCRIBE
+            | "secret.approve"
             | "secret.phone_keys_register"
     );
     let clock = move || {
@@ -440,7 +473,7 @@ async fn serve_with_pairing(
             };
             return continue_passkey_seal(
                 store,
-                fingerprint,
+                device,
                 pairing,
                 deadline,
                 *params,
@@ -451,13 +484,17 @@ async fn serve_with_pairing(
         }
     };
     let now = clock();
-    let fingerprint = fingerprint.to_owned();
+    let fingerprint = device.fingerprint.to_owned();
+    let class = device.class;
     // Do not timeout the blocking job: it checks admission after acquiring SQLite's
     // write transaction, and an admitted transaction must finish even after the budget.
     let Ok((op, result)) = tokio::task::spawn_blocking(move || {
-        let result = store.secret_phone_operation(
-            &fingerprint,
-            pairing.as_deref(),
+        let result = store.secret_approver_operation(
+            ApproverDevice {
+                class,
+                fingerprint: &fingerprint,
+            },
+            pairing.as_ref(),
             now,
             &op,
             || before_deadline(tokio::time::Instant::now(), deadline),
@@ -487,18 +524,24 @@ async fn serve_with_pairing(
 
 async fn continue_passkey_seal(
     store: Arc<EncryptedStore>,
-    fingerprint: &str,
-    pairing: Option<String>,
+    device: ApproverDevice<'_>,
+    pairing: Option<ApproverPairing>,
     deadline: tokio::time::Instant,
     params: SealParams,
     clock: PasskeySealClock,
     seal: PasskeySealContinuation<'_>,
 ) -> PhoneAnswer {
-    let phone = fingerprint.to_owned();
+    let fingerprint = device.fingerprint.to_owned();
+    let class = device.class;
     let approval_key = tokio::task::spawn_blocking(move || {
-        store.secret_phone_approval_key(&phone, pairing.as_deref(), || {
-            before_deadline(tokio::time::Instant::now(), deadline)
-        })
+        store.secret_approver_approval_key(
+            ApproverDevice {
+                class,
+                fingerprint: &fingerprint,
+            },
+            pairing.as_ref(),
+            || before_deadline(tokio::time::Instant::now(), deadline),
+        )
     })
     .await;
     match approval_key {

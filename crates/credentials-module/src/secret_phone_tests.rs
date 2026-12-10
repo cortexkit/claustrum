@@ -1,6 +1,6 @@
 use super::*;
 use crate::federation::{
-    ingress::{map_route_caller, map_route_caller_with_phone},
+    ingress::{map_route_caller, map_route_caller_with_phone, PhoneCaller},
     MappingGate, RouteCaller,
 };
 use credentials_core::{
@@ -61,6 +61,19 @@ fn phone_mapping_requires_both_gates_and_exact_authenticated_harness() {
             };
             assert_eq!(actual, expected);
             assert!(actual.principal().is_none());
+            let app_harness = format!("fed-app:{FP}");
+            let expected_app = if member == MappingGate::On && phone == MappingGate::On {
+                RouteCaller::Phone(PhoneCaller {
+                    class: ApproverClass::App,
+                    ..FP.into()
+                })
+            } else {
+                expected
+            };
+            assert_eq!(
+                map_route_caller_with_phone(&callosum, &app_harness, member, phone),
+                expected_app
+            );
             for malformed in [
                 "fed-phone:",
                 "fed-phone:1111111111111111111111111111111A",
@@ -71,6 +84,11 @@ fn phone_mapping_requires_both_gates_and_exact_authenticated_harness() {
                     map_route_caller_with_phone(&callosum, malformed, member, phone),
                     RouteCaller::Phone(_)
                 ));
+                let app = malformed.replacen("fed-phone:", "fed-app:", 1);
+                assert_eq!(
+                    map_route_caller_with_phone(&callosum, malformed, member, phone),
+                    map_route_caller_with_phone(&callosum, &app, member, phone)
+                );
             }
             for principal in [
                 Principal::Direct,
@@ -79,12 +97,16 @@ fn phone_mapping_requires_both_gates_and_exact_authenticated_harness() {
                 },
                 Principal::Unverified,
             ] {
-                assert_eq!(
-                    map_route_caller_with_phone(&principal, &harness, member, phone),
-                    RouteCaller::Principal(crate::federation::ingress::ScopedCaller::hand_only(
-                        Some(principal)
-                    ))
-                );
+                for harness in [&harness, &app_harness] {
+                    assert_eq!(
+                        map_route_caller_with_phone(&principal, harness, member, phone),
+                        RouteCaller::Principal(
+                            crate::federation::ingress::ScopedCaller::hand_only(Some(
+                                principal.clone()
+                            ))
+                        )
+                    );
+                }
             }
             for harness in [
                 "callosum-self",

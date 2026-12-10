@@ -200,6 +200,65 @@ pub fn valid_member_id(value: &str) -> bool {
         .is_some_and(is_lower_hex_16_bytes)
 }
 
+/// A paired device class allowed to answer vault approval cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApproverClass {
+    Phone,
+    App,
+}
+
+impl ApproverClass {
+    pub fn from_roster(value: &str) -> Option<Self> {
+        match value {
+            "phone" => Some(Self::Phone),
+            "app" => Some(Self::App),
+            _ => None,
+        }
+    }
+
+    pub fn route_id(self, fingerprint: &str) -> String {
+        let class = match self {
+            Self::Phone => "phone",
+            Self::App => "app",
+        };
+        format!("fed-{class}:{fingerprint}")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ApproverDevice<'a> {
+    pub class: ApproverClass,
+    pub fingerprint: &'a str,
+}
+
+impl<'a> ApproverDevice<'a> {
+    pub fn from_harness(harness: &'a str) -> Option<Self> {
+        let (prefix, fingerprint) = harness.strip_prefix("fed-")?.split_once(':')?;
+        is_lower_hex_16_bytes(fingerprint).then_some(Self {
+            class: ApproverClass::from_roster(prefix)?,
+            fingerprint,
+        })
+    }
+
+    pub fn route_id(self) -> String {
+        self.class.route_id(self.fingerprint)
+    }
+}
+
+/// One device's current pairing and approval-key proof from the same Callosum row.
+pub struct ApproverPairing {
+    pub id: String,
+    pub approval_key_fingerprint: Option<String>,
+}
+
+impl ApproverPairing {
+    pub fn proves_approval_key(&self, approval_pub: &[u8]) -> bool {
+        self.approval_key_fingerprint
+            .as_ref()
+            .is_some_and(|expected| *expected == format!("{:x}", Sha256::digest(approval_pub)))
+    }
+}
+
 /// Refuse anything but a canonical member id with [`StoreOpError::InvalidMemberId`].
 pub fn check_member_id(value: &str) -> Result<(), StoreOpError> {
     if valid_member_id(value) {

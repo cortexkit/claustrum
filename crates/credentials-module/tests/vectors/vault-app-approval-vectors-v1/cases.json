@@ -1,0 +1,185 @@
+{
+  "at_ms": 4000000000000,
+  "callosum_paired_devices_read_fixtures": {
+    "different": {
+      "devices": [
+        {
+          "approval_key_fingerprint": "35071229d023e3b3b4f387726dca72f21a48738375255f8f46f02a40cd569bab",
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    },
+    "matching": {
+      "devices": [
+        {
+          "approval_key_fingerprint": "dca3773de19784818f35b456d106021f97b2fdc0926066f6da36d29d5fc43c9e",
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    },
+    "missing": {
+      "devices": [
+        {
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "malformed_app_suffix",
+      "params": {
+        "approval_pub": "0475ffbd861aaf28e14864158b8ad7e9674b748fb8271bf69ab19403d1ed5f51ae74f9fdf29cadb5339652f0e634c5e51e547d63210a8867e2cd15961b1938ef88",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:1122334455667788990011223344556A"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_key_unproven"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "registration_proof_missing",
+      "params": {
+        "approval_pub": "0475ffbd861aaf28e14864158b8ad7e9674b748fb8271bf69ab19403d1ed5f51ae74f9fdf29cadb5339652f0e634c5e51e547d63210a8867e2cd15961b1938ef88",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_key_unproven"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "registration_proof_mismatch",
+      "params": {
+        "approval_pub": "0475ffbd861aaf28e14864158b8ad7e9674b748fb8271bf69ab19403d1ed5f51ae74f9fdf29cadb5339652f0e634c5e51e547d63210a8867e2cd15961b1938ef88",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.approve",
+      "name": "unregistered_app_key",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJkdXJhdGlvbiI6InBlcm1hbmVudCIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUFSWjNOREVLVFNWNFJSRkZRNjlHNUZBViIsInN0YXRlbWVudF9zaGEyNTYiOiJjZmZlOTI1MGViMzc3Y2Y2MzE1YzE5ZjgwMDIwZGFjNjExOWZhNDViNmI0OTc3NTEzMjViZGM0MzBlYzlhMTAwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "MEYCIQDhh98ZPKQ4AYCkNYLrCy_hGfxF6qHGNeeAudkqy3YCnAIhALn0CtPMUejtomknVF8n6Fz37H-j8HvlKkdvqoeUVgci"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "status": "stored"
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "register_app_keys",
+      "params": {
+        "approval_pub": "0475ffbd861aaf28e14864158b8ad7e9674b748fb8271bf69ab19403d1ed5f51ae74f9fdf29cadb5339652f0e634c5e51e547d63210a8867e2cd15961b1938ef88",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "request_id": "b92eeda16f2c591fc017f55ec8f300332fdf3d87d080b9ee7b8de8b3eb5a72b5",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "app_access_approval",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiOTJlZWRhMTZmMmM1OTFmYzAxN2Y1NWVjOGYzMDAzMzJmZGYzZDg3ZDA4MGI5ZWU3YjhkZThiM2ViNWE3MmI1Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ2YWI0OGVlNDJhYzgzYjI2NWY2NjJlZGEwMDM3NWIxNWQyZTc4YzY1NzBmNDJlMTg3NjE4ZTMxY2QxZDVlMTEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCIA7EJfTfws-9Hy0pv53PbPdDz-xaekXAgq0Zd_zQBMbyAiBBYsMuNc8CXtmG43Qwia7dq2sSKrz44PC0svxd0f_9uA"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_key_unproven"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "changed_proof_on_access_replay",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiOTJlZWRhMTZmMmM1OTFmYzAxN2Y1NWVjOGYzMDAzMzJmZGYzZDg3ZDA4MGI5ZWU3YjhkZThiM2ViNWE3MmI1Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ2YWI0OGVlNDJhYzgzYjI2NWY2NjJlZGEwMDM3NWIxNWQyZTc4YzY1NzBmNDJlMTg3NjE4ZTMxY2QxZDVlMTEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "MEQCIA7EJfTfws-9Hy0pv53PbPdDz-xaekXAgq0Zd_zQBMbyAiBBYsMuNc8CXtmG43Qwia7dq2sSKrz44PC0svxd0f_9uA"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "results": [
+            {
+              "outcome": "granted",
+              "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            }
+          ]
+        }
+      },
+      "frame": "response",
+      "method": "secret.approve",
+      "name": "app_secret_approval",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJkdXJhdGlvbiI6InBlcm1hbmVudCIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUFSWjNOREVLVFNWNFJSRkZRNjlHNUZBViIsInN0YXRlbWVudF9zaGEyNTYiOiJjZmZlOTI1MGViMzc3Y2Y2MzE1YzE5ZjgwMDIwZGFjNjExOWZhNDViNmI0OTc3NTEzMjViZGM0MzBlYzlhMTAwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "MEYCIQDhh98ZPKQ4AYCkNYLrCy_hGfxF6qHGNeeAudkqy3YCnAIhALn0CtPMUejtomknVF8n6Fz37H-j8HvlKkdvqoeUVgci"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    }
+  ],
+  "samples": "vault-app-approval-vectors-v1",
+  "statement_b64url": {
+    "access": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5OnNhbXBsZS1hY2Nlc3MiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImdyYW50Iiwib3Bfc2hhMjU2IjoiZDc4NDVkZTg2NDEyOTc2MzQ0NWE4YjVlY2I0NjIxMzc1NDE5ZDFiYmRjZGI2NTNiODFhMmEzOTlmOWFjN2Q3OSIsInByaW5jaXBhbCI6InJlc2VydmVkOnNhbXBsZS1tb2R1bGUiLCJyZXF1ZXN0X2lkIjoiYjkyZWVkYTE2ZjJjNTkxZmMwMTdmNTVlYzhmMzAwMzMyZmRmM2Q4N2QwODBiOWVlN2I4ZGU4YjNlYjVhNzJiNSIsInYiOiJjay12YXVsdC1hY2Nlc3Mtc3RhdGVtZW50L3YxIn0",
+    "secret": "eyJhZ2VudF9pZCI6bnVsbCwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwiaG91ciIsInNlc3Npb24iLCJwZXJtYW5lbnQiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjo0MDAwMDAwMDYwMDAwLCJyZXF1ZXN0X2lkIjoiMDFBUlozTkRFS1RTVjRSUkZGUTY5RzVGQVYiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6ImZpeHR1cmUifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiYmIxMTIyMzM0NDU1NjY3Nzg4OTkwMDExMjIzMzQ0NTUiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJzYW1wbGUtc2VjcmV0In0sInVzZSI6eyJob3N0IjoiYXBwcm92YWwuZXhhbXBsZS50ZXN0IiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiIn0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MSJ9"
+  }
+}

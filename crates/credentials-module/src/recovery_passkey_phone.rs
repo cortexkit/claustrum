@@ -1,4 +1,4 @@
-//! In-memory requests for passkey recovery files sealed by a paired phone.
+//! In-memory requests for passkey recovery files sealed by a paired approver.
 
 use std::{
     collections::VecDeque,
@@ -11,6 +11,7 @@ use std::{
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
     agent_secret::SecretError,
+    federation::{is_lower_hex_16_bytes, ApproverClass, ApproverDevice},
     recovery::passkey_phone::{
         evaluated_prf_input, statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload,
         Statement, REQUEST_LIFETIME_MS,
@@ -162,28 +163,32 @@ async fn request_phone_file(
     let pairings: Vec<_> = devices
         .iter()
         .filter_map(|device| {
-            if device.get("class")?.as_str()? != "phone" {
+            let class = ApproverClass::from_roster(device.get("class")?.as_str()?)?;
+            let fingerprint = device.get("fingerprint")?.as_str()?;
+            if !is_lower_hex_16_bytes(fingerprint) {
                 return None;
             }
-            let fingerprint = device.get("fingerprint")?.as_str()?.to_owned();
-            if !is_lower_hex_id(&fingerprint) {
-                return None;
-            }
-            let Lookup::Found(pairing) =
-                federation::lookup_paired_device(&roster, &format!("fed-phone:{fingerprint}"))
+            let device = ApproverDevice { class, fingerprint };
+            let Lookup::Found(pairing) = federation::ingress::decode_approver_pairing(body, device)
             else {
                 return None;
             };
-            Some((fingerprint, pairing))
+            Some((class, fingerprint.to_owned(), pairing))
         })
         .collect();
     let registered = request_store_read(store, deadline, move |store| {
-        for (fingerprint, pairing) in pairings {
+        for (class, fingerprint, pairing) in pairings {
             if OpDeadline::now() >= deadline {
                 return Err(Refusal::CardUnavailable.admin());
             }
             if store
-                .secret_phone_keys_registered(&fingerprint, &pairing)
+                .secret_approver_keys_registered(
+                    ApproverDevice {
+                        class,
+                        fingerprint: &fingerprint,
+                    },
+                    &pairing,
+                )
                 .map_err(|_| Refusal::StoreError.admin())?
             {
                 return Ok(true);
@@ -248,12 +253,12 @@ fn is_lower_hex_id(value: &str) -> bool {
 pub(crate) async fn seal(
     store: Arc<EncryptedStore>,
     routes: &Arc<RouteEpochs>,
-    fingerprint: &str,
+    device: ApproverDevice<'_>,
     params: SealParams,
     approval_key: Vec<u8>,
     clock: impl FnOnce() -> i64,
 ) -> Result<Value, Value> {
-    let envelope = Envelope::verify_for_replay(&params, &approval_key, fingerprint)
+    let envelope = Envelope::verify_for_replay(&params, &approval_key, device.fingerprint)
         .map_err(SecretError::body)?;
     envelope
         .check_payload(&params.payload)
@@ -268,7 +273,7 @@ pub(crate) async fn seal(
         }
         Claim::Started(claim, material) => {
             let routes = Arc::clone(routes);
-            let actor = format!("fed-phone:{fingerprint}");
+            let actor = device.route_id();
             // The blocking task owns the claim, so dropping the route cannot lose
             // the reply after an export commits. The guard also covers unwinding.
             tokio::task::spawn_blocking(move || {
@@ -1093,7 +1098,10 @@ mod admin_tests {
         seal(
             Arc::clone(&f.rig.store),
             &f.rig.routes,
-            PHONE,
+            ApproverDevice {
+                class: ApproverClass::Phone,
+                fingerprint: PHONE,
+            },
             SealParams::parse(params).unwrap(),
             approval.as_bytes().to_vec(),
             || issued,
@@ -1168,6 +1176,33 @@ mod admin_tests {
                 "unknown_method"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admin_request_files_one_card_when_an_app_is_eligible() {
+        use sha2::{Digest, Sha256};
+
+        let f = Fixture::new().await;
+        let key_id = f.install_key();
+        let approval = signing_key().verifying_key().to_encoded_point(false);
+        let proof = format!("{:x}", Sha256::digest(approval.as_bytes()));
+        let app_roster = |proof: &str| {
+            json!({
+                "devices":[
+                    {"class":"phone", "fingerprint":"11111111111111111111111111111111", "pairing_id":"unregistered"},
+                    {"class":"app", "fingerprint":PHONE, "pairing_id":"pair-A", "approval_key_fingerprint":proof},
+                ],
+                "self":{"static_public_key_hex":"ab".repeat(32)},
+            })
+        };
+        f.answer(ROSTER, Reply::Ok(app_roster(&"0".repeat(64))));
+        assert_refused(f.call(request_body()).await, "phone_unavailable/transient");
+        assert!(f.filings().is_empty());
+
+        f.answer(ROSTER, Reply::Ok(app_roster(&proof)));
+        let reply = result(f.call(request_body()).await);
+        assert_eq!(reply["recovery_key_id"], key_id);
+        assert_eq!(f.filings().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

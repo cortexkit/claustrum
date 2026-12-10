@@ -12,7 +12,8 @@ pub use batch::{DesktopApprovalBatch, DesktopBatchCheck, DesktopBatchItem};
 pub const DEV_DESKTOP_FINGERPRINT: &str = "00000000000000000000000000000000";
 
 pub(in crate::store) enum ApprovalAuthority<'a> {
-    Phone {
+    Paired {
+        class: crate::federation::ApproverClass,
         public_key: &'a [u8],
         signature: &'a [u8],
     },
@@ -29,9 +30,10 @@ impl ApprovalAuthority<'_> {
         fingerprint: &str,
     ) -> Result<ApprovalEnvelope, SecretError> {
         match self {
-            Self::Phone {
+            Self::Paired {
                 public_key,
                 signature,
+                ..
             } => ApprovalEnvelope::verify(bytes, signature, public_key, fingerprint),
             Self::DevelopmentDesktop => {
                 ApprovalEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT)
@@ -47,9 +49,10 @@ impl ApprovalAuthority<'_> {
         now: i64,
     ) -> Result<ManifestBindingEnvelope, SecretError> {
         match self {
-            Self::Phone {
+            Self::Paired {
                 public_key,
                 signature,
+                ..
             } => ManifestBindingEnvelope::verify(bytes, signature, public_key, fingerprint, now),
             Self::DevelopmentDesktop | Self::DesktopConfirmed { .. } => {
                 let expected = if matches!(self, Self::DevelopmentDesktop) {
@@ -73,9 +76,10 @@ impl ApprovalAuthority<'_> {
         now: i64,
     ) -> Result<BrokerActionEnvelope, SecretError> {
         match self {
-            Self::Phone {
+            Self::Paired {
                 public_key,
                 signature,
+                ..
             } => BrokerActionEnvelope::verify(
                 bytes,
                 signature,
@@ -98,10 +102,14 @@ impl ApprovalAuthority<'_> {
 
     pub(in crate::store) fn actor(&self, fingerprint: &str, manifest: bool) -> String {
         match self {
-            Self::Phone { .. } if manifest => {
-                format!("fed-phone:{fingerprint}/approver:fed-phone:{fingerprint}")
+            Self::Paired { class, .. } => {
+                let route = class.route_id(fingerprint);
+                if manifest {
+                    format!("{route}/approver:{route}")
+                } else {
+                    route
+                }
             }
-            Self::Phone { .. } => format!("fed-phone:{fingerprint}"),
             Self::DevelopmentDesktop => "desktop-development".to_owned(),
             Self::DesktopConfirmed { computer } => format!("desktop_confirmed:{computer}"),
         }

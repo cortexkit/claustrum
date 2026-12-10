@@ -1,0 +1,498 @@
+//! Records paired desktop answers from the real route with a scripted Callosum roster.
+
+use super::*;
+use crate::{
+    operator_op_tests::Rig,
+    secret_phone::BROKER_ACTION_TEST_CLOCK_MS,
+    tests::{bind_reserved_route, federation_fixture_support as support, tmp_surface_with_store},
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use credentials_core::{
+    admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
+    agent_secret::{self, AgentApprovalSubject, AskingScope, SecretMaterial, SecretScope},
+    audit::{AuditCtx, AuditOp},
+    key::{MasterKey, MASTER_KEY_LEN},
+    secret::Secret,
+    store::{AccessRequestOutcome, GrantOperation, SelectorKind},
+    test_support::TestTempDir,
+};
+use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use support::{wait_for_signal, Reply, SharedCallosumStandIn};
+
+const FP: &str = "11223344556677889900112233445566";
+const ROUTE: &str = "fed-app:11223344556677889900112233445566";
+const MEMBER: &str = "fed-computer:22222222222222222222222222222222";
+const PAIRING: &str = "app-pair-fixture";
+const ROSTER: &str = "callosum.paired_devices_read";
+const REGISTER: &str = "secret.phone_keys_register";
+const ACCESS_ID_INPUT: &[u8] = b"paired desktop access request sample";
+const NOW: i64 = 4_000_000_000_000;
+const STORE_SEED: u8 = 47;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn signer() -> SigningKey {
+    SigningKey::from_slice(&[0x76; 32]).unwrap()
+}
+
+fn roster(proof: Option<&str>, pairing: &str) -> Value {
+    let mut device = json!({"class":"app", "fingerprint":FP, "pairing_id":pairing});
+    if let Some(proof) = proof {
+        device["approval_key_fingerprint"] = json!(proof);
+    }
+    json!({"devices":[device]})
+}
+
+fn signed(mut envelope: Value) -> Value {
+    envelope.sort_all_objects();
+    let bytes = serde_json::to_vec(&envelope).unwrap();
+    let signature: Signature = signer().sign(&bytes);
+    json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(&bytes),
+        "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())})
+}
+
+struct Fixture {
+    rig: Rig,
+    stand: SharedCallosumStandIn,
+    _root: TestTempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let (_, store, db_path, root) = tmp_surface_with_store(STORE_SEED);
+        let rig = Rig::from_store(store, db_path, root, vec![]);
+        let root = support::temp_root("app-approval");
+        let stand = SharedCallosumStandIn::start(&root).await;
+        assert!(rig
+            .admin
+            .home()
+            .attach_outbound(federation::OutboundClient::for_daemon(
+                stand.connection_file(),
+                "claustrum",
+                Some("app-approval"),
+            )));
+        rig.store
+            .set_federation_member_mapping_audited(
+                true,
+                AuditCtx::admin(AuditOp::FederationGateSet),
+            )
+            .unwrap();
+        rig.store
+            .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+            .unwrap();
+        rig.store
+            .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+            .unwrap();
+        let f = Self {
+            rig,
+            stand,
+            _root: root,
+        };
+        f.bind(ROUTE).await;
+        f
+    }
+
+    async fn bind(&self, harness: &str) {
+        // No peer_build stamp: the desktop proves the key through the Callosum roster.
+        bind_reserved_route(
+            &self.rig.surface,
+            &self.rig.admin,
+            &self.rig.routes,
+            7,
+            1,
+            "callosum",
+            harness,
+        )
+        .await;
+    }
+
+    fn answer_roster(&self, body: Value) {
+        self.stand
+            .answer(support::TARGET_MODULE, ROSTER, Reply::Ok(body));
+    }
+
+    async fn send(&self, method: &str, params: &Value, now: i64, expect: FrameType) -> Value {
+        let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+        let frame = wait_for_signal(self.rig.request(method, params.clone())).await;
+        BROKER_ACTION_TEST_CLOCK_MS.set(prev);
+        assert_eq!(frame.header.ty, expect, "{method}");
+        serde_json::from_slice(&frame.body).unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.rig.db().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+}
+
+fn refusal(code: &str) -> Value {
+    json!({"result":{"error":{"code":code,"class":"permanent"}}})
+}
+
+fn access_params(f: &Fixture) -> (Value, String) {
+    let request_id = digest(ACCESS_ID_INPUT);
+    let request_key = "app-sample-access";
+    EncryptedStore::fix_access_request_id_for_test(request_key, &request_id);
+    let op = AdminOpBody::GrantCreateV2 {
+        v: ADMIN_OP_SCHEMA_V2,
+        principal_kind: "reserved".into(),
+        principal_id: "sample-module".into(),
+        selector_kind: SelectorKind::Exact,
+        selector: "apikey:sample-access".into(),
+        operation: GrantOperation::Read,
+    };
+    let AccessRequestOutcome::File(filing) = f
+        .rig
+        .store
+        .request_access(request_key, &op, || NOW)
+        .unwrap()
+    else {
+        panic!("the app registration should make the access request fileable");
+    };
+    assert_eq!(filing.request_id, request_id);
+    let hash = digest(&URL_SAFE_NO_PAD.decode(&filing.statement_b64url).unwrap());
+    (
+        signed(
+            json!({"v":"ck-vault-access-envelope/v1", "decision":"allow",
+        "device_fingerprint":FP, "issued_at_ms":NOW, "request_id":request_id,
+        "statement_sha256":hash}),
+        ),
+        filing.statement_b64url,
+    )
+}
+
+fn secret_params(f: &Fixture) -> (Value, String) {
+    const INCARNATION: &str = "bb112233445566778899001122334455";
+    const REQUEST_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const NAME: &str = "sample-secret";
+    const HOST: &str = "approval.example.test";
+    const EXPIRY: i64 = NOW + 60_000;
+    let db = f.rig.db();
+    let scope = SecretScope::ApiKey {
+        host: HOST.into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let key = MasterKey::from_bytes([STORE_SEED; MASTER_KEY_LEN]);
+    let blob = agent_secret::seal(
+        &key,
+        INCARNATION,
+        NAME,
+        &scope,
+        &SecretMaterial::ApiKey(Secret::new(b"inert sample material".to_vec())),
+    )
+    .unwrap();
+    // The sample fixes the incarnation and request id; the production secret put
+    // and request creation generate new ids, which would change the signed bytes.
+    db.execute(
+        "INSERT INTO agent_secrets (name,kind,incarnation,state,host,location,record_version,key_id,envelope,created_at_ms)
+         VALUES (?1,'agent_api_key',?2,'active',?3,'authorization_bearer',1,?4,?5,?6)",
+        rusqlite::params![NAME, INCARNATION, HOST, key.key_id().to_hex(), blob, NOW],
+    ).unwrap();
+    let asking = AskingScope {
+        owner: "reserved:prefrontal-core".into(),
+        kind: "head".into(),
+        scope_ref: "fixture".into(),
+        epoch: 1,
+    };
+    let statement = agent_secret::approval_statement_for_asker(
+        REQUEST_ID,
+        MEMBER,
+        INCARNATION,
+        AgentApprovalSubject {
+            name: NAME,
+            scope: &asking,
+            coverage: "scope",
+            agent_id: None,
+        },
+        &scope,
+        EXPIRY,
+        "",
+    );
+    let bytes = serde_json::to_vec(&statement).unwrap();
+    let hash = digest(&bytes);
+    db.execute(
+        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,statement_bytes,statement_sha256,request_expires_at_ms)
+         VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,1,'scope',?8,?9,?10)",
+        rusqlite::params![REQUEST_ID, NAME, INCARNATION, MEMBER, asking.owner, asking.kind, asking.scope_ref, bytes, hash, EXPIRY],
+    ).unwrap();
+    (
+        signed(json!({"v":"ck-secret-use-envelope/v1", "decision":"allow",
+        "device_fingerprint":FP, "issued_at_ms":NOW, "duration":"permanent", "grant_expires_at_ms":0,
+        "items":[{"request_id":REQUEST_ID,"statement_sha256":hash}]})),
+        URL_SAFE_NO_PAD.encode(&bytes),
+    )
+}
+
+async fn record_response(
+    f: &Fixture,
+    name: &str,
+    method: &str,
+    route: &str,
+    params: Value,
+    expected: Value,
+) -> Value {
+    let body = f.send(method, &params, NOW, FrameType::Response).await;
+    assert_eq!(body, expected, "{name}");
+    json!({"name":name,"method":method,"route":route,"params":params,"frame":"response","body":body})
+}
+
+#[tokio::test]
+async fn app_approval_samples_regenerate_byte_for_byte() {
+    let f = Fixture::new().await;
+    let key = signer().verifying_key().to_encoded_point(false);
+    let hash = digest(key.as_bytes());
+    let changed = digest(
+        SigningKey::from_slice(&[0x77; 32])
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes(),
+    );
+    let register = json!({"deposit_pub":hex(&[0x42; 32]), "approval_pub":hex(key.as_bytes())});
+    let valid_roster = roster(Some(&hash), PAIRING);
+    let db = f.rig.db();
+    let data_version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let mut cases = vec![];
+
+    f.bind("fed-app:1122334455667788990011223344556A").await;
+    cases.push(
+        record_response(
+            &f,
+            "malformed_app_suffix",
+            REGISTER,
+            "fed-app:1122334455667788990011223344556A",
+            register.clone(),
+            refusal("not_found"),
+        )
+        .await,
+    );
+    f.bind(ROUTE).await;
+
+    for (name, body) in [
+        ("registration_proof_missing", roster(None, PAIRING)),
+        (
+            "registration_proof_mismatch",
+            roster(Some(&changed), PAIRING),
+        ),
+    ] {
+        f.answer_roster(body);
+        let version = data_version();
+        cases.push(
+            record_response(
+                &f,
+                name,
+                REGISTER,
+                ROUTE,
+                register.clone(),
+                refusal("approval_key_unproven"),
+            )
+            .await,
+        );
+        assert_eq!(data_version(), version, "{name} must not write");
+    }
+    f.answer_roster(valid_roster.clone());
+    let version = data_version();
+    let missing_deposit = json!({"approval_pub":hex(key.as_bytes())});
+    let error = f
+        .send(REGISTER, &missing_deposit, NOW, FrameType::Error)
+        .await;
+    assert_eq!(error["code"], "invalid_params");
+    assert_eq!(data_version(), version);
+
+    let (secret, secret_statement) = secret_params(&f);
+    let version = data_version();
+    cases.push(
+        record_response(
+            &f,
+            "unregistered_app_key",
+            "secret.approve",
+            ROUTE,
+            secret.clone(),
+            refusal("phone_not_registered"),
+        )
+        .await,
+    );
+    assert_eq!(data_version(), version);
+    cases.push(
+        record_response(
+            &f,
+            "register_app_keys",
+            REGISTER,
+            ROUTE,
+            register,
+            json!({"result":{"status":"stored"}}),
+        )
+        .await,
+    );
+
+    let version = data_version();
+    for method in ["key.deposit", "secret.deposit"] {
+        assert_eq!(
+            f.send(method, &json!({}), NOW, FrameType::Response).await,
+            refusal("not_found")
+        );
+    }
+    assert_eq!(data_version(), version);
+
+    f.rig.store.ensure_secret_deposit_key().unwrap();
+    let keys = f
+        .send("secret.deposit_keys", &json!({}), NOW, FrameType::Response)
+        .await;
+    assert_eq!(keys["result"]["member_id"], MEMBER);
+    assert_eq!(keys["result"]["keys"][0]["state"], "current");
+
+    let (access, access_statement) = access_params(&f);
+    cases.push(record_response(&f, "app_access_approval", "access.approve", ROUTE, access.clone(),
+        json!({"result":{"state":"approved","request_id":digest(ACCESS_ID_INPUT),"result":{"grant_created":true}}}),
+    ).await);
+    let version = data_version();
+    f.answer_roster(roster(Some(&hash), "replacement-app-pair"));
+    assert_eq!(
+        f.send("secret.approve", &secret, NOW + 1, FrameType::Response)
+            .await,
+        refusal("phone_not_registered")
+    );
+    f.answer_roster(roster(Some(&changed), PAIRING));
+    cases.push(
+        record_response(
+            &f,
+            "changed_proof_on_access_replay",
+            "access.approve",
+            ROUTE,
+            access,
+            refusal("approval_key_unproven"),
+        )
+        .await,
+    );
+    assert_eq!(
+        f.send("secret.approve", &secret, NOW + 1, FrameType::Response)
+            .await,
+        refusal("approval_key_unproven")
+    );
+    f.answer_roster(roster(None, PAIRING));
+    assert_eq!(
+        f.send(
+            "policy.approve_action",
+            &secret,
+            NOW + 2,
+            FrameType::Response
+        )
+        .await,
+        refusal("approval_key_unproven")
+    );
+    assert_eq!(
+        f.send(
+            "secret.delete",
+            &json!({"name":"sample-secret"}),
+            NOW + 2,
+            FrameType::Response
+        )
+        .await,
+        refusal("approval_key_unproven")
+    );
+    assert_eq!(data_version(), version);
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 0);
+
+    // The seal continuation must get the same current-key check before it can
+    // inspect an envelope or claim a pending recovery request.
+    let seal = json!({
+        "envelope_b64url":"AA", "signature_b64url":"AA", "credential_id_b64url":"AA",
+        "kem_ciphertext_b64url":URL_SAFE_NO_PAD.encode([0; 1088]),
+        "sealed_prf_b64url":URL_SAFE_NO_PAD.encode([0; 72]),
+    });
+    assert_eq!(
+        f.send(
+            "recovery.passkey_seal_phone",
+            &seal,
+            NOW,
+            FrameType::Response
+        )
+        .await,
+        refusal("approval_key_unproven")
+    );
+    f.answer_roster(valid_roster.clone());
+    assert_eq!(
+        f.send(
+            "recovery.passkey_seal_phone",
+            &seal,
+            NOW,
+            FrameType::Response
+        )
+        .await,
+        refusal("approval_invalid")
+    );
+    assert_eq!(data_version(), version);
+    let mut wrong_device: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(secret["envelope_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    wrong_device["device_fingerprint"] = json!("0".repeat(32));
+    assert_eq!(
+        f.send(
+            "secret.approve",
+            &signed(wrong_device),
+            NOW,
+            FrameType::Response
+        )
+        .await,
+        refusal("approval_invalid")
+    );
+    cases.push(record_response(&f, "app_secret_approval", "secret.approve", ROUTE, secret,
+        json!({"result":{"results":[{"request_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","outcome":"granted"}]}}),
+    ).await);
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 1);
+    let audit = f.rig.store.read_audit(None).unwrap();
+    for operation in [
+        "secret_phone_register",
+        "access_approval",
+        "secret_grant_create",
+    ] {
+        let row = audit
+            .iter()
+            .find(|row| row.op == operation)
+            .unwrap_or_else(|| panic!("missing {operation}"));
+        assert_eq!(row.actor, ROUTE);
+    }
+
+    let mut bytes = serde_json::to_vec_pretty(&json!({
+        "samples":"vault-app-approval-vectors-v1", "at_ms":NOW,
+        "callosum_paired_devices_read_fixtures":{
+            "matching":valid_roster, "missing":roster(None, PAIRING), "different":roster(Some(&changed), PAIRING),
+        },
+        "statement_b64url":{"access":access_statement,"secret":secret_statement}, "cases":cases,
+    })).unwrap();
+    bytes.push(b'\n');
+    let sums = format!("{}  cases.json\n", digest(&bytes));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/vault-app-approval-vectors-v1");
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    for (name, bytes) in [
+        ("cases.json", bytes.as_slice()),
+        ("SHA256SUMS", sums.as_bytes()),
+    ] {
+        let path = dir.join(name);
+        let pinned = std::fs::read(&path).unwrap_or_default();
+        if emit && pinned != bytes {
+            std::fs::write(&path, bytes).unwrap();
+        } else {
+            assert!(
+                pinned == bytes,
+                "{name} differs; regenerate with CK_EMIT_SECRET_VECTORS=1"
+            );
+        }
+    }
+}

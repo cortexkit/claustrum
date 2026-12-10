@@ -496,3 +496,146 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
         }
     }
 }
+
+#[test]
+fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
+    use credentials_core::federation::{ApproverClass, ApproverDevice};
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/callosum-desktop-approver-v1");
+    // The vendored bytes must match SOURCE, so a changed file fails here.
+    let source = std::fs::read_to_string(dir.join("SOURCE"))
+        .expect("callosum-desktop-approver-v1/SOURCE must exist");
+    assert!(
+        source.contains("https://github.com/cortexkit/callosum"),
+        "SOURCE must name the Callosum repository"
+    );
+    assert!(
+        source.contains("desktop-approver-v1.0"),
+        "SOURCE must name the Callosum tag"
+    );
+    assert!(
+        source.contains("870fb6208c1deeee1515529f51a037fa84dca51f"),
+        "SOURCE must name the Callosum commit"
+    );
+    for (name, expected) in [
+        (
+            "cases.json",
+            "dd4298b0cc02970b067cc5ceccfa1ac8d001631ebabf0548cda335d412c78910",
+        ),
+        (
+            "SHA256SUMS",
+            "5d94b95a4fa9fd2ac62e1a113d2ff2d65594a758d09014e12cbd0ec77331ff4b",
+        ),
+        (
+            "README.md",
+            "c39801f7a3af0f5b81ad29a27192675c43e794d1840edad16010896a1a9386e2",
+        ),
+    ] {
+        assert!(source.contains(expected), "SOURCE must pin {name}");
+        let bytes = std::fs::read(dir.join(name)).expect("vendored file must exist");
+        assert_eq!(digest(&bytes), expected, "{name} must match the SOURCE pin");
+    }
+    // SHA256SUMS must pin cases.json, so `sha256sum -c SHA256SUMS` and this test agree.
+    let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+    assert!(
+        sums.contains(
+            "dd4298b0cc02970b067cc5ceccfa1ac8d001631ebabf0548cda335d412c78910  cases.json"
+        ),
+        "SHA256SUMS must pin cases.json"
+    );
+
+    let bytes = std::fs::read(dir.join("cases.json")).unwrap();
+    let cases: Value = serde_json::from_slice(&bytes).expect("cases.json is JSON");
+    let with_key = &cases["paired_devices"]["with_key"];
+    let without_key = &cases["paired_devices"]["without_key"];
+
+    // The published app row carries its pairing, fingerprint and approval-key proof.
+    assert_eq!(with_key["class"], "app");
+    assert_eq!(with_key["fingerprint"], "75877bb41d393b5fb8455ce60ecd8dda");
+    assert_eq!(
+        with_key["pairing_id"],
+        "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1"
+    );
+    assert_eq!(
+        with_key["approval_key_fingerprint"],
+        "d12fb2a6953f71ca1db2bb3853709e1afa1835b83c0dd113b64eeadeddeb4913"
+    );
+    // The unknown `shares` member must not break the vault's reader.
+    assert!(
+        with_key.get("shares").is_some(),
+        "the published row carries an unknown shares member"
+    );
+
+    // The vault's paired-desktop approval check reads this row through the real
+    // `callosum.paired_devices_read` row decoder, wrapped in the reply shape it takes.
+    let app = ApproverDevice {
+        class: ApproverClass::App,
+        fingerprint: "75877bb41d393b5fb8455ce60ecd8dda",
+    };
+    let body = serde_json::json!({"devices": [with_key]});
+    match crate::federation::ingress::decode_approver_pairing(&body, app) {
+        crate::federation::ingress::Lookup::Found(pairing) => {
+            assert_eq!(pairing.id, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1");
+            assert_eq!(
+                pairing.approval_key_fingerprint.as_deref(),
+                Some("d12fb2a6953f71ca1db2bb3853709e1afa1835b83c0dd113b64eeadeddeb4913")
+            );
+        }
+        crate::federation::ingress::Lookup::Absent
+        | crate::federation::ingress::Lookup::Unavailable => {
+            panic!("with_key must decode as a paired app row")
+        }
+    }
+    // The row is for an app, so the same fingerprint asked for as a phone is absent.
+    let phone = ApproverDevice {
+        class: ApproverClass::Phone,
+        fingerprint: "75877bb41d393b5fb8455ce60ecd8dda",
+    };
+    match crate::federation::ingress::decode_approver_pairing(&body, phone) {
+        crate::federation::ingress::Lookup::Absent => {}
+        crate::federation::ingress::Lookup::Found(_) => {
+            panic!("the app row must not read as a phone pairing")
+        }
+        crate::federation::ingress::Lookup::Unavailable => {
+            panic!("the app row must not read as unavailable")
+        }
+    }
+
+    // The row before registration carries no approval-key proof.
+    assert_eq!(without_key["class"], "app");
+    assert_eq!(
+        without_key["fingerprint"],
+        "75877bb41d393b5fb8455ce60ecd8dda"
+    );
+    assert_eq!(
+        without_key["pairing_id"],
+        "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1"
+    );
+    assert!(
+        without_key.get("approval_key_fingerprint").is_none(),
+        "without_key must carry no approval-key proof"
+    );
+    let body = serde_json::json!({"devices": [without_key]});
+    match crate::federation::ingress::decode_approver_pairing(&body, app) {
+        crate::federation::ingress::Lookup::Found(pairing) => {
+            assert_eq!(pairing.id, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1");
+            assert_eq!(pairing.approval_key_fingerprint, None);
+            // The vault's approval check maps a missing app proof to
+            // `approval_key_unproven` (see `secret_approver_operation`'s register
+            // branch and `registered_approval_key`): no key can prove it.
+            assert!(
+                !pairing.proves_approval_key(&[0x42; 32]),
+                "a missing proof must prove no key"
+            );
+            assert_eq!(
+                credentials_core::agent_secret::SecretError::ApprovalKeyUnproven.code(),
+                "approval_key_unproven"
+            );
+        }
+        crate::federation::ingress::Lookup::Absent
+        | crate::federation::ingress::Lookup::Unavailable => {
+            panic!("without_key must decode with no approval key")
+        }
+    }
+}

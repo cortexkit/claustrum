@@ -1694,7 +1694,6 @@ mod daemon_tests {
         rig.sql()
             .execute_batch(
                 "CREATE TRIGGER reject_import_stage BEFORE INSERT ON vault_secrets
-            WHEN NEW.name = 'recovery_key_pending'
             BEGIN SELECT RAISE(ABORT, 'fixture rejects stage'); END",
             )
             .unwrap();

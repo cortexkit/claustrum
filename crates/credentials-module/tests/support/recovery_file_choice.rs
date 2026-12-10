@@ -61,10 +61,28 @@ async fn without_prompt(
     replies: mpsc::Receiver<Frame>,
     prompts: &mut mpsc::UnboundedReceiver<Prompt>,
 ) -> Value {
-    tokio::select! {
-        reply = result(replies, 1) => reply,
-        _ = prompts.recv() => panic!("the route asked an unexpected approval prompt"),
-    }
+    with_hang_guard("the route reply without approval", async {
+        tokio::select! {
+            reply = result(replies, 1) => reply,
+            _ = prompts.recv() => panic!("the route asked an unexpected approval prompt"),
+        }
+    })
+    .await
+}
+
+fn pause_password_seal() -> (FileHooks, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (started, worker_started) = oneshot::channel();
+    let (release, worker_release) = oneshot::channel();
+    let signals = Mutex::new(Some((started, worker_release)));
+    let hooks = FileHooks {
+        before_password_seal: Some(Box::new(move || {
+            let (started, worker_release) = signals.lock().unwrap().take().unwrap();
+            // A failed assertion drops the release sender so the runtime can shut down.
+            started.send(()).is_ok() && worker_release.blocking_recv().is_ok()
+        })),
+        ..Default::default()
+    };
+    (hooks, worker_started, release)
 }
 
 fn password_params(create: &Value) -> Value {
@@ -308,32 +326,32 @@ async fn seal_failures_leave_the_create_confirmable_without_either_file_row() {
 
 #[tokio::test]
 async fn confirm_taking_first_refuses_passkey_and_password_even_during_kdf() {
-    let (started, worker_started) = oneshot::channel();
-    let started = Mutex::new(Some(started));
-    let gate = Arc::new(Barrier::new(2));
-    let worker_gate = Arc::clone(&gate);
+    let (hooks, worker_started, release) = pause_password_seal();
     let rig = rig_at(|_| RouteEpochs {
-        10: FileHooks {
-            before_password_seal: Some(Box::new(move || {
-                started.lock().unwrap().take().unwrap().send(()).unwrap();
-                worker_gate.wait();
-                true
-            })),
-            ..Default::default()
-        },
+        10: hooks,
         ..Default::default()
     });
     let mut prompts = rig.prompts();
     let create = rig.prepare(false, &mut prompts).await;
     let passkey = passkey_prepare(&rig, &create, &mut prompts).await;
     let mut password = request(&rig, PASSWORD_FILE_CREATE, password_params(&create)).await;
-    tokio::select! {
-        signal = worker_started => signal.unwrap(),
-        _ = password.recv() => panic!("password seal did not reach the worker"),
-        _ = prompts.recv() => panic!("password seal unexpectedly asked for approval"),
-    }
-    let confirmed = rig.confirm(&create).await;
-    gate.wait();
+    with_hang_guard(
+        "the create password seal worker to start without approval",
+        async {
+            tokio::select! {
+                signal = worker_started => signal.unwrap(),
+                _ = password.recv() => panic!("password seal did not reach the worker"),
+                _ = prompts.recv() => panic!("password seal unexpectedly asked for approval"),
+            }
+        },
+    )
+    .await;
+    let confirmed = with_hang_guard(
+        "confirm while the password seal worker is paused",
+        rig.confirm(&create),
+    )
+    .await;
+    release.send(()).unwrap();
     assert_eq!(confirmed["recovery_key_id"], create["recovery_key_id"]);
     assert_refusal(
         without_prompt(password, &mut prompts).await,
@@ -613,19 +631,9 @@ async fn before_handoff_route_close_drops_the_permit_without_an_export() {
 
 #[tokio::test]
 async fn after_handoff_route_close_leaves_import_busy_until_seal_worker_exits() {
-    let (started, worker_started) = oneshot::channel();
-    let started = Mutex::new(Some(started));
-    let gate = Arc::new(Barrier::new(2));
-    let worker_gate = Arc::clone(&gate);
+    let (hooks, worker_started, release) = pause_password_seal();
     let rig = rig_at(|_| RouteEpochs {
-        10: FileHooks {
-            before_password_seal: Some(Box::new(move || {
-                started.lock().unwrap().take().unwrap().send(()).unwrap();
-                worker_gate.wait();
-                true
-            })),
-            ..Default::default()
-        },
+        10: hooks,
         ..Default::default()
     });
     let id = rig.seed_key();
@@ -634,27 +642,38 @@ async fn after_handoff_route_close_leaves_import_busy_until_seal_worker_exits() 
     let import_file = seal_export_file(&import_key, &Secret::new(PASSWORD.into())).unwrap();
     let mut replies = request(&rig, PASSWORD_FILE_CREATE, json!({"password":PASSWORD})).await;
     approve(expect_prompt(&mut prompts, &mut replies, PASSWORD_PROMPT, 1).await);
-    tokio::select! {
-        signal = worker_started => signal.unwrap(),
-        _ = replies.recv() => panic!("password seal did not reach the worker"),
-    }
+    with_hang_guard("the kept-key password seal worker to start", async {
+        tokio::select! {
+            signal = worker_started => signal.unwrap(),
+            _ = replies.recv() => panic!("password seal did not reach the worker"),
+        }
+    })
+    .await;
     rig.routes.remove(DESKTOP);
     rig.bind(DESKTOP, 2, Some("alfonso-desktop"));
     let import = rig.dispatch(crate::recovery_import_route::IMPORT, DESKTOP, 2, json!({
         "expect_id": recovery_key_id(&import_key), "password_file_b64url": URL_SAFE_NO_PAD.encode(import_file), "password": PASSWORD,
     })).await;
-    let busy = tokio::select! {
-        reply = result(import, 2) => Some(reply),
-        _ = prompts.recv() => None,
-    };
-    gate.wait();
+    let busy = with_hang_guard("the competing import's busy reply", async {
+        tokio::select! {
+            reply = result(import, 2) => Some(reply),
+            _ = prompts.recv() => None,
+        }
+    })
+    .await;
+    release.send(()).unwrap();
     assert_refusal(
         busy.expect("busy import must not ask for approval"),
         "recovery_busy",
         "transient",
     );
     let RouteEpochs(.., permit) = rig.routes.as_ref();
-    let _free = permit.acquire().await.unwrap();
+    let _free = with_hang_guard(
+        "the password seal worker to release the permit",
+        permit.acquire(),
+    )
+    .await
+    .unwrap();
     assert!(replies.recv().await.is_none());
     let rows = rig.store.read_audit(None).unwrap();
     assert_eq!(rows.len(), 2);

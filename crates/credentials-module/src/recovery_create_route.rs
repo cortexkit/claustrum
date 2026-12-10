@@ -588,16 +588,24 @@ mod tests {
         assert!(answer.send(Ok(reply)).is_ok());
     }
 
+    async fn with_hang_guard<T>(activity: &str, wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {activity}"))
+    }
+
     async fn expect_prompt(
         prompts: &mut mpsc::UnboundedReceiver<Prompt>,
         replies: &mut mpsc::Receiver<Frame>,
         summary: &str,
         epoch: u32,
     ) -> oneshot::Sender<Answer> {
-        let (prompt, answer) = tokio::select! {
-            prompt = prompts.recv() => prompt.unwrap(),
-            _ = replies.recv() => panic!("the route finished without an approval prompt"),
-        };
+        let (prompt, answer) = with_hang_guard(&format!("operator.confirm for `{summary}`"), async {
+            tokio::select! {
+                prompt = prompts.recv() => prompt.expect("the stand-in confirmer disconnected"),
+                _ = replies.recv() => panic!("the route finished without operator.confirm for `{summary}`"),
+            }
+        }).await;
         let expected = OperatorConfirmRequest::new(summary, DESKTOP, epoch);
         assert_eq!(
             serde_json::to_value(prompt).unwrap(),

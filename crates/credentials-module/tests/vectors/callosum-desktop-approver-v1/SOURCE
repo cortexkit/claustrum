@@ -1,0 +1,6 @@
+Vendored from Callosum (repository https://github.com/cortexkit/callosum), tag desktop-approver-v1.0, commit 870fb6208c1deeee1515529f51a037fa84dca51f. Files are byte copies of test-vectors/desktop-approver-v1/* . Do not edit; re-vendor from a newer Callosum tag instead.
+
+sha256:
+dd4298b0cc02970b067cc5ceccfa1ac8d001631ebabf0548cda335d412c78910  cases.json
+5d94b95a4fa9fd2ac62e1a113d2ff2d65594a758d09014e12cbd0ec77331ff4b  SHA256SUMS
+c39801f7a3af0f5b81ad29a27192675c43e794d1840edad16010896a1a9386e2  README.md

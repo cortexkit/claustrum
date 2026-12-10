@@ -172,10 +172,12 @@ pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
 
 pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(), CliError> {
     match args.first().map(String::as_str) {
-        Some("create" | "export")
+        Some(verb @ ("create" | "export"))
             if options.has_flag("--json") && options.optional("--to").is_none() =>
         {
-            Err(CliError::Usage("--json requires --to".into()))
+            Err(CliError::Usage(format!(
+                "--json requires --to; see `ck auth recovery-key {verb} --help`"
+            )))
         }
         Some("create")
             if options.optional("--format").is_some() && options.optional("--to").is_some() =>

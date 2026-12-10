@@ -1,4 +1,7 @@
-//! Recovery-key commands: offline custody and online phone passkey files.
+//! Recovery-key commands: offline custody and authenticated operations on a running vault.
+
+#[path = "recovery_online.rs"]
+mod online;
 
 use super::{
     admin_client::{self, RouteCommit},
@@ -75,6 +78,13 @@ pub(super) enum RecoveryRefusal {
     BackupComputerAmbiguous = 37,
     BackupVaultNotFound = 38,
     BackupRestoreFailed = 39,
+    RecoveryBusy = 42,
+    RequestUnknown = 43,
+    FileLimitReached = 44,
+    RecoveryOutcomeUnknown = 45,
+    DiscardPendingNeedsStoppedVault = 46,
+    VaultTooOld = 47,
+    RecoveryKeyChanged = 48,
 }
 
 impl RecoveryRefusal {
@@ -116,6 +126,13 @@ impl RecoveryRefusal {
             Self::BackupComputerAmbiguous => "backup_computer_ambiguous",
             Self::BackupVaultNotFound => "backup_vault_not_found",
             Self::BackupRestoreFailed => "backup_restore_failed",
+            Self::RecoveryBusy => "recovery_busy",
+            Self::RequestUnknown => "request_unknown",
+            Self::FileLimitReached => "file_limit_reached",
+            Self::RecoveryOutcomeUnknown => "recovery_outcome_unknown",
+            Self::DiscardPendingNeedsStoppedVault => "discard_pending_needs_stopped_vault",
+            Self::VaultTooOld => "vault_too_old",
+            Self::RecoveryKeyChanged => "recovery_key_changed",
         }
     }
 }
@@ -134,8 +151,11 @@ impl From<RecoveryRefusal> for CliError {
 
 pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
     match subcommand {
-        "create" => (&["--format"], &["--replace", "--discard-pending"]),
-        "export" => (&["--to"], &[]),
+        "create" => (
+            &["--format", "--to"],
+            &["--replace", "--discard-pending", "--json"],
+        ),
+        "export" => (&["--to"], &["--json"]),
         "import" => (
             &["--expect-id", "--recovery-file"],
             &[
@@ -152,6 +172,17 @@ pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
 
 pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(), CliError> {
     match args.first().map(String::as_str) {
+        Some("create" | "export")
+            if options.has_flag("--json") && options.optional("--to").is_none() =>
+        {
+            Err(CliError::Usage("--json requires --to".into()))
+        }
+        Some("create")
+            if options.optional("--format").is_some() && options.optional("--to").is_some() =>
+        {
+            Err(CliError::Usage("--format cannot be used with --to".into()))
+        }
+        Some("export") => options.required("--to").map(|_| ()),
         Some("create")
             if options.has_flag("--discard-pending") && !options.has_flag("--replace") =>
         {
@@ -170,7 +201,7 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
         Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(
             "--phone is required; without it, make the file in the desktop app".into(),
         )),
-        Some("create" | "export" | "passkey-file") => Ok(()),
+        Some("create" | "passkey-file") => Ok(()),
         _ => Err(CliError::Usage(
             "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
         )),
@@ -256,24 +287,32 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         "recovery-key create" => {
             "ck auth recovery-key create [flags]\n\n\
             \x20 --replace          replace the kept recovery key\n\
-            \x20 --discard-pending  repair an unfinished change (requires --replace)\n\
-            \x20 --format lines     print plain lines, for scripts that drive a terminal\n\n\
+            \x20 --discard-pending  repair an unfinished change with the vault stopped\n\
+            \x20 --format lines     print plain lines, for scripts that drive a terminal\n\
+            \x20 --to <path>        save a password file instead of showing the words\n\
+            \x20 --json             print the key id and path as JSON (requires --to)\n\n\
             NOTES\n\
-            Stop the vault module before running this command. A vault and a terminal\n\
-            on stdout are required. The terminal shows the 24 words once.\n\
-            If the command stops before printing Saved or Not saved, ck auth status\n\
-            shows whether a key with that Key ID was kept.\n\
+            A vault is required. If it is running, approve this computer's check;\n\
+            with an explicit --data-dir, also pass --subc <connection-file>.\n\
+            Without --to, stdout must be a terminal. It shows the 24 words once.\n\
+            With --to the vault must be running, and stdin must be a terminal.\n\
+            If the save is uncertain, keep the words or file. Stop the vault and\n\
+            wait for it to exit, start it, then run ck auth status to check the id.\n\
+            --discard-pending requires --replace.\n\
             Previous words still open vault backups taken before replacement.\n\n\
             With --format lines, the words appear on one line, then\n\
-            \"recovery key id <id>\", then \"done <id>\" once the key is saved. Keep the\n\
-            words only if done appears. --format lines still needs a terminal."
+            \"recovery key id <id>\", then \"done <id>\" once the key is saved.\n\
+            --format lines still needs a terminal and cannot be used with --to."
         }
         "recovery-key export" => {
-            "ck auth recovery-key export --to <path>\n\n\
-            \x20 --to <path>  new file outside the vault data directory\n\n\
+            "ck auth recovery-key export --to <path> [--json]\n\n\
+            \x20 --to <path>  new file outside the vault data directory\n\
+            \x20 --json       print the key id and path as JSON (running vault only)\n\n\
             NOTES\n\
-            Stop the vault module before running this command. A terminal on stdin is\n\
-            required. Enter a password of at least 12 characters twice, without echo.\n\n\
+            A terminal on stdin is required. Enter the password twice, without echo.\n\
+            Use at least 12 characters (at most 1,024 UTF-8 bytes with a running vault).\n\
+            If the vault is running, approve this computer's check; with an explicit\n\
+            --data-dir, also pass --subc <connection-file>.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
         }
         "recovery-key import" => {
@@ -304,7 +343,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         _ => {
             "ck auth recovery-key <subcommand>\n\n\
             SUBCOMMANDS\n\
-            \x20 create   create or replace a recovery key\n\
+            \x20 create   create or replace a recovery key (words or password file)\n\
             \x20 export   write a password-protected recovery key file\n\
             \x20 import   use another vault's recovery key (prompt or stdin)\n\
             \x20 passkey-file  ask your phone to make a recovery passkey file"
@@ -715,9 +754,13 @@ fn open_with_key_path(
 }
 
 fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
-    let (data_dir, store) = open_change_store(globals)?;
+    let path = options.optional("--to").map(PathBuf::from);
+    let stdout = io::stdout();
+    if path.is_none() && !stdout.is_terminal() {
+        return Err(RecoveryRefusal::NeedsTerminal.into());
+    }
     let replace = options.has_flag("--replace");
-    let change = preflight_change(&data_dir, replace, options.has_flag("--discard-pending"))?;
+    let discard = options.has_flag("--discard-pending");
     // guard_args accepts no --format value other than lines.
     let form = if options.optional("--format").is_some() {
         CreateForm::Lines
@@ -725,15 +768,30 @@ fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
         CreateForm::Person
     };
 
-    let stdout = io::stdout();
-    if !stdout.is_terminal() {
-        return Err(RecoveryRefusal::NeedsTerminal.into());
+    let output = CreateOutput { replace, form };
+    let (data_dir, explicit) = resolve_data_dir(globals)?;
+    let store = match open_with_key_path(&data_dir, globals) {
+        Err(CliError::DaemonRunning { .. }) if discard => {
+            return Err(RecoveryRefusal::DiscardPendingNeedsStoppedVault
+                .with_detail("stop the vault before discarding an unfinished recovery change"));
+        }
+        Err(CliError::DaemonRunning { .. }) => {
+            let vault = online::Vault::resolve(data_dir, explicit, globals)?;
+            return vault.create(path.as_deref(), options.has_flag("--json"), output);
+        }
+        result => result?,
+    };
+    if path.is_some() {
+        return Err(CliError::Usage(
+            "create --to requires a running vault".into(),
+        ));
     }
+    let change = preflight_change(&data_dir, replace, discard)?;
     complete_create(
         &data_dir,
         &store,
         change,
-        CreateOutput { replace, form },
+        output,
         &mut stdout.lock(),
         &mut io::stderr().lock(),
     )
@@ -789,9 +847,20 @@ fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
 }
 
 fn cmd_export(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
-    let (data_dir, _) = resolve_data_dir(globals)?;
+    let (data_dir, explicit) = resolve_data_dir(globals)?;
     let path = export_destination(&data_dir, Path::new(&options.required("--to")?))?;
-    let store = open_with_key_path(&data_dir, globals)?;
+    let json = options.has_flag("--json");
+    let store = match open_with_key_path(&data_dir, globals) {
+        Err(CliError::DaemonRunning { .. }) => {
+            return online::Vault::resolve(data_dir, explicit, globals)?.export(&path, json);
+        }
+        result => result?,
+    };
+    if json {
+        return Err(CliError::Usage(
+            "export --json requires a running vault".into(),
+        ));
+    }
     let key = preflight_export(&data_dir, &store, &path)?;
     let password = prompt_export_password()?;
     finalize_export(&store, &key, &password, &path, |_| Ok(()))?;
@@ -843,11 +912,7 @@ fn preflight_export(
     if !recovery::has_recovery_key(&conn).map_err(|_| unreadable)? {
         return Err(RecoveryRefusal::NoRecoveryKey.into());
     }
-    match path.symlink_metadata() {
-        Ok(_) => return Err(RecoveryRefusal::ExportDestinationExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err(RecoveryRefusal::ExportWriteFailed.into()),
-    }
+    require_new_export_path(path)?;
     store
         .read_confirmed_recovery_key()
         .map_err(|error| match error {
@@ -855,6 +920,14 @@ fn preflight_export(
             _ => unreadable,
         })?
         .ok_or_else(|| RecoveryRefusal::NoRecoveryKey.into())
+}
+
+fn require_new_export_path(path: &Path) -> Result<(), CliError> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(RecoveryRefusal::ExportDestinationExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(RecoveryRefusal::ExportWriteFailed.into()),
+    }
 }
 
 fn finalize_export(

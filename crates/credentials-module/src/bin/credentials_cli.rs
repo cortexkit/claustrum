@@ -385,7 +385,9 @@ impl CliError {
 
     fn route_approval_refusal(message: &str) -> Option<Self> {
         let refusal = match message {
-            "approval_declined/permanent" => ApprovalRefusal::Declined,
+            "approval_declined/permanent"
+            | "approval_declined/permanent: reason=person"
+            | "approval_declined/permanent: reason=backoff" => ApprovalRefusal::Declined,
             "approval_stale/transient" => ApprovalRefusal::Stale,
             "approval_unavailable/transient" => {
                 ApprovalRefusal::Unavailable("provider_error".into())
@@ -1276,7 +1278,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      also given. With a connection file, writes commit through the running module\n\
      (zero downtime); absent/no daemon, they take the offline single-writer lease\n\
       (daemon must be stopped). rotate-master-key, recover and bootstrap run offline.\n\
-       recovery-key create/export/import run offline; passkey-file runs online.";
+       Recovery-key create and export can use the running vault; import runs offline.\n\
+       Recovery-key passkey-file requires a running vault.";
 
 const WINDOWS_ROAMING_HELP: &str = r#"ck auth help windows-roaming
 

@@ -1350,6 +1350,12 @@ impl AdminSurface {
         // an admin write and a refresh for one credential are strictly serialized;
         // revoke-by-handle names no credential, so it commits directly.
         let is_status = matches!(op, AdminOpBody::Status { .. });
+        let recovery_status = if is_status {
+            self.login_data_dir()
+                .map(|dir| (dir.to_path_buf(), self.fleet_recovery()))
+        } else {
+            None
+        };
         let guard = match op.lock_id() {
             Some(id) => Some(self.engine.acquire_admin_lock(id).await),
             None => None,
@@ -1361,9 +1367,20 @@ impl AdminSurface {
                 // The worker owns the admission guard: a dropped reply cannot unlock
                 // the credential before this mutation commits.
                 let _guard = guard;
-                with_approval(&binds, effects.as_ref(), |context| {
+                let mut result = with_approval(&binds, effects.as_ref(), |context| {
                     apply_unlocked(&store, op, actor, context)
-                })
+                });
+                if let (Ok(value), Some((dir, fleet))) = (&mut result, recovery_status) {
+                    let (fleet_id, conflict) = fleet.status();
+                    if let Ok(status) =
+                        store.live_recovery_status(&dir, (fleet_id.as_deref(), conflict))
+                    {
+                        value["recovery_key_id"] = serde_json::json!(status.key_id);
+                        value["recovery_change_pending"] = serde_json::json!(status.change_pending);
+                        value["recovery_key_unreadable"] = serde_json::json!(status.unreadable);
+                    }
+                }
+                result
             })
         };
         let worker = match admission {

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
-use credentials_core::admin_ops::AdminOpBody;
+use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
 use credentials_core::key::{KeyId, MasterKey};
 use credentials_core::resolver::{self, MasterKeyError, ResolverConfig};
 use credentials_core::secret::Secret;
@@ -160,23 +160,113 @@ pub(super) async fn commit_async(
     resolved_key: &mut Option<MasterKey>,
     resolve: impl Fn(KeyId) -> Result<MasterKey, RouteCommit>,
 ) -> RouteCommit {
+    commit_prepared(
+        data_dir,
+        conn_path,
+        PreparedOp::encode(op),
+        preflighted_key,
+        resolved_key,
+        resolve,
+    )
+    .await
+}
+
+pub(super) fn commit_recovery_password_file(
+    data_dir: &std::path::Path,
+    config: &ResolverConfig,
+    conn_path: &std::path::Path,
+    password: &Secret<String>,
+    create_request_id: Option<String>,
+) -> RouteCommit {
+    let op = AdminOpBody::RecoveryPasswordFileCreate {
+        v: ADMIN_OP_SCHEMA_V2,
+        password: password.expose().clone(),
+        create_request_id,
+    };
+    let prepared = PreparedOp::encode(&op);
+    // The wire type carries a String. Wipe it as soon as the protected op bytes
+    // have been encoded, even if encoding failed and nothing will be sent.
+    if let AdminOpBody::RecoveryPasswordFileCreate { password, .. } = op {
+        drop(Secret::new(password));
+    }
+    run_async(commit_prepared(
+        data_dir,
+        conn_path,
+        prepared,
+        None,
+        &mut None,
+        |key_id| resolve_signing_key(config, key_id),
+    ))
+}
+
+fn recovery_approval_wait(op: &AdminOpBody) -> bool {
+    matches!(
+        op,
+        AdminOpBody::RecoveryKeyCreatePrepare { .. }
+            | AdminOpBody::RecoveryPasswordFileCreate { .. }
+            | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+    )
+}
+
+struct PreparedOp {
+    bytes: Secret<Vec<u8>>,
+    preview: Option<Secret<Vec<u8>>>,
+    timeout: Duration,
+}
+
+impl PreparedOp {
+    fn encode(op: &AdminOpBody) -> Result<Self, RouteCommit> {
+        let bytes = op
+            .to_bytes()
+            .map(Secret::new)
+            .map_err(|e| RouteCommit::LocalFailure(format!("encoding op: {e}")))?;
+        let recovery_wait = recovery_approval_wait(op);
+        let preview = if recovery_wait {
+            None
+        } else {
+            op.approval_preview()
+        };
+        let timeout = if recovery_wait || preview.is_some() {
+            APPROVAL_RPC_MAX_WAIT
+        } else {
+            route_client::RPC_TIMEOUT
+        };
+        let preview = preview.and_then(|op| op.to_bytes().ok()).map(Secret::new);
+        Ok(Self {
+            bytes,
+            preview,
+            timeout,
+        })
+    }
+}
+
+async fn commit_prepared(
+    data_dir: &std::path::Path,
+    conn_path: &std::path::Path,
+    prepared: Result<PreparedOp, RouteCommit>,
+    preflighted_key: Option<&MasterKey>,
+    resolved_key: &mut Option<MasterKey>,
+    resolve: impl Fn(KeyId) -> Result<MasterKey, RouteCommit>,
+) -> RouteCommit {
     let vault_id = match vault_id_for(data_dir) {
         Some(v) => v,
         None => return RouteCommit::NoLiveModule("cannot derive vault id".into()),
     };
-    let op_bytes = match op.to_bytes() {
-        Ok(b) => Secret::new(b),
-        Err(e) => return RouteCommit::LocalFailure(format!("encoding op: {e}")),
+    let PreparedOp {
+        bytes,
+        preview,
+        timeout,
+    } = match prepared {
+        Ok(op) => op,
+        Err(error) => return error,
     };
-
-    let preview = op.approval_preview();
-    if let Some(preview_bytes) = preview.as_ref().and_then(|op| op.to_bytes().ok()) {
+    if let Some(preview_bytes) = preview {
         // Use a separate route so a refused, dropped or partially read preview
         // cannot interfere with the real operation's challenge or response.
         let outcome = commit_route(
             conn_path,
             &vault_id,
-            Secret::new(preview_bytes),
+            preview_bytes,
             preflighted_key,
             resolved_key,
             &resolve,
@@ -187,15 +277,10 @@ pub(super) async fn commit_async(
             eprintln!("waiting for this computer's check: {summary}");
         }
     }
-    let timeout = if preview.is_some() {
-        APPROVAL_RPC_MAX_WAIT
-    } else {
-        route_client::RPC_TIMEOUT
-    };
     commit_route(
         conn_path,
         &vault_id,
-        op_bytes,
+        bytes,
         preflighted_key,
         resolved_key,
         &resolve,
@@ -421,12 +506,15 @@ async fn admin_op(
         Ok(resp) if resp.header.ty == FrameType::Error => {
             RouteCommit::Refused(route_client::error_reason(&resp.body))
         }
-        Ok(resp) => match serde_json::from_slice::<Value>(&resp.body) {
-            Ok(mut v) => RouteCommit::Committed(v.get_mut("result").map_or(Value::Null, Value::take)),
-            Err(e) => RouteCommit::Indeterminate(format!(
-                "op was sent but its response did not decode ({e}); verify with `list`/`verify-audit`"
-            )),
-        },
+        Ok(resp) => {
+            let body = Secret::new(resp.body);
+            match serde_json::from_slice::<Value>(body.expose()) {
+                Ok(mut v) => RouteCommit::Committed(v.get_mut("result").map_or(Value::Null, Value::take)),
+                Err(e) => RouteCommit::Indeterminate(format!(
+                    "op was sent but its response did not decode ({e}); verify with `list`/`verify-audit`"
+                )),
+            }
+        }
         // The op was already on the wire; a missing reply is INDETERMINATE.
         Err(e) => RouteCommit::Indeterminate(format!(
             "op was sent but no response arrived ({e}); it may have committed — verify with `list`/`verify-audit` before retrying"
@@ -452,8 +540,8 @@ fn encode_admin_op_frame(
         tag_hex: &'a str,
     }
     // Borrow the exact authenticated bytes as a string, without decoding the inner
-    // JSON. Serialize straight into a single protected wire buffer: write_frame
-    // would otherwise copy the body into an unprotected header-plus-body buffer.
+    // JSON. Serialize directly into the caller's zeroizing wire buffer, which is
+    // wiped after the write. write_frame would copy it into a plain Vec instead.
     let op_body = std::str::from_utf8(op_bytes).map_err(|_| "op body is not valid utf-8")?;
     let request = Request {
         method: "admin.op",
@@ -566,6 +654,56 @@ mod tests {
         .await
         .expect("the malformed request and refusal must cross the wire");
         assert!(matches!(result, RouteCommit::Refused(text) if text == message));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_mutations_wait_past_the_normal_reply_deadline_without_preview() {
+        for op in [
+            AdminOpBody::RecoveryKeyCreatePrepare {
+                v: ADMIN_OP_SCHEMA_V2,
+                replace: false,
+            },
+            AdminOpBody::RecoveryPasswordFileCreate {
+                v: ADMIN_OP_SCHEMA_V2,
+                password: "synthetic file password".into(),
+                create_request_id: None,
+            },
+            AdminOpBody::RecoveryKeyCreateConfirm {
+                v: ADMIN_OP_SCHEMA_V2,
+                request_id: "0".repeat(32),
+                recovery_key_id: "1".repeat(32),
+            },
+        ] {
+            let prepared = PreparedOp::encode(&op).unwrap_or_else(|_| panic!("encode recovery op"));
+            assert!(
+                prepared.preview.is_none(),
+                "recovery ops never send a preview"
+            );
+            assert_eq!(prepared.timeout, APPROVAL_RPC_MAX_WAIT);
+            let (mut client, mut server) = tokio::io::duplex(512);
+            let peer = async {
+                let request = subc_transport::read_frame(&mut server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::sleep(route_client::RPC_TIMEOUT + Duration::from_millis(1)).await;
+                let reply = subc_protocol::Frame::build(
+                    FrameType::Response,
+                    request.header.flags,
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr,
+                    br#"{"result":true}"#.to_vec(),
+                )
+                .unwrap();
+                write_frame(&mut server, &reply).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(
+                admin_op(&mut client, 4, 17, prepared.bytes, "tag", prepared.timeout),
+                peer,
+            );
+            assert!(matches!(result, RouteCommit::Committed(Value::Bool(true))));
+        }
     }
 
     #[tokio::test(start_paused = true)]

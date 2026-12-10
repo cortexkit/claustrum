@@ -4,13 +4,34 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// Wait for each prompt before sending its answer. Hidden answers also wait for
 /// terminal echo to be disabled, so the harness cannot echo a value before the
 /// password widget has started reading it.
-pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, String) {
+pub fn run(command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, String) {
+    let (status, terminal, _) = run_terminal(command, steps, false, Duration::from_secs(8));
+    (status, terminal)
+}
+
+/// Keep stdin and stderr on the terminal, but capture stdout separately.
+/// Only use this for bounded receipts, which fit in the pipe without a reader.
+#[allow(dead_code)] // Not all tests that include this helper need a separate stdout.
+pub fn run_with_stdout(
+    command: Command,
+    steps: &[(&str, &[u8], bool)],
+    deadline: Duration,
+) -> (ExitStatus, String, Vec<u8>) {
+    run_terminal(command, steps, true, deadline)
+}
+
+fn run_terminal(
+    mut command: Command,
+    steps: &[(&str, &[u8], bool)],
+    pipe_stdout: bool,
+    timeout: Duration,
+) -> (ExitStatus, String, Vec<u8>) {
     let (mut master_fd, mut slave_fd) = (-1, -1);
     // SAFETY: both output pointers are valid; optional arguments request defaults.
     assert_eq!(
@@ -47,9 +68,14 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
     // yet, so a CLI that prints an error and exits at once could otherwise leave an
     // empty screen. With this copy open, the child's exit is never the last close.
     let held_slave = slave.try_clone().unwrap();
+    let stdout = if pipe_stdout {
+        Stdio::piped()
+    } else {
+        Stdio::from(slave.try_clone().unwrap())
+    };
     command
         .stdin(slave.try_clone().unwrap())
-        .stdout(slave.try_clone().unwrap())
+        .stdout(stdout)
         .stderr(slave);
     // SAFETY: after fork only async-signal-safe calls and nonallocating error
     // bookkeeping run. Stdin is already attached to the slave.
@@ -66,7 +92,7 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
     let mut child = command.spawn().expect("spawn terminal CLI");
     // Command retains Stdio handles after spawn; release all parent slave copies.
     drop(command);
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut step = 0;
     let mut written = 0;
@@ -146,8 +172,13 @@ pub fn run(mut command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, 
         assert!(result >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted);
     }
     drop(held_slave);
+    let mut stdout = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_end(&mut stdout).expect("read captured stdout");
+    }
     (
         child.wait().expect("reap terminal CLI"),
         String::from_utf8_lossy(&bytes).into_owned(),
+        stdout,
     )
 }

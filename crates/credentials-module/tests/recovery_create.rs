@@ -292,7 +292,11 @@ fn recovery_create_names_invalid_options_before_opening_a_vault() {
             reason.contains(option),
             "the refusal must name {option}: {reason}"
         );
-        assert!(reason.contains("ck auth recovery-key create --help"));
+        if option == "--json" {
+            assert!(reason.contains("--json requires --to"));
+        } else {
+            assert!(reason.contains("ck auth recovery-key create --help"));
+        }
     }
     assert!(!vault.data.exists());
     assert!(!vault.key.exists());
@@ -307,7 +311,11 @@ fn recovery_create_orders_usage_path_store_and_lease_checks() {
     let unexpected = vault.output(&["recovery-key", "create", "unexpected-input-canary"]);
     assert_eq!(unexpected.status.code(), Some(1));
     assert!(!String::from_utf8_lossy(&unexpected.stderr).contains("unexpected-input-canary"));
-    assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(18));
+    assert!(screen
+        .expose()
+        .contains("refused: recovery_store_unreadable"));
     assert!(!vault.data.exists());
     assert!(!vault.key.exists());
 
@@ -316,13 +324,17 @@ fn recovery_create_orders_usage_path_store_and_lease_checks() {
     let link = vault.root.join("outside-link");
     symlink(recovery_dir, &link).unwrap();
     let key = link.join("key-file");
-    let output = vault.command_at(CREATE, &key).output().unwrap();
-    assert_eq!(output.status.code(), Some(4));
+    let (status, _) = terminal_cli::run(vault.command_at(CREATE, &key), &[]);
+    assert_eq!(status.code(), Some(4));
     assert!(!key.exists());
     assert!(!vault.data.join("store.db").exists());
 
     fs::create_dir(vault.data.join("store.db")).unwrap();
-    assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(18));
+    assert!(screen
+        .expose()
+        .contains("refused: recovery_store_unreadable"));
     assert_eq!(fs::read_dir(&vault.data).unwrap().count(), 2);
     assert!(!vault.key.exists());
     fs::remove_dir(vault.data.join("store.db")).unwrap();
@@ -331,12 +343,11 @@ fn recovery_create_orders_usage_path_store_and_lease_checks() {
     let vault = Vault::initialized("lease");
     let _lease = acquire_store_lease(&vault.descriptor()).unwrap();
     fs::write(vault.data.join("key-source"), b"malformed fixture").unwrap();
-    let output = vault.output(CREATE);
-    assert_eq!(output.status.code(), Some(3));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("this verb has no route path"));
-    assert!(!stderr.contains("malformed fixture"));
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(3));
+    assert!(screen.expose().contains("--subc <connection-file>"));
+    assert!(!screen.expose().contains("malformed fixture"));
+    assert!(!screen.expose().contains("recovery key id"));
 }
 
 #[test]
@@ -344,8 +355,12 @@ fn recovery_create_refuses_a_store_needing_migration_without_provisioning() {
     let vault = Vault::new("bootstrap-only");
     vault.bootstrap();
     let before = vault.persisted_bytes();
-    let message = assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
-    assert!(message.contains("start the vault once"));
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(18));
+    assert!(screen
+        .expose()
+        .contains("refused: recovery_store_unreadable"));
+    assert!(screen.expose().contains("start the vault once"));
     assert!(vault.persisted_bytes() == before);
     assert!(!vault.data.join("recovery").exists());
 }
@@ -370,11 +385,15 @@ fn recovery_create_never_claims_an_unowned_or_foreign_sqlite_file() {
         let before = vault.persisted_bytes();
         {
             let _lease = acquire_store_lease(&vault.descriptor()).unwrap();
-            let output = vault.output(CREATE);
-            assert_eq!(output.status.code(), Some(3));
-            assert!(String::from_utf8_lossy(&output.stderr).contains("this verb has no route path"));
+            let (exit, screen) = vault.terminal(CREATE);
+            assert_eq!(exit, Some(3));
+            assert!(screen.expose().contains("--subc <connection-file>"));
         }
-        assert_refusal(vault.output(CREATE), 18, "recovery_store_unreadable");
+        let (exit, screen) = vault.terminal(CREATE);
+        assert_eq!(exit, Some(18));
+        assert!(screen
+            .expose()
+            .contains("refused: recovery_store_unreadable"));
         let after = vault.persisted_bytes();
         assert!(after[0] == before[0] && after[2] == before[2]);
         // A read-only SQLite connection may create an empty WAL and shared-memory
@@ -491,7 +510,9 @@ fn recovery_create_and_replace_publish_the_shown_key_and_audit_only_public_ids()
     // Close an ordinary writer to clean up the sidecars left by status's readers.
     drop(open_sqlite(&vault.descriptor()).unwrap());
     let prior = vault.persisted_bytes();
-    assert_refusal(vault.output(CREATE), 11, "recovery_key_exists");
+    let (exit, screen) = vault.terminal(CREATE);
+    assert_eq!(exit, Some(11));
+    assert!(screen.expose().contains("refused: recovery_key_exists"));
     assert!(vault.persisted_bytes() == prior);
 
     let obsolete = vault
@@ -639,8 +660,12 @@ fn recovery_create_refuses_unfinished_changes_and_discard_needs_a_terminal_befor
         drop(open_sqlite(&vault.descriptor()).unwrap());
         let prior = vault.persisted_bytes();
         for args in [CREATE, REPLACE] {
-            let message = assert_refusal(vault.output(args), 26, "recovery_change_unfinished");
-            assert!(message.lines().any(|line| line == "a recovery key change is unfinished: run ck auth recovery-key create --replace --discard-pending"));
+            let (exit, screen) = vault.terminal(args);
+            assert_eq!(exit, Some(26));
+            assert!(screen
+                .expose()
+                .contains("refused: recovery_change_unfinished"));
+            assert!(screen.expose().lines().any(|line| line == "a recovery key change is unfinished: run ck auth recovery-key create --replace --discard-pending"));
         }
         assert_refusal(vault.output(DISCARD), 10, "needs_terminal");
         assert!(vault.persisted_bytes() == prior);
@@ -727,10 +752,12 @@ fn recovery_create_and_other_offline_admin_opens_heal_before_refusing_the_comman
         store.publish_recovery_wrap(&vault.data, &key).unwrap();
         drop(store);
 
-        let out = vault.output(args);
         if args == CREATE {
-            assert_refusal(out, 11, "recovery_key_exists");
+            let (exit, screen) = vault.terminal(args);
+            assert_eq!(exit, Some(11));
+            assert!(screen.expose().contains("refused: recovery_key_exists"));
         } else {
+            let out = vault.output(args);
             assert_eq!(out.status.code(), Some(1));
             assert!(out.stdout.is_empty());
         }

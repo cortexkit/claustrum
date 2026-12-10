@@ -1873,9 +1873,8 @@ fn help_verb(verb: &str) -> String {
              \x20 --id <id>                    vault credential id to create or rotate\n\
              \x20 --payload-file <path>        keep the secret out of argv; - reads stdin;\n\
              \x20                              cookie bytes are preserved exactly, up to\n\
-             \x20                              512 KiB; for every other kind strip TRAILING\n\
-             \x20                              whitespace (any amount: newlines, CR, spaces,
-             \x20                              tabs), keeping LEADING whitespace\n\
+             \x20                              512 KiB; every other kind loses surrounding\n\
+             \x20                              whitespace (newlines, CR, spaces, tabs)\n\
              \x20 --generate-hex <n>           generate 16 to 256 random bytes and store\n\
              \x20                              them as lowercase hex without printing them\n\
              \x20 --category <name>            set a category at creation (repeatable);\n\
@@ -1948,12 +1947,10 @@ fn help_verb(verb: &str) -> String {
              GitHub App ids must be github_app:<GitHub slug>. The App JWT checks\n\
              the slug with GitHub before storing; an unavailable check refuses.\n\
              \n\
-             Unlike shell command substitution, non-cookie file and stdin input also
-             trim trailing\n\
-             spaces and tabs. A value that must END in whitespace cannot come from a
-             file or stdin;\n\
-             cookie: ids take file and stdin bytes verbatim. File and stdin payloads
-             are limited to 512 KiB."
+             Unlike shell command substitution, non-cookie file and stdin input also\n\
+             loses leading and trailing spaces and tabs. A value that must start or end\n\
+             in whitespace cannot come from a file or stdin; cookie: ids take file and\n\
+             stdin bytes verbatim. File and stdin payloads are limited to 512 KiB."
         }
         "import" => {
             "ck auth import --source <opencode|pi|gemini-cli|antigravity> --id <id>\n\

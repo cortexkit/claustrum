@@ -4482,6 +4482,10 @@ hex SHA-256 of the decoded statement bytes. `decision` is `allow` (durations `on
 `hour`, `session`, `permanent`) or `delete` (duration `none`). The required
 `grant_expires_at_ms` is `issued_at_ms` + 600,000 for `once`, + 3,600,000 for `hour`,
 + 86,400,000 for `session`, 0 for `permanent`, and the delete request's expiry for `none`.
+The duration tokens are signed and never change. Every surface shows them in the same
+plain words: `once` is "Once", `hour` is "For an hour", `session` is "For a day" and
+`permanent` is "Until you revoke it". Inside a sentence they are lowercase, as in the
+vault's computer-check sentence ("… to use the secret ‹name› for a day.").
 An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. Approval and delete
 commits use the [paired approval signature](#secretphone_keys_register) over the
 decoded envelope bytes, by the approval key registered for the fingerprint under

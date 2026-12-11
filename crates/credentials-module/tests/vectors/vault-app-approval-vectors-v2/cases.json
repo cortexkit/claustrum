@@ -1,0 +1,169 @@
+{
+  "at_ms": 4000000000000,
+  "callosum_paired_devices_read_fixtures": {
+    "inner_key_only": {
+      "devices": [
+        {
+          "approval_key_fingerprint": "0bb995942ccab4bb68e3c80d7a79d22113ca7bb86a6a67261456ce4a85a31672",
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    },
+    "matching": {
+      "devices": [
+        {
+          "approval_key_fingerprint": "8c05934853568af562c16fe6ab8b2d33dfe58303d63144531b6517a396f7fa00",
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    },
+    "phone": {
+      "devices": [
+        {
+          "class": "phone",
+          "fingerprint": "11111111111111111111111111111111",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    },
+    "wrong_exponent": {
+      "devices": [
+        {
+          "approval_key_fingerprint": "bd0dc33bcabe67ed98881e25045e6424790fd5c88d09d9f51f6cdaf8f33f380a",
+          "class": "app",
+          "fingerprint": "11223344556677889900112233445566",
+          "pairing_id": "app-pair-fixture"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "error",
+      "method": "secret.phone_keys_register",
+      "name": "rsa_exponent_three",
+      "params": {
+        "approval_pub": "30820120300d06092a864886f70d01010105000382010d00308201080282010100c48af57248adae6a70187d5975b40e5e72bec6789182c03961a1703c0cc826305785902884a43a852c1bc7f92e870f6dc9fa770b6d999ace28d04fc0078dddc708d85737012eaf10fcc5937751e626f3dd4a8da95d2f4dbde9c458864abe2abc75710ba30c14625b6445bd8c89c12164fcf0896ceb1f17901bd7e438f4e357b97825f9d595771b2b58dc2dc7890aa39cfd4c485e801c9eb790019eafba1615a986b9df58875aa1e5442a73d7794ba3c8413ca25005296d956c7f19856d2c018f45e6e35f7e95a7ad5abb56e811050a5d75a48b5de46accf4f91f301ddbd6b81358d1e9c76b62b408df0593ec17b64964577b8412b8116a3c27ad7dfaf72694e5020103",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "frame": "error",
+      "method": "secret.phone_keys_register",
+      "name": "rsa_registration_on_attested_phone",
+      "params": {
+        "approval_pub": "30820122300d06092a864886f70d01010105000382010f003082010a0282010100b944c2f7114d3132c5f3f236e617d87f9a6147f8b5bc774de20c4f95100e90799c672146f164b12b6df619939353a95479fa47be1ab207ef82fdee6327ad8de3d567e34fea8fb19a3cba0c96908744e495ea2861ea6899aaee80d8b873eec02c92e8024d75b3324c5131a8270f26f74a049fc0130fb116fe161fdeeabb61f12531f43c5bb17b080168fb74ad061d139a7d625bf4ba06342d0232b0a5765c6339efd58be45acf66e2b842696e37dd7a9b40db0e5ed79c1f3cbc7e60a1271f8086b81df3e92d18ed746d3ff71b6bfb1931476bf888c2dede075b35d41e99930983852a757b83e12803fd86ca684f1ddfc5d889b8b7279ece380803a4d5be94da370203010001",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-phone:11111111111111111111111111111111"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_key_unproven"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "rsa_registration_proof_over_inner_key",
+      "params": {
+        "approval_pub": "30820122300d06092a864886f70d01010105000382010f003082010a0282010100b944c2f7114d3132c5f3f236e617d87f9a6147f8b5bc774de20c4f95100e90799c672146f164b12b6df619939353a95479fa47be1ab207ef82fdee6327ad8de3d567e34fea8fb19a3cba0c96908744e495ea2861ea6899aaee80d8b873eec02c92e8024d75b3324c5131a8270f26f74a049fc0130fb116fe161fdeeabb61f12531f43c5bb17b080168fb74ad061d139a7d625bf4ba06342d0232b0a5765c6339efd58be45acf66e2b842696e37dd7a9b40db0e5ed79c1f3cbc7e60a1271f8086b81df3e92d18ed746d3ff71b6bfb1931476bf888c2dede075b35d41e99930983852a757b83e12803fd86ca684f1ddfc5d889b8b7279ece380803a4d5be94da370203010001",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "status": "stored"
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "rsa_register_app_keys",
+      "params": {
+        "approval_pub": "30820122300d06092a864886f70d01010105000382010f003082010a0282010100b944c2f7114d3132c5f3f236e617d87f9a6147f8b5bc774de20c4f95100e90799c672146f164b12b6df619939353a95479fa47be1ab207ef82fdee6327ad8de3d567e34fea8fb19a3cba0c96908744e495ea2861ea6899aaee80d8b873eec02c92e8024d75b3324c5131a8270f26f74a049fc0130fb116fe161fdeeabb61f12531f43c5bb17b080168fb74ad061d139a7d625bf4ba06342d0232b0a5765c6339efd58be45acf66e2b842696e37dd7a9b40db0e5ed79c1f3cbc7e60a1271f8086b81df3e92d18ed746d3ff71b6bfb1931476bf888c2dede075b35d41e99930983852a757b83e12803fd86ca684f1ddfc5d889b8b7279ece380803a4d5be94da370203010001",
+        "deposit_pub": "4242424242424242424242424242424242424242424242424242424242424242"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_invalid"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.approve",
+      "name": "p256_signature_against_rsa_key",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJkdXJhdGlvbiI6InBlcm1hbmVudCIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUFSWjNOREVLVFNWNFJSRkZRNjlHNUZBViIsInN0YXRlbWVudF9zaGEyNTYiOiJjZmZlOTI1MGViMzc3Y2Y2MzE1YzE5ZjgwMDIwZGFjNjExOWZhNDViNmI0OTc3NTEzMjViZGM0MzBlYzlhMTAwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "MEYCIQDhh98ZPKQ4AYCkNYLrCy_hGfxF6qHGNeeAudkqy3YCnAIhALn0CtPMUejtomknVF8n6Fz37H-j8HvlKkdvqoeUVgci"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "results": [
+            {
+              "outcome": "granted",
+              "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            }
+          ]
+        }
+      },
+      "frame": "response",
+      "method": "secret.approve",
+      "name": "rsa_app_secret_approval",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJkdXJhdGlvbiI6InBlcm1hbmVudCIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUFSWjNOREVLVFNWNFJSRkZRNjlHNUZBViIsInN0YXRlbWVudF9zaGEyNTYiOiJjZmZlOTI1MGViMzc3Y2Y2MzE1YzE5ZjgwMDIwZGFjNjExOWZhNDViNmI0OTc3NTEzMjViZGM0MzBlYzlhMTAwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+        "signature_b64url": "EcTerptlNnneEbLv_Q-S3Zw9QFkH9I9IIt-1PuBIxCj7O9AimVXOb8GFHUv9R_xx7YvyfLv-4X5-BobdIk7GQZYnUhpeTyJiWsYav66bPVHBNjjCuoUw5EwPJoSmHnOSYg_INTHiy_M9u3pqaa9CvAM58476FrdkGZBgcgv7wKlA3YIuTMiGB_QtZulhixbvm_ioM-hGKPeuvppL_L20Ar1LiN8TDVLfFpS-ihtezBiJmaNk2i_xXNUrKdoXHPumIVI6QME7F03lM1dwWxkVtA3jZ1vtvlFitouFXIxkkQ4_CJqk6VaXN8c5FdBR11PPWvMJ6DdQU_s7aaH17oGL2g"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "request_id": "b92eeda16f2c591fc017f55ec8f300332fdf3d87d080b9ee7b8de8b3eb5a72b5",
+          "result": {
+            "grant_created": true
+          },
+          "state": "approved"
+        }
+      },
+      "frame": "response",
+      "method": "access.approve",
+      "name": "rsa_app_access_approval",
+      "params": {
+        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAxMTIyMzM0NDU1NjYiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiOTJlZWRhMTZmMmM1OTFmYzAxN2Y1NWVjOGYzMDAzMzJmZGYzZDg3ZDA4MGI5ZWU3YjhkZThiM2ViNWE3MmI1Iiwic3RhdGVtZW50X3NoYTI1NiI6IjQ2YWI0OGVlNDJhYzgzYjI2NWY2NjJlZGEwMDM3NWIxNWQyZTc4YzY1NzBmNDJlMTg3NjE4ZTMxY2QxZDVlMTEiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
+        "signature_b64url": "oFdE8exAzyIgXUWjXOdjzr5U9HRkyHogNzzcUEe2BOIfmx3cCZBjWZlPjnBbFTkGY664PdbHeS-imLaUztyEIgqg2YsK2zFCpVGk9Ir77mGSsx6BAIKZbKmsHpTvGPLHp59QQhHoNVSsvgb-Ul1GywB6nHovol-bMSxPlUOXYdlxjIa_YGQNbmsNWNJFut_ldQN19fiSd8DQ_B76BbUWc0QVN1oA8YVCCux2vLYvJPfjBQ7oiTL9MUHJS8Q9tzcPnZH7c6UXZhKpvjRoFeAeOZVJo-6L2ZvgW1vpkbkZ_bAg-W-FMaPOg3vxqR-AiBzkPda-RqARux_y1jB5pTc8kQ"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    }
+  ],
+  "samples": "vault-app-approval-vectors-v2",
+  "statement_b64url": {
+    "access": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImV4cGlyZXNfYXRfbXMiOjQwMDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoiYXBpa2V5OnNhbXBsZS1hY2Nlc3MiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6NDAwMDAwMDAwMDAwMCwia2luZCI6ImdyYW50Iiwib3Bfc2hhMjU2IjoiZDc4NDVkZTg2NDEyOTc2MzQ0NWE4YjVlY2I0NjIxMzc1NDE5ZDFiYmRjZGI2NTNiODFhMmEzOTlmOWFjN2Q3OSIsInByaW5jaXBhbCI6InJlc2VydmVkOnNhbXBsZS1tb2R1bGUiLCJyZXF1ZXN0X2lkIjoiYjkyZWVkYTE2ZjJjNTkxZmMwMTdmNTVlYzhmMzAwMzMyZmRmM2Q4N2QwODBiOWVlN2I4ZGU4YjNlYjVhNzJiNSIsInYiOiJjay12YXVsdC1hY2Nlc3Mtc3RhdGVtZW50L3YxIn0",
+    "secret": "eyJhZ2VudF9pZCI6bnVsbCwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwiaG91ciIsInNlc3Npb24iLCJwZXJtYW5lbnQiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjo0MDAwMDAwMDYwMDAwLCJyZXF1ZXN0X2lkIjoiMDFBUlozTkRFS1RTVjRSUkZGUTY5RzVGQVYiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6ImZpeHR1cmUifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiYmIxMTIyMzM0NDU1NjY3Nzg4OTkwMDExMjIzMzQ0NTUiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJzYW1wbGUtc2VjcmV0In0sInVzZSI6eyJob3N0IjoiYXBwcm92YWwuZXhhbXBsZS50ZXN0IiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiIn0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MSJ9"
+  }
+}

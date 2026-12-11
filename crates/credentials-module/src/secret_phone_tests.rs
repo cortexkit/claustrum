@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use subc_protocol::Principal;
 
 const FP: &str = "11111111111111111111111111111111";
+
+fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
+    super::parse(method, params, false)
+}
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {

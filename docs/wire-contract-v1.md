@@ -3516,8 +3516,8 @@ its own mark.
 
 A `fed-app:` route does not use the phone's build mark. Callosum records
 `approval_key_fingerprint` on its current `app` row after platform attestation or
-one confirmation on the desktop's own computer. The field is lowercase hex SHA-256
-of the raw uncompressed SEC1 approval public key (64 hex characters). To register,
+one confirmation on the desktop's own computer. The field is the lowercase 64-hex
+SHA-256 of the raw decoded approval public key (SEC1 or DER as specified below). To register,
 the sent key must match that field. On every signed answer, including a retry, the
 stored key must still match it for the same fingerprint and current pairing id.
 Requesting a `secret.delete` statement with `{name}` also requires that match.
@@ -3567,9 +3567,25 @@ ULIDs. Hex is lowercase.
 
 #### `secret.phone_keys_register`
 
-Both classes send `{deposit_pub, approval_pub}`: 64 hex characters for the X25519 deposit key, 130
-for an on-curve uncompressed SEC1 P-256 approval key. Reply `{status}`, `stored` or
-`already_stored`.
+Both classes send `{deposit_pub, approval_pub}`. `deposit_pub` is 64 hex characters
+for the X25519 deposit key. `approval_pub` accepts:
+
+- On `fed-phone:` and `fed-app:`: 130 hex characters for an on-curve,
+  uncompressed SEC1 P-256 key.
+- Only on `fed-app:`: 588 hex characters for a canonical 294-byte X.509
+  SubjectPublicKeyInfo DER with `rsaEncryption` and explicit NULL parameters,
+  a modulus of exactly 2048 bits (top bit set), and exponent 65537. The submitted
+  bytes must equal the canonical re-encoding of the key. An RSA key on an
+  admitted `fed-phone:` route or any other key encoding is `invalid_params`.
+
+A desktop must check that the vault provides `approval-key-rsa/v1` before
+registering an RSA key. The vault stores `approval_pub` as submitted after hex
+decoding. Schema migration 65 widens the length check on `secret_phone_keys`
+without changing existing keys, pairing ids or timestamps. Take a store snapshot
+before deploying the migration; rolling back to a binary with an older schema
+requires restoring that snapshot.
+
+Reply `{status}`, `stored` or `already_stored`.
 
 <!-- golden:phone_keys_register.request -->
 ```json
@@ -3585,6 +3601,15 @@ Registration is create-only per pairing. An identical retry answers
 `{"status":"already_stored"}`. Different keys give `phone_key_conflict`, no chain row,
 and one best-effort `secret_use_refusal` diagnostic under `secret-phone|<fp>` with
 principal kind `phone`, id `fed-phone:<fp>` or `fed-app:<fp>`, detail `phone_key_conflict`.
+
+**Paired approval signatures.** The stored key determines verification; the
+answer neither selects an algorithm nor changes the signed bytes. A 65-byte
+SEC1 key verifies ECDSA P-256 with SHA-256 and an X9.62 DER signature. A
+294-byte RSA SPKI verifies a signature of exactly 256 bytes with
+RSASSA-PKCS1-v1_5 and SHA-256. Both sign the exact decoded canonical envelope
+bytes. A signature for the other key form or an incorrect RSA signature length
+fails signature verification. Synthetic RSA registrations and answers are
+recorded in `crates/credentials-module/tests/vectors/vault-app-approval-vectors-v2/`.
 
 #### `secret.deposit_keys`
 
@@ -3745,7 +3770,7 @@ Other item refusals use `approval_invalid` and do not identify the failed check.
 
 A whole-envelope failure (strict parse, non-canonical bytes, an item carrying any key but
 `request_id` and `statement_sha256`, duplicate request id, more than `MAX_ENVELOPE_ITEMS`
-items, wrong fingerprint, a signature that is not X9.62 DER or does not verify against the
+items, wrong fingerprint, or a signature that does not verify in the format of the
 key registered under the current pairing) answers one `approval_invalid` result error
 instead of `results`.
 
@@ -4447,9 +4472,10 @@ hex SHA-256 of the decoded statement bytes. `decision` is `allow` (durations `on
 `hour`, `session`, `permanent`) or `delete` (duration `none`). The required
 `grant_expires_at_ms` is `issued_at_ms` + 600,000 for `once`, + 3,600,000 for `hour`,
 + 86,400,000 for `session`, 0 for `permanent`, and the delete request's expiry for `none`.
-An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. The signature is ECDSA P-256
-with SHA-256 over the decoded envelope bytes, by the approval key registered for the
-fingerprint under its current pairing, X9.62 DER. The vault parses the envelope strictly:
+An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. Approval and delete
+commits use the [paired approval signature](#secretphone_keys_register) over the
+decoded envelope bytes, by the approval key registered for the fingerprint under
+its current pairing. The vault parses the envelope strictly:
 unknown or duplicate keys, and bytes that differ from the canonical re-encoding of the
 parse, are `approval_invalid`. The SHA-256 of the exact accepted envelope bytes is stored
 on every grant it creates and is the `payload_hash` of its audit rows.
@@ -5478,8 +5504,8 @@ the authority.
 ### Approving the binding
 
 `manifest.approve` takes exactly `{envelope_b64url, signature_b64url}`: base64url
-encodings of the envelope bytes and a P-256 ECDSA signature with SHA-256 in DER
-form over those bytes. The envelope is JCS with fields **exactly**
+encodings of the envelope bytes and the [paired approval signature](#secretphone_keys_register)
+over those bytes. The envelope is JCS with fields **exactly**
 `{v, proposal_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
 `v` is `ck-manifest-binding-envelope/v1`; `decision` is `allow` only. A decline
 sends nothing to the vault. `statement_sha256` commits the exact statement bytes.
@@ -5504,7 +5530,7 @@ these checks in order:
 
 1. Strictly parse the envelope (including its `v`); require canonical bytes equal
    to the received bytes, `device_fingerprint` equal to the route's fingerprint,
-   and a valid P-256 signature over the received bytes using the current pairing's
+   and a valid signature over the received bytes using the current pairing's
    registered `approval_pub`. Require `issued_at_ms` within 120,000 ms of now.
    Any failure gives `approval_invalid`.
 2. Require a known `proposal_id`, the stored `statement_sha256`, and
@@ -6697,9 +6723,10 @@ The decoded envelope is exact RFC 8785 JSON, with only these members:
 `{v, request_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
 `v` is `ck-broker-action-envelope/v1`, `request_id` is a ULID, `statement_sha256`
 is 64 lowercase hexadecimal digits, and `decision` is `allow`. The fingerprint
-must match the route. On a paired approver route the registered P-256 key must verify a
-DER signature over the exact decoded envelope. The unsigned `issued_at_ms` must
-be a safe JSON integer within the same clock-skew window as `manifest.approve`.
+must match the route. On a paired approver route the registered key must verify the
+[paired approval signature](#secretphone_keys_register) over the exact decoded envelope.
+The unsigned `issued_at_ms` must be a safe JSON integer within the same clock-skew
+window as `manifest.approve`.
 
 The request must exist, match the statement digest, and have been created no
 later than `issued_at_ms`. A first approval must be recorded before the request's
@@ -7901,7 +7928,7 @@ The five required params below are unpadded base64url; no others are accepted.
 | Param | Decoded bytes |
 |---|---|
 | `envelope_b64url` | 1–1,024; canonical JSON as below |
-| `signature_b64url` | 1–72; P-256 DER signature over the canonical envelope bytes |
+| `signature_b64url` | 1–256 before verification; [paired approval signature](#secretphone_keys_register) over the canonical envelope bytes |
 | `credential_id_b64url` | 1–1,023; passkey credential id |
 | `kem_ciphertext_b64url` | Exactly 1,088; ML-KEM-768 ciphertext |
 | `sealed_prf_b64url` | Exactly 72; 24-byte nonce followed by 48-byte XChaCha20-Poly1305 output (ciphertext and tag) |
@@ -8680,9 +8707,9 @@ The app signs the canonical bytes of:
 The vault refuses with `approval_invalid` a non-canonical or malformed envelope,
 another tag (including `ck-broker-action-envelope/v1`), a `request_id` that is not
 64 lowercase hex (a ULID or uppercase hex is refused), a `decision` other than
-`allow`, a fingerprint that is not the caller's, or (phone) a signature that is not
-a valid P-256 DER signature over the envelope bytes by the phone's registered
-approval key. The 120 000 ms issue-time window applies as described below.
+`allow`, a fingerprint that is not the caller's, or (on a paired route) an invalid
+[paired approval signature](#secretphone_keys_register) over the envelope bytes
+for the registered key. The 120 000 ms issue-time window applies as described below.
 
 ### `access.approve`
 

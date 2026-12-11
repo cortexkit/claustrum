@@ -76,7 +76,7 @@ fn import_v28(rig: &Rig, pair: &Ed25519KeyPair) {
 }
 
 fn phone(rig: &Rig, method: &str, params: &Value, now: i64) -> Value {
-    let op = crate::secret_phone::parse(method, params).expect("valid phone params");
+    let op = crate::secret_phone::parse(method, params, false).expect("valid phone params");
     rig.store
         .secret_phone_operation(FP, Some("pair-A"), now, &op, || true, || now)
         .unwrap_or_else(SecretError::body)

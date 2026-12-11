@@ -172,7 +172,7 @@ async fn phone_attestation_leaves_unmarked_reads_deposit_and_revocation_availabl
     );
 }
 
-async fn phone_attestation_bind(
+pub(super) async fn phone_attestation_bind(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,
     routes: &Arc<RouteEpochs>,

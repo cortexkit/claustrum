@@ -3,13 +3,12 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::{
     agent_policy::{valid_app_slug, valid_host, valid_resource},
-    agent_secret::{SecretError, SECRET_ISSUE_SKEW_LIMIT_MS},
+    agent_secret::{verify_approval_signature, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS},
     federation::is_lower_hex_sha256,
     gh_manifest::{sha256_hex, ManifestValue, MAX_MANIFEST_JSON_INTEGER as MAX_SAFE_INTEGER},
 };
@@ -102,7 +101,7 @@ impl BrokerActionEnvelope {
     ) -> Result<Self, SecretError> {
         let envelope =
             Self::parse_canonical(bytes, fingerprint, now, expected_tag, valid_request_id)?;
-        Self::verify_signature(bytes, signature, public_key)?;
+        verify_approval_signature(bytes, signature, public_key)?;
         Ok(envelope)
     }
 
@@ -115,19 +114,8 @@ impl BrokerActionEnvelope {
         valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
         let envelope = Self::parse_for_replay(bytes, fingerprint, expected_tag, valid_request_id)?;
-        Self::verify_signature(bytes, signature, public_key)?;
+        verify_approval_signature(bytes, signature, public_key)?;
         Ok(envelope)
-    }
-
-    pub(crate) fn verify_signature(
-        bytes: &[u8],
-        signature: &[u8],
-        public_key: &[u8],
-    ) -> Result<(), SecretError> {
-        let invalid = SecretError::ApprovalInvalid;
-        let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| invalid)?;
-        let signature = Signature::from_der(signature).map_err(|_| invalid)?;
-        key.verify(bytes, &signature).map_err(|_| invalid)
     }
 }
 

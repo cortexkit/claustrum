@@ -33,7 +33,7 @@ const SECRET_FLOW_V2_CONTRACT_VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../credentials-core/tests/vectors/secret-flow-approval-v2.json"
 ));
-const SC_FP: &str = "11111111111111111111111111111111";
+pub(super) const SC_FP: &str = "11111111111111111111111111111111";
 const SC_MEMBER: &str = "fed-computer:22222222222222222222222222222222";
 const SC_UNKNOWN_REQUEST: &str = "00000000000000000000000000";
 
@@ -535,7 +535,7 @@ fn assert_phone_request_key_set_is_closed(
     optional: &[&str],
 ) {
     use credentials_core::agent_secret::SecretError;
-    let parse = |params: &serde_json::Value| crate::secret_phone::parse(method, params);
+    let parse = |params: &serde_json::Value| crate::secret_phone::parse(method, params, false);
     assert!(parse(golden).is_ok(), "{method} refused its golden request");
     let object = golden.as_object().expect("request object");
     for key in object.keys() {
@@ -611,7 +611,7 @@ async fn secret_deposit_request_and_result_key_sets_match_the_contract() {
     for (golden, foreign) in [(&login, "host"), (&login, "location"), (&api, "origin")] {
         let mut mixed = golden.clone();
         mixed[foreign] = api.get(foreign).or(login.get(foreign)).unwrap().clone();
-        assert!(crate::secret_phone::parse("secret.deposit", &mixed).is_err());
+        assert!(crate::secret_phone::parse("secret.deposit", &mixed, false).is_err());
     }
     assert_secret_golden_shape("deposit.result.stored", "status incarnation");
     assert_secret_golden_shape("deposit.result.already_stored", "status");
@@ -1087,7 +1087,7 @@ async fn secret_delete_request_and_result_key_sets_match_the_contract() {
     // A card_ref belongs to approve only.
     let mut with_card = signed.clone();
     with_card["card_ref"] = json!("card-1");
-    assert!(crate::secret_phone::parse("secret.delete", &with_card).is_err());
+    assert!(crate::secret_phone::parse("secret.delete", &with_card, false).is_err());
     assert_secret_golden_shape(
         "delete.result.statement",
         "status request_id statement_b64url expires_at_ms",

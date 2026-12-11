@@ -465,6 +465,7 @@ dependencies = [
  "hmac",
  "p256",
  "proptest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

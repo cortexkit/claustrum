@@ -4088,6 +4088,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             subc_protocol::scope::BIND_NO_PROJECT_CAPABILITY.to_owned(),
             subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
             "secret-use-query/v1".to_owned(),
+            "approval-key-rsa/v1".to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4943,6 +4944,7 @@ mod tests {
                 "bind-no-project/v1",
                 "caller-attestation/v1",
                 "secret-use-query/v1",
+                "approval-key-rsa/v1",
             ]
         );
     }

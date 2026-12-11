@@ -14,8 +14,10 @@ use super::{
     SEALED_BYTES,
 };
 use crate::{
-    agent_secret::{SecretError, MAX_SECRET_JSON_INTEGER, SECRET_ISSUE_SKEW_LIMIT_MS},
-    broker_action::BrokerActionEnvelope,
+    agent_secret::{
+        verify_approval_signature, SecretError, MAX_SECRET_JSON_INTEGER,
+        RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS,
+    },
     enrollment::decode_lower_hex_32,
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
     secret::Secret,
@@ -28,7 +30,7 @@ const TRANSPORT_INFO: &[u8] = b"claustrum/passkey-phone-transport/v1";
 pub const REQUEST_LIFETIME_MS: u64 = 600_000;
 pub const STATEMENT_MAX_BYTES: usize = 4_096;
 pub const ENVELOPE_MAX_BYTES: usize = 1_024;
-pub const SIGNATURE_MAX_BYTES: usize = 72;
+pub const SIGNATURE_MAX_BYTES: usize = RSA_APPROVAL_SIGNATURE_BYTES;
 pub const KEM_PUBLIC_BYTES: usize = 1_184;
 pub const KEM_CIPHERTEXT_BYTES: usize = 1_088;
 pub const SEALED_PRF_BYTES: usize = NONCE_BYTES + SEALED_BYTES;
@@ -292,7 +294,7 @@ impl Envelope {
             fingerprint,
             b"ck-vault-recovery-passkey-envelope/v1",
         )?;
-        BrokerActionEnvelope::verify_signature(&params.envelope, &params.signature, public_key)?;
+        verify_approval_signature(&params.envelope, &params.signature, public_key)?;
         Ok(envelope)
     }
 
@@ -664,7 +666,7 @@ mod tests {
     fn seal_param_length_boundaries() {
         for (member, accepted, refused) in [
             ("envelope_b64url", &[1, 1_024][..], &[0, 1_025][..]),
-            ("signature_b64url", &[1, 72][..], &[0, 73][..]),
+            ("signature_b64url", &[1, 256][..], &[0, 257][..]),
             ("credential_id_b64url", &[1, 1_023][..], &[0, 1_024][..]),
             (
                 "kem_ciphertext_b64url",

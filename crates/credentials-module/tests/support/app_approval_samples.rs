@@ -4,7 +4,10 @@ use super::*;
 use crate::{
     operator_op_tests::Rig,
     secret_phone::BROKER_ACTION_TEST_CLOCK_MS,
-    tests::{bind_reserved_route, federation_fixture_support as support, tmp_surface_with_store},
+    tests::{
+        bind_reserved_route, federation_fixture_support as support, phone_attestation_bind,
+        tmp_surface_with_store, SC_FP,
+    },
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
@@ -31,6 +34,9 @@ const REGISTER: &str = "secret.phone_keys_register";
 const ACCESS_ID_INPUT: &[u8] = b"paired desktop access request sample";
 const NOW: i64 = 4_000_000_000_000;
 const STORE_SEED: u8 = 47;
+const RSA_SPKI: &[u8] = include_bytes!("../fixtures/app-approval-rsa/public-key.spki");
+const RSA_E3_SPKI: &[u8] = include_bytes!("../fixtures/app-approval-rsa/exponent-three.spki");
+const RSA_PKCS8: &[u8] = include_bytes!("../fixtures/app-approval-rsa/synthetic-signing-key.pkcs8");
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -475,10 +481,15 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
         },
         "statement_b64url":{"access":access_statement,"secret":secret_statement}, "cases":cases,
     })).unwrap();
+    pin_samples("vault-app-approval-vectors-v1", &mut bytes);
+}
+
+fn pin_samples(set: &str, bytes: &mut Vec<u8>) {
     bytes.push(b'\n');
-    let sums = format!("{}  cases.json\n", digest(&bytes));
+    let sums = format!("{}  cases.json\n", digest(bytes));
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/vault-app-approval-vectors-v1");
+        .join("tests/vectors")
+        .join(set);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     for (name, bytes) in [
         ("cases.json", bytes.as_slice()),
@@ -495,6 +506,158 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
             );
         }
     }
+}
+
+fn register_params(key: &[u8]) -> Value {
+    json!({"deposit_pub":hex(&[0x42; 32]), "approval_pub":hex(key)})
+}
+
+fn sign_with_rsa(params: &Value, key: &ring::signature::RsaKeyPair) -> Value {
+    let mut params = params.clone();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(params["envelope_b64url"].as_str().unwrap())
+        .unwrap();
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        &bytes,
+        &mut signature,
+    )
+    .unwrap();
+    params["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(signature));
+    params
+}
+
+async fn record_invalid_registration(f: &Fixture, name: &str, route: &str, key: &[u8]) -> Value {
+    let params = register_params(key);
+    let body = f.send(REGISTER, &params, NOW, FrameType::Error).await;
+    assert_eq!(body["code"], "invalid_params", "{name}");
+    assert_eq!(f.count("SELECT count(*) FROM secret_phone_keys"), 0);
+    assert_eq!(f.count("SELECT count(*) FROM secret_phone_observations"), 0);
+    json!({"name":name,"method":REGISTER,"route":route,"params":params,"frame":"error","body":body})
+}
+
+#[tokio::test]
+async fn app_approval_samples_rsa_v2_regenerate_byte_for_byte() {
+    let f = Fixture::new().await;
+    let mut cases = vec![];
+    let wrong_exponent = roster(Some(&digest(RSA_E3_SPKI)), PAIRING);
+    f.answer_roster(wrong_exponent.clone());
+    cases.push(record_invalid_registration(&f, "rsa_exponent_three", ROUTE, RSA_E3_SPKI).await);
+
+    let phone_route = format!("fed-phone:{SC_FP}");
+    let phone = json!({"devices":[{"class":"phone", "fingerprint":SC_FP, "pairing_id":PAIRING}]});
+    f.answer_roster(phone.clone());
+    phone_attestation_bind(
+        &f.rig.surface,
+        &f.rig.admin,
+        &f.rig.routes,
+        7,
+        1,
+        Some(json!("production")),
+    )
+    .await;
+    cases.push(
+        record_invalid_registration(
+            &f,
+            "rsa_registration_on_attested_phone",
+            &phone_route,
+            RSA_SPKI,
+        )
+        .await,
+    );
+    f.bind(ROUTE).await;
+
+    // The fingerprint is the hash of the submitted SPKI, not the inner PKCS#1
+    // object. Even a roster proving the same key's inner bytes must not match.
+    let rsa = ring::signature::RsaKeyPair::from_pkcs8(RSA_PKCS8).unwrap();
+    let inner_only = roster(Some(&digest(rsa.public().as_ref())), PAIRING);
+    f.answer_roster(inner_only.clone());
+    cases.push(
+        record_response(
+            &f,
+            "rsa_registration_proof_over_inner_key",
+            REGISTER,
+            ROUTE,
+            register_params(RSA_SPKI),
+            refusal("approval_key_unproven"),
+        )
+        .await,
+    );
+    assert_eq!(f.count("SELECT count(*) FROM secret_phone_keys"), 0);
+    assert_eq!(f.count("SELECT count(*) FROM secret_phone_observations"), 0);
+
+    let matching = roster(Some(&digest(RSA_SPKI)), PAIRING);
+    f.answer_roster(matching.clone());
+    cases.push(
+        record_response(
+            &f,
+            "rsa_register_app_keys",
+            REGISTER,
+            ROUTE,
+            register_params(RSA_SPKI),
+            json!({"result":{"status":"stored"}}),
+        )
+        .await,
+    );
+    let stored: Vec<u8> = f
+        .rig
+        .db()
+        .query_row("SELECT approval_pub FROM secret_phone_keys", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(stored == RSA_SPKI, "registration must store the raw DER");
+
+    let (secret, secret_statement) = secret_params(&f);
+    cases.push(
+        record_response(
+            &f,
+            "p256_signature_against_rsa_key",
+            "secret.approve",
+            ROUTE,
+            secret.clone(),
+            refusal("approval_invalid"),
+        )
+        .await,
+    );
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 0);
+    let secret = sign_with_rsa(&secret, &rsa);
+    let signature = URL_SAFE_NO_PAD
+        .decode(secret["signature_b64url"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(signature.len(), 256);
+    for wrong_size in [255, 257] {
+        let mut wrong_signature = signature.clone();
+        wrong_signature.resize(wrong_size, 0);
+        let mut wrong = secret.clone();
+        wrong["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(wrong_signature));
+        assert_eq!(
+            f.send("secret.approve", &wrong, NOW, FrameType::Response)
+                .await,
+            refusal("approval_invalid")
+        );
+        assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 0);
+    }
+    cases.push(record_response(&f, "rsa_app_secret_approval", "secret.approve", ROUTE, secret,
+        json!({"result":{"results":[{"request_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","outcome":"granted"}]}}),
+    ).await);
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 1);
+
+    let (access, access_statement) = access_params(&f);
+    cases.push(record_response(&f, "rsa_app_access_approval", "access.approve", ROUTE, sign_with_rsa(&access, &rsa),
+        json!({"result":{"state":"approved","request_id":digest(ACCESS_ID_INPUT),"result":{"grant_created":true}}}),
+    ).await);
+
+    let mut bytes = serde_json::to_vec_pretty(&json!({
+        "samples":"vault-app-approval-vectors-v2", "at_ms":NOW,
+        "callosum_paired_devices_read_fixtures":{
+            "matching":matching, "phone":phone, "wrong_exponent":wrong_exponent, "inner_key_only":inner_only,
+        },
+        "statement_b64url":{"access":access_statement,"secret":secret_statement}, "cases":cases,
+    })).unwrap();
+    pin_samples("vault-app-approval-vectors-v2", &mut bytes);
 }
 
 #[test]

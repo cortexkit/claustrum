@@ -1180,6 +1180,22 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE secret_deposit_tombstones \
                      ADD COLUMN target TEXT NOT NULL DEFAULT 'agent_secret';",
     },
+    // The approval blob is either a 65-byte SEC1 point or 294-byte RSA SPKI.
+    // The composite primary key is the only index and there are no triggers.
+    Migration {
+        version: 65,
+        statements: "CREATE TABLE secret_phone_keys_v65 (\
+            fingerprint TEXT NOT NULL, pairing_id TEXT NOT NULL, \
+            deposit_pub BLOB NOT NULL CHECK (length(deposit_pub) = 32), \
+            approval_pub BLOB NOT NULL CHECK (length(approval_pub) IN (65, 294)), \
+            created_at_ms INTEGER NOT NULL, \
+            PRIMARY KEY (fingerprint, pairing_id)\
+         ); \
+         INSERT INTO secret_phone_keys_v65 (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms) \
+             SELECT fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms FROM secret_phone_keys; \
+         DROP TABLE secret_phone_keys; \
+         ALTER TABLE secret_phone_keys_v65 RENAME TO secret_phone_keys;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

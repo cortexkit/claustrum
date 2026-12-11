@@ -532,13 +532,12 @@ impl ManifestBindingEnvelope {
         fingerprint: &str,
         now: i64,
     ) -> Result<Self, crate::agent_secret::SecretError> {
-        use crate::agent_secret::{SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
-        use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+        use crate::agent_secret::{
+            verify_approval_signature, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
+        };
         let invalid = SecretError::ApprovalInvalid;
         let envelope = Self::parse_canonical(bytes, fingerprint)?;
-        let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| invalid)?;
-        let signature = Signature::from_der(signature).map_err(|_| invalid)?;
-        key.verify(bytes, &signature).map_err(|_| invalid)?;
+        verify_approval_signature(bytes, signature, public_key)?;
         if now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
             return Err(invalid);
         }

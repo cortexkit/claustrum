@@ -280,6 +280,54 @@ fn rows(sqlite: &SqliteStore, table: &str) -> Vec<Vec<SqlValue>> {
         .unwrap()
 }
 
+#[test]
+fn migration_65_preserves_phone_keys_and_schema_objects_and_accepts_rsa_length() {
+    let (_root, sqlite) = old_store(64);
+    let insert = |fingerprint: &str, pairing: &str, deposit: &[u8], approval: &[u8], at: i64| {
+        sqlite.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO secret_phone_keys VALUES (?1,?2,?3,?4,?5)",
+                rusqlite::params![fingerprint, pairing, deposit, approval, at],
+            )
+        })
+    };
+    for (fingerprint, pairing, seed, at) in [("fp-1", "pair-a", 4, 10), ("fp-2", "pair-b", 5, 11)] {
+        let signer = p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
+        let point = signer.verifying_key().to_encoded_point(false);
+        insert(fingerprint, pairing, &[seed; 32], point.as_bytes(), at).unwrap();
+    }
+    let schema_objects = || {
+        rows(
+            &sqlite,
+            "(SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'secret_phone_keys' AND type IN ('index', 'trigger') ORDER BY type, name)",
+        )
+    };
+    let columns = || rows(&sqlite, "pragma_table_info('secret_phone_keys')");
+    let keys_before = rows(&sqlite, "secret_phone_keys");
+    let schema_before = schema_objects();
+    let columns_before = columns();
+    assert_eq!(
+        schema_before.len(),
+        1,
+        "the primary key autoindex must exist"
+    );
+    assert!(insert("fp-rsa", "pair-c", &[6; 32], &[7; 294], 12).is_err());
+
+    EncryptedStore::migrate(&sqlite).unwrap();
+    assert_eq!(sqlite.with_conn(read_schema_version).unwrap(), 65);
+    assert_eq!(rows(&sqlite, "secret_phone_keys"), keys_before);
+    assert_eq!(schema_objects(), schema_before);
+    assert_eq!(columns(), columns_before);
+    for width in [64, 66, 293, 295] {
+        assert!(insert("fp-rsa", "pair-c", &[6; 32], &vec![7; width], 12).is_err());
+    }
+    assert_eq!(
+        insert("fp-rsa", "pair-c", &[6; 32], &[7; 294], 12).unwrap(),
+        1
+    );
+    assert!(insert("fp-rsa", "pair-c", &[8; 32], &[9; 294], 13).is_err());
+}
+
 fn seed_flow(sqlite: &SqliteStore, id: &str, name: &str, incarnation: &str, methods: Option<&str>) {
     sqlite.with_conn(|conn| {
         conn.execute(

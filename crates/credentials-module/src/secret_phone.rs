@@ -266,7 +266,7 @@ pub async fn serve_trusted_desktop(
     method: &str,
     params: &Value,
 ) -> PhoneAnswer {
-    let op = match parse(method, params) {
+    let op = match parse(method, params, false) {
         Ok(op) => op,
         Err(error) => return answer(Err(error)),
     };
@@ -428,7 +428,7 @@ async fn serve_with_pairing(
     {
         return answer(Err(SecretError::NotFound));
     }
-    let op = match parse_phone_operation(method, params) {
+    let op = match parse_phone_operation(method, params, device.class) {
         Ok(op) => op,
         Err(reply) => return reply,
     };
@@ -648,7 +648,11 @@ enum RoutedOperation {
     Passkey(Box<SealParams>),
 }
 
-fn parse_phone_operation(method: &str, params: &Value) -> Result<RoutedOperation, PhoneAnswer> {
+fn parse_phone_operation(
+    method: &str,
+    params: &Value,
+    class: ApproverClass,
+) -> Result<RoutedOperation, PhoneAnswer> {
     let params_error = |error| answer(Err(error));
     let store_op = |op| RoutedOperation::Store(Box::new(op));
     match method {
@@ -661,7 +665,9 @@ fn parse_phone_operation(method: &str, params: &Value) -> Result<RoutedOperation
                 .map(|deposit| store_op(PhoneOperation::KeyDeposit(deposit)))
                 .map_err(PhoneAnswer::Reply)
         }
-        _ => parse(method, params).map(store_op).map_err(params_error),
+        _ => parse(method, params, class == ApproverClass::App)
+            .map(store_op)
+            .map_err(params_error),
     }
 }
 
@@ -715,7 +721,11 @@ fn parse_key_deposit(params: &Value) -> Result<KeyDepositEnvelope, SecretError> 
     })
 }
 
-pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
+pub(crate) fn parse(
+    method: &str,
+    params: &Value,
+    allow_rsa: bool,
+) -> Result<PhoneOperation, SecretError> {
     match method {
         OP_CONNECT_DESCRIBE => parse_connect_describe(params)
             .map(|ids| PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, ids)),
@@ -730,8 +740,18 @@ pub(crate) fn parse(method: &str, params: &Value) -> Result<PhoneOperation, Secr
         "secret.phone_keys_register" => {
             keys(params, &["deposit_pub", "approval_pub"], &[])?;
             let deposit_pub = hex(text(params, "deposit_pub")?, 32)?;
-            let approval_pub = hex(text(params, "approval_pub")?, 65)?;
-            agent_secret::validate_phone_approval_key(&approval_pub)?;
+            let approval_hex = text(params, "approval_pub")?;
+            let bytes = match approval_hex.len() {
+                len if len == 2 * agent_secret::P256_APPROVAL_PUBLIC_KEY_BYTES => {
+                    agent_secret::P256_APPROVAL_PUBLIC_KEY_BYTES
+                }
+                len if allow_rsa && len == 2 * agent_secret::RSA_APPROVAL_PUBLIC_KEY_BYTES => {
+                    agent_secret::RSA_APPROVAL_PUBLIC_KEY_BYTES
+                }
+                _ => return Err(SecretError::InvalidParams),
+            };
+            let approval_pub = hex(approval_hex, bytes)?;
+            agent_secret::validate_approval_key(&approval_pub)?;
             Ok(PhoneOperation::Register {
                 deposit_pub,
                 approval_pub,

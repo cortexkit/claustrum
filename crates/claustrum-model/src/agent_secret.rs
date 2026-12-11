@@ -33,17 +33,12 @@ pub use validation::*;
 #[path = "agent_secret_approval.rs"]
 mod approval;
 pub use approval::*;
+#[path = "agent_secret_approval_key.rs"]
+mod approval_key;
+pub use approval_key::*;
 #[path = "agent_secret_credential_flow.rs"]
 mod credential_flow;
 pub use credential_flow::*;
-
-pub fn validate_phone_approval_key(bytes: &[u8]) -> Result<(), ValidationError> {
-    if bytes.len() != 65 || bytes.first() != Some(&4) {
-        return Err(ValidationError::InvalidParams);
-    }
-    p256::PublicKey::from_sec1_bytes(bytes).map_err(|_| ValidationError::InvalidParams)?;
-    Ok(())
-}
 
 /// Stable refusal vocabulary shared by the phone transport and its store transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,5 @@
 //! Signed consent uses a closed JSON vocabulary and canonical bytes, not JSON equivalence.
-use super::{SecretError, USE_ENVELOPE_TAG};
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+use super::{verify_approval_signature, SecretError, USE_ENVELOPE_TAG};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -964,11 +963,8 @@ impl ApprovalEnvelope {
         public_key: &[u8],
         fingerprint: &str,
     ) -> Result<Self, SecretError> {
-        let invalid = SecretError::ApprovalInvalid;
         let envelope = Self::parse_canonical(bytes, fingerprint)?;
-        let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| invalid)?;
-        let signature = Signature::from_der(signature).map_err(|_| invalid)?;
-        key.verify(bytes, &signature).map_err(|_| invalid)?;
+        verify_approval_signature(bytes, signature, public_key)?;
         Ok(envelope)
     }
 

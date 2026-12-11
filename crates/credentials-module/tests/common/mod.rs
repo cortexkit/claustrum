@@ -191,8 +191,22 @@ fn json_route_open() -> Value {
 }
 
 /// `route.open` the management surface; returns the route binding.
+///
+/// The daemon lists a module in `catalog.list` while it is still starting, so the
+/// first open can be refused with `module_warming` and `expected_back: true`. That
+/// refusal means "not live yet", so retry it until `READ_TIMEOUT`; any other
+/// refusal fails the test at once.
 pub async fn route_open(stream: &mut TcpStream, corr: u64) -> Route {
-    let frame = control_rpc(stream, corr, json_route_open()).await;
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let mut frame = control_rpc(stream, corr, json_route_open()).await;
+    while frame.header.ty == FrameType::Error && Instant::now() < deadline {
+        let body: Value = serde_json::from_slice(&frame.body).unwrap_or_default();
+        if body["code"] != "module_warming" || body["detail"]["expected_back"] != true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        frame = control_rpc(stream, corr, json_route_open()).await;
+    }
     assert_eq!(
         frame.header.ty,
         FrameType::Response,

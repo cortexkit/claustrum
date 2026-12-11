@@ -319,4 +319,4 @@ fn wall_now_ms() -> i64 {
 
 #[cfg(test)]
 #[path = "manifest_propose_tests.rs"]
-mod tests;
+pub(crate) mod tests;

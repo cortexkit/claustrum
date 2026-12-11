@@ -13,13 +13,13 @@ const SECRET_CONTRACT_DOC: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/wire-contract-v1.md"
 ));
-const SECRET_CONTRACT_VECTORS: &str = include_str!(concat!(
+pub(super) const SECRET_CONTRACT_VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../credentials-core/tests/vectors/secret-approval-v1.json"
 ));
 
 /// The flow approval vectors behind the §15 flow statement and `version` envelope goldens.
-const SECRET_FLOW_CONTRACT_VECTORS: &str = include_str!(concat!(
+pub(super) const SECRET_FLOW_CONTRACT_VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../credentials-core/tests/vectors/secret-flow-approval-v1.json"
 ));

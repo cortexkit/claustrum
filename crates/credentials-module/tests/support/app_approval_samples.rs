@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    manifest_propose::tests::manifest_binding_vectors,
     operator_op_tests::Rig,
     secret_phone::BROKER_ACTION_TEST_CLOCK_MS,
     tests::{
@@ -12,8 +13,11 @@ use crate::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
-    agent_secret::{self, AgentApprovalSubject, AskingScope, SecretMaterial, SecretScope},
+    agent_secret::{
+        self, AgentApprovalSubject, ApprovalEnvelope, AskingScope, SecretMaterial, SecretScope,
+    },
     audit::{AuditCtx, AuditOp},
+    broker_action::{check_statement, BrokerActionShape},
     key::{MasterKey, MASTER_KEY_LEN},
     secret::Secret,
     store::{AccessRequestOutcome, GrantOperation, SelectorKind},
@@ -60,9 +64,12 @@ fn roster(proof: Option<&str>, pairing: &str) -> Value {
 
 fn signed(mut envelope: Value) -> Value {
     envelope.sort_all_objects();
-    let bytes = serde_json::to_vec(&envelope).unwrap();
-    let signature: Signature = signer().sign(&bytes);
-    json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(&bytes),
+    signed_bytes(&serde_json::to_vec(&envelope).unwrap())
+}
+
+fn signed_bytes(bytes: &[u8]) -> Value {
+    let signature: Signature = signer().sign(bytes);
+    json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(bytes),
         "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())})
 }
 
@@ -251,6 +258,205 @@ async fn record_response(
     json!({"name":name,"method":method,"route":route,"params":params,"frame":"response","body":body})
 }
 
+async fn record_phone_sample(
+    f: &Fixture,
+    name: &str,
+    method: &str,
+    params: Value,
+    now: i64,
+    expected: Value,
+) -> Value {
+    let body = f.send(method, &params, now, FrameType::Response).await;
+    assert_eq!(body, expected, "{name}");
+    json!({"name":name,"method":method,"route":ROUTE,"params":params,"frame":"response","body":body,"at_ms":now})
+}
+
+fn sample_case(bytes: &[u8], list: &str, key: &str, name: &str) -> Value {
+    let corpus: Value = serde_json::from_slice(bytes).unwrap();
+    corpus[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case[key] == name)
+        .unwrap_or_else(|| panic!("missing phone sample {name}"))
+        .clone()
+}
+
+fn decode(bytes: &Value) -> Vec<u8> {
+    URL_SAFE_NO_PAD.decode(bytes.as_str().unwrap()).unwrap()
+}
+
+fn secret_sample_params(case: &Value) -> (ApprovalEnvelope, Value) {
+    let bytes = decode(&case["envelope_b64url"]);
+    let mut envelope: ApprovalEnvelope = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(envelope.canonical_bytes().unwrap(), bytes);
+    envelope.device_fingerprint = FP.into();
+    let params = signed_bytes(&envelope.canonical_bytes().unwrap());
+    (envelope, params)
+}
+
+fn seed_secret_statement(db: &rusqlite::Connection, fixed: &Value, now: i64) -> String {
+    let bytes = decode(&fixed["statement_b64url"]);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    let name = statement["secret"]["name"].as_str().unwrap();
+    let incarnation = statement["secret"]["incarnation"].as_str().unwrap();
+    let kind = statement["secret"]["kind"].as_str().unwrap();
+    let target = &statement["use"];
+    let host = target["host"].as_str();
+    let path = target["path_prefix"].as_str();
+    let location = target["location"].as_str();
+    let origin = target["origin"].as_str();
+    let scope = SecretScope::from_columns(kind, host, path, location, origin, None).unwrap();
+    let material = if origin.is_some() {
+        SecretMaterial::SiteLogin {
+            username: Secret::new("inert sample user".into()),
+            password: Secret::new("inert sample password".into()),
+            otpauth: None,
+        }
+    } else {
+        SecretMaterial::ApiKey(Secret::new(b"inert sample material".to_vec()))
+    };
+    let key = MasterKey::from_bytes([STORE_SEED; MASTER_KEY_LEN]);
+    let blob = agent_secret::seal(&key, incarnation, name, &scope, &material).unwrap();
+    db.execute(
+        "INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms)
+         VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10)",
+        rusqlite::params![name, kind, incarnation, host, path, location, origin, key.key_id().to_hex(), blob, now],
+    ).unwrap();
+
+    let scope = &statement["scope"];
+    let flow = &statement["flow"];
+    let methods = target.get("methods").map(Value::to_string);
+    let hash = digest(&bytes);
+    assert_eq!(fixed["statement_sha256"], hash);
+    assert_eq!(statement["member_id"], MEMBER);
+    db.execute(
+        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,flow_id,flow_version,flow_code_hash,flow_install_id,methods)
+         VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+        rusqlite::params![statement["request_id"].as_str().unwrap(), name, incarnation, MEMBER,
+            scope["owner"].as_str(), scope["kind"].as_str(), scope["ref"].as_str(), scope["epoch"].as_i64(),
+            statement["coverage"].as_str(), statement["agent_id"].as_str(), bytes, hash,
+            statement["request_expires_at_ms"].as_i64().unwrap(),
+            flow["flow_id"].as_str(), flow["version"].as_i64(), flow["code_hash"].as_str(),
+            flow["install_id"].as_str(), methods],
+    ).unwrap();
+    name.to_owned()
+}
+
+async fn record_hour_sample(f: &Fixture) -> (Value, Value) {
+    let phone = sample_case(
+        crate::tests::SECRET_CONTRACT_VECTORS.as_bytes(),
+        "vectors",
+        "case",
+        "approval",
+    );
+    let fixed = &phone["statements"][0];
+    let (envelope, params) = secret_sample_params(&phone);
+    let now = i64::try_from(envelope.issued_at_ms).unwrap();
+    let db = f.rig.db();
+    let name = seed_secret_statement(&db, fixed, now);
+    let case = record_phone_sample(
+        f,
+        "app_secret_hour_approval",
+        "secret.approve",
+        params,
+        now,
+        json!({"result":{"results":phone["results"]}}),
+    )
+    .await;
+    let (duration, expiry): (String, i64) = db
+        .query_row(
+            "SELECT duration, expires_at_ms FROM secret_grants WHERE secret_name = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(envelope.items.len(), 1);
+    assert_eq!(envelope.duration, "hour");
+    assert_eq!(duration, "hour");
+    assert_eq!(expiry, now + 3_600_000);
+    assert_eq!(u64::try_from(expiry).unwrap(), envelope.grant_expires_at_ms);
+    (case, fixed["statement_b64url"].clone())
+}
+
+async fn record_broker_sample(f: &Fixture) -> (Value, Value) {
+    let bytes = include_bytes!("../vectors/broker-action/cases.json");
+    let issue = sample_case(bytes, "cases", "name", "mint_head");
+    let approval = sample_case(bytes, "cases", "name", "approve_phone");
+    let fixed = &issue["body"]["result"]["statement_b64url"];
+    let checked = check_statement(fixed.as_str().unwrap()).unwrap();
+    let statement = checked.statement();
+    let BrokerActionShape::OneLeg {
+        kind,
+        method,
+        request_sha256,
+    } = &statement.shape
+    else {
+        panic!("the phone sample approves a single broker action");
+    };
+    let legs = json!([{"kind":kind,"method":method,"resource":statement.resource,"request_sha256":request_sha256}]);
+    f.rig.db().execute(
+        "INSERT INTO broker_action_requests (request_id,principal,agent_id,scope_json,statement_bytes,statement_sha256,policy_version,identity,legs_json,created_at_ms,expires_at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        rusqlite::params![statement.request_id, issue["route"].as_str().unwrap(), statement.agent_id,
+            serde_json::to_string(&statement.scope).unwrap(), checked.bytes(), checked.sha256(),
+            i64::try_from(statement.policy_version).unwrap(), statement.identity, legs.to_string(),
+            issue["at_ms"].as_i64().unwrap(), i64::try_from(statement.expires_at_ms).unwrap()],
+    ).unwrap();
+    let mut envelope: Value =
+        serde_json::from_slice(&decode(&approval["params"]["envelope_b64url"])).unwrap();
+    envelope["device_fingerprint"] = json!(FP);
+    let case = record_phone_sample(
+        f,
+        "app_broker_action_approval",
+        approval["method"].as_str().unwrap(),
+        signed(envelope),
+        approval["at_ms"].as_i64().unwrap(),
+        approval["body"].clone(),
+    )
+    .await;
+    (case, fixed.clone())
+}
+
+async fn record_flow_sample(register: &Value, valid_roster: &Value) -> (Value, [Value; 2]) {
+    let phone = sample_case(
+        crate::tests::SECRET_FLOW_CONTRACT_VECTORS.as_bytes(),
+        "vectors",
+        "case",
+        "flow-version",
+    );
+    let (envelope, params) = secret_sample_params(&phone);
+    let now = i64::try_from(envelope.issued_at_ms).unwrap();
+    // The hour and flow phone samples reuse a request ID for different statements.
+    let f = Fixture::new().await;
+    f.answer_roster(valid_roster.clone());
+    assert_eq!(
+        f.send(REGISTER, register, now, FrameType::Response).await,
+        json!({"result":{"status":"stored"}})
+    );
+    let db = f.rig.db();
+    let statements: Vec<_> = phone["statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fixed| {
+            seed_secret_statement(&db, fixed, now);
+            fixed["statement_b64url"].clone()
+        })
+        .collect();
+    let case = record_phone_sample(
+        &f,
+        "app_flow_secret_approval",
+        "secret.approve",
+        params,
+        now,
+        json!({"result":phone["result"]}),
+    )
+    .await;
+    assert_eq!(f.count("SELECT count(*) FROM secret_flow_grants"), 2);
+    (case, statements.try_into().unwrap())
+}
+
 #[tokio::test]
 async fn app_approval_samples_regenerate_byte_for_byte() {
     let f = Fixture::new().await;
@@ -337,7 +543,7 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
             "register_app_keys",
             REGISTER,
             ROUTE,
-            register,
+            register.clone(),
             json!({"result":{"status":"stored"}}),
         )
         .await,
@@ -474,12 +680,32 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
         assert_eq!(row.actor, ROUTE);
     }
 
+    let (hour, hour_statement) = record_hour_sample(&f).await;
+    let (manifest, manifest_statement, at, expected) =
+        manifest_binding_vectors::app_approval_request(&f.rig.store, &db, FP, &signer());
+    let manifest = record_phone_sample(
+        &f,
+        "app_manifest_approval",
+        manifest["method"].as_str().unwrap(),
+        manifest["params"].clone(),
+        at,
+        expected,
+    )
+    .await;
+    let (broker, broker_statement) = record_broker_sample(&f).await;
+    let (flow, [flow_api_key, flow_site_login]) =
+        record_flow_sample(&register, &valid_roster).await;
+    cases.extend([hour, manifest, broker, flow]);
+
     let mut bytes = serde_json::to_vec_pretty(&json!({
         "samples":"vault-app-approval-vectors-v1", "at_ms":NOW,
         "callosum_paired_devices_read_fixtures":{
             "matching":valid_roster, "missing":roster(None, PAIRING), "different":roster(Some(&changed), PAIRING),
         },
-        "statement_b64url":{"access":access_statement,"secret":secret_statement}, "cases":cases,
+        "statement_b64url":{"access":access_statement,"secret":secret_statement,"secret_hour":hour_statement,
+            "manifest":manifest_statement,"broker_action":broker_statement,
+            "flow_api_key":flow_api_key,"flow_site_login":flow_site_login},
+        "cases":cases,
     })).unwrap();
     pin_samples("vault-app-approval-vectors-v1", &mut bytes);
 }

@@ -455,6 +455,7 @@ async fn serve_with_pairing(
             | DELETE_OP
             | KEY_DEPOSIT_OP
             | OP_CONNECT_DESCRIBE
+            | "manifest.approve"
             | "secret.approve"
             | "secret.phone_keys_register"
     );

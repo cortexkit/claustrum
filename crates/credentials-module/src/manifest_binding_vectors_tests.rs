@@ -6,7 +6,7 @@ use credentials_core::{
     gh_manifest::{
         ManifestBindingEnvelope, ManifestBindingStatement, MANIFEST_BINDING_ENVELOPE_V1_TAG,
     },
-    store::{GhManifestHandoffEnvelope, PhoneOperation},
+    store::{GhManifestHandoffEnvelope, GhManifestProposalInput, PhoneOperation},
 };
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -30,6 +30,11 @@ fn sql(rig: &Rig, statement: &str) {
 fn setup() -> (Rig, Ed25519KeyPair) {
     let rig = rig("version");
     sql(&rig, "DELETE FROM credentials WHERE credential_id='signing:gh-manifest-root:1'; DELETE FROM settings WHERE name='manifest.one_tap';");
+    let pair = install_root(&rig.store);
+    (rig, pair)
+}
+
+fn install_root(store: &EncryptedStore) -> Ed25519KeyPair {
     // RFC 8410 PKCS#8 v1 around a TEST-ONLY fixed seed. Never trust this key outside tests.
     let mut der = vec![
         0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
@@ -40,7 +45,7 @@ fn setup() -> (Rig, Ed25519KeyPair) {
         "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
         STANDARD.encode(der)
     );
-    rig.store
+    store
         .put_legacy_manifest_root_for_tests(
             &VaultRecord::new_static(
                 CredentialKind::SigningKey,
@@ -51,10 +56,10 @@ fn setup() -> (Rig, Ed25519KeyPair) {
             AuditCtx::admin(AuditOp::Put),
         )
         .unwrap();
-    (rig, pair)
+    pair
 }
 
-fn import_v28(rig: &Rig, pair: &Ed25519KeyPair) {
+fn import_v28(store: &EncryptedStore, pair: &Ed25519KeyPair) {
     let envelope = GhManifestHandoffEnvelope {
         key_id: credentials_core::signing::key_id_for_public(pair.public_key().as_ref()),
         manifest_bytes: std::str::from_utf8(V28).unwrap().into(),
@@ -62,7 +67,7 @@ fn import_v28(rig: &Rig, pair: &Ed25519KeyPair) {
     };
     assert_eq!(
         apply(
-            &rig.store,
+            store,
             AdminOpBody::ManifestImport {
                 v: ADMIN_OP_SCHEMA_V2,
                 envelope,
@@ -114,6 +119,7 @@ fn register(rig: &Rig) -> SigningKey {
 fn signed_request(
     statement: &ManifestBindingStatement,
     key: &SigningKey,
+    fingerprint: &str,
     now: i64,
 ) -> (Vec<u8>, Value) {
     let bytes = ManifestBindingEnvelope {
@@ -121,7 +127,7 @@ fn signed_request(
         proposal_id: statement.proposal_id.clone(),
         statement_sha256: statement.statement_sha256().unwrap(),
         decision: "allow".into(),
-        device_fingerprint: FP.into(),
+        device_fingerprint: fingerprint.into(),
         issued_at_ms: now as u64,
     }
     .canonical_bytes()
@@ -195,21 +201,54 @@ async fn watch(rig: &Rig) -> (mpsc::Receiver<Frame>, Value) {
     (rx, notice)
 }
 
-fn fixed_pending(rig: &Rig, answer: &Value) -> ManifestBindingStatement {
-    let original = URL_SAFE_NO_PAD
-        .decode(answer["statement_b64url"].as_str().unwrap())
-        .unwrap();
-    let mut statement: ManifestBindingStatement = serde_json::from_slice(&original).unwrap();
+fn fixed_pending(db: &Connection, original: &[u8]) -> ManifestBindingStatement {
+    let mut statement: ManifestBindingStatement = serde_json::from_slice(original).unwrap();
     assert_eq!(statement.canonical_bytes().unwrap(), original);
-    // Stabilize only the random ULID, then ask the real proposal producer to reread
-    // the pending row. The separate end-to-end test never rewrites a proposal.
-    statement.proposal_id = ID.into();
+    // Replace only the generated ULID so the proposal's signed bytes are stable.
+    let original_id = std::mem::replace(&mut statement.proposal_id, ID.into());
     let bytes = statement.canonical_bytes().unwrap();
-    rig.with_raw_conn(|conn| conn.execute(
+    db.execute(
         "UPDATE gh_manifest_proposals SET proposal_id=?1,statement_bytes=?2,statement_sha256=?3 WHERE proposal_id=?4",
-        rusqlite::params![ID, bytes, hash(&bytes), answer["proposal_id"].as_str().unwrap()],
-    )).unwrap();
+        rusqlite::params![ID, bytes, hash(&bytes), original_id],
+    ).unwrap();
     statement
+}
+
+pub(crate) fn app_approval_request(
+    store: &EncryptedStore,
+    db: &Connection,
+    fingerprint: &str,
+    key: &SigningKey,
+) -> (Value, String, i64, Value) {
+    let vectors: Value =
+        serde_json::from_slice(include_bytes!("../tests/vectors/manifest-binding-v1.json"))
+            .unwrap();
+    let samples = &vectors["samples"];
+    let expected: ManifestBindingStatement =
+        serde_json::from_value(samples["statement"]["statement"].clone()).unwrap();
+    import_v28(store, &install_root(store));
+    store
+        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
+        .unwrap();
+    let prepared = store
+        .prepare_gh_manifest_proposal(GhManifestProposalInput {
+            agent_id: expected.agent_id,
+            app_id: samples["propose.request"]["params"]["app_id"]
+                .as_i64()
+                .unwrap(),
+            app_slug: expected.app_slug,
+            repo: expected.repo,
+            installation_permissions: expected.installation_permissions,
+        })
+        .unwrap();
+    let filed = store
+        .propose_gh_manifest_binding(&prepared, "reserved:plexus", || true, || NOW)
+        .unwrap();
+    let statement = fixed_pending(db, &filed.statement_bytes);
+    let b64 = URL_SAFE_NO_PAD.encode(statement.canonical_bytes().unwrap());
+    assert_eq!(samples["statement"]["statement_b64url"], b64);
+    let (_, request) = signed_request(&statement, key, fingerprint, NOW);
+    (request, b64, NOW, samples["approve.reply"].clone())
 }
 
 fn report_body(hash: &str) -> Value {
@@ -333,7 +372,7 @@ fn fixed_report_times(mut status: Value) -> Value {
 #[tokio::test]
 async fn manifest_binding_end_to_end_import_propose_approve_watch_and_activate() {
     let (rig, pair) = setup();
-    import_v28(&rig, &pair);
+    import_v28(&rig.store, &pair);
     assert!(!rig.store.manifest_one_tap_enabled());
     assert_eq!(
         reply(propose(&rig, &IdentityStub::good(), &HttpStub::good()).await)["error"]["code"],
@@ -358,7 +397,7 @@ async fn manifest_binding_end_to_end_import_propose_approve_watch_and_activate()
         json!(statement.installation_permissions),
         installations[0]["permissions"]
     );
-    let (_, request) = signed_request(&statement, &key, NOW);
+    let (_, request) = signed_request(&statement, &key, FP, NOW);
     let approved = phone(&rig, "manifest.approve", &request["params"], NOW);
     assert_eq!(approved["status"], "approved");
     assert_eq!(approved["version"], 29);
@@ -473,13 +512,18 @@ async fn samples() -> BTreeMap<String, Value> {
     let (_, empty) = watch(&rig).await;
     out.insert("watch.empty".into(), empty);
     rig.surface.watches.close_all();
-    import_v28(&rig, &pair);
+    import_v28(&rig.store, &pair);
     rig.store
         .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
         .unwrap();
     let key = register(&rig);
     let first = reply(propose(&rig, &IdentityStub::good(), &HttpStub::good()).await);
-    let statement = fixed_pending(&rig, &first);
+    let original = URL_SAFE_NO_PAD
+        .decode(first["statement_b64url"].as_str().unwrap())
+        .unwrap();
+    let statement = rig
+        .with_raw_conn(|db| Ok(fixed_pending(db, &original)))
+        .unwrap();
     let answer = reply(propose(&rig, &IdentityStub::good(), &HttpStub::good()).await);
     assert_eq!(answer["proposal_id"], ID);
     assert_eq!(
@@ -498,7 +542,7 @@ async fn samples() -> BTreeMap<String, Value> {
         "statement_b64url":URL_SAFE_NO_PAD.encode(statement.canonical_bytes().unwrap()),
         "statement_sha256":hash(&statement.canonical_bytes().unwrap()),
     }));
-    let (bytes, approve) = signed_request(&statement, &key, NOW);
+    let (bytes, approve) = signed_request(&statement, &key, FP, NOW);
     let parsed: Value = serde_json::from_slice(&bytes).unwrap();
     out.insert("envelope".into(),json!({"envelope":parsed,"envelope_utf8":String::from_utf8(bytes).unwrap(),
         "envelope_b64url":approve["params"]["envelope_b64url"],

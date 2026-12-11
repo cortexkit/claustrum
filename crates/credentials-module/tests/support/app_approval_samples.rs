@@ -802,3 +802,117 @@ fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
         }
     }
 }
+
+#[test]
+fn callosum_desktop_approver_v2_rsa_rows_decode_through_paired_device_reader() {
+    use credentials_core::federation::{ApproverClass, ApproverDevice};
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/callosum-desktop-approver-v2");
+    // The vendored bytes must match SOURCE, so a changed file fails here.
+    let source = std::fs::read_to_string(dir.join("SOURCE"))
+        .expect("callosum-desktop-approver-v2/SOURCE must exist");
+    assert!(
+        source.contains("https://github.com/cortexkit/callosum"),
+        "SOURCE must name the Callosum repository"
+    );
+    assert!(
+        source.contains("desktop-approver-v2.0"),
+        "SOURCE must name the Callosum tag"
+    );
+    assert!(
+        source.contains("81f7079beadd14f5ad1790fbb0069d9cc213938b"),
+        "SOURCE must name the Callosum commit"
+    );
+    for (name, expected) in [
+        (
+            "cases.json",
+            "cd9e207901645525c2494378ea10d7347210d9ed9d602f461b4e634bda794acc",
+        ),
+        (
+            "SHA256SUMS",
+            "e75db10e952cf919ae578203101fc4841ff32fbdbe4b4968f0f903bc18624410",
+        ),
+        (
+            "README.md",
+            "39495cab4ef33574560bd5b13051793e865c1a8579d15656698e31b32f5a7b21",
+        ),
+    ] {
+        assert!(source.contains(expected), "SOURCE must pin {name}");
+        let bytes = std::fs::read(dir.join(name)).expect("vendored file must exist");
+        assert_eq!(digest(&bytes), expected, "{name} must match the SOURCE pin");
+    }
+    // SHA256SUMS must pin cases.json, so `sha256sum -c SHA256SUMS` and this test agree.
+    let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+    assert!(
+        sums.contains(
+            "cd9e207901645525c2494378ea10d7347210d9ed9d602f461b4e634bda794acc  cases.json"
+        ),
+        "SHA256SUMS must pin cases.json"
+    );
+
+    let bytes = std::fs::read(dir.join("cases.json")).unwrap();
+    let cases: Value = serde_json::from_slice(&bytes).expect("cases.json is JSON");
+    let row = &cases["paired_device"];
+
+    // The published app row carries its pairing, fingerprint and approval-key proof.
+    assert_eq!(row["class"], "app");
+    assert_eq!(row["fingerprint"], "75877bb41d393b5fb8455ce60ecd8dda");
+    assert_eq!(row["pairing_id"], "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1");
+    assert_eq!(
+        row["approval_key_fingerprint"],
+        "67261d9a3a5483bbbe22eee2d6b3561dc31d8eb45615b0585e34f10344e246e3"
+    );
+    // The `shares` member must not break the vault's reader.
+    assert!(
+        row.get("shares").is_some(),
+        "the published row carries a shares member"
+    );
+
+    // The vault's paired-desktop approval check reads this row through the real
+    // `callosum.paired_devices_read` row decoder, wrapped in the reply shape it takes.
+    let app = ApproverDevice {
+        class: ApproverClass::App,
+        fingerprint: "75877bb41d393b5fb8455ce60ecd8dda",
+    };
+    let body = serde_json::json!({"devices": [row]});
+    match crate::federation::ingress::decode_approver_pairing(&body, app) {
+        crate::federation::ingress::Lookup::Found(pairing) => {
+            assert_eq!(pairing.id, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1");
+            assert_eq!(
+                pairing.approval_key_fingerprint.as_deref(),
+                Some("67261d9a3a5483bbbe22eee2d6b3561dc31d8eb45615b0585e34f10344e246e3")
+            );
+
+            // The published RSA approval key rides in the vouch as base64 SPKI DER.
+            let encoded = cases["target"]["vouch"]["approval_key"]
+                .as_str()
+                .expect("target.vouch carries the published approval key");
+            let spki = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .expect("the published approval key is base64");
+            assert_eq!(spki.len(), 294, "the RSA SPKI decodes to 294 bytes");
+            // The vault's registration-time validation accepts this key form.
+            agent_secret::validate_approval_key(&spki)
+                .expect("the published RSA approval key must validate");
+            // Its SHA-256 is the fingerprint the row proves.
+            assert_eq!(
+                digest(&spki),
+                "67261d9a3a5483bbbe22eee2d6b3561dc31d8eb45615b0585e34f10344e246e3"
+            );
+            assert_eq!(
+                cases["target"]["result"]["fingerprint"].as_str(),
+                Some("67261d9a3a5483bbbe22eee2d6b3561dc31d8eb45615b0585e34f10344e246e3")
+            );
+            // The vault's registration proof check accepts this key against this row.
+            assert!(
+                pairing.proves_approval_key(&spki),
+                "the row must prove the published RSA key"
+            );
+        }
+        crate::federation::ingress::Lookup::Absent
+        | crate::federation::ingress::Lookup::Unavailable => {
+            panic!("paired_device must decode as a paired app row")
+        }
+    }
+}

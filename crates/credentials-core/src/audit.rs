@@ -68,6 +68,7 @@ pub enum AuditOp {
     /// The operator set or cleared `secrets.home_member`, the vault that holds agent secrets.
     SecretHomeSet,
     SecretPhoneRegister,
+    SecretPhoneReplace,
     SecretStore,
     SecretGrantCreate,
     SecretDelete,
@@ -310,6 +311,7 @@ impl AuditOp {
             AuditOp::SshKeyAgentDeny => "ssh_key_agent_deny",
             AuditOp::SecretHomeSet => "secret_home_set",
             AuditOp::SecretPhoneRegister => "secret_phone_register",
+            AuditOp::SecretPhoneReplace => "secret_phone_replace",
             AuditOp::SecretStore => "secret_store",
             AuditOp::SecretGrantCreate => "secret_grant_create",
             AuditOp::SecretDelete => "secret_delete",
@@ -1107,6 +1109,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::SshKeyAgentDeny => AuditOp::SshKeyAgentDeny.as_str(),
                 AuditOp::SecretHomeSet => AuditOp::SecretHomeSet.as_str(),
                 AuditOp::SecretPhoneRegister => AuditOp::SecretPhoneRegister.as_str(),
+                AuditOp::SecretPhoneReplace => AuditOp::SecretPhoneReplace.as_str(),
                 AuditOp::SecretStore => AuditOp::SecretStore.as_str(),
                 AuditOp::SecretGrantCreate => AuditOp::SecretGrantCreate.as_str(),
                 AuditOp::SecretDelete => AuditOp::SecretDelete.as_str(),
@@ -1281,6 +1284,8 @@ mod vocabulary_documentation_tests {
         }
         assert!(WIRE_CONTRACT.contains(value(AuditOp::SecretMultiHostSet)));
         assert!(WIRE_CONTRACT.contains(value(AuditOp::SecretBasicAuthSet)));
+        assert_documented(section, "audit_log.op", value(AuditOp::SecretPhoneReplace));
+        assert!(WIRE_CONTRACT.contains(value(AuditOp::SecretPhoneReplace)));
         assert!(WIRE_CONTRACT.contains(value(AuditOp::LoginSharingSet)));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionApprove));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionIssue));

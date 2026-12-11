@@ -258,6 +258,54 @@
         "signature_b64url": "MEUCIQD8Mdal_zynRR4BqSLjrS-QVZgCiVIMNgC7PMJfhp4qbgIgZWpmHZzxetqcTQdogYMAwOcgl22dymUjkQ-bHjnqC8w"
       },
       "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_key_conflict"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "replacement_refused_while_stored_key_proven",
+      "params": {
+        "approval_pub": "0475ffbd861aaf28e14864158b8ad7e9674b748fb8271bf69ab19403d1ed5f51ae74f9fdf29cadb5339652f0e634c5e51e547d63210a8867e2cd15961b1938ef88",
+        "deposit_pub": "4343434343434343434343434343434343434343434343434343434343434343"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "status": "replaced"
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "replace_app_keys_after_proof_moves",
+      "params": {
+        "approval_pub": "04e45054eb5b1abd976650f7f395bf51d0d8dd193e0174e7a14a1c8c127fbdf2dbaefe3293b0445f3f92bf8e108202e009415c899499620c71b7f6df9021132c9c",
+        "deposit_pub": "4343434343434343434343434343434343434343434343434343434343434343"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
+    },
+    {
+      "body": {
+        "result": {
+          "status": "already_stored"
+        }
+      },
+      "frame": "response",
+      "method": "secret.phone_keys_register",
+      "name": "retry_app_keys_after_replacement",
+      "params": {
+        "approval_pub": "04e45054eb5b1abd976650f7f395bf51d0d8dd193e0174e7a14a1c8c127fbdf2dbaefe3293b0445f3f92bf8e108202e009415c899499620c71b7f6df9021132c9c",
+        "deposit_pub": "4343434343434343434343434343434343434343434343434343434343434343"
+      },
+      "route": "fed-app:11223344556677889900112233445566"
     }
   ],
   "samples": "vault-app-approval-vectors-v1",

@@ -3585,7 +3585,7 @@ without changing existing keys, pairing ids or timestamps. Take a store snapshot
 before deploying the migration; rolling back to a binary with an older schema
 requires restoring that snapshot.
 
-Reply `{status}`, `stored` or `already_stored`.
+Reply `{status}`, with `stored`, `already_stored` or `replaced`.
 
 <!-- golden:phone_keys_register.request -->
 ```json
@@ -3597,10 +3597,20 @@ Reply `{status}`, `stored` or `already_stored`.
 {"status":"stored"}
 ```
 
-Registration is create-only per pairing. An identical retry answers
-`{"status":"already_stored"}`. Different keys give `phone_key_conflict`, no chain row,
-and one best-effort `secret_use_refusal` diagnostic under `secret-phone|<fp>` with
-principal kind `phone`, id `fed-phone:<fp>` or `fed-app:<fp>`, detail `phone_key_conflict`.
+The first registration for a pairing answers `{"status":"stored"}`. After admission,
+an identical retry answers `{"status":"already_stored"}`. On `fed-app:` only, if either
+submitted key differs, the vault replaces both keys when the current pairing row
+proves the submitted approval key but no longer proves the stored approval key.
+The vault updates both keys and appends a `secret_phone_replace` chain row in the same
+transaction, then answers `{"status":"replaced"}`. Existing grants are unchanged;
+unanswered requests verify against the key registered when the answer arrives.
+
+A missing or nonmatching proof for the submitted app key gives
+`approval_key_unproven` before registration is attempted. Different keys give
+`phone_key_conflict` on `fed-phone:` (which stays create-only) or when the stored
+app approval key is still proven. A conflict adds no chain row, but records one
+best-effort `secret_use_refusal` diagnostic under `secret-phone|<fp>` with principal
+kind `phone`, id `fed-phone:<fp>` or `fed-app:<fp>`, detail `phone_key_conflict`.
 
 **Paired approval signatures.** The stored key determines verification; the
 answer neither selects an algorithm nor changes the signed bytes. A 65-byte
@@ -4546,7 +4556,7 @@ the message is fixed text and never echoes the request.
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |
 | `phone_not_registered` | `permanent` | result error | the device is absent from Callosum, or has no keys under its current pairing |
 | `phone_not_attested` | `permanent` | result error | a key registration, secret approval/delete or manifest approval arrived without the route's production build mark |
-| `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) |
+| `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) on a phone route or with a still-proven app key |
 | `approval_key_unproven` | `permanent` | result error | an app registration, signed approval or delete statement request has no matching Callosum proof for the current pairing's approval key |
 | `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, a different member or operation, or an incarnation that no longer exists |
 | `name_exists` | `permanent` | result error | a new deposit for a name that already has a record, corrupt included |
@@ -4583,6 +4593,7 @@ material or its digest. Vault-global rows have no target.
 | `ssh_key_agent_allow` | offline-cli or route-admin | signing credential id | keyed fingerprint of the resulting enrollment JSON |
 | `ssh_key_agent_deny` | offline-cli or route-admin | signing credential id | keyed fingerprint of JSON `null` |
 | `secret_phone_register` | `fed-phone:<fp>` or `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, raw deposit_pub, raw approval_pub |
+| `secret_phone_replace` | `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, old raw approval_pub, new raw deposit_pub, new raw approval_pub |
 | `secret_store` | fed-phone:<fp> | secret\|<name> | kind, incarnation, scope fields, deposit_id |
 | `secret_grant_expire` | vault | secret\|<name> | grant_id, incarnation, expires_at_ms (u64 LE) |
 

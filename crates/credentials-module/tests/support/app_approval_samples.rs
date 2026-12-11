@@ -54,6 +54,10 @@ fn signer() -> SigningKey {
     SigningKey::from_slice(&[0x76; 32]).unwrap()
 }
 
+fn replacement_signer() -> SigningKey {
+    SigningKey::from_slice(&[0x77; 32]).unwrap()
+}
+
 fn roster(proof: Option<&str>, pairing: &str) -> Value {
     let mut device = json!({"class":"app", "fingerprint":FP, "pairing_id":pairing});
     if let Some(proof) = proof {
@@ -462,13 +466,8 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
     let f = Fixture::new().await;
     let key = signer().verifying_key().to_encoded_point(false);
     let hash = digest(key.as_bytes());
-    let changed = digest(
-        SigningKey::from_slice(&[0x77; 32])
-            .unwrap()
-            .verifying_key()
-            .to_encoded_point(false)
-            .as_bytes(),
-    );
+    let replacement_key = replacement_signer().verifying_key().to_encoded_point(false);
+    let changed = digest(replacement_key.as_bytes());
     let register = json!({"deposit_pub":hex(&[0x42; 32]), "approval_pub":hex(key.as_bytes())});
     let valid_roster = roster(Some(&hash), PAIRING);
     let db = f.rig.db();
@@ -697,6 +696,94 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
         record_flow_sample(&register, &valid_roster).await;
     cases.extend([hour, manifest, broker, flow]);
 
+    let audit = f.rig.store.read_audit(None).unwrap();
+    let mut new_deposit_only = register_params(key.as_bytes());
+    new_deposit_only["deposit_pub"] = json!(hex(&[0x43; 32]));
+    cases.push(
+        record_response(
+            &f,
+            "replacement_refused_while_stored_key_proven",
+            REGISTER,
+            ROUTE,
+            new_deposit_only,
+            refusal("phone_key_conflict"),
+        )
+        .await,
+    );
+    assert_eq!(f.rig.store.read_audit(None).unwrap(), audit);
+
+    let new_deposit = [0x43; 32];
+    let replacement =
+        json!({"deposit_pub":hex(&new_deposit), "approval_pub":hex(replacement_key.as_bytes())});
+    let version = data_version();
+    for proof in [Some(hash.as_str()), None] {
+        f.answer_roster(roster(proof, PAIRING));
+        assert_eq!(
+            f.send(REGISTER, &replacement, NOW, FrameType::Response)
+                .await,
+            refusal("approval_key_unproven")
+        );
+        assert_eq!(data_version(), version);
+    }
+    let grants = f.count("SELECT count(*) FROM secret_grants");
+    f.answer_roster(roster(Some(&changed), PAIRING));
+    cases.push(
+        record_response(
+            &f,
+            "replace_app_keys_after_proof_moves",
+            REGISTER,
+            ROUTE,
+            replacement.clone(),
+            json!({"result":{"status":"replaced"}}),
+        )
+        .await,
+    );
+    let stored: (Vec<u8>, Vec<u8>) = db
+        .query_row(
+            "SELECT deposit_pub, approval_pub FROM secret_phone_keys",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored.0, new_deposit);
+    assert_eq!(stored.1, replacement_key.as_bytes());
+    assert_eq!(f.count("SELECT count(*) FROM secret_phone_keys"), 1);
+    assert_eq!(f.count("SELECT count(*) FROM secret_grants"), grants);
+
+    let replaced_audit = f.rig.store.read_audit(None).unwrap();
+    assert_eq!(replaced_audit.len(), audit.len() + 1);
+    let row = replaced_audit
+        .iter()
+        .find(|row| row.op == "secret_phone_replace")
+        .unwrap();
+    assert_eq!(row.actor, ROUTE);
+    assert_eq!(row.credential_id, Some(format!("secret-phone|{FP}")));
+    let mut payload = Sha256::new();
+    for field in [
+        PAIRING.as_bytes(),
+        key.as_bytes(),
+        &new_deposit,
+        replacement_key.as_bytes(),
+    ] {
+        payload.update((field.len() as u64).to_le_bytes());
+        payload.update(field);
+    }
+    assert_eq!(row.payload_hash, Some(format!("{:x}", payload.finalize())));
+    assert_eq!(f.rig.store.verify_audit_chain().unwrap(), None);
+
+    cases.push(
+        record_response(
+            &f,
+            "retry_app_keys_after_replacement",
+            REGISTER,
+            ROUTE,
+            replacement,
+            json!({"result":{"status":"already_stored"}}),
+        )
+        .await,
+    );
+    assert_eq!(f.rig.store.read_audit(None).unwrap(), replaced_audit);
+
     let mut bytes = serde_json::to_vec_pretty(&json!({
         "samples":"vault-app-approval-vectors-v1", "at_ms":NOW,
         "callosum_paired_devices_read_fixtures":{
@@ -708,6 +795,70 @@ async fn app_approval_samples_regenerate_byte_for_byte() {
         "cases":cases,
     })).unwrap();
     pin_samples("vault-app-approval-vectors-v1", &mut bytes);
+}
+
+#[tokio::test]
+async fn app_key_replacement_rolls_back_without_audit_and_pending_answers_use_the_new_key() {
+    let f = Fixture::new().await;
+    let key = signer().verifying_key().to_encoded_point(false);
+    f.answer_roster(roster(Some(&digest(key.as_bytes())), PAIRING));
+    let original = register_params(key.as_bytes());
+    assert_eq!(
+        f.send(REGISTER, &original, NOW, FrameType::Response).await,
+        json!({"result":{"status":"stored"}})
+    );
+    let (old_answer, _) = secret_params(&f);
+    let signer = replacement_signer();
+    let new_key = signer.verifying_key().to_encoded_point(false);
+    let mut replacement = register_params(new_key.as_bytes());
+    replacement["deposit_pub"] = json!(hex(&[0x43; 32]));
+    let new_roster = roster(Some(&digest(new_key.as_bytes())), PAIRING);
+    f.answer_roster(new_roster.clone());
+
+    let db = f.rig.db();
+    db.execute_batch(
+        "CREATE TRIGGER reject_replace_audit BEFORE INSERT ON audit_log
+        WHEN NEW.op = 'secret_phone_replace' BEGIN SELECT RAISE(ABORT, 'audit refused'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        f.send(REGISTER, &replacement, NOW, FrameType::Response)
+            .await,
+        json!({"result":{"error":{"code":"store_error","class":"transient"}}})
+    );
+    db.execute_batch("DROP TRIGGER reject_replace_audit")
+        .unwrap();
+    f.answer_roster(roster(Some(&digest(key.as_bytes())), PAIRING));
+    assert_eq!(
+        f.send(REGISTER, &original, NOW, FrameType::Response).await,
+        json!({"result":{"status":"already_stored"}})
+    );
+
+    f.answer_roster(new_roster);
+    assert_eq!(
+        f.send(REGISTER, &replacement, NOW, FrameType::Response)
+            .await,
+        json!({"result":{"status":"replaced"}})
+    );
+    assert_eq!(
+        f.send("secret.approve", &old_answer, NOW, FrameType::Response)
+            .await,
+        refusal("approval_invalid")
+    );
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 0);
+
+    let mut new_answer = old_answer;
+    let envelope = URL_SAFE_NO_PAD
+        .decode(new_answer["envelope_b64url"].as_str().unwrap())
+        .unwrap();
+    let signature: Signature = signer.sign(&envelope);
+    new_answer["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()));
+    assert_eq!(
+        f.send("secret.approve", &new_answer, NOW, FrameType::Response)
+            .await,
+        json!({"result":{"results":[{"request_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","outcome":"granted"}]}})
+    );
+    assert_eq!(f.count("SELECT consumed FROM secret_pending_requests"), 1);
 }
 
 fn pin_samples(set: &str, bytes: &mut Vec<u8>) {

@@ -588,10 +588,9 @@ impl EncryptedStore {
                     return Ok(Err(error));
                 }
             }
-            let pairing = pairing.map(|pairing| pairing.id.as_str());
             // Neither action nor access approval updates phone observations, even on replay.
             if !broker_action && !matches!(op, PhoneOperation::AccessApprove { .. } | PhoneOperation::DepositKeys) && role_refusal.is_none() {
-                observation(tx, fingerprint, pairing, observed_at_ms)?;
+                observation(tx, fingerprint, pairing.map(|pairing| pairing.id.as_str()), observed_at_ms)?;
             }
             if !admitted { return Ok(Err(SecretError::PairingUnavailable)); }
             let op_now = clock();
@@ -616,21 +615,33 @@ impl EncryptedStore {
                 }
                 return Ok(refusal);
             }
+            let pairing_id = pairing.id.as_str();
             let keys: Option<(Vec<u8>, Vec<u8>)> = tx.query_row(
                 "SELECT deposit_pub, approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
-                rusqlite::params![fingerprint, pairing], |r| Ok((r.get(0)?, r.get(1)?)),
+                rusqlite::params![fingerprint, pairing_id], |r| Ok((r.get(0)?, r.get(1)?)),
             ).optional()?;
             if let PhoneOperation::Register { deposit_pub, approval_pub } = op {
+                let actor = device.route_id();
+                let target = Some(format!("secret-phone|{fingerprint}"));
                 if let Some((deposit, approval)) = keys {
-                    return Ok(if deposit == *deposit_pub && approval == *approval_pub {
-                        Ok(json!({"status":"already_stored"}))
-                    } else { Err(SecretError::PhoneKeyConflict) });
+                    if deposit == *deposit_pub && approval == *approval_pub {
+                        return Ok(Ok(json!({"status":"already_stored"})));
+                    }
+                    // The app proof above admits the submitted key. A still-proven
+                    // stored key keeps both of its keys, even if only the deposit key differs.
+                    if device.class != ApproverClass::App || pairing.proves_approval_key(&approval) {
+                        return Ok(Err(SecretError::PhoneKeyConflict));
+                    }
+                    tx.execute("UPDATE secret_phone_keys SET deposit_pub=?3, approval_pub=?4 WHERE fingerprint=?1 AND pairing_id=?2",
+                        rusqlite::params![fingerprint,pairing_id,deposit_pub,approval_pub])?;
+                    audit(tx, &self.audit_key, AuditOp::SecretPhoneReplace, target, &actor,
+                        &[pairing_id.as_bytes(),&approval,deposit_pub,approval_pub])?;
+                    return Ok(Ok(json!({"status":"replaced"})));
                 }
                 tx.execute("INSERT INTO secret_phone_keys (fingerprint,pairing_id,deposit_pub,approval_pub,created_at_ms) VALUES (?1,?2,?3,?4,?5)",
-                    rusqlite::params![fingerprint,pairing,deposit_pub,approval_pub,op_now])?;
-                let actor = device.route_id();
-                audit(tx, &self.audit_key, AuditOp::SecretPhoneRegister, Some(format!("secret-phone|{fingerprint}")), &actor,
-                    &[pairing.as_bytes(),deposit_pub,approval_pub])?;
+                    rusqlite::params![fingerprint,pairing_id,deposit_pub,approval_pub,op_now])?;
+                audit(tx, &self.audit_key, AuditOp::SecretPhoneRegister, target, &actor,
+                    &[pairing_id.as_bytes(),deposit_pub,approval_pub])?;
                 return Ok(Ok(json!({"status":"stored"})));
             }
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };

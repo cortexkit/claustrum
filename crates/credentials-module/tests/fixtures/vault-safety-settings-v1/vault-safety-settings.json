@@ -2058,6 +2058,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "Respan",
+                "id": "apikey:respan",
+                "mode": "key",
+                "provider": "respan"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "RuAPI",
                 "id": "apikey:ruapi",
                 "mode": "key",
@@ -4799,6 +4807,14 @@
                 "id": "apikey:requesty",
                 "mode": "key",
                 "provider": "requesty"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Respan",
+                "id": "apikey:respan",
+                "mode": "key",
+                "provider": "respan"
               },
               {
                 "account_id": "none",

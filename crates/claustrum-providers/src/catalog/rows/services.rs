@@ -251,7 +251,7 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     account_id_prompt: None,
 }, ApiKeyProvider {
     key: "fal",
-    fusiform_provider_id: None,
+    fusiform_provider_id: Some("fal"),
     auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Key }),
     hosts: &["api.fal.ai", "fal.run", "queue.fal.run"],
     hosts_doc: "https://fal.ai/docs/api-reference/inference-api/index",
@@ -274,7 +274,7 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     account_id_prompt: None,
 }, ApiKeyProvider {
     key: "replicate",
-    fusiform_provider_id: None,
+    fusiform_provider_id: Some("replicate"),
     auth: Some(BEARER_AUTH),
     hosts: &["api.replicate.com"],
     hosts_doc: "https://replicate.com/docs/reference/http#authentication",

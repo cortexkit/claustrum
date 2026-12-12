@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn published_providers_decode_with_unique_ids_and_verbatim_fields() {
         let providers = fusiform_providers();
-        assert_eq!(providers.len(), 352);
+        assert_eq!(providers.len(), 355);
         let mut ids = BTreeSet::new();
         for provider in providers {
             assert!(!provider.id.is_empty());

@@ -1543,4 +1543,29 @@ pub(super) const DECEMBER_MODELS: &[ApiKeyProvider] = &[
         org_id_header: None,
         account_id_prompt: None,
     },
+    // Respan's gateway is OpenAI-compatible; its model list needs a key, so the
+    // check is the list. The list-models reference documents `gateway.respan.ai`
+    // with `Authorization: Bearer` keys, and the gateway guide names the API-keys
+    // page for creating the key.
+    ApiKeyProvider {
+        key: "respan",
+        fusiform_provider_id: Some("respan"),
+        auth: Some(BEARER_AUTH),
+        hosts: &["gateway.respan.ai"],
+        hosts_doc: "https://www.respan.ai/docs/apis/gateway/list-models",
+        invalid_key: Some(InvalidKeyEvidence { status: 403, error_code: Some("invalid_request_error"), error_code_field: Some("/error/type") }),
+        default_provider_ids: &["respan"],
+        display_name: "Respan",
+        default_id: "apikey:respan",
+        dashboard_url: "https://platform.respan.ai/platform/gateway/api-keys",
+        placeholder: "API key",
+        validation: KeyValidation::GetEndpoint {
+            url: "https://gateway.respan.ai/v1/models",
+            extra_headers: &[],
+        },
+        categories: LLM,
+        serves: &[],
+        org_id_header: None,
+        account_id_prompt: None,
+    },
 ];

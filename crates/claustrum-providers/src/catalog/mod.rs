@@ -338,10 +338,7 @@ pub struct ApiKeyProvider {
 /// Rows waiting for a decision about their published Fusiform provider id, or for that id
 /// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
-pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[
-    ("fal", "pending_fusiform_decision"),
-    ("replicate", "pending_fusiform_decision"),
-];
+pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -3129,6 +3126,7 @@ mod tests {
             ("saygm", &["saygm"]),
             ("subq", &["subq"]),
             ("tokenharbor", &["tokenharbor"]),
+            ("respan", &["respan"]),
             ("klingai", &[]),
             ("fal", &["fal"]),
             ("replicate", &["replicate"]),
@@ -3173,8 +3171,8 @@ mod tests {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
         // 9 search APIs, ElevenLabs, fal.ai and Replicate for media, Voyage for embeddings,
-        // and 244 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
-        assert_eq!(API_KEY_PROVIDERS.len(), 314);
+        // and 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
+        assert_eq!(API_KEY_PROVIDERS.len(), 315);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -3444,6 +3442,7 @@ mod tests {
         "qiniu-ai",
         "reflection",
         "requesty",
+        "respan",
         "runinfra",
         "salad-cloud",
         "sambanova",
@@ -3779,7 +3778,7 @@ mod tests {
     fn fal_checks_the_authenticated_read_only_analytics_endpoint() {
         let row = api_key_provider("fal").unwrap();
         assert_eq!(row.default_id, "apikey:fal");
-        assert_eq!(row.fusiform_provider_id, None);
+        assert_eq!(row.fusiform_provider_id, Some("fal"));
         assert_eq!(row.default_provider_ids, ["fal"]);
         assert_eq!(row.categories, [CredentialCategory::MediaProvider]);
         assert!(row.serves.is_empty());
@@ -3813,7 +3812,7 @@ mod tests {
     fn replicate_checks_the_authenticated_read_only_account_endpoint() {
         let row = api_key_provider("replicate").unwrap();
         assert_eq!(row.default_id, "apikey:replicate");
-        assert_eq!(row.fusiform_provider_id, None);
+        assert_eq!(row.fusiform_provider_id, Some("replicate"));
         assert_eq!(row.default_provider_ids, ["replicate"]);
         assert_eq!(row.categories, [CredentialCategory::MediaProvider]);
         assert!(row.serves.is_empty());
@@ -4703,6 +4702,7 @@ mod source_ownership_tests {
                 ("saygm", vec![]),
                 ("subq", vec![]),
                 ("tokenharbor", vec![]),
+                ("respan", vec![]),
                 ("klingai", vec![]),
                 ("fal", vec![]),
                 ("replicate", vec![]),

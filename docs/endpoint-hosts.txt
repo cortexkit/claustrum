@@ -225,6 +225,9 @@ crates/claustrum-providers/src/catalog/rows/models.rs INLINE_189 api.subq.ai
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_190 tokenharbor.ai
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_191 tokenharbor.ai
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_192 tokenharbor.ai
+crates/claustrum-providers/src/catalog/rows/models.rs INLINE_193 www.respan.ai
+crates/claustrum-providers/src/catalog/rows/models.rs INLINE_194 platform.respan.ai
+crates/claustrum-providers/src/catalog/rows/models.rs INLINE_195 gateway.respan.ai
 crates/claustrum-providers/src/catalog/rows/november.rs INLINE_001 help.302.ai
 crates/claustrum-providers/src/catalog/rows/november.rs INLINE_002 dash.302.ai
 crates/claustrum-providers/src/catalog/rows/november.rs INLINE_003 api.302.ai

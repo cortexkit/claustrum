@@ -1,6 +1,6 @@
 {
   "format": "providers-v1",
-  "snapshot_fetched_at": "2026-12-09T19:48:27Z",
+  "snapshot_fetched_at": "2026-12-11T20:06:22Z",
   "providers": [
     {
       "id": "302ai",
@@ -1132,6 +1132,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "fal",
+      "name": "fal.ai",
+      "doc": "https://fal.ai/docs/documentation/quickstart",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "fastrouter",
@@ -3045,6 +3053,14 @@
       ]
     },
     {
+      "id": "replicate",
+      "name": "Replicate",
+      "doc": "https://replicate.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "requesty",
       "name": "Requesty",
       "doc": "https://requesty.ai/solution/llm-routing/models",
@@ -3054,6 +3070,18 @@
       ],
       "output_modalities": [
         "image",
+        "text"
+      ]
+    },
+    {
+      "id": "respan",
+      "name": "Respan",
+      "doc": "https://respan.ai/docs/gateway/overview",
+      "source": "models.dev",
+      "env": [
+        "RESPAN_API_KEY"
+      ],
+      "output_modalities": [
         "text"
       ]
     },

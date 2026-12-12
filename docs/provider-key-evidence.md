@@ -199,6 +199,7 @@ are unchanged.
 | rayline | https://api.rayline.ai/v1/messages | 2026-12-07 | 401 | - | - |
 | reflection | https://api.reflection.ai/openai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | requesty | https://router.requesty.ai/v1/models | 2026-11-11 | 403 | - | - |
+| respan | https://gateway.respan.ai/v1/models | 2026-12-12 | 403 | invalid_request_error | /error/type |
 | ruapi | https://www.ruapi.ai/v1/models | 2026-12-07 | 401 | - | - |
 | runcrate | https://api.runcrate.ai/v1/models | 2026-12-07 | 401 | invalid_api_key | /error/code |
 | runinfra | https://api.runinfra.ai/v1/models | 2026-11-11 | 401 | invalid_api_key | /error/code |
@@ -1478,6 +1479,11 @@ used.
   (`thk_live_...`) at `tokenharbor.ai`. Bogus-key GET
   `https://tokenharbor.ai/v1/models` returned 401 `invalid_api_key`, so the
   check is the model list.
+- `respan`: <https://www.respan.ai/docs/apis/gateway/list-models> documents
+  `gateway.respan.ai` with `Authorization: Bearer` keys, and the gateway guide
+  names the API-keys page for creating the key. Bogus-key GET
+  `https://gateway.respan.ai/v1/models` returned 403 `invalid_request_error`
+  (`/error/type`), so the check is the model list.
 - `tencent-token-plan-intl`:
   <https://intl.cloud.tencent.com/document/product/1300/81315> documents the
   Singapore Token Plan's dedicated `sk-tp-...` key and its

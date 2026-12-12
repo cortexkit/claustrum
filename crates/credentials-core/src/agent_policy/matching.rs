@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Additional, Approval, Class, Constraints, GraphqlRequest, Identity, Kind, PolicyError,
-    Predicate, Request, RuleSet,
+    Additional, Approval, Class, Constraints, GraphqlRequest, Identity, Kind, Operation,
+    PolicyError, Predicate, Request, RuleSet,
 };
 use crate::gh_manifest::MAX_MANIFEST_JSON_INTEGER;
 
@@ -310,6 +310,13 @@ fn equivalent_graphql_reads(
         && a_request.arguments == b_request.arguments
 }
 
+pub(super) fn graphql_signature(request: &GraphqlRequest) -> (Operation, BTreeSet<&str>) {
+    (
+        request.operation,
+        request.fields.iter().map(String::as_str).collect(),
+    )
+}
+
 pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
     use PolicyError::*;
     let mut rest: BTreeMap<_, Vec<RestMatch<'_>>> = BTreeMap::new();
@@ -373,7 +380,8 @@ pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
                     if !rules.hosts.iter().any(|host| host == GRAPHQL_HOST) {
                         return Err(UndeclaredHost);
                     }
-                    let fields: BTreeSet<_> = g.fields.iter().map(String::as_str).collect();
+                    let signature = graphql_signature(g);
+                    let (_, fields) = &signature;
                     if fields.is_empty()
                         || fields.len() != g.fields.len()
                         || !fields.iter().all(|f| graphql_name(f))
@@ -388,7 +396,7 @@ pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
                             return Err(InvalidGraphqlArgumentPath);
                         }
                     }
-                    let entries = graphql.entry((g.operation, fields)).or_default();
+                    let entries = graphql.entry(signature).or_default();
                     if entries.iter().copied().any(|prior| {
                         prior.0.kind != kind.kind && !equivalent_graphql_reads(prior, (kind, g))
                     }) {

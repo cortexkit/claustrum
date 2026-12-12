@@ -21,6 +21,7 @@ crates/credentials-core/tests/fixtures/** -text
 crates/credentials-module/tests/fixtures/** -text
 crates/credentials-core/tests/vectors/** -text
 crates/credentials-module/tests/vectors/** -text
+test-vectors/** -text
 # The agent-secret contract tests read golden JSON blocks out of this doc byte for
 # byte, so a CRLF checkout would hide every golden on Windows.
 docs/wire-contract-v1.md -text

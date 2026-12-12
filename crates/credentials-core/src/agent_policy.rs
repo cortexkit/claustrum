@@ -13,6 +13,8 @@ use crate::gh_manifest::{
 use crate::signing::MAX_SIGN_PAYLOAD;
 
 mod defaults;
+#[cfg(test)]
+mod github_vocabulary;
 mod matching;
 mod narrowing;
 

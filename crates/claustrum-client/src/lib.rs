@@ -249,10 +249,14 @@ pub struct AuthDescriptor {
     pub scheme: AuthScheme,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthScheme {
     Bearer,
     Raw,
+    /// Prefix the key with `Key `.
+    Key,
+    /// Unsupported wire scheme, retained for inspection. Do not construct a header from it.
+    Other(String),
 }
 
 /// An observation of a rejected key, not a rule evaluated by the vault.
@@ -1841,7 +1845,9 @@ fn decode_optional_auth(row: &Value) -> Result<Option<AuthDescriptor>, String> {
     let scheme = match auth.get("scheme").and_then(Value::as_str) {
         Some("bearer") => AuthScheme::Bearer,
         Some("raw") => AuthScheme::Raw,
-        _ => return Err("auth.scheme is not bearer or raw".into()),
+        Some("key") => AuthScheme::Key,
+        Some(other) => AuthScheme::Other(other.to_owned()),
+        None => return Err("auth.scheme is not a string".into()),
     };
     Ok(Some(AuthDescriptor { header, scheme }))
 }

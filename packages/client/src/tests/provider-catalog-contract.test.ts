@@ -97,6 +97,16 @@ test('list_scoped decodes login hosts without static auth', () => {
   expect(decoded.rows.find((row) => row.id === login.id)!.hosts).toEqual(['api.anthropic.com'])
 })
 
+test('list_scoped keeps every recorded row with new or unknown auth schemes', () => {
+  const reply = producerReply('descriptor_presence')
+  const original = decodeScopedInventory(reply, () => {})
+  expect(original.rows).toHaveLength(3)
+  expect(original.undecodableRows).toBeUndefined()
+  reply.result.credentials[0].auth = { header: 'authorization', scheme: 'key' }
+  reply.result.credentials[1].auth = { header: 'authorization', scheme: 'future-auth' }
+  expect(decodeScopedInventory(reply, () => {})).toEqual(original)
+})
+
 test('provider catalog decodes empty hosts missing from vectors', () => {
   const reply = producerReply('descriptor_presence')
   // The vectors omit explicitly empty host lists; exercise that presence separately.
@@ -188,11 +198,21 @@ test('get_scoped treats omitted and null descriptors as absent', () => {
   }
 })
 
+test('get_scoped decodes key and preserves an unsupported auth scheme', () => {
+  const reply = producerGetScopedReply()
+  reply.result.auth.scheme = 'key'
+  expect(decodeCredential(reply, () => {}).auth).toEqual({ header: 'authorization', scheme: 'key' })
+  reply.result.auth.scheme = 'future-auth'
+  const decoded = decodeCredential(reply, () => {})
+  expect(decoded.material).toBe('vector-test-key')
+  expect(decoded.auth).toEqual({ header: 'authorization', scheme: { other: 'future-auth' } })
+})
+
 test('get_scoped rejects malformed auth, hosts and invalid-key evidence', () => {
   for (const [field, value] of [
     ['auth', []], ['auth', 'bearer'], ['auth', {}],
     ['auth', { header: 1, scheme: 'raw' }], ['auth', { header: 'authorization' }],
-    ['auth', { header: 'authorization', scheme: 'basic' }],
+    ['auth', { header: 'authorization', scheme: 42 }],
     ['auth', { header: 'authorization', scheme: null }],
     ['hosts', 'api.openai.com'], ['hosts', [1]], ['hosts', [null]],
     ['invalid_key', []], ['invalid_key', 'unauthorized'], ['invalid_key', {}],

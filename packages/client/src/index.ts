@@ -22,6 +22,8 @@ export {
 export {
   ClaustrumClient,
   type ActivePolicy,
+  type AuthDescriptor,
+  type AuthScheme,
   type ClaustrumClientOptions,
   type ClaustrumConnector,
   type ClaustrumReporterSource,

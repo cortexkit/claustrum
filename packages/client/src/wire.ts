@@ -39,8 +39,11 @@ export type ClaustrumClientOptions = {
 /** How a provider accepts a key in a request header. */
 export type AuthDescriptor = {
   readonly header: string
-  readonly scheme: 'bearer' | 'raw'
+  readonly scheme: AuthScheme
 }
+
+/** `key` adds the `Key ` prefix. An unsupported `other` scheme cannot build a header. */
+export type AuthScheme = 'bearer' | 'raw' | 'key' | { readonly other: string }
 
 /** An observation of a rejected key, not a rule evaluated by the vault. */
 export type InvalidKeyEvidence = {
@@ -203,9 +206,11 @@ function isStringRecord(value: unknown): value is Readonly<Record<string, string
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string')
 }
 
-function isAuthDescriptor(value: unknown): value is AuthDescriptor {
-  return isRecord(value) && typeof value.header === 'string' &&
-    (value.scheme === 'bearer' || value.scheme === 'raw')
+function decodeOptionalAuth(value: unknown): AuthDescriptor | undefined | null {
+  if (value === undefined || value === null) return undefined
+  if (!isRecord(value) || typeof value.header !== 'string' || typeof value.scheme !== 'string') return null
+  const { header, scheme } = value
+  return { header, scheme: scheme === 'bearer' || scheme === 'raw' || scheme === 'key' ? scheme : { other: scheme } }
 }
 
 /**
@@ -257,7 +262,7 @@ function decodeCredentialBytes(
   const accountId = result?.account_id
   const email = result?.email
   const orgName = result?.org_name
-  const auth = result?.auth ?? undefined
+  const auth = decodeOptionalAuth(result?.auth)
   const hosts = result?.hosts ?? undefined
   const baseUrl = result?.base_url
   const headers = result?.headers
@@ -267,7 +272,7 @@ function decodeCredentialBytes(
     !isOptionalString(accountId) ||
     !isOptionalString(email) ||
     !isOptionalString(orgName) ||
-    (auth !== undefined && !isAuthDescriptor(auth)) ||
+    auth === null ||
     (hosts !== undefined && !isStringArray(hosts)) ||
     !isOptionalString(baseUrl) ||
     (headers !== undefined && !isStringRecord(headers))

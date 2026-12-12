@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- `AuthScheme` now has `Key` (the `Key ` header prefix) and `Other(String)`.
+  Update exhaustive matches and clone rather than copy the enum. An unknown
+  scheme no longer rejects a served credential, but callers must not use it to
+  construct an auth header. Scoped listings still do not expose auth descriptors.
+
 ## 0.20.3
 
 - Accepts `subc-client-rs` 0.50 as well (`>=0.47.3, <0.51`), so a module on 0.50

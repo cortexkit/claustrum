@@ -708,6 +708,7 @@ async fn a_consumer_on_b_reads_an_anthropic_token_homed_on_a_and_b_matches_a() {
         account_id: Some("acct-anthropic".into()),
         email: Some("me@example.com".into()),
         org_name: Some("Team".into()),
+        ..Default::default()
     };
     rig.login(TOKEN_ID, record);
 

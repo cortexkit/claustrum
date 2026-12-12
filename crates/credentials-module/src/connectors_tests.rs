@@ -1537,6 +1537,7 @@ mod connectors_contract {
             account_id: Some("account-1".into()),
             email: Some("person@example.invalid".into()),
             org_name: Some("Workspace".into()),
+            ..Default::default()
         };
         account.detected_plan = Some(credentials_core::plan_detection::DetectedPlan {
             tier: Some("pro".into()),
@@ -2023,6 +2024,7 @@ mod connectors_contract {
             account_id: Some("account-1".into()),
             email: Some("é".repeat(127)),
             org_name: Some("Org".into()),
+            ..Default::default()
         };
         store.create("oauth:gmail", &record).unwrap();
         let conn = rusqlite::Connection::open(db).unwrap();

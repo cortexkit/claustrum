@@ -1320,6 +1320,7 @@ fn new_remote(id: &str) -> NewRemoteRecord {
             account_id: Some("acct-1".to_string()),
             email: Some("me@example.com".to_string()),
             org_name: None,
+            ..Default::default()
         },
         home_version: 4,
         categories: vec!["llm-provider".to_string()],
@@ -2893,6 +2894,7 @@ fn success_at(version: u64, recheck_pending: bool) -> crate::federation::RemoteH
             account_id: Some(format!("acct-v{version}")),
             email: None,
             org_name: None,
+            ..Default::default()
         },
         recheck_pending,
     }

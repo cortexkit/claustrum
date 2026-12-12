@@ -48,7 +48,7 @@ fn profile(tier: Option<&str>, raw: &str, observed_at_ms: i64) -> DetectedPlan {
     }
 }
 
-fn plan_probe(store: &EncryptedStore) -> LongLivedPlanProbe {
+fn plan_probe(store: &EncryptedStore) -> ClaudeProfileProbe {
     store.long_lived_plan_probe(ID).unwrap().unwrap()
 }
 

@@ -125,6 +125,8 @@ pub struct RecordUsability {
     pub unservable_identity: bool,
     /// The non-secret account id operators use to distinguish OAuth credentials.
     pub account_id: Option<String>,
+    pub person_id: Option<String>,
+    pub org_id: Option<String>,
     /// The account email, and ONLY when it differs from `account_id`.
     ///
     /// CARRIED SO A UUID-LABELLED ACCOUNT CAN BE NAMED. Anthropic and ChatGPT store a
@@ -312,6 +314,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     // arm cannot know.
                     unservable_identity: false,
                     account_id: None,
+                    person_id: None,
+                    org_id: None,
                     email: None,
                 });
                 continue;
@@ -328,6 +332,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     },
                     unservable_identity: false,
                     account_id: None,
+                    person_id: None,
+                    org_id: None,
                     email: None,
                 });
                 continue;
@@ -367,6 +373,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             }
         };
         let unservable_identity = !record.identity.is_servable();
+        let claude_identity = record.is_claude_login() && record.identity.has_claude_org_identity();
         let (account_id, invalid_account_id) = account_id_for_output(record.identity.account_id);
         // Same control-character treatment as the account id, and for the same reason:
         // both are operator-facing output built from stored bytes, and a terminal escape
@@ -379,6 +386,16 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             usability,
             unservable_identity: unservable_identity || invalid_account_id || invalid_email,
             account_id,
+            person_id: if claude_identity {
+                record.identity.person_id
+            } else {
+                None
+            },
+            org_id: if claude_identity {
+                record.identity.org_id
+            } else {
+                None
+            },
             email,
         });
     }

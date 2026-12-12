@@ -129,6 +129,7 @@ async fn federation_token_and_report_fixtures_match_the_home_producer() {
             account_id: Some(format!("fixture-{adapter}-account")),
             email: Some("fixture@example.invalid".into()),
             org_name: Some("Fixture Team".into()),
+            ..Default::default()
         };
         home_store.store.create(&id, &record).unwrap();
         home_store

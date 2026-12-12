@@ -328,7 +328,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `read` | `get_scoped` (the token), scoped `status`, `public_key`, `report_auth_failure`, `report_condition`, `clear_condition`; identity in `list_scoped` | `sign`, `open` |
 | `sign` | `credential.sign` with a signing key; the row (without identity) in `list_scoped` | the token, `public_key`, `open` |
 | `open` | `credential.open` with a KEM key; the row (without identity) in `list_scoped` | the token, `sign` |
-| `list` | the row in `list_scoped` WITH its identity (`account_id`, `email`, `org_name`) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
+| `list` | the row in `list_scoped` WITH its identity (`account_id`, `person_id`, `org_id`, `email`, `org_name` where present) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
 | `policy_token` | `credential.policy_token` and `policy.request_action` for one GitHub App credential, limited by the signed policy and subject to each method's partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
@@ -815,7 +815,8 @@ For a category not in the table, show the raw category name unchanged.
 
 `credential.get` returns the opaque payload as a JSON array of byte integers, plus
 `expires_at_ms` and `record_version`, plus non-secret metadata where the vault has it
-(`credential_id`, `account_id`, `email`, `org_name`, and `project_id` for `antigravity`).
+(`credential_id`, `account_id`, `email`, `org_name`, `person_id` and `org_id` for
+Claude logins, and `project_id` for `antigravity`).
 Use `credential_id` only to verify a handle-to-manifest binding, never to route: it is an
 operator-chosen label. Account routing pools on `account_id` (with the refresh adapter from
 `list_scoped`), never on `record_version`: that bumps on every token refresh, so a key that
@@ -867,10 +868,19 @@ these fields.
 `account_id` IS THE PROVIDER'S ACCOUNT IDENTIFIER AND ITS SHAPE IS THE PROVIDER'S CHOICE.
 Treat it as an opaque string. It is stable per account and comparable to itself, and
 nothing more: do not validate it against a pattern, do not compare values across
-providers, and do not infer from one provider's shape what another's will be. On a live
-vault today Anthropic and OpenAI serve UUIDs and Google serves an email address, so a
-consumer that assumes UUID shape breaks on a REAL value rather than a missing one — which
-presents as a parse error on good data, the least legible failure available.
+providers, and do not infer from one provider's shape what another's will be. For example,
+OpenAI can serve a UUID, Google can serve an email address, and a Claude login can serve
+two UUIDs joined with a colon.
+
+A local Claude subscription login (`oauth:anthropic` or a labeled login, including
+1-year tokens) uses lowercase `<account-uuid>:<organization-uuid>` as `account_id`.
+One person in two organizations has two account ids. `person_id` is the account UUID;
+`org_id` is the organization UUID. Both are optional top-level strings in get and list
+replies, omitted when the vault has not established the pair. A replacement sign-in into
+a different organization changes `account_id`. Legacy logins may still have only a bare
+account UUID until the vault can read and confirm their profile. Logins served from another
+computer's vault omit `person_id` and `org_id`; they still carry the combined `account_id`
+when known by that vault. `credential.status` is health-only and does not return identity.
 
 **A handle survives repair of the credential it names.** An operator repairing a dead
 credential (`login --replace`, `put --replace`) resets it to `active` and bumps
@@ -904,7 +914,7 @@ For a `token_key` record, `credential.get`, its handle-based batch form, and
 `credential.get_scoped` return a JWT as ASCII bytes, never the stored key fields.
 `expires_at_ms` is the served JWT's `exp` × 1000, including on a cache hit.
 Minting does not advance `record_version` or the connector inventory version.
-The reply omits `project_id`, `account_id`, `email`, and `org_name`. Status reports
+The reply omits `project_id`, `account_id`, `person_id`, `org_id`, `email`, and `org_name`. Status reports
 the credential's state, not the lifetime of a particular JWT.
 
 A scoped read uses an ordinary `read` grant, including a `connector` category
@@ -970,7 +980,7 @@ operation; record-level refusals such as `kind_not_signable` still apply after c
 `grants == grant_tuples.length`. `view` is the deterministic SHA-256 validator over the
 returned rows and tuples; changes outside the caller's visibility do not move it.
 
-`org_id` is an optional top-level string on local API-key rows with read or list
+`org_id` is also an optional top-level string on local API-key rows with read or list
 coverage. It is omitted when unknown, not returned as null. It identifies the provider
 organization, not the credential's account, and does not change `account_id`.
 The daemon learns it for Anthropic API keys from `anthropic-organization-id` on a
@@ -1087,7 +1097,7 @@ Both clients decode these three fields as optional; omission by an older vault a
 explicit `null` both mean absent. The TypeScript names for them are `provider`,
 `incarnation` and `planTierObservedAtMs`; Rust uses the wire spellings on
 `ListedCredential`. The Rust client applies the same null-is-absent rule to
-`plan_tier_since_ms`, `org_id` and `github_app`.
+`plan_tier_since_ms`, `person_id`, `org_id` and `github_app`.
 `ck auth list --json` includes the same fields (and nulls), including
 `plan_tier_since_ms`, in each ordinary row.
 Gateway rows additionally carry `base_url` and `headers`.
@@ -1186,7 +1196,8 @@ string in served order. The absent optional frame is used whenever the JSON key 
 omitted, never an empty string. After `hosts`, append byte 7 and a length-prefixed
 `org_id` string only when `org_id` is present. Rows without `org_id` add no bytes
 and retain the same view framing. After that, append byte 8 and a length-prefixed
-decimal string only when `token_ends_at_ms` is present. Adding the provider-id count and the auth-method
+decimal string only when `token_ends_at_ms` is present. Then append byte 9 and a
+length-prefixed `person_id` only when present. Adding the provider-id count and the auth-method
 presence byte changed every nonempty view once, even when provider ids and methods
 were unset. Empty views were unchanged. Subsequent edits move only views whose
 returned rows include that credential. A committed registry
@@ -1414,10 +1425,9 @@ detected tier. Network, non-200 and malformed profile responses keep the old obs
 Claude login bounds its profile request at five seconds before deposit; failure produces a
 note and still deposits tokens. For refreshing Claude logins, refresh commits tokens
 immediately, then starts a five-second-bounded profile request in the background. Its
-result is held in a separate durable table, bound to the credential's version,
-access-token hash, and identity, and
-folded into the **next** refresh commit, never an extra sealed write/version bump or
-audit entry. A saved observation survives a restart; a best-effort persistence failure
+result is held in a durable table, bound to the credential's version, access-token hash,
+and identity, and folded into the **next** refresh commit. Holding it does not rewrite or
+bump the version of the just-served token. A saved observation survives a restart; a best-effort persistence failure
 only loses that observation. Applying it, replacing or removing the credential, or
 finding a mismatched binding discards the held row.
 
@@ -1425,10 +1435,18 @@ Long-lived Claude logins do not refresh. The daemon checks the bearer profile fo
 local long-lived logins five minutes after startup and then every 24 hours, with the same
 timeout and plan mapping. A changed tier or raw plan value replaces the sealed detection,
 increments `record_version`, updates the end-date row and appends one `detected_plan`
-audit entry with actor `vault` targeting the credential id, all in one transaction. Identity and token bytes
-are unchanged. An unchanged plan, a failed read (including a 401), a row that no longer
-matches the active incarnation and version, or a lost writer lease produces no rewrite or
-audit entry. A failed profile read does not mark the login as needing re-authentication.
+audit entry with actor `vault` targeting the credential id, all in one transaction. Token
+bytes are unchanged. If neither plan nor identity changes, the read does not write.
+
+After startup the daemon visits active local Claude logins missing any part of the combined
+identity. It reads profiles one at a time with the same five-second timeout, using the
+normal refresh path first if a refreshing login's token is expiring. Existing profile reads
+on refresh and on long-lived logins also observe these UUIDs. A profile cannot replace the
+person in an existing identity. A mismatch or failed profile read leaves identity unchanged
+and does not mark the login as needing re-authentication. The startup and long-lived profile
+writes require the same active record version and incarnation and the writer lease. An
+automatic identity change adds a `set_identity` audit entry with actor `vault` in the same
+transaction as the stamp, including when a held observation rides a token refresh.
 
 For refreshing logins, staleness follows token renewal: ChatGPT access tokens live about
 **10 days**, so a plan change may take that long to appear. Refreshing Claude access
@@ -1457,7 +1475,9 @@ old detected observation; a fresh observation from the incoming login can be ret
 The override clear is audited in the same transaction as replacement. Equal account ids, including two
 absent ids, keep it; a retained identity is compared after preservation. If the previous
 envelope cannot be decoded, repair clears any tier because account equality cannot be
-established. Refresh never changes account identity and does not touch the assertion.
+established. Token refresh alone does not change account identity or touch the assertion;
+a profile observation that moves a Claude login to a different known organization clears
+the previous account's override.
 Removing a credential removes its tier, even without foreign-key enforcement.
 
 `crates/credentials-module/tests/vectors/list-scoped-v2.json` pins real dispatched
@@ -1471,8 +1491,12 @@ fixed test values; only the process-local watch boot nonce is normalized to zero
 `get_scoped` replies for a catalog row with invalid-key evidence, a catalog row with
 `invalid_key: null`, and an OAuth record with `hosts` alone.
 `crates/credentials-module/tests/vectors/list-scoped-claude-combined-account-v1.json` is a `credential.list_scoped` Response body for one Claude subscription login (`oauth:anthropic:example`) whose stored identity carries the combined `account_id` `11111111-2222-4333-8444-555555555555:66666666-7777-4888-9999-000000000000`, `email` `combined@example.invalid`, `org_name` `Combined Example Org` and `refresh_adapter` `anthropic`, listed by a caller holding a `list` grant.
-Each case carries decoded JSON, base64url reply bytes and a reply hash; `SHA256SUMS`
-pins these files. Regenerate the set with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
+`list-scoped-claude-org-identity-v1.json` and `get-scoped-claude-org-identity-v1.json`
+in the same directory record the list and get response bodies for that synthetic login
+with `person_id` and `org_id` present.
+Each case in the bundled suites carries decoded JSON, base64url reply bytes and a reply
+hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. Regenerate
+the set with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
 `list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` test.
 
 ### `admin.set_plan`
@@ -9078,7 +9102,7 @@ A retained ended session sends only the terminal event. Data frames are
 `StreamData` with one of these bodies (not wrapped in `result`):
 
 - `{"event":"waiting"}`
-- `{"event":"done","id":…, "identity":{account_id?,email?,org_name?},"notes":[…]}`
+- `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`
 - `{"event":"failed","reason":<code>}`
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the

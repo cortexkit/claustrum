@@ -436,11 +436,17 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
         serde_json::to_vec_pretty(&json!({"v":"ck-get-scoped-vectors/v1", "cases":get_cases}))
             .unwrap();
     let baselines = non_gateway_scoped_baseline_vectors().await;
-    let combined = claude_combined_account_listing_bytes().await;
+    let (combined, _) = claude_account_reply_bytes(false).await;
+    let (claude_list, claude_get) = claude_account_reply_bytes(true).await;
+    let claude_get = claude_get.unwrap();
+    let claude_identity = [
+        ("list-scoped-claude-org-identity-v1.json", claude_list.as_slice()),
+        ("get-scoped-claude-org-identity-v1.json", claude_get.as_slice()),
+    ];
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
     // SHA256SUMS lists every vector file in the directory, one line each. This test
     // owns only the lines for the files it produces (the two vector files, the
-    // non-gateway baselines, and the Claude combined-account listing), so other
+    // non-gateway baselines, and the Claude identity examples), so other
     // files' entries must not affect it.
     let mut produced: Vec<(&str, &[u8])> = vec![
         ("get-scoped-v1.json", get_emitted.as_slice()),
@@ -453,6 +459,7 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
     for (name, bytes) in &baselines {
         produced.push((*name, bytes.as_slice()));
     }
+    produced.extend(claude_identity);
     produced.sort_by(|a, b| a.0.cmp(b.0));
     let owned_by_us = |entry: &str| {
         produced
@@ -484,6 +491,9 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
         for (name, bytes) in &baselines {
             std::fs::write(directory.join(name), bytes).unwrap();
         }
+        for (name, bytes) in claude_identity {
+            std::fs::write(directory.join(name), bytes).unwrap();
+        }
         let mut all: Vec<String> = sums
             .lines()
             .filter(|entry| !owned_by_us(entry))
@@ -493,7 +503,7 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
         all.sort_by(|a, b| a.split_once("  ").unwrap().1.cmp(b.split_once("  ").unwrap().1));
         std::fs::write(&sums_path, format!("{}\n", all.join("\n"))).unwrap();
         println!(
-            "emitted {} list-scoped v2 cases, three get-scoped v1 cases, two non-gateway baselines, the Claude combined-account listing and their SHA256SUMS lines",
+            "emitted {} list-scoped v2 cases, three get-scoped v1 cases, two non-gateway baselines, Claude identity examples and their SHA256SUMS lines",
             cases.len(),
         );
     } else {
@@ -520,6 +530,9 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
                 .expect("pinned Claude combined-account listing"),
             "Claude combined-account wire bytes changed",
         );
+        for (name, bytes) in claude_identity {
+            assert_eq!(bytes, std::fs::read(directory.join(name)).unwrap(), "changed vector: {name}");
+        }
         assert_eq!(
             ours(&sums),
             lines,
@@ -738,16 +751,16 @@ async fn github_app_attestation_listing_vector() -> serde_json::Value {
     golden
 }
 
-/// A Claude subscription login whose stored identity already uses the combined
-/// `<account-uuid>:<organization-uuid>` form. The row is recorded through the real
-/// `credential.list_scoped` handler for a caller holding only a `list` grant, so
-/// routing can replay today's serving shape before anything writes it.
-async fn claude_combined_account_listing_bytes() -> Vec<u8> {
+/// Record the public replies for a Claude login before and after the component
+/// UUIDs are stored. The listing caller holds only a `list` grant in both cases.
+async fn claude_account_reply_bytes(stamped: bool) -> (Vec<u8>, Option<Vec<u8>>) {
     const ID: &str = "oauth:anthropic:example";
     const ACCOUNT_ID: &str =
         "11111111-2222-4333-8444-555555555555:66666666-7777-4888-9999-000000000000";
     const EMAIL: &str = "combined@example.invalid";
     const ORG: &str = "Combined Example Org";
+    const PERSON_ID: &str = "11111111-2222-4333-8444-555555555555";
+    const ORG_ID: &str = "66666666-7777-4888-9999-000000000000";
     let mut rig = Rig::new();
     let record = VaultRecord::new_oauth(
         "vector",
@@ -764,9 +777,8 @@ async fn claude_combined_account_listing_bytes() -> Vec<u8> {
         b"vector-test-key".to_vec(),
     );
     rig.store.create(ID, &record).unwrap();
-    // Attach identity through the same store sink `ck auth set-identity` commits
-    // through, so the sample reflects operator-written metadata rather than a
-    // login-captured value.
+    // Keep both samples at the same version so the only differences in the
+    // listing are the component fields and the view that commits to them.
     rig.store
         .set_identity_audited(
             ID,
@@ -774,6 +786,8 @@ async fn claude_combined_account_listing_bytes() -> Vec<u8> {
                 account_id: Some(ACCOUNT_ID.into()),
                 email: Some(EMAIL.into()),
                 org_name: Some(ORG.into()),
+                person_id: stamped.then(|| PERSON_ID.into()),
+                org_id: stamped.then(|| ORG_ID.into()),
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         )
@@ -799,5 +813,26 @@ async fn claude_combined_account_listing_bytes() -> Vec<u8> {
     assert_eq!(row["record_version"], 2);
     assert_eq!(row["incarnation"], "0123456789abcdef0123456789abcdef");
     assert_eq!(row["hosts"], json!(["api.anthropic.com"]));
-    frame.body
+    if !stamped {
+        assert!(row.get("person_id").is_none());
+        assert!(row.get("org_id").is_none());
+        return (frame.body, None);
+    }
+    assert_eq!(row["person_id"], PERSON_ID);
+    assert_eq!(row["org_id"], ORG_ID);
+    rig.store.create_read_grant_audited(
+        "reserved", "combined-fetcher", SelectorKind::Exact, ID, GrantOperation::Read,
+        AuditCtx::admin(AuditOp::GrantCreate),
+    ).unwrap();
+    rig.bind(2, reserved("combined-fetcher"));
+    rig.dispatch(2, 2, FrameType::Request, OP_GET_SCOPED, json!({"credential_id": ID})).await;
+    let get = rig.next().await;
+    assert_eq!(get.header.ty, FrameType::Response);
+    let reply: serde_json::Value = serde_json::from_slice(&get.body).unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["credential_id"], ID);
+    assert_eq!(result["account_id"], ACCOUNT_ID);
+    assert_eq!(result["person_id"], PERSON_ID);
+    assert_eq!(result["org_id"], ORG_ID);
+    (frame.body, Some(get.body))
 }

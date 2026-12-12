@@ -101,6 +101,7 @@ mod federation_read_fixture {
                 account_id: Some(format!("fixture-{adapter}-account")),
                 email: Some("fixture@example.invalid".into()),
                 org_name: Some("Fixture Team".into()),
+                ..Default::default()
             };
             let access = format!("fixture-{adapter}-access-not-a-secret");
             let mut record = VaultRecord::new_oauth(

@@ -826,6 +826,27 @@ struct ClearConditionParams {
     record_version: u64,
 }
 
+/// Peer vaults receive the combined account id, not its separate UUID fields.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct FederatedIdentity<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    org_name: Option<&'a str>,
+}
+
+impl<'a> From<&'a RecordIdentity> for FederatedIdentity<'a> {
+    fn from(identity: &'a RecordIdentity) -> Self {
+        Self {
+            account_id: identity.account_id.as_deref(),
+            email: identity.email.as_deref(),
+            org_name: identity.org_name.as_deref(),
+        }
+    }
+}
+
 /// The sealed plaintext of a token reply. Exactly these fields: no refresh token and
 /// no `oauth` struct can be expressed here.
 #[derive(Debug, Serialize)]
@@ -840,7 +861,7 @@ struct TokenReply<'a> {
     project_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account_id: Option<String>,
-    identity: &'a RecordIdentity,
+    identity: FederatedIdentity<'a>,
     categories: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     refresh_adapter: Option<&'a str>,
@@ -857,7 +878,7 @@ pub fn remote_watch_logins_wire(rows: &[RemoteWatchRow]) -> Vec<Value> {
                 "credential_id": row.credential_id,
                 "state": row.state,
                 "refresh_adapter": row.refresh_adapter,
-                "identity": row.identity,
+                "identity": FederatedIdentity::from(&row.identity),
                 "categories": row.categories,
                 "provider_ids": row.provider_ids.as_deref().unwrap_or_default(),
                 "detected_plan": row.detected_plan,
@@ -884,7 +905,8 @@ pub fn remote_watch_lists_equal(left: &[RemoteWatchRow], right: &[RemoteWatchRow
             left.credential_id == right.credential_id
                 && left.state == right.state
                 && left.refresh_adapter == right.refresh_adapter
-                && left.identity == right.identity
+                && FederatedIdentity::from(&left.identity)
+                    == FederatedIdentity::from(&right.identity)
                 && left.categories == right.categories
                 && left.provider_ids == right.provider_ids
                 && left.condition == right.condition
@@ -2336,7 +2358,7 @@ impl HomeVault {
             record_version: record.record_version,
             project_id,
             account_id,
-            identity: &record.identity,
+            identity: FederatedIdentity::from(&record.identity),
             categories,
             refresh_adapter: adapter,
             detected_plan: record.detected_plan.as_ref(),

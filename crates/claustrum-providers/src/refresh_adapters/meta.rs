@@ -258,6 +258,7 @@ async fn mint_key(
         account_id: user_id.or_else(|| email.clone()),
         email,
         org_name: None,
+        ..Default::default()
     };
     if identity.account_id.is_none() || identity.validate().is_err() {
         return Err(RefreshError::Decode(format!(

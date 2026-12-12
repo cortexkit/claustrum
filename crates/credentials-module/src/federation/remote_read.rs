@@ -495,6 +495,7 @@ fn valid_projection_value(value: &str) -> bool {
         account_id: Some(value.to_string()),
         email: None,
         org_name: None,
+        ..Default::default()
     }
     .validate()
     .is_ok()

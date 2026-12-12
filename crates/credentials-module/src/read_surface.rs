@@ -338,6 +338,8 @@ pub struct ListScopedCredential {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub org_name: Option<String>,
@@ -703,6 +705,10 @@ pub struct GetResult {
     /// the provider's account identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
     /// The account email, when captured at login (Anthropic discloses it in the token
     /// exchange; opaque-token providers have no live-parse path, so this is stored
     /// identity). NON-secret display metadata for account-labeled consumers (ck-quota
@@ -2470,6 +2476,10 @@ pub(crate) fn list_scoped_view(
             digest_input.push(8);
             push_string(&mut digest_input, &ends_at_ms.to_string());
         }
+        if let Some(person_id) = &credential.person_id {
+            digest_input.push(9);
+            push_string(&mut digest_input, person_id);
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2598,10 +2608,9 @@ fn project_list_scoped_with_providers(
                 gateways,
             );
             let fusiform_provider_id = provider.fusiform_provider_id().map(str::to_owned);
-            let (account_id, email, org_name) = row
-                .identity
-                .map(|identity| (identity.account_id, identity.email, identity.org_name))
-                .unwrap_or((None, None, None));
+            let identity = row.identity.unwrap_or_default();
+            let claude_identity =
+                login_adapter == Some("anthropic") && identity.has_claude_org_identity();
             let (hosts, serves) = match provider {
                 InventoryProviderProjection::Gateway(gateway) => (
                     Some(vec![gateway.host.clone()]),
@@ -2663,10 +2672,19 @@ fn project_list_scoped_with_providers(
                     .iter()
                     .map(|operation| operation.as_str().to_string())
                     .collect(),
-                account_id,
-                email,
-                org_name,
-                org_id: row.org_id,
+                account_id: identity.account_id,
+                person_id: if claude_identity {
+                    identity.person_id
+                } else {
+                    None
+                },
+                email: identity.email,
+                org_name: identity.org_name,
+                org_id: if claude_identity {
+                    identity.org_id
+                } else {
+                    row.org_id
+                },
                 provider_ids: row.provider_ids,
                 plan_tier: row.plan_tier,
                 plan_tier_source: row.plan_tier_source,
@@ -3709,6 +3727,8 @@ impl ReadSurface {
                     _ => None,
                 }
                 .or_else(|| record.identity.account_id.clone());
+                let claude_identity =
+                    record.is_claude_login() && record.identity.has_claude_org_identity();
                 GetOutcome::Ok(GetResult {
                     payload: record.payload.into_inner().to_vec(),
                     expires_at_ms: record.expires_at_ms,
@@ -3716,6 +3736,16 @@ impl ReadSurface {
                     credential_id: Some(credential_id),
                     project_id,
                     account_id,
+                    person_id: if claude_identity {
+                        record.identity.person_id
+                    } else {
+                        None
+                    },
+                    org_id: if claude_identity {
+                        record.identity.org_id
+                    } else {
+                        None
+                    },
                     email: record.identity.email.clone(),
                     org_name: record.identity.org_name.clone(),
                     scoped_descriptor: None,
@@ -4585,6 +4615,8 @@ impl ReadSurface {
                     _ => None,
                 }
                 .or_else(|| record.identity.account_id.clone());
+                let claude_identity =
+                    record.is_claude_login() && record.identity.has_claude_org_identity();
                 #[cfg(test)]
                 self.run_incarnation_hook("gateway_settings");
                 let gateway = match self.engine.store().gateway_settings(&params.credential_id) {
@@ -4624,6 +4656,16 @@ impl ReadSurface {
                     credential_id: Some(params.credential_id.clone()),
                     project_id,
                     account_id,
+                    person_id: if claude_identity {
+                        record.identity.person_id
+                    } else {
+                        None
+                    },
+                    org_id: if claude_identity {
+                        record.identity.org_id
+                    } else {
+                        None
+                    },
                     email: record.identity.email.clone(),
                     org_name: record.identity.org_name.clone(),
                     scoped_descriptor: descriptor.map(Box::new),
@@ -5398,6 +5440,8 @@ fn remote_get_outcome(
             credential_id: Some(credential_id.to_string()),
             project_id: get.project_id,
             account_id: get.account_id,
+            person_id: None,
+            org_id: None,
             email: get.email,
             org_name: get.org_name,
             scoped_descriptor: ScopedDescriptor::for_record(
@@ -6365,6 +6409,7 @@ mod list_scoped_tests {
                             account_id: Some("acct".into()),
                             email: Some("a@example.test".into()),
                             org_name: Some("Example".into()),
+                            ..Default::default()
                         }),
                     ),
                     &["aa", "bb"],
@@ -6451,6 +6496,7 @@ mod list_scoped_tests {
                     account_id: None,
                     email: Some(String::new()),
                     org_name: None,
+                    ..Default::default()
                 }),
             )],
             grants: base_grants.clone(),
@@ -6465,6 +6511,7 @@ mod list_scoped_tests {
                     account_id: Some(String::new()),
                     email: None,
                     org_name: None,
+                    ..Default::default()
                 }),
             )],
             grants: base_grants,
@@ -6519,6 +6566,7 @@ mod list_scoped_tests {
             record_version: 9,
             operations: vec!["read".into()],
             account_id: None,
+            person_id: None,
             email: None,
             org_name: Some("Org".into()),
             provider_ids: provider_ids.iter().map(|id| (*id).to_string()).collect(),

@@ -165,9 +165,15 @@ impl RecordState {
 /// states the rule as a predicate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordIdentity {
-    /// The provider's stable account id (Anthropic account uuid, ChatGPT account id).
+    /// The provider's account id (person and organization for Claude logins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// The account UUID before organization scoping, on Claude logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<String>,
+    /// The organization UUID on Claude logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
     /// The account email, when the provider disclosed it at login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
@@ -194,6 +200,14 @@ impl RecordIdentity {
         if let Some(org_name) = self.org_name.as_deref() {
             validate_identity_value("org_name", org_name)?;
         }
+        if let Some(person_id) = self.person_id.as_deref() {
+            validate_identity_value("person_id", person_id)?;
+        }
+        if let Some(org_id) = self.org_id.as_deref() {
+            if !is_valid_org_id(org_id) {
+                return Err("invalid org_id".into());
+            }
+        }
         Ok(())
     }
 
@@ -207,7 +221,7 @@ impl RecordIdentity {
             RecordIdentity {
                 account_id: None,
                 email: None,
-                org_name: self.org_name,
+                ..self
             }
         }
     }
@@ -225,8 +239,103 @@ impl RecordIdentity {
 
     /// Whether every field is absent (nothing worth storing).
     pub fn is_empty(&self) -> bool {
-        self.account_id.is_none() && self.email.is_none() && self.org_name.is_none()
+        self.account_id.is_none()
+            && self.person_id.is_none()
+            && self.org_id.is_none()
+            && self.email.is_none()
+            && self.org_name.is_none()
     }
+
+    pub fn has_claude_org_identity(&self) -> bool {
+        let (Some(person), Some(org), Some(account)) = (
+            self.person_id.as_deref(),
+            self.org_id.as_deref(),
+            self.account_id.as_deref(),
+        ) else {
+            return false;
+        };
+        account.split_once(':') == Some((person, org))
+            && is_claude_uuid(person)
+            && is_claude_uuid(org)
+            && !person
+                .bytes()
+                .chain(org.bytes())
+                .any(|byte| byte.is_ascii_uppercase())
+    }
+
+    pub fn matches_claude_person(&self, person: &str) -> bool {
+        self.account_id.as_deref().is_none_or(|id| {
+            let stored_person = id.split_once(':').map_or(id, |(person, _)| person);
+            stored_person.eq_ignore_ascii_case(person)
+        }) && self
+            .person_id
+            .as_deref()
+            .is_none_or(|stored| stored.eq_ignore_ascii_case(person))
+    }
+}
+
+/// A provider observation with both Claude UUIDs present and normalized.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "ClaudeOrgUuids")]
+pub struct ClaudeOrgIdentity {
+    person: String,
+    org: String,
+}
+
+#[derive(Deserialize)]
+struct ClaudeOrgUuids {
+    person: String,
+    org: String,
+}
+
+impl TryFrom<ClaudeOrgUuids> for ClaudeOrgIdentity {
+    type Error = &'static str;
+
+    fn try_from(value: ClaudeOrgUuids) -> Result<Self, Self::Error> {
+        Self::from_uuids(&value.person, &value.org).ok_or("invalid Claude UUIDs")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaudePersonMismatch;
+
+impl ClaudeOrgIdentity {
+    pub fn from_uuids(person: &str, org: &str) -> Option<Self> {
+        (is_claude_uuid(person) && is_claude_uuid(org)).then(|| Self {
+            person: person.to_ascii_lowercase(),
+            org: org.to_ascii_lowercase(),
+        })
+    }
+
+    /// On sign-in the token exchange is authoritative, even on a replacement.
+    pub fn stamp(&self, identity: &mut RecordIdentity) {
+        identity.account_id = Some(format!("{}:{}", self.person, self.org));
+        identity.person_id = Some(self.person.clone());
+        identity.org_id = Some(self.org.clone());
+    }
+
+    /// A later profile may identify a new organization, never a different person.
+    pub fn observe(&self, identity: &mut RecordIdentity) -> Result<bool, ClaudePersonMismatch> {
+        if !identity.matches_claude_person(&self.person) {
+            return Err(ClaudePersonMismatch);
+        }
+        if identity.has_claude_org_identity()
+            && identity.person_id.as_deref() == Some(&self.person)
+            && identity.org_id.as_deref() == Some(&self.org)
+        {
+            return Ok(false);
+        }
+        self.stamp(identity);
+        Ok(true)
+    }
+}
+
+fn is_claude_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// Compare account IDs while legacy Claude logins still carry a bare person ID.
@@ -577,11 +686,14 @@ impl VaultRecord {
         self.kind == CredentialKind::Oauth && self.refresh_adapter.is_some() && self.oauth.is_some()
     }
 
+    pub fn is_claude_login(&self) -> bool {
+        self.kind == CredentialKind::Oauth && self.refresh_adapter.as_deref() == Some("anthropic")
+    }
+
     /// An Anthropic OAuth token with a known end date and no refresh token.
     /// These records still satisfy `is_refreshable` for federation eligibility.
     pub fn is_long_lived(&self) -> bool {
-        self.kind == CredentialKind::Oauth
-            && self.refresh_adapter.as_deref() == Some("anthropic")
+        self.is_claude_login()
             && self.expires_at_ms.is_some()
             && self
                 .oauth
@@ -684,6 +796,7 @@ mod tests {
             account_id: None,
             email: Some("a@x.com".into()),
             org_name: None,
+            ..Default::default()
         };
         assert!(
             !email_only.is_servable(),
@@ -697,6 +810,7 @@ mod tests {
                 account_id: Some("a@x.com".into()),
                 email: Some("a@x.com".into()),
                 org_name: None,
+                ..Default::default()
             }
             .is_servable(),
             "an email in both fields is the correct shape for an opaque-token provider"
@@ -706,6 +820,7 @@ mod tests {
                 account_id: Some("acct-uuid".into()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             }
             .is_servable(),
             "an account_id with no email is fine — identity resolves"
@@ -731,6 +846,7 @@ mod tests {
                 account_id: None,
                 email: Some("a@x.com".into()),
                 org_name: Some("Acme".into()),
+                ..Default::default()
             });
         assert_eq!(
             record.identity.email, None,
@@ -751,6 +867,7 @@ mod tests {
                 account_id: Some("acct-1".into()),
                 email: Some("a@x.com".into()),
                 org_name: None,
+                ..Default::default()
             });
         assert_eq!(kept.identity.account_id.as_deref(), Some("acct-1"));
         assert_eq!(kept.identity.email.as_deref(), Some("a@x.com"));
@@ -931,6 +1048,7 @@ mod tests {
                     account_id: Some("acct".into()),
                     email: Some(" \t ".into()),
                     org_name: None,
+                    ..Default::default()
                 },
             ),
             (
@@ -939,6 +1057,7 @@ mod tests {
                     account_id: Some("acct".into()),
                     email: None,
                     org_name: Some("   ".into()),
+                    ..Default::default()
                 },
             ),
         ] {

@@ -181,6 +181,7 @@ pub fn gmail_login_record(
         account_id: Some(email.clone()),
         email: Some(email),
         org_name: None,
+        ..Default::default()
     }))
 }
 

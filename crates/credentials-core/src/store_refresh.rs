@@ -1,7 +1,22 @@
 //! Refresh intents, held plans, and permission observations.
 
 use super::*;
+use crate::plan_detection::DetectedPlan;
+use crate::record::ClaudeOrgIdentity;
 use crate::refresh_adapters::github_app::GithubAppIdentity;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HeldProfileIdentity {
+    #[serde(flatten)]
+    stored: RecordIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_claude_org: Option<ClaudeOrgIdentity>,
+}
+
+pub(crate) struct HeldProfile {
+    pub(crate) plan: DetectedPlan,
+    pub(crate) identity: Option<ClaudeOrgIdentity>,
+}
 
 pub(crate) struct RefreshOutage {
     pub(crate) started_at_ms: i64,
@@ -307,6 +322,13 @@ impl EncryptedStore {
                         alarm: None,
                     },
                 )?;
+                if let Some(previous) = previous.filter(|old| {
+                    new_record.is_claude_login()
+                        && new_record.identity.has_claude_org_identity()
+                        && old.identity != new_record.identity
+                }) {
+                    self.audit_profile_identity_tx(tx, credential_id, previous, &new_record)?;
+                }
                 take_refresh_outage_tx(tx, credential_id, expected_incarnation)?
             } else {
                 None
@@ -359,6 +381,7 @@ impl EncryptedStore {
     }
 
     /// Hold a Claude profile until the next refresh, without writing the sealed record.
+    #[cfg(test)]
     pub(crate) fn hold_detected_plan(
         &self,
         credential_id: &str,
@@ -367,8 +390,32 @@ impl EncryptedStore {
         identity: &RecordIdentity,
         plan: &crate::plan_detection::DetectedPlan,
     ) -> Result<(), StoreOpError> {
-        let identity =
-            serde_json::to_string(identity).map_err(|e| StoreOpError::Encode(e.to_string()))?;
+        self.hold_claude_profile(
+            credential_id,
+            record_version,
+            token_hash,
+            identity,
+            plan,
+            None,
+        )
+    }
+
+    pub(crate) fn hold_claude_profile(
+        &self,
+        credential_id: &str,
+        record_version: u64,
+        token_hash: &str,
+        identity: &RecordIdentity,
+        plan: &DetectedPlan,
+        observed_claude_org: Option<ClaudeOrgIdentity>,
+    ) -> Result<(), StoreOpError> {
+        // Keep the existing identity binding readable by older vaults. The optional
+        // observation shares that JSON column without changing the table schema.
+        let identity = serde_json::to_string(&HeldProfileIdentity {
+            stored: identity.clone(),
+            observed_claude_org,
+        })
+        .map_err(|e| StoreOpError::Encode(e.to_string()))?;
         // No lease fence: this disposable observation must not participate in token
         // commit ordering. The single statement checks the live version as well as
         // the held version, so a slow profile cannot resurrect a replaced row or
@@ -401,11 +448,22 @@ impl EncryptedStore {
     }
 
     /// Read a held profile only for the exact record and token it observed.
+    #[cfg(test)]
     pub(crate) fn held_detected_plan(
         &self,
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<Option<crate::plan_detection::DetectedPlan>, StoreOpError> {
+        Ok(self
+            .held_claude_profile(credential_id, record)?
+            .map(|profile| profile.plan))
+    }
+
+    pub(crate) fn held_claude_profile(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+    ) -> Result<Option<HeldProfile>, StoreOpError> {
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
@@ -430,14 +488,14 @@ impl EncryptedStore {
                     .optional()?;
                 let mut result = None;
                 if let Some((version, token_hash, identity, plan)) = held {
-                    if version == record.record_version
+                    let identity = serde_json::from_str::<HeldProfileIdentity>(&identity).ok();
+                    if let Some(identity) = identity.filter(|identity| version == record.record_version
                         && record.oauth.as_ref().is_some_and(|oauth| {
                             token_hash == refresh_token_hash(oauth.access_token.expose())
                         })
-                        && serde_json::from_str::<RecordIdentity>(&identity)
-                            .is_ok_and(|identity| identity == record.identity)
+                        && identity.stored == record.identity)
                     {
-                        result = Some(plan);
+                        result = Some(HeldProfile { plan, identity: identity.observed_claude_org });
                     } else {
                         // A refresh racing a replacement may still hold the old
                         // record. Discard invalid bindings for that version, but

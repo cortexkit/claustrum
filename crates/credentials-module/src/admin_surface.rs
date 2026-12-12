@@ -2914,6 +2914,7 @@ mod tests {
                 account_id: Some("acct-routed".to_string()),
                 email: Some("routed@example.com".to_string()),
                 org_name: None,
+                ..Default::default()
             },
         };
         let body = String::from_utf8(op.to_bytes().expect("encode op")).expect("UTF-8 JSON");
@@ -2975,6 +2976,7 @@ mod tests {
                 account_id: Some(String::new()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             },
         };
         let body = String::from_utf8(op.to_bytes().expect("encode op")).expect("UTF-8 JSON");
@@ -3121,6 +3123,7 @@ mod tests {
             account_id: Some("acct-good".to_string()),
             email: Some("invalid\u{0007}email@example.com".to_string()),
             org_name: None,
+            ..Default::default()
         });
         let op = AdminOpBody::Store {
             v: ADMIN_OP_SCHEMA_V1,
@@ -3148,6 +3151,7 @@ mod tests {
             account_id: Some("acct-retained".to_string()),
             email: Some("retained@example.com".to_string()),
             org_name: None,
+            ..Default::default()
         });
         r.store
             .create("oauth:openai", &existing)
@@ -3183,6 +3187,7 @@ mod tests {
                     account_id: Some("acct-supplied".to_string()),
                     email: Some("supplied@example.com".to_string()),
                     org_name: None,
+                    ..Default::default()
                 },
             )),
             audit_op: credentials_core::admin_ops::AdminAuditOp::Import,

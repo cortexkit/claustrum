@@ -274,6 +274,7 @@ fn row(id: &str) -> RemoteWatchRow {
             account_id: None,
             email: None,
             org_name: None,
+            ..Default::default()
         },
         categories: vec![],
         provider_ids: None,

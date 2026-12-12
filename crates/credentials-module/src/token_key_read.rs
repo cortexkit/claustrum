@@ -107,6 +107,8 @@ fn reply(
         credential_id: Some(id.to_owned()),
         project_id: None,
         account_id: None,
+        person_id: None,
+        org_id: None,
         email: None,
         org_name: None,
         scoped_descriptor: scoped_descriptor.map(Box::new),

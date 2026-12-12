@@ -63,8 +63,11 @@ fn scoped_remote_rows(
                 CredentialKind::Oauth,
                 record.refresh_adapter.as_deref(),
             );
+            let mut identity = record.identity.clone();
+            identity.person_id = None;
+            identity.org_id = None;
             (
-                Some(record.identity.clone()),
+                Some(identity),
                 record.refresh_adapter.clone(),
                 auth_method,
                 record.detected_plan.clone(),

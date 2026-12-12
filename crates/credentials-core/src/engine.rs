@@ -45,11 +45,18 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
 use crate::oauth::OAuthCredential;
-use crate::record::VaultRecord;
+use crate::record::{ClaudeOrgIdentity, VaultRecord};
 use crate::refresh_adapters::{HttpTransport, RefreshAdapter, RefreshError, ValidityOutcome};
 use crate::store::{
-    refresh_token_hash, AuthObservation, EncryptedStore, RefreshIntent, StoreOpError,
+    refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
+    StoreOpError,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileAfterRefresh {
+    Hold,
+    Skip,
+}
 
 /// Default clock skew (ms) treated as "about to expire": a token within this of
 /// its expiry is refreshed proactively so a call does not start on a token that
@@ -446,8 +453,15 @@ impl RefreshEngine {
         min_ttl_ms: Option<i64>,
         force_refresh: bool,
     ) -> Result<GetWithRefreshStatus, EngineError> {
-        self.get_for_incarnation(credential_id, None, None, min_ttl_ms, force_refresh)
-            .await
+        self.get_for_incarnation(
+            credential_id,
+            None,
+            None,
+            min_ttl_ms,
+            force_refresh,
+            ProfileAfterRefresh::Hold,
+        )
+        .await
     }
 
     /// Serve only the row lifetime admitted by handle resolution or authorization.
@@ -464,6 +478,7 @@ impl RefreshEngine {
             None,
             min_ttl_ms,
             force_refresh,
+            ProfileAfterRefresh::Hold,
         )
         .await
     }
@@ -480,7 +495,66 @@ impl RefreshEngine {
             Some(pin),
             min_ttl_ms,
             false,
+            ProfileAfterRefresh::Hold,
         )
+        .await
+    }
+
+    /// Get a profile snapshot only for a Claude login still missing organization
+    /// identity. Use the normal rotation path for expiring tokens, but do not
+    /// launch the refresh's extra profile read: the start pass reads it directly.
+    pub async fn prepare_claude_identity_probe(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<ClaudeProfileProbe>, EngineError> {
+        let id = credential_id.to_owned();
+        let Some(mut probe) = self
+            .blocking_store(move |store| store.claude_profile_probe(&id))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if probe.record.identity.has_claude_org_identity() {
+            return Ok(None);
+        }
+        if probe.record.is_refreshable()
+            && !probe.record.is_long_lived()
+            && self.is_stale(&probe.record, None)
+        {
+            let result = self
+                .get_for_incarnation(
+                    credential_id,
+                    Some(&probe.incarnation),
+                    None,
+                    None,
+                    false,
+                    ProfileAfterRefresh::Skip,
+                )
+                .await?;
+            probe.record = result.record;
+            if !probe.record.is_claude_login()
+                || probe.record.oauth.is_none()
+                || probe.record.identity.has_claude_org_identity()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(probe))
+    }
+
+    pub async fn commit_startup_claude_identity(
+        &self,
+        probe: ClaudeProfileProbe,
+        identity: ClaudeOrgIdentity,
+    ) -> Result<bool, StoreOpError> {
+        // Do not advance the version between a refresh's snapshot and intent.
+        // The slow profile request is already over before taking this lock.
+        let lock = self.inflight_lock(&probe.credential_id);
+        let guard = lock.lock_owned().await;
+        self.blocking_store(move |store| {
+            let _guard = guard;
+            store.commit_claude_profile(probe, Some(identity), None)
+        })
         .await
     }
 
@@ -491,6 +565,7 @@ impl RefreshEngine {
         settings_read: Option<&crate::store::SettingsReadPin>,
         min_ttl_ms: Option<i64>,
         force_refresh: bool,
+        profile: ProfileAfterRefresh,
     ) -> Result<GetWithRefreshStatus, EngineError> {
         // Retain the entry before reading SQLite so a refresh that finishes
         // before we can wait still leaves its committed version for us to check.
@@ -575,7 +650,14 @@ impl RefreshEngine {
         tokio::spawn(async move {
             let _guard = guard;
             engine
-                .get_locked(&id, flight, settings_read, min_ttl_ms, force_refresh)
+                .get_locked(
+                    &id,
+                    flight,
+                    settings_read,
+                    min_ttl_ms,
+                    force_refresh,
+                    profile,
+                )
                 .await
         })
         .await
@@ -589,6 +671,7 @@ impl RefreshEngine {
         settings_read: Option<crate::store::SettingsReadPin>,
         min_ttl_ms: Option<i64>,
         force_refresh: bool,
+        profile: ProfileAfterRefresh,
     ) -> Result<GetWithRefreshStatus, EngineError> {
         let GetFlight {
             incarnation,
@@ -719,7 +802,7 @@ impl RefreshEngine {
         }
 
         let result = self
-            .do_refresh(credential_id, &incarnation, &served.record)
+            .do_refresh(credential_id, &incarnation, &served.record, profile)
             .await;
         self.finish_refresh(credential_id, &incarnation, locked_version, &result);
         let (record, stored_digest_hex) = result?;
@@ -818,6 +901,7 @@ impl RefreshEngine {
         credential_id: &str,
         incarnation: &str,
         record: &VaultRecord,
+        profile: ProfileAfterRefresh,
     ) -> Result<(VaultRecord, String), EngineError> {
         let oauth = record
             .oauth
@@ -875,8 +959,16 @@ impl RefreshEngine {
                             // Profiles survive a restart in a side table, but still ride the
                             // next token commit: a separate sealed write would invalidate a
                             // consumer's report_auth_failure version for the just-served token.
-                            match store.held_detected_plan(&id, &previous) {
-                                Ok(Some(plan)) => new_record.detected_plan = Some(plan),
+                            match store.held_claude_profile(&id, &previous) {
+                                Ok(Some(held)) => {
+                                    // The stored binding is checked when reading the held
+                                    // profile; check the person again before changing identity.
+                                    if held.identity.is_none_or(|identity| {
+                                        identity.observe(&mut new_record.identity).is_ok()
+                                    }) {
+                                        new_record.detected_plan = Some(held.plan);
+                                    }
+                                }
                                 Ok(None) => {}
                                 Err(error) => {
                                     eprintln!(
@@ -921,7 +1013,9 @@ impl RefreshEngine {
                     );
                 }
                 let record_version = new_record.record_version;
-                if let ("anthropic", Some(new_oauth)) = (adapter_name, new_record.oauth.as_ref()) {
+                if let ("anthropic", Some(new_oauth), ProfileAfterRefresh::Hold) =
+                    (adapter_name, new_record.oauth.as_ref(), profile)
+                {
                     let http = self.http.clone();
                     let store = self.store.clone();
                     let id = credential_id.to_owned();
@@ -930,21 +1024,30 @@ impl RefreshEngine {
                     #[cfg(test)]
                     let finished = Arc::clone(&self.plan_observation_finished);
                     tokio::spawn(async move {
-                        if let Ok(plan) =
-                            crate::plan_detection::fetch_anthropic_plan(&*http, access.expose())
-                                .await
+                        match crate::plan_detection::fetch_anthropic_profile(
+                            &*http,
+                            access.expose(),
+                        )
+                        .await
                         {
-                            let _ = tokio::task::spawn_blocking(move || {
-                                if let Err(error) = store.hold_detected_plan(
-                                    &id,
-                                    record_version,
-                                    &refresh_token_hash(access.expose()),
-                                    &identity,
-                                    &plan,
-                                ) {
-                                    eprintln!("credential vault: could not persist held detected plan: {error}");
+                            Ok(profile) => match profile.identity_for(&identity) {
+                                Ok(observed) => {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        if let Err(error) = store.hold_claude_profile(
+                                            &id, record_version, &refresh_token_hash(access.expose()),
+                                            &identity, &profile.plan, observed,
+                                        ) {
+                                            eprintln!("credential vault: could not persist held detected plan: {error}");
+                                        }
+                                    }).await;
                                 }
-                            }).await;
+                                Err(_) => {
+                                    warn_claude_profile(&id, "identity mismatch", None);
+                                }
+                            },
+                            Err(error) => {
+                                warn_claude_profile(&id, error.reason(), error.status());
+                            }
                         }
                         #[cfg(test)]
                         finished.notify_one();
@@ -1258,6 +1361,12 @@ fn log_refresh_failure_onset(credential_id: &str, error_kind: &'static str, onse
             "credential refresh started failing"
         );
     }
+}
+
+/// Profile diagnostics carry a fixed reason and optional HTTP status, never a body.
+pub fn warn_claude_profile(credential_id: &str, reason: &'static str, status: Option<u16>) {
+    let credential_id: String = credential_id.escape_debug().take(128).collect();
+    tracing::warn!(target: "claustrum.profile", credential_id = %credential_id, reason, status, "Claude profile observation failed");
 }
 
 fn now_ms() -> i64 {

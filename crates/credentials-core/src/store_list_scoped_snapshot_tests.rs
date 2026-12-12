@@ -166,6 +166,7 @@ fn list_scoped_opens_identity_only_for_read_and_fails_the_whole_read_on_bad_mate
         account_id: Some("account".into()),
         email: Some("account@example.test".into()),
         org_name: None,
+        ..Default::default()
     });
     store
         .create_audited("operator:identity", &record, AuditCtx::admin(AuditOp::Put))

@@ -1019,7 +1019,7 @@ fn login_identity(provider: &str, tokens: &LoginTokens) -> RecordIdentity {
     };
     // Account identity is display metadata. Anthropic sends it inline; OIDC
     // providers include it in the identity token.
-    RecordIdentity {
+    let mut identity = RecordIdentity {
         account_id: tokens
             .account
             .as_ref()
@@ -1034,7 +1034,20 @@ fn login_identity(provider: &str, tokens: &LoginTokens) -> RecordIdentity {
                 Some(claims.get("email")?.as_str()?.to_owned())
             }),
         org_name: tokens.organization.as_ref().and_then(|o| o.name.clone()),
+        ..Default::default()
+    };
+    if let Some(claude) = tokens
+        .account
+        .as_ref()
+        .filter(|_| provider == "anthropic")
+        .and_then(|account| {
+            let org = tokens.organization.as_ref()?.uuid.as_deref()?;
+            credentials_core::record::ClaudeOrgIdentity::from_uuids(account.uuid.as_deref()?, org)
+        })
+    {
+        claude.stamp(&mut identity);
     }
+    identity
 }
 
 pub(crate) fn api_key_record(key: String, account_id: Option<String>) -> VaultRecord {
@@ -1045,6 +1058,7 @@ pub(crate) fn api_key_record(key: String, account_id: Option<String>) -> VaultRe
             account_id: Some(account_id),
             email: None,
             org_name: None,
+            ..Default::default()
         }),
         None => record,
     }

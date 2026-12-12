@@ -772,6 +772,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
             account_id: Some(first_email.clone()),
             email: Some(first_email),
             org_name: None,
+            ..Default::default()
         });
     store
         .create("antigravity:google:replace", &first_record)
@@ -791,6 +792,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
             account_id: Some(second_email.clone()),
             email: Some(second_email.clone()),
             org_name: None,
+            ..Default::default()
         });
     apply(
         &store,

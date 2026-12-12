@@ -1748,6 +1748,7 @@ fn home_watch_candidates_open_active_and_needs_reauth_without_returning_secrets(
         account_id: Some("account".into()),
         email: None,
         org_name: Some("workspace".into()),
+        ..Default::default()
     });
     let oauth = record.oauth.as_mut().unwrap();
     oauth.access_token = "home-watch-private-access".to_string().into();
@@ -2348,6 +2349,7 @@ fn create_accepts_a_supplied_openai_identity_when_the_claim_agrees() {
         account_id: Some("acct-same".to_string()),
         email: Some("same@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
 
     store
@@ -2373,6 +2375,7 @@ fn create_refuses_a_supplied_openai_identity_when_the_claim_differs_without_writ
         account_id: Some("acct-supplied".to_string()),
         email: Some("supplied@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     let tip_before = store.audit_tip().expect("read initial audit tip");
 
@@ -2418,6 +2421,7 @@ fn create_accepts_a_supplied_identity_for_an_adapter_without_a_claim() {
         account_id: Some("acct-anthropic".to_string()),
         email: Some("anthropic@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
 
     store
@@ -2743,6 +2747,7 @@ fn unconditional_overwrite_preserves_existing_identity_when_openai_claim_agrees(
         account_id: Some("acct-original".to_string()),
         email: Some("original@example.com".to_string()),
         org_name: Some("Original Organization".to_string()),
+        ..Default::default()
     });
     store.create("oauth:openai", &existing).expect("create");
 
@@ -2771,6 +2776,7 @@ fn unconditional_overwrite_refuses_to_preserve_identity_for_a_different_openai_a
         account_id: Some("acct-retained".to_string()),
         email: Some("retained@example.com".to_string()),
         org_name: Some("Retained Organization".to_string()),
+        ..Default::default()
     });
     store.create("oauth:openai", &existing).expect("create");
     let before = store.get("oauth:openai").expect("read before replace");
@@ -2821,6 +2827,7 @@ fn unconditional_overwrite_preserves_identity_when_adapter_cannot_derive_an_acco
         account_id: Some("acct-retained".to_string()),
         email: Some("retained@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     store.create("oauth:anthropic", &existing).expect("create");
 
@@ -2848,6 +2855,7 @@ fn unconditional_overwrite_preserves_identity_when_openai_account_derivation_fai
         account_id: Some("acct-retained".to_string()),
         email: Some("retained@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     store.create("oauth:openai", &existing).expect("create");
     let mut incoming = openai_record("unused", b"opaque-new-token");
@@ -2876,11 +2884,13 @@ fn unconditional_overwrite_uses_explicit_identity_for_a_different_openai_account
         account_id: Some("acct-original".to_string()),
         email: Some("original@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     let incoming = openai_record("acct-replacement", b"new-token").with_identity(RecordIdentity {
         account_id: Some("acct-replacement".to_string()),
         email: Some("replacement@example.com".to_string()),
         org_name: Some("Replacement Organization".to_string()),
+        ..Default::default()
     });
     store.create("oauth:openai", &existing).expect("create");
 
@@ -2935,6 +2945,7 @@ fn unconditional_overwrite_can_clear_identity_for_a_different_openai_account() {
         account_id: Some("acct-original".to_string()),
         email: Some("original@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     store.create("oauth:openai", &existing).expect("create");
 
@@ -2963,6 +2974,7 @@ fn unconditional_overwrite_repairs_a_corrupt_record_without_inventing_identity()
         account_id: Some("acct-original".to_string()),
         email: Some("original@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     });
     store.create("oauth:anthropic", &existing).expect("create");
     store
@@ -3008,6 +3020,7 @@ fn identity_writes_reject_empty_and_control_character_account_ids() {
                 account_id: Some(String::new()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         )
@@ -3021,6 +3034,7 @@ fn identity_writes_reject_empty_and_control_character_account_ids() {
         account_id: Some("acct\u{0007}bad".to_string()),
         email: None,
         org_name: None,
+        ..Default::default()
     });
     let control = store
         .overwrite_unconditional_audited(
@@ -3070,6 +3084,7 @@ fn set_identity_reseals_same_oauth_material_and_audits_the_metadata_change() {
                 account_id: Some("acct-set".to_string()),
                 email: Some("set@example.com".to_string()),
                 org_name: Some("Set Organization".to_string()),
+                ..Default::default()
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         )
@@ -3134,6 +3149,7 @@ fn set_identity_allows_a_decryptable_needs_reauth_record() {
                 account_id: Some("acct-labelled".to_string()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         )
@@ -3168,6 +3184,7 @@ fn replacement_normalizes_a_legacy_email_only_identity() {
         account_id: None,
         email: Some("legacy@example.com".to_string()),
         org_name: None,
+        ..Default::default()
     };
     let blob = store
         .seal_record("oauth:anthropic", &legacy)
@@ -3233,6 +3250,7 @@ fn set_identity_returns_a_typed_corrupt_error_for_an_undecodable_envelope() {
                 account_id: Some("acct".to_string()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         ),
@@ -3264,6 +3282,7 @@ fn set_identity_returns_a_typed_decrypt_error_for_invalid_ciphertext() {
                 account_id: Some("acct".to_string()),
                 email: None,
                 org_name: None,
+                ..Default::default()
             },
             AuditCtx::admin(AuditOp::SetIdentity),
         ),

@@ -71,6 +71,7 @@ pub(super) fn login() -> VaultRecord {
         account_id: Some("account".into()),
         email: None,
         org_name: Some("workspace".into()),
+        ..Default::default()
     });
     record.detected_plan = Some(DetectedPlan {
         tier: Some("pro".into()),
@@ -322,6 +323,22 @@ fn projection_wire_has_only_inventory_fields_with_token_identity_and_plan_shapes
     assert!(wire[0]["detected_plan"].is_null());
     assert_eq!(wire[0]["state"], "needs_reauth");
     assert_eq!(wire[0]["provider_ids"], json!([]));
+}
+
+#[test]
+fn projection_wire_keeps_combined_account_without_component_fields() {
+    let mut row = watch_row();
+    let person = "11111111-2222-4333-8444-555555555555";
+    let org = "66666666-7777-4888-9999-000000000000";
+    let combined = format!("{person}:{org}");
+    row.identity.account_id = Some(combined.clone());
+    row.identity.person_id = Some(person.into());
+    row.identity.org_id = Some(org.into());
+    let wire = remote_watch_logins_wire(&[row]);
+    assert_eq!(
+        wire[0]["identity"],
+        json!({"account_id": combined, "org_name": "workspace"})
+    );
 }
 
 #[test]

@@ -139,7 +139,7 @@ fn clear_agent_ssh_state_tx(tx: &rusqlite::Transaction, id: &str) -> rusqlite::R
     Ok(())
 }
 
-fn same_record_account(old: &VaultRecord, new: &VaultRecord) -> bool {
+pub(super) fn same_record_account(old: &VaultRecord, new: &VaultRecord) -> bool {
     let is_claude = |record: &VaultRecord| {
         record.kind == CredentialKind::Oauth
             && record.refresh_adapter.as_deref() == Some(ANTHROPIC_ADAPTER)
@@ -151,7 +151,7 @@ fn same_record_account(old: &VaultRecord, new: &VaultRecord) -> bool {
     )
 }
 
-fn clear_plan_on_account_change_tx(
+pub(super) fn clear_plan_on_account_change_tx(
     tx: &rusqlite::Transaction,
     audit_key: &[u8; 32],
     id: &str,

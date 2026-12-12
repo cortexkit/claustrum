@@ -141,6 +141,7 @@ fn remote_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteRec
             account_id: row.get("account_id")?,
             email: row.get("email")?,
             org_name: row.get("org_name")?,
+            ..Default::default()
         },
         last_home_version: row.get::<_, i64>("last_home_version")? as u64,
         last_home_state,

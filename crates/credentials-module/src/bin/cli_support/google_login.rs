@@ -233,6 +233,7 @@ pub fn cmd_login(
             account_id: email.clone(),
             email,
             org_name: None,
+            ..Default::default()
         })
     };
 

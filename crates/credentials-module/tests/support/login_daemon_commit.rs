@@ -162,6 +162,39 @@ async fn claude_token_fallback_sample_is_recorded_through_login_watch() {
 }
 
 #[tokio::test]
+async fn claude_sign_in_stamps_organization_and_replacement_switches_it() {
+    const PERSON: &str = "aaaaaaaa-2222-4333-8444-555555555555";
+    const FIRST_ORG: &str = "bbbbbbbb-7777-4888-9999-000000000000";
+    const NEXT_ORG: &str = "cccccccc-7777-4888-9999-000000000000";
+    let tokens = |lifetime, org: &str| {
+        let mut tokens = oracle::anthropic_tokens(lifetime);
+        tokens["account"]["uuid"] = json!(PERSON.to_ascii_uppercase());
+        tokens["organization"]["uuid"] = json!(org.to_ascii_uppercase());
+        anthropic_reply(tokens)
+    };
+    let (rig, _) = anthropic_rig(
+        true,
+        vec![
+            tokens(31_536_000, FIRST_ORG),
+            anthropic_reply(oracle::anthropic_profile()),
+            tokens(28_800, NEXT_ORG),
+            anthropic_reply(oracle::anthropic_profile()),
+        ],
+    );
+    bind_desktop(&rig).await;
+    for (replace, org, long_lived) in [(false, FIRST_ORG, true), (true, NEXT_ORG, false)] {
+        let (event, _) = anthropic_sign_in(&rig, true, replace).await;
+        assert_eq!(event["event"], "done");
+        assert_eq!(event["identity"]["account_id"], format!("{PERSON}:{org}"));
+        assert_eq!(event["identity"]["person_id"], PERSON);
+        assert_eq!(event["identity"]["org_id"], org);
+        let stored = rig.store.get(ANTHROPIC_ID).unwrap();
+        assert_eq!(json!(stored.identity), event["identity"]);
+        assert_eq!(stored.is_long_lived(), long_lived);
+    }
+}
+
+#[tokio::test]
 async fn anthropic_daemon_sign_in_persists_the_grant_and_serves_only_the_access_token() {
     use crate::read_surface::{GetOutcome, GetParams};
     use credentials_core::store::mint_handle;

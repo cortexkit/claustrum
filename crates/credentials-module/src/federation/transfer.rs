@@ -323,6 +323,7 @@ fn validate_body(body: TransferBody, aad: &TransferAad) -> Result<ValidBody, &'s
         account_id: body.identity.account_id,
         email: body.identity.email,
         org_name: body.identity.org_name,
+        ..Default::default()
     };
     identity.validate().map_err(|_| "identity")?;
     let detected_plan = body.detected_plan.map(|plan| DetectedPlan {

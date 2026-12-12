@@ -1030,6 +1030,10 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     let mut unsupported_refresh = 0;
     for row in &rows {
         let id = &row.credential_id;
+        let claude_identity = match (&row.person_id, &row.org_id) {
+            (Some(person), Some(org)) => format!(" person={person} org={org}"),
+            _ => String::new(),
+        };
         if row.unservable_identity {
             println!(
                 "  {id:34} IDENTITY    email with no account_id: serves a label that \
@@ -1044,7 +1048,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
             }
             Usability::Stranded => {
                 println!(
-                    "  {id:34} oauth   {}  account={}  STRANDED: no access token and no refresh token",
+                    "  {id:34} oauth   {}  account={}{claude_identity}  STRANDED: no access token and no refresh token",
                     row.state,
                     row.account_id.as_deref().unwrap_or("none")
                 );
@@ -1135,7 +1139,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
                     None => "no expiry recorded".to_string(),
                 };
                 println!(
-                    "  {id:34} oauth   {}  account={}{}  {ttl}",
+                    "  {id:34} oauth   {}  account={}{}{claude_identity}  {ttl}",
                     row.state,
                     row.account_id.as_deref().unwrap_or("none"),
                     // Only when it says something the account id does not -- the scan

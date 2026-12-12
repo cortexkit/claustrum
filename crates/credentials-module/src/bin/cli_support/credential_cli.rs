@@ -631,6 +631,7 @@ pub(super) fn attach_import_identity(
             account_id: Some(account_id),
             email: requested_identity.email.or(imported_email),
             org_name: requested_identity.org_name,
+            ..Default::default()
         }),
         None => match imported_email {
             // THE EMAIL BECOMES THE ACCOUNT ID BECAUSE AN EMAIL-ONLY IDENTITY IS DROPPED.
@@ -650,6 +651,7 @@ pub(super) fn attach_import_identity(
                 account_id: Some(email.clone()),
                 email: Some(email),
                 org_name: None,
+                ..Default::default()
             }),
             None => record,
         },
@@ -719,6 +721,7 @@ pub(super) fn cmd_set_identity(global: &GlobalArgs, args: &[String]) -> Result<(
             account_id: requested.account_id,
             email: requested.email,
             org_name: requested.org_name,
+            ..Default::default()
         }
     };
     commit_admin(

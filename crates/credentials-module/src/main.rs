@@ -1007,7 +1007,6 @@ where
     // dangling refresh intents BEFORE accepting any request.
     let (surface, admin, login_sharing, (org_learner, plan_reader)) =
         build_surface(&ack, &config.module_id, config_path.clone()).await?;
-    let _plan_reader_guard = AbortOnDrop(tokio::spawn(plan_reader.run(started_at)));
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
@@ -1176,6 +1175,7 @@ where
     // Config-gate calls now use this connection too, with a bounded deadline in
     // their worker. They never occupy this reader while awaiting a reply, so probes
     // remain responsive and the supervisor still detects a silent half-open link.
+    let _plan_reader_guard = AbortOnDrop(plan_reader.spawn(started_at));
     loop {
         let frame = if let Some(frame) = deferred.pop_front() {
             Some(frame)
@@ -1469,7 +1469,6 @@ async fn build_surface(
     let http =
         Arc::new(ReqwestTransport::new().map_err(|e| ModuleError::Message(format!("http: {e}")))?);
     let org_learner = org_learner::Learner::new(Arc::clone(&store), http.clone());
-    let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&store), http.clone());
     let adapters = registered_refresh_adapters(kimi_device_id_file);
     // A remote record's home names its refresh adapter; this vault lists only one it
     // registers itself, so the remote read validates against exactly this set.
@@ -1477,7 +1476,8 @@ async fn build_surface(
         .iter()
         .map(|adapter| adapter.name().to_string())
         .collect();
-    let engine = Arc::new(RefreshEngine::new(store, adapters, http));
+    let engine = Arc::new(RefreshEngine::new(store, adapters, http.clone()));
+    let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&engine), http);
 
     // THE BOOT GATE: resolve every dangling intent before serving any read.
     //
@@ -6328,6 +6328,7 @@ mod tests {
                     account_id: Some("acct-1".into()),
                     email: None,
                     org_name: None,
+                    ..Default::default()
                 },
                 home_version: 3,
                 categories: vec!["llm-provider".into()],
@@ -13212,6 +13213,7 @@ mod tests {
                 account_id: Some("00000000-0000-4000-8000-000000000000".into()),
                 email: Some("consumer@example.invalid".into()),
                 org_name: Some("Example Org".into()),
+                ..Default::default()
             }),
             refresh_adapter: stored.refresh_adapter.map(str::to_string),
             provider_ids: stored
@@ -13681,6 +13683,8 @@ mod tests {
             credential_id: Some("oauth:example".into()),
             project_id: Some("example-project-000000".into()),
             account_id: Some("00000000-0000-4000-8000-000000000000".into()),
+            person_id: None,
+            org_id: None,
             email: Some("consumer@example.invalid".into()),
             org_name: Some("Example Org".into()),
             scoped_descriptor: None,
@@ -13710,6 +13714,8 @@ mod tests {
             credential_id: None,
             project_id: None,
             account_id: None,
+            person_id: None,
+            org_id: None,
             email: None,
             org_name: None,
             scoped_descriptor: None,
@@ -15389,6 +15395,7 @@ mod tests {
             account_id: Some("account-wire".to_string()),
             email: Some("wire@example.com".to_string()),
             org_name: Some("Wire Organization".to_string()),
+            ..Default::default()
         });
         store
             .create(populated_id, &populated_record)
@@ -16522,6 +16529,7 @@ mod tests {
                 account_id: Some("roster-account".to_string()),
                 email: Some("roster@example.invalid".to_string()),
                 org_name: Some("Roster Org".to_string()),
+                ..Default::default()
             })
     }
 
@@ -16832,6 +16840,7 @@ mod tests {
                     account_id: Some(account.to_string()),
                     email: None,
                     org_name: None,
+                    ..Default::default()
                 });
         store
             .create_audited(id, &record, AuditCtx::admin(AuditOp::Put))
@@ -23240,6 +23249,7 @@ mod tests {
             account_id: Some("anthropic-acct-uuid".to_string()),
             email: Some("op@example.com".to_string()),
             org_name: Some("op@example.com's Organization".to_string()),
+            ..Default::default()
         });
         store
             .create("oauth:anthropic:work", &record)
@@ -23346,6 +23356,7 @@ mod tests {
                     account_id: Some("acct-late".to_string()),
                     email: None,
                     org_name: None,
+                    ..Default::default()
                 },
                 AuditCtx::admin(AuditOp::SetIdentity),
             )
@@ -23649,6 +23660,8 @@ mod tests {
     ///             provider plan, plus the fixed provider family; never token fields
     ///   warn/info! OAuth refresh failure and recovery in the core engine: bounded escaped
     ///             credential id, fixed error kind or duration and attempt count only
+    ///   warn!     Claude profile failure in the core engine: bounded escaped credential id,
+    ///             fixed reason and optional HTTP status only
     ///   warn!     login-sharing config: path and resolver-redacted location/reason,
     ///             or fixed apply-failure text; never config bytes or parser messages
     ///   warn!     daemon lacks the config gate: fixed text only; no setting names or values
@@ -23936,6 +23949,7 @@ mod tests {
         let expected = vec![
             ("info".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, duration_ms, attempts = outage.attempts, \"credential refresh recovered\"".into()),
             ("warn".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, error_kind, \"credential refresh started failing\"".into()),
+            ("warn".into(), "target: \"claustrum.profile\", credential_id = %credential_id, reason, status, \"Claude profile observation failed\"".into()),
         ];
         let secret_read = format!("{}{}", ".expose", "(");
         let sites = refresh_sites(engine);

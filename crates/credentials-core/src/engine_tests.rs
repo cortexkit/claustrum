@@ -3052,16 +3052,22 @@ async fn anthropic_profile_lands_on_next_refresh_without_extra_version_bump() {
 
 #[tokio::test]
 async fn anthropic_profile_survives_restart_until_next_refresh_without_extra_version_bump() {
+    const PERSON: &str = "aaaaaaaa-2222-4333-8444-555555555555";
+    const ORGANIZATION: &str = "bbbbbbbb-7777-4888-9999-000000000000";
     let (_root, descriptor) = tmp_descriptor();
     let store = open_store(&descriptor, 196);
-    store
-        .create("oauth:anthropic", &anthropic_plan_record())
-        .unwrap();
+    let mut before = anthropic_plan_record();
+    before.identity.account_id = Some(PERSON.into());
+    store.create("oauth:anthropic", &before).unwrap();
+    let mut profile: serde_json::Value =
+        serde_json::from_slice(crate::plan_detection::tests::PROFILE).unwrap();
+    profile["account"] = serde_json::json!({"uuid": PERSON});
+    profile["organization"]["uuid"] = serde_json::json!(ORGANIZATION);
     let http = plan_http(
         vec![
             Ok(crate::refresh_adapters::HttpResponse {
                 status: 200,
-                body: crate::plan_detection::tests::PROFILE.to_vec(),
+                body: serde_json::to_vec(&profile).unwrap(),
             }),
             Err(RefreshError::Transport("offline".into())),
         ],
@@ -3078,7 +3084,8 @@ async fn anthropic_profile_survives_restart_until_next_refresh_without_extra_ver
     let first = engine.get("oauth:anthropic", None, true).await.unwrap();
     engine.wait_for_plan_observation_for_test().await;
     assert_eq!(first.record_version, 2);
-    assert_eq!(first.detected_plan, anthropic_plan_record().detected_plan);
+    assert_eq!(first.detected_plan, before.detected_plan);
+    assert_eq!(first.identity, before.identity);
     assert_eq!(engine.store().get("oauth:anthropic").unwrap(), first);
     assert_eq!(
         engine
@@ -3105,6 +3112,18 @@ async fn anthropic_profile_survives_restart_until_next_refresh_without_extra_ver
     let second = engine.get("oauth:anthropic", None, true).await.unwrap();
     engine.wait_for_plan_observation_for_test().await;
     assert_eq!(second.record_version, 3);
+    assert_eq!(
+        second.identity.account_id,
+        Some(format!("{PERSON}:{ORGANIZATION}"))
+    );
+    assert_eq!(second.identity.person_id.as_deref(), Some(PERSON));
+    assert_eq!(second.identity.org_id.as_deref(), Some(ORGANIZATION));
+    assert!(engine
+        .store()
+        .read_audit(None)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.op == "set_identity" && entry.actor == "vault"));
     assert_eq!(
         second.detected_plan.as_ref().unwrap().tier.as_deref(),
         Some("max_20x")

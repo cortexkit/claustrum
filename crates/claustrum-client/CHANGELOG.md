@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.3
+
+- Accepts `subc-client-rs` 0.50 as well (`>=0.47.3, <0.51`), so a module on 0.50
+  can pass its own `SubcConsumer` to this client. No API change.
+
+## 0.20.2
+
+- Accepts the `subc-protocol` 0.40, `subc-transport` 0.20 and `subc-client-rs` 0.49
+  line as well as the older one. No API change.
+
 ## 0.20.1
 
 - Accepts `subc-client-rs` 0.48 as well as 0.47 (`>=0.47.3, <0.49`), so a module on

@@ -571,6 +571,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "fal.ai",
+          "id": "apikey:fal",
+          "mode": "key",
+          "provider": "fal"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "FastRouter",
           "id": "apikey:fastrouter",
           "mode": "key",
@@ -1343,6 +1351,14 @@
           "id": "apikey:regolo-ai",
           "mode": "key",
           "provider": "regolo-ai"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Replicate",
+          "id": "apikey:replicate",
+          "mode": "key",
+          "provider": "replicate"
         },
         {
           "account_id": "none",

@@ -6,8 +6,7 @@ use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use credentials_core::catalog::{
-    default_provider_ids, ApiKeyProvider, AuthScheme, DeviceKind, ExchangeWire, KeyValidation,
-    LoginProvider,
+    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, KeyValidation, LoginProvider,
 };
 use credentials_core::credential_id::{parse_credential_id, valid_api_key_service_name};
 use credentials_core::device_flow::{
@@ -117,11 +116,8 @@ pub(crate) async fn probe_api_key(
     let Some(auth) = row.auth else {
         return ValidationOutcome::Warning("key check has no auth descriptor".to_string());
     };
-    let key_value = match auth.scheme {
-        AuthScheme::Bearer => format!("Bearer {key}"),
-        AuthScheme::Raw => key.to_string(),
-    };
-    let mut headers = vec![(auth.header, key_value.as_str())];
+    let key_value = auth.scheme.header_value(key);
+    let mut headers = vec![(auth.header, key_value.as_ref())];
     match &row.validation {
         KeyValidation::OpenAiChat { base_url, model } => {
             let url = format!("{}/chat/completions", base_url);

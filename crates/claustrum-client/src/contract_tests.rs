@@ -442,6 +442,39 @@ fn producer_get_scoped_decodes_omitted_and_null_descriptors_as_absent() {
 }
 
 #[test]
+fn provider_catalog_listing_keeps_rows_with_new_or_unknown_auth_schemes() {
+    let mut reply = producer_vector_reply("list-scoped-v2.json", "descriptor_presence");
+    let original = decode_list_scoped_reply(reply.clone()).unwrap();
+    assert_eq!(original.credentials.len(), 3);
+    assert!(original.undecodable_credentials.is_empty());
+    for (index, scheme) in ["key", "future-auth"].into_iter().enumerate() {
+        reply["result"]["credentials"][index]["auth"] =
+            json!({"header": "authorization", "scheme": scheme});
+    }
+    assert_eq!(decode_list_scoped_reply(reply).unwrap(), original);
+}
+
+#[test]
+fn producer_get_scoped_decodes_key_and_preserves_unsupported_auth_scheme() {
+    for (wire, scheme) in [
+        ("key", AuthScheme::Key),
+        ("future-auth", AuthScheme::Other("future-auth".into())),
+    ] {
+        let mut reply = producer_vector_reply("get-scoped-v1.json", "catalog_with_evidence");
+        reply["result"]["auth"]["scheme"] = json!(wire);
+        let decoded = decode_credential_reply(reply).unwrap();
+        assert_eq!(decoded.expose(), b"vector-test-key");
+        assert_eq!(
+            decoded.auth,
+            Some(AuthDescriptor {
+                header: "authorization".into(),
+                scheme,
+            })
+        );
+    }
+}
+
+#[test]
 fn producer_get_scoped_refuses_malformed_auth_hosts_and_invalid_key() {
     for (field, malformed) in [
         ("auth", json!([])),
@@ -449,10 +482,7 @@ fn producer_get_scoped_refuses_malformed_auth_hosts_and_invalid_key() {
         ("auth", json!({})),
         ("auth", json!({"header": 1, "scheme": "raw"})),
         ("auth", json!({"header": "authorization"})),
-        (
-            "auth",
-            json!({"header": "authorization", "scheme": "basic"}),
-        ),
+        ("auth", json!({"header": "authorization", "scheme": 42})),
         ("auth", json!({"header": "authorization", "scheme": null})),
         ("hosts", json!("api.openai.com")),
         ("hosts", json!([1])),

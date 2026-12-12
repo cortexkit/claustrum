@@ -928,6 +928,12 @@ crates/claustrum-providers/src/catalog/rows/services.rs INLINE_023 api.elevenlab
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_024 kling.ai
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_025 kling.ai
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_026 api-singapore.klingai.com
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_027 fal.ai
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_028 fal.ai
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_029 api.fal.ai
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_030 replicate.com
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_031 replicate.com
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_032 api.replicate.com
 crates/claustrum-providers/src/device_flow.rs INLINE_001 auth.openai.com
 crates/claustrum-providers/src/device_flow.rs INLINE_002 auth.openai.com
 crates/claustrum-providers/src/device_flow.rs INLINE_003 auth.openai.com

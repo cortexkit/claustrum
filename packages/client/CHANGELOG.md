@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.26.0
+
+- Served credential auth descriptors recognize `key` (the `Key ` header
+  prefix). Unknown strings decode as `{ other: string }` instead of rejecting
+  the response. Update exhaustive checks and do not use `other` to construct
+  an auth header. Scoped listings still do not expose auth descriptors.
+
 ## 0.25.0
 
 - `listScoped` rows carry optional `tokenEndsAtMs`: the end of a local long-lived

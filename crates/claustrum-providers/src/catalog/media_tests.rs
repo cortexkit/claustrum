@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn only_d_id_uses_basic_pair_key_entry() {
+    let rows: Vec<_> = API_KEY_PROVIDERS
+        .iter()
+        .filter(|row| row.entry == KeyEntry::BasicPair)
+        .map(|row| row.key)
+        .collect();
+    assert_eq!(rows, ["d-id"]);
+}
+
+#[test]
+fn basic_pair_entry_rejects_empty_parts_and_control_characters() {
+    let row = api_key_provider("d-id").unwrap();
+    for input in [
+        "no-colon",
+        ":password",
+        "user:",
+        "user:pass\0word",
+        "user:password\n",
+    ] {
+        assert!(row.key_for_storage(input).is_err());
+    }
+}
+
 macro_rules! checks_media_row {
     ($test:ident, $key:literal, $hosts:expr, $doc:literal, $header:literal, $scheme:ident, $check:expr) => {
         #[test]

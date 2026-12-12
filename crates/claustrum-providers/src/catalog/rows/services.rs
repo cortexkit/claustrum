@@ -15,6 +15,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:tavily",
         dashboard_url: "https://app.tavily.com/home",
         placeholder: "tvly-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "no known Tavily endpoint reliably rejects a bad key without cost, so a wrong key shows up on first use",
         },
@@ -36,6 +37,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:kagi",
         dashboard_url: "https://kagi.com/settings/api",
         placeholder: "KG_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "no known Kagi endpoint reliably rejects a bad key without cost, so a wrong key shows up on first use",
         },
@@ -57,6 +59,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:exa",
         dashboard_url: "https://dashboard.exa.ai/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "no known Exa endpoint reliably rejects a bad key without cost, so a wrong key shows up on first use",
         },
@@ -78,6 +81,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:parallel",
         dashboard_url: "https://platform.parallel.ai/settings?tab=api-keys",
         placeholder: "sk_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "no known Parallel endpoint reliably rejects a bad key without cost, so a wrong key shows up on first use",
         },
@@ -102,6 +106,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:brave",
         dashboard_url: "https://api-dashboard.search.brave.com/app/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Brave documents no distinct invalid-key response for its Search API",
         },
@@ -126,6 +131,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:firecrawl",
         dashboard_url: "https://www.firecrawl.dev/app/api-keys",
         placeholder: "fc-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::FirecrawlCreditUsage {
             url: "https://api.firecrawl.dev/v2/team/credit-usage",
         },
@@ -149,6 +155,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:jina",
         dashboard_url: "https://jina.ai/?sui=apikey",
         placeholder: "jina_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Jina's public API docs do not specify a distinct invalid-key response",
         },
@@ -173,6 +180,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:tinyfish",
         dashboard_url: "https://agent.tinyfish.ai/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::TinyFishWallet {
             url: "https://api.tinyfish.ai/v1/wallet",
         },
@@ -194,6 +202,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:searxng",
         dashboard_url: "https://docs.searxng.org/admin/settings/settings.html",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "SearXNG is self-hosted, so there is no shared endpoint to check a key against; a wrong key shows up on first use",
         },
@@ -214,6 +223,7 @@ pub(super) const SERVICES: &[ApiKeyProvider] = &[
         default_id: "apikey:elevenlabs",
         dashboard_url: "https://elevenlabs.io/app/settings/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.elevenlabs.io/v1/user",
             extra_headers: &[],
@@ -241,6 +251,7 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     default_id: "apikey:klingai",
     dashboard_url: "https://kling.ai/dev/api-key",
     placeholder: "API key",
+    entry: KeyEntry::AsPasted,
     validation: KeyValidation::GetEndpoint {
         url: "https://api-singapore.klingai.com/tasks?task_ids=999999999999999999",
         extra_headers: &[("content-type", "application/json")],
@@ -261,6 +272,7 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     default_id: "apikey:fal",
     dashboard_url: "https://fal.ai/dashboard/keys",
     placeholder: "API key",
+    entry: KeyEntry::AsPasted,
     // The standard fal.ai API key preset can read analytics. Request just one aggregate
     // count without running a model.
     // https://docs.fal.ai/platform-apis/v1/models/analytics
@@ -284,6 +296,7 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     default_id: "apikey:replicate",
     dashboard_url: "https://replicate.com/account/api-tokens",
     placeholder: "r8_...",
+    entry: KeyEntry::AsPasted,
     validation: KeyValidation::GetEndpoint {
         url: "https://api.replicate.com/v1/account",
         extra_headers: &[],

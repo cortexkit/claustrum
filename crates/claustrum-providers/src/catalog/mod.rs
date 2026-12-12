@@ -313,6 +313,14 @@ pub struct AccountIdPrompt {
     pub format: AccountIdFormat,
 }
 
+/// How login converts pasted dashboard input to the value stored in the vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEntry {
+    AsPasted,
+    /// Encode a plaintext username:password pair for HTTP Basic authentication.
+    BasicPair,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ApiKeyProvider {
     pub key: &'static str,
@@ -324,6 +332,7 @@ pub struct ApiKeyProvider {
     pub default_id: &'static str,
     pub dashboard_url: &'static str,
     pub placeholder: &'static str,
+    pub entry: KeyEntry,
     pub auth: Option<AuthDescriptor>,
     pub hosts: &'static [&'static str],
     /// Provider documentation for the key presentation and fixed receiving hosts.
@@ -1306,19 +1315,20 @@ pub fn api_key_provider_for_credential(id: &str) -> Option<&'static ApiKeyProvid
 impl ApiKeyProvider {
     /// Convert dashboard input to the value consumers use with the row's auth scheme.
     pub fn key_for_storage<'a>(&self, input: &'a str) -> Result<Cow<'a, str>, &'static str> {
-        if self.key != "d-id" {
-            return Ok(Cow::Borrowed(input));
+        match self.entry {
+            KeyEntry::AsPasted => Ok(Cow::Borrowed(input)),
+            KeyEntry::BasicPair => {
+                let pair = input.trim();
+                let has_both_parts = pair
+                    .split_once(':')
+                    .is_some_and(|(user, password)| !user.is_empty() && !password.is_empty());
+                if !has_both_parts || input.chars().any(char::is_control) {
+                    return Err("Paste the API key as username:password.");
+                }
+                use base64::{engine::general_purpose::STANDARD, Engine as _};
+                Ok(Cow::Owned(STANDARD.encode(pair)))
+            }
         }
-        // D-ID issues a plaintext pair; other Basic-auth providers can issue an
-        // already encoded credential. The Basic scheme itself only adds a prefix.
-        let pair = input.trim();
-        if !pair.split_once(':').is_some_and(|(user, password)| {
-            !user.is_empty() && !password.is_empty() && !pair.chars().any(char::is_control)
-        }) {
-            return Err("Paste the D-ID API key as username:password.");
-        }
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-        Ok(Cow::Owned(STANDARD.encode(pair)))
     }
 
     /// Send the catalog's status-only GET check, optionally capturing one response header.

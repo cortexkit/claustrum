@@ -22,6 +22,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:302ai",
         dashboard_url: "https://dash.302.ai/apis/list",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.302.ai/v1/models",
             extra_headers: &[],
@@ -45,6 +46,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:abacus",
         dashboard_url: "https://abacus.ai/app/route-llm-apis",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://routellm.abacus.ai/v1",
             model: "route-llm",
@@ -67,6 +69,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:above",
         dashboard_url: "https://above.dev/dashboard",
         placeholder: "sk-gw-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.above.dev/v1",
             model: "deepseek-v4.1-flash",
@@ -89,6 +92,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:agentrouter",
         dashboard_url: "https://ps.air-outer.com/console/token",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "AgentRouter answers 401 \"unauthorized client detected\" to requests from clients it does not recognise, with or without a key, so a check cannot tell a bad key from a good one",
         },
@@ -110,6 +114,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:agnes",
         dashboard_url: "https://agnes-ai.com",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://apihub.agnes-ai.com/v1",
             model: "agnes-3.0-flash",
@@ -132,6 +137,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:ai-router",
         dashboard_url: "https://ai-router.dev",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.ai-router.dev/models",
             extra_headers: &[],
@@ -155,6 +161,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:aihubmix",
         dashboard_url: "https://console.aihubmix.com/workspaces/default/keys",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://aihubmix.com/v1",
             model: "gpt-4o-mini",
@@ -177,6 +184,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:aimlapi",
         dashboard_url: "https://aimlapi.com/app/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.aimlapi.com/v2/billing",
             extra_headers: &[],
@@ -199,6 +207,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:ainetcafe",
         dashboard_url: "https://microquickjs.com",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://microquickjs.com/v1/models",
             extra_headers: &[],
@@ -220,6 +229,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:aixy",
         dashboard_url: "https://docs.aixy-gateway.com/quickstart",
         placeholder: "gak_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.aixy-gateway.com/v1/models",
             extra_headers: &[],
@@ -241,6 +251,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:aki-io",
         dashboard_url: "https://aki.io/admin/user",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://aki.io/openai/v1/models",
             extra_headers: &[],
@@ -264,6 +275,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba",
         dashboard_url: "https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
             extra_headers: &[],
@@ -286,6 +298,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba-cn",
         dashboard_url: "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
             extra_headers: &[],
@@ -309,6 +322,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba-coding-plan",
         dashboard_url: "https://modelstudio.console.alibabacloud.com/ap-southeast-1/subscription/coding-plan",
         placeholder: "sk-sp-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://coding-intl.dashscope.aliyuncs.com/v1",
             model: "qwen3.5-plus",
@@ -331,6 +345,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba-coding-plan-cn",
         dashboard_url: "https://bailian.console.aliyun.com/cn-beijing/subscription/coding-plan",
         placeholder: "sk-sp-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://coding.dashscope.aliyuncs.com/v1",
             model: "qwen3.5-plus",
@@ -352,6 +367,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba-token-plan",
         dashboard_url: "https://modelstudio.console.alibabacloud.com/subscription/token-plan/personal",
         placeholder: "sk-sp-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/models",
             extra_headers: &[],
@@ -373,6 +389,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:alibaba-token-plan-cn",
         dashboard_url: "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal",
         placeholder: "sk-sp-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models",
             extra_headers: &[],
@@ -395,6 +412,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:ambient",
         dashboard_url: "https://app.ambient.xyz/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.ambient.xyz/v1/assistants",
             extra_headers: &[],
@@ -417,6 +435,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:amd",
         dashboard_url: "https://developer.amd.com.cn/radeon/tokenfactory",
         placeholder: "rc-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://developer.amd.com.cn/radeon/api/v1/models",
             extra_headers: &[],
@@ -438,6 +457,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:anyapi",
         dashboard_url: "https://dash.anyapi.ai/?page=api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.anyapi.ai/v1/models",
             extra_headers: &[],
@@ -459,6 +479,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:arcee",
         dashboard_url: "https://platform.arcee.ai/api/api-keys",
         placeholder: "rcai-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.arcee.ai/api/v1/models",
             extra_headers: &[],
@@ -480,6 +501,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:auriko",
         dashboard_url: "https://auriko.ai/dashboard?tab=api-keys",
         placeholder: "ak_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.auriko.ai/v1/me",
             extra_headers: &[],
@@ -503,6 +525,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:bailing",
         dashboard_url: "https://chat.ant-ling.com/platform/api",
         placeholder: "API token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Ling's API host answered requests from outside China with an HTML block page, so no check has been confirmed to tell a bad key from a good one",
         },
@@ -524,6 +547,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:bee",
         dashboard_url: "https://workspace.bee.heossi.com/account/api-keys",
         placeholder: "bee_sk_live_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.bee.heossi.com/bee",
             model: "bee-cell",
@@ -546,6 +570,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:berget",
         dashboard_url: "https://console.berget.ai/api-keys",
         placeholder: "sk_ber_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.berget.ai/v1",
             model: "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
@@ -567,6 +592,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:blueclaw",
         dashboard_url: "https://portal.blueclaw.network/",
         placeholder: "bc_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://openai.blueclaw.network/v1/models",
             extra_headers: &[],
@@ -590,6 +616,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:bothub",
         dashboard_url: "https://bothub.ru/profile/for-developers",
         placeholder: "access token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://openai.bothub.chat/v1/models",
             extra_headers: &[],
@@ -613,6 +640,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:boundless",
         dashboard_url: "https://inference.boundless.network/settings/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.inference.boundless.network/v1/credits",
             extra_headers: &[],
@@ -637,6 +665,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:chutes",
         dashboard_url: "https://chutes.ai/app/settings/api-keys",
         placeholder: "cpk_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.chutes.ai/users/me",
             extra_headers: &[],
@@ -659,6 +688,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:claudinio",
         dashboard_url: "https://claudin.io/dashboard",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.claudin.io/v1/models",
             extra_headers: &[],
@@ -680,6 +710,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:cloudferro-sherlock",
         dashboard_url: "https://portal.cloudferro.com/en/sherlock",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api-sherlock.cloudferro.com/openai/v1/models",
             extra_headers: &[],
@@ -703,6 +734,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:cohere",
         dashboard_url: "https://dashboard.cohere.com/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.cohere.com/v1/models",
             extra_headers: &[],
@@ -725,6 +757,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:coralbricks",
         dashboard_url: "https://www.coralbricks.ai/api-keys",
         placeholder: "cb_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://inference.coralbricks.ai/v1/quota",
             extra_headers: &[],
@@ -747,6 +780,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:cortecs",
         dashboard_url: "https://cortecs.ai/userArea/console?tab=credentials",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.cortecs.ai/v1",
             model: "glm-5.3-flash",
@@ -770,6 +804,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:crossmodel",
         dashboard_url: "https://www.crossmodel.ai/docs/authentication",
         placeholder: "cm-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.crossmodel.ai/v1/models",
             extra_headers: &[],
@@ -793,6 +828,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:crusoe",
         dashboard_url: "https://console.crusoecloud.com/foundry/models",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.inference.crusoecloud.com/v1/models",
             extra_headers: &[],
@@ -816,6 +852,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:daoxe",
         dashboard_url: "https://daoxe.com/console",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.daoxe.com/v1/models",
             extra_headers: &[],
@@ -840,6 +877,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:digitalocean",
         dashboard_url: "https://cloud.digitalocean.com/model-studio/manage-keys",
         placeholder: "model access key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://inference.do-ai.run/v1/models",
             extra_headers: &[],
@@ -863,6 +901,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:dinference",
         dashboard_url: "https://panel.dinference.com/login",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.dinference.com/v1/models",
             extra_headers: &[],
@@ -886,6 +925,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:drun",
         dashboard_url: "https://console.d.run/",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "D.Run's API host reset connections from outside China during review, so no check has been confirmed to tell a bad key from a good one",
         },
@@ -908,6 +948,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:echo",
         dashboard_url: "https://echo.tracerml.ai/company?view=settings#api",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Echo's API paths include the key's workspace id, which the key alone does not reveal, so there is no request to check it with",
         },
@@ -930,6 +971,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:edenai",
         dashboard_url: "https://app.edenai.run/settings/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.edenai.run/v3",
             model: "openai/gpt-4o-mini",
@@ -952,6 +994,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:empiriolabs",
         dashboard_url: "https://platform.empiriolabs.ai",
         placeholder: "sk-empiriolabs-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.empiriolabs.ai/v1/account/usage?limit=1",
             extra_headers: &[],
@@ -975,6 +1018,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:engy",
         dashboard_url: "https://engy.ai/dashboard",
         placeholder: "sk-engy-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.engy.ai/v1",
             model: "glm-5.3-flash",
@@ -997,6 +1041,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:evroc",
         dashboard_url: "https://cloud.evroc.com/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://models.think.evroc.com/v1/models",
             extra_headers: &[],
@@ -1019,6 +1064,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:fastrouter",
         dashboard_url: "https://fastrouter.ai/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.fastrouter.ai/api/v1",
             model: "openai/gpt-4o-mini",
@@ -1044,6 +1090,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:freemodel",
         dashboard_url: "https://freemodel.dev/dashboard",
         placeholder: "fe_oa_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.freemodel.dev/v1",
             model: "gpt-6-luna",
@@ -1066,6 +1113,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:friendli",
         dashboard_url: "https://friendli.ai/suite/~/setting/keys",
         placeholder: "flp_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.friendli.ai/serverless/v1",
             model: "zai-org/GLM-5.3-Flash",
@@ -1088,6 +1136,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:frogbot",
         dashboard_url: "https://app.frogbot.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://app.frogbot.ai/api/v1/models",
             extra_headers: &[],
@@ -1112,6 +1161,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:google-vertex",
         dashboard_url: "https://console.cloud.google.com/agent-platform/studio/settings/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Vertex AI answered a bogus express-mode key with the same 401 it gives a call that takes no API keys at all, and its only documented express-mode requests are billed model calls, so no free check tells a bad key from a good one",
         },
@@ -1132,6 +1182,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:greenpt",
         dashboard_url: "https://account.greenpt.ai/api/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.greenpt.ai/v1/models",
             extra_headers: &[],
@@ -1154,6 +1205,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:helicone",
         dashboard_url: "https://us.helicone.ai/settings/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ai-gateway.helicone.ai",
             model: "gpt-4o-mini",
@@ -1176,6 +1228,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:hopper",
         dashboard_url: "https://withhopper.com/console/keys",
         placeholder: "sk_hopper_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.withhopper.com/v1/balance",
             extra_headers: &[],
@@ -1197,6 +1250,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:hpc-ai",
         dashboard_url: "https://www.hpc-ai.com/models-console/api-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.hpc-ai.com/inference/v1/models",
             extra_headers: &[],
@@ -1220,6 +1274,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:impossibl",
         dashboard_url: "https://impossibl.com/dashboard",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.impossibl.com/v1/requests?limit=1",
             extra_headers: &[],
@@ -1242,6 +1297,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:inceptron",
         dashboard_url: "https://console.inceptron.io",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.inceptron.io/v1",
             model: "zai-org/GLM-5.3-Flash",
@@ -1264,6 +1320,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:inco",
         dashboard_url: "https://platform.inco.ai/keys",
         placeholder: "sk-inco-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.inco.ai/v1",
             model: "glm-5.3-flash",
@@ -1286,6 +1343,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:infer",
         dashboard_url: "https://infer.flow7.org/docs",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://infer.flow7.org/v1/models",
             extra_headers: &[],
@@ -1309,6 +1367,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:inference",
         dashboard_url: "https://inference.net/dashboard/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.inference.net/v1",
             model: "llama-3.2-1b-instruct",
@@ -1332,6 +1391,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:inferx",
         dashboard_url: "https://model.inferx.net/login",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "InferX gives each key a tenant- and endpoint-specific base URL in its console, so a fixed check URL could refuse a good key",
         },
@@ -1354,6 +1414,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:infomaniak",
         dashboard_url: "https://manager.infomaniak.com/v3/ng/accounts/token/list",
         placeholder: "API token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.infomaniak.com/1/ai",
             extra_headers: &[],
@@ -1376,6 +1437,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:io-net",
         dashboard_url: "https://ai.io.net/ai/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.intelligence.io.solutions/api/v1",
             model: "meta-llama/Llama-3.3-70B-Instruct",
@@ -1398,6 +1460,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:iteracompute",
         dashboard_url: "https://iteracompute.com/console/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.iteracompute.com/v1",
             model: "Auto",
@@ -1419,6 +1482,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:jalapeno",
         dashboard_url: "https://www.jalapeno-cloud.ai/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.jalapeno-cloud.ai/v1",
             model: "DeepSeek-V4-Pro",
@@ -1440,6 +1504,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:jiekou",
         dashboard_url: "https://jiekou.vip/settings/key-management",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.jiekou.ai/openai/v1",
             model: "deepseek/deepseek-r1",
@@ -1461,6 +1526,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:kenari",
         dashboard_url: "https://kenari.id/login",
         placeholder: "kn-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://kenari.id/v1",
             model: "step-3-7-flash:free",
@@ -1482,6 +1548,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:kilo",
         dashboard_url: "https://app.kilo.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ai-gateway.kilo.ai/api/v1",
             model: "kilo-auto/free",
@@ -1503,6 +1570,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:kimi-code-plan-cn",
         dashboard_url: "https://www.kimi.com/code/console",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.kimi.com/coding/v1/models",
             extra_headers: &[],
@@ -1524,6 +1592,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:klokintegration",
         dashboard_url: "https://klokintegration.se",
         placeholder: "API token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ai.klok.ipaas.se/proxy/kloker-key/v1",
             model: "Kloker",
@@ -1545,6 +1614,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:kosmik",
         dashboard_url: "https://api.koscompute.com/docs/overview/quickstart/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.koscompute.com/v1",
             model: "qwen/qwen3.8-27b",
@@ -1566,6 +1636,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:liquid",
         dashboard_url: "https://inference.ai.exchange/docs/quickstart",
         placeholder: "sk-liquid-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://router.inference.ai.exchange/v1",
             model: "gpt-oss-120b",
@@ -1587,6 +1658,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:llmgateway",
         dashboard_url: "https://docs.llmgateway.io/features/api-keys",
         placeholder: "llmgtwy_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.llmgateway.io/v1/key",
             extra_headers: &[],
@@ -1610,6 +1682,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:llmgateway-providers",
         dashboard_url: "https://docs.llmgateway.io/features/api-keys",
         placeholder: "llmgtwy_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.llmgateway.io/v1/key",
             extra_headers: &[],
@@ -1631,6 +1704,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:llmtr",
         dashboard_url: "https://llmtr.com/docs/en/api-keys/",
         placeholder: "llmtr-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://llmtr.com/v1",
             model: "openai/gpt-6-luna",
@@ -1652,6 +1726,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:longcat",
         dashboard_url: "https://longcat.chat/platform/api_keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.longcat.chat/openai/v1",
             model: "LongCat-2.5",
@@ -1673,6 +1748,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:lowrouter",
         dashboard_url: "https://lowrouter.ai/app/keys",
         placeholder: "sk-lr-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.lowrouter.ai/v1",
             model: "auto/mistralai/mistral-large-2512",
@@ -1694,6 +1770,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:lucidquery",
         dashboard_url: "https://lucidquery.com/dashboard/keys",
         placeholder: "sk_lucidquery_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.lucidquery.com/v1",
             model: "lucidquery-agi-01-swift",
@@ -1715,6 +1792,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:meganova",
         dashboard_url: "https://console.meganova.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.meganova.ai/v1",
             model: "meganova-ai/manta-mini-1.0",
@@ -1737,6 +1815,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:melious",
         dashboard_url: "https://melious.ai/account/api/keys",
         placeholder: "sk-mel-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.melious.ai/v1",
             model: "qwen3.6-35b-a3b",
@@ -1758,6 +1837,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:merge-gateway",
         dashboard_url: "https://gateway.merge.dev/api-keys",
         placeholder: "mg_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api-gateway.merge.dev/v1/models",
             extra_headers: &[],
@@ -1779,6 +1859,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:minimax",
         dashboard_url: "https://platform.minimax.io/user-center/basic-information/interface-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.minimax.io/v1/models",
             extra_headers: &[],
@@ -1800,6 +1881,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:minimax-cn",
         dashboard_url: "https://platform.minimax.cn/user-center/basic-information/interface-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.minimax.cn/v1/models",
             extra_headers: &[],
@@ -1821,6 +1903,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:mixlayer",
         dashboard_url: "https://console.mixlayer.com/app/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://mixlayer.ai/v1/models",
             extra_headers: &[],
@@ -1842,6 +1925,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:moark",
         dashboard_url: "https://moark.com/dashboard/tokens",
         placeholder: "Access token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.moark.com/v1",
             model: "DeepSeek-R1",
@@ -1863,6 +1947,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:model-oracle-ai",
         dashboard_url: "https://app.modeloracle.com/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.modeloracle.com/api/v1",
             model: "auto",
@@ -1884,6 +1969,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:modular",
         dashboard_url: "https://console.modular.com/api_keys",
         placeholder: "sk-mod-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.modular.com/v1",
             model: "minimax/minimax-m3",
@@ -1905,6 +1991,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:moonshotai-cn",
         dashboard_url: "https://platform.kimi.com/console/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.moonshot.cn/v1/models",
             extra_headers: &[],
@@ -1926,6 +2013,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:morph",
         dashboard_url: "https://www.morphllm.com/dashboard/api-keys",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.morphllm.com/v1",
             model: "morph-glm53-744b",
@@ -1947,6 +2035,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:munito",
         dashboard_url: "https://console.munito.ai/keys",
         placeholder: "munitoai_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.munito.ai/inference/v1/models",
             extra_headers: &[],
@@ -1968,6 +2057,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:munito-eu",
         dashboard_url: "https://console.munito.ai/keys",
         placeholder: "munitoai_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.eu.munito.ai/inference/v1/models",
             extra_headers: &[],
@@ -1989,6 +2079,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:nan",
         dashboard_url: "https://cloud.nan.builders/",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.nan.builders/v1/models",
             extra_headers: &[],
@@ -2010,6 +2101,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:nearai",
         dashboard_url: "https://cloud.near.ai/dashboard/organizations",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://cloud-api.near.ai/v1/attestation/report",
             extra_headers: &[],
@@ -2031,6 +2123,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:nebius",
         dashboard_url: "https://tokenfactory.nebius.com/project/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.tokenfactory.nebius.com/v1/models",
             extra_headers: &[],
@@ -2052,6 +2145,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:neuralwatt",
         dashboard_url: "https://portal.neuralwatt.com",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.neuralwatt.com/v1",
             model: "glm-5.3",
@@ -2073,6 +2167,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:ofox",
         dashboard_url: "https://app.ofox.ai/manage/api-keys",
         placeholder: "sk-of-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.ofox.ai/v1/user/balance",
             extra_headers: &[],
@@ -2094,6 +2189,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:opper",
         dashboard_url: "https://platform.opper.ai/settings/api-keys",
         placeholder: "op-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.opper.ai/v3/compat/models",
             extra_headers: &[],
@@ -2115,6 +2211,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:orcarouter",
         dashboard_url: "https://www.orcarouter.ai/console",
         placeholder: "sk-orca-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.orcarouter.ai/v1/models",
             extra_headers: &[],
@@ -2136,6 +2233,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:ovhcloud",
         dashboard_url: "https://www.ovh.com/manager/",
         placeholder: "Access token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
             model: "Qwen3Guard-Gen-0.6B",
@@ -2157,6 +2255,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:pareto",
         dashboard_url: "https://paretoinference.com/dashboard",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.paretoinference.com/v1",
             model: "z-ai/glm-5.3-flash",
@@ -2178,6 +2277,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:pendra",
         dashboard_url: "https://console.pendra.ai",
         placeholder: "pdr_sk_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.pendra.ai/api/v1/models",
             extra_headers: &[],
@@ -2199,6 +2299,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:perplexity-agent",
         dashboard_url: "https://console.perplexity.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         // All Perplexity APIs share a key; Orchestrator accepts the supported chat probe.
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.perplexity.ai/orchestrator/v1",
@@ -2221,6 +2322,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:pioneer",
         dashboard_url: "https://agent.fastino.ai",
         placeholder: "fast_sk_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.fastino.ai/v1/model-status/fastino/gliner2.5-multi-v1",
             extra_headers: &[],
@@ -2242,6 +2344,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:poe",
         dashboard_url: "https://poe.com/api/keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.poe.com/v1",
             model: "Claude-Sonnet-4.6",
@@ -2263,6 +2366,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:prime",
         dashboard_url: "https://app.primeintellect.ai/dashboard/tokens",
         placeholder: "API key with Inference permission",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.pinference.ai/api/v1/models",
             extra_headers: &[],
@@ -2284,6 +2388,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:privatemode-ai",
         dashboard_url: "https://portal.privatemode.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://proxyless-api.privatemode.ai/v1",
             model: "glm-latest",
@@ -2305,6 +2410,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:qiniu-ai",
         dashboard_url: "https://portal.qiniu.com/ai-inference/api-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.qnaigc.com/v1",
             model: "deepseek-v3",
@@ -2326,6 +2432,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:reflection",
         dashboard_url: "https://platform.reflection.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.reflection.ai/openai/v1/models",
             extra_headers: &[],
@@ -2347,6 +2454,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:requesty",
         dashboard_url: "https://app.requesty.ai/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://router.requesty.ai/v1/models",
             extra_headers: &[],
@@ -2368,6 +2476,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:runinfra",
         dashboard_url: "https://runinfra.ai/settings/api-keys",
         placeholder: "Workspace API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.runinfra.ai/v1/models",
             extra_headers: &[],
@@ -2389,6 +2498,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:salad-cloud",
         dashboard_url: "https://portal.salad.com",
         placeholder: "AI Gateway key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ai.salad.cloud/v1",
             model: "qwen3.6-35b-a3b",
@@ -2410,6 +2520,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:sambanova",
         dashboard_url: "https://cloud.sambanova.ai/apis",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.sambanova.ai/v1",
             model: "Meta-Llama-3.3-70B-Instruct",
@@ -2431,6 +2542,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:sarvam",
         dashboard_url: "https://indus.sarvam.ai/key-management?ref=docs",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.sarvam.ai/v1",
             model: "sarvam-105b",
@@ -2452,6 +2564,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:standardcompute",
         dashboard_url: "https://standardcompute.com/dashboard/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.stdcmpt.com/v1/models",
             extra_headers: &[],
@@ -2473,6 +2586,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:stepfun-cn",
         dashboard_url: "https://platform.stepfun.com/interface-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.stepfun.com/v1",
             model: "step-5-preview",
@@ -2494,6 +2608,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:stepfun-ai-step-plan",
         dashboard_url: "https://platform.stepfun.ai/interface-key",
         placeholder: "API key with Step Plan subscription",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.stepfun.ai/step_plan/v1",
             model: "step-5-preview",
@@ -2515,6 +2630,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:stepfun-step-plan",
         dashboard_url: "https://platform.stepfun.com/interface-key",
         placeholder: "API key with Step Plan subscription",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.stepfun.com/step_plan/v1",
             model: "step-5-preview",
@@ -2536,6 +2652,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:subconscious",
         dashboard_url: "https://subconscious.dev/platform/api-keys",
         placeholder: "sk-gw-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.subconscious.dev/v1/models",
             extra_headers: &[],
@@ -2557,6 +2674,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:submodel",
         dashboard_url: "https://maas.submodel.ai/",
         placeholder: "InstaGen Access Key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://maas.clawplay.world/v1",
             model: "MiniMax-M2.7",
@@ -2578,6 +2696,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:tempr",
         dashboard_url: "https://portal.temprhq.io/gateway/keys",
         placeholder: "tvk_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.temprhq.io/v1/models",
             extra_headers: &[],
@@ -2599,6 +2718,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:tensorx",
         dashboard_url: "https://app.tensorx.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.tensorx.ai/v1",
             model: "z-ai/glm-5.2",
@@ -2620,6 +2740,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:the-grid-ai",
         dashboard_url: "https://app.thegrid.ai/profile/api-keys",
         placeholder: "Consumption API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.thegrid.ai/v1/diagnostics",
             extra_headers: &[],
@@ -2641,6 +2762,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:thinkingmachines",
         dashboard_url: "https://tinker.thinkingmachines.ai/keys?new_key=true",
         placeholder: "Tinker API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::AnthropicMessages {
             base_url: "https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api",
             model: "thinkingmachines/Inkling",
@@ -2662,6 +2784,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:tinfoil",
         dashboard_url: "https://tinfoil.sh/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://inference.tinfoil.sh/v1",
             model: "gpt-oss-120b",
@@ -2683,6 +2806,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:tokengo",
         dashboard_url: "https://dashboard.tokengo.com",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.thorbase.com/v1",
             model: "gpt-4o-mini",
@@ -2704,6 +2828,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:trustedrouter",
         dashboard_url: "https://trustedrouter.com/console/api-keys",
         placeholder: "Inference API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.trustedrouter.com/v1/key",
             extra_headers: &[],
@@ -2725,6 +2850,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:unorouter",
         dashboard_url: "https://unorouter.com/",
         placeholder: "API key from the Tokens page",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.unorouter.com/api/usage/token/",
             extra_headers: &[],
@@ -2746,6 +2872,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:upstage",
         dashboard_url: "https://console.upstage.ai/api-keys",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.upstage.ai/v1",
             model: "solar-pro4",
@@ -2767,6 +2894,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:vivgrid",
         dashboard_url: "https://console.vivgrid.com",
         placeholder: "viv-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.vivgrid.com/v1",
             model: "gpt-6-astra",
@@ -2788,6 +2916,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:volcengine",
         dashboard_url: "https://ark.volcengine.com/region:cn-beijing/apiKey",
         placeholder: "Ark API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ark.cn-beijing.volces.com/api/v3",
             model: "doubao-seed-2-1-pro-260915",
@@ -2809,6 +2938,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:voyage",
         dashboard_url: "https://dashboard.voyageai.com/",
         placeholder: "pa-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::PostForInvalidKey {
             url: "https://api.voyageai.com/v1/embeddings",
             // An empty input is rejected before authentication; an unknown model
@@ -2832,6 +2962,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:vultr",
         dashboard_url: "https://console.vultr.com/inference/",
         placeholder: "Inference API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.vultrinference.com/v1",
             model: "deepseek-v4.1-flash-1017",
@@ -2853,6 +2984,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:wallaby",
         dashboard_url: "https://api.wallabytoken.com/keys",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.wallabytoken.com/v1/models",
             extra_headers: &[],
@@ -2874,6 +3006,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:wally",
         dashboard_url: "https://console.runanywhere.ai/",
         placeholder: "sk-runa-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://inference.runanywhere.ai/v1/models",
             extra_headers: &[],
@@ -2895,6 +3028,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:wandb",
         dashboard_url: "https://forge.coreweave.com/settings",
         placeholder: "CoreWeave Forge API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.inference.wandb.ai/v1/models",
             extra_headers: &[],
@@ -2916,6 +3050,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:xiaomi",
         dashboard_url: "https://platform.xiaomimimo.com/#/console/api-keys",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.xiaomimimo.com/v1/models",
             extra_headers: &[],
@@ -2937,6 +3072,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:xpersona",
         dashboard_url: "https://www.xpersona.co/docs",
         placeholder: "xp_...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://www.xpersona.co/v1/usage",
             extra_headers: &[],
@@ -2958,6 +3094,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:zai-api",
         dashboard_url: "https://z.ai/manage-apikey/apikey-list",
         placeholder: "Standard API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://api.z.ai/api/paas/v4",
             model: "glm-5.3",
@@ -2979,6 +3116,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:zeldoc",
         dashboard_url: "https://docs.zeldoc.ai/connect-opencode#generate-an-api-key",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://api.zeldoc.ai/v1/models",
             extra_headers: &[],
@@ -3000,6 +3138,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:zenifra",
         dashboard_url: "https://docs.zenifra.com/en/docs/ai/get-started",
         placeholder: "On-demand AI inference key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ai.zenifra.com/v1",
             model: "zenifra/qwen3.8-flash",
@@ -3021,6 +3160,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:zhipuai",
         dashboard_url: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
         placeholder: "Model-standard API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://open.bigmodel.cn/api/paas/v4",
             model: "glm-5.3",
@@ -3042,6 +3182,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:modelis",
         dashboard_url: "https://modelishub.com/pricing",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Modelis returned gateway errors to key checks at https://modelishub.com/v1, so the key will be checked on first use",
         },
@@ -3062,6 +3203,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:modelscope",
         dashboard_url: "https://modelscope.cn/docs/model-service/API-Inference/intro",
         placeholder: "Access token",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "ModelScope's model list at https://api-inference.modelscope.cn/v1/models accepts a bogus key, so the key will be checked on first use",
         },
@@ -3082,6 +3224,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:poolside",
         dashboard_url: "https://platform.poolside.ai",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Poolside's hosted inference endpoint failed TLS during key checks, so the key will be checked on first use",
         },
@@ -3102,6 +3245,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:regolo-ai",
         dashboard_url: "https://docs.regolo.ai/getting-started/quick-start/",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Regolo AI blocked key checks with an administrative HTML 403 rather than an authentication error, so the key will be checked on first use",
         },
@@ -3122,6 +3266,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:scaleway",
         dashboard_url: "https://www.scaleway.com/en/docs/generative-apis/api-cli/using-generative-apis/",
         placeholder: "Secret API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Scaleway's model list at https://api.scaleway.ai/v1/models returned an insufficient-permissions 403 rather than an invalid-key refusal, so the key will be checked on first use",
         },
@@ -3142,6 +3287,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:sensenova",
         dashboard_url: "https://platform.sensenova.cn/docs",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://token.sensenova.cn/v1/models",
             extra_headers: &[],
@@ -3163,6 +3309,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:stackit",
         dashboard_url: "https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models",
         placeholder: "API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "STACKIT returned empty 403 responses to key checks rather than an authentication-specific refusal, so the key will be checked on first use",
         },
@@ -3183,6 +3330,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:vancine",
         dashboard_url: "https://vancine.com/docs",
         placeholder: "sk-...",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::GetEndpoint {
             url: "https://vancine.com/v1/models",
             extra_headers: &[],
@@ -3204,6 +3352,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:volcengine-coding-plan",
         dashboard_url: "https://www.volcengine.com/docs/82379/1928261",
         placeholder: "Ark Coding Plan API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::Unvalidated {
             reason: "Volcengine documents https://ark.cn-beijing.volces.com/api/coding/v3 for Coding Plan but no reliable free key check; an ordinary Ark check could bill outside the plan, so the key will be checked on first use",
         },
@@ -3227,6 +3376,7 @@ pub(super) const NOVEMBER: &[ApiKeyProvider] = &[
         default_id: "apikey:byteplus",
         dashboard_url: "https://ai.byteplus.com/ark/region:ap-southeast-1/apiKey",
         placeholder: "Ark API key",
+        entry: KeyEntry::AsPasted,
         validation: KeyValidation::OpenAiChat {
             base_url: "https://ark.ap-southeast.bytepluses.com/api/v3",
             model: "seed-2-0-lite-260228",

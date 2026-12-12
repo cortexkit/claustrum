@@ -18,10 +18,15 @@ fn basic_pair_entry_rejects_empty_parts_and_control_characters() {
         ":password",
         "user:",
         "user:pass\0word",
-        "user:password\n",
+        "user:pass\nword",
     ] {
         assert!(row.key_for_storage(input).is_err());
     }
+    // Surrounding whitespace, such as a pasted line's newline, is trimmed before encoding.
+    assert_eq!(
+        row.key_for_storage("user:password\n").unwrap(),
+        row.key_for_storage("user:password").unwrap()
+    );
 }
 
 macro_rules! checks_media_row {

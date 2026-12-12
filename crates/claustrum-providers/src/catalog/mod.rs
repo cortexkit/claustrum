@@ -1322,7 +1322,7 @@ impl ApiKeyProvider {
                 let has_both_parts = pair
                     .split_once(':')
                     .is_some_and(|(user, password)| !user.is_empty() && !password.is_empty());
-                if !has_both_parts || input.chars().any(char::is_control) {
+                if !has_both_parts || pair.chars().any(char::is_control) {
                     return Err("Paste the API key as username:password.");
                 }
                 use base64::{engine::general_purpose::STANDARD, Engine as _};

@@ -353,54 +353,7 @@ pub struct ApiKeyProvider {
 /// Rows waiting for a decision about their published Fusiform provider id, or for that id
 /// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
-pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[
-    ("bfl", "pending_fusiform_decision"),
-    ("stability", "pending_fusiform_decision"),
-    ("recraft", "pending_fusiform_decision"),
-    ("leonardo", "pending_fusiform_decision"),
-    ("krea", "pending_fusiform_decision"),
-    ("freepik", "pending_fusiform_decision"),
-    ("photoroom", "pending_fusiform_decision"),
-    ("runway", "pending_fusiform_decision"),
-    ("luma", "pending_fusiform_decision"),
-    ("pika", "pending_fusiform_decision"),
-    ("hedra", "pending_fusiform_decision"),
-    ("heygen", "pending_fusiform_decision"),
-    ("d-id", "pending_fusiform_decision"),
-    ("synthesia", "pending_fusiform_decision"),
-    ("tavus", "pending_fusiform_decision"),
-    ("pixverse", "pending_fusiform_decision"),
-    ("vidu", "pending_fusiform_decision"),
-    ("higgsfield", "pending_fusiform_decision"),
-    ("ltx", "pending_fusiform_decision"),
-    ("sync", "pending_fusiform_decision"),
-    ("wavespeed", "pending_fusiform_decision"),
-    ("segmind", "pending_fusiform_decision"),
-    ("runware", "pending_fusiform_decision"),
-    ("cartesia", "pending_fusiform_decision"),
-    ("deepgram", "pending_fusiform_decision"),
-    ("assemblyai", "pending_fusiform_decision"),
-    ("speechmatics", "pending_fusiform_decision"),
-    ("revai", "pending_fusiform_decision"),
-    ("gladia", "pending_fusiform_decision"),
-    ("soniox", "pending_fusiform_decision"),
-    ("resemble", "pending_fusiform_decision"),
-    ("fish-audio", "pending_fusiform_decision"),
-    ("murf", "pending_fusiform_decision"),
-    ("inworld", "pending_fusiform_decision"),
-    ("rime", "pending_fusiform_decision"),
-    ("speechify", "pending_fusiform_decision"),
-    ("topaz", "pending_fusiform_decision"),
-    ("removebg", "pending_fusiform_decision"),
-    ("bria", "pending_fusiform_decision"),
-    ("mureka", "pending_fusiform_decision"),
-    ("beatoven", "pending_fusiform_decision"),
-    ("soundverse", "pending_fusiform_decision"),
-    ("soundraw", "pending_fusiform_decision"),
-    ("loudly", "pending_fusiform_decision"),
-    ("ideogram", "pending_fusiform_decision"),
-    ("wellsaid", "pending_fusiform_decision"),
-];
+pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1848,6 +1801,74 @@ mod tests {
     }
 
     #[test]
+    fn media_rows_match_their_published_fusiform_offerings() {
+        let providers = crate::fusiform_providers::fusiform_providers();
+        // Each media row carries its same-named published Fusiform id, so the
+        // routing gate resolves the row's own id to itself. The display name is
+        // the vendor's own name, except where people know the product by another
+        // name: FLUX, LTX and Magnific stay as search aids.
+        for (key, name, display_name) in [
+            ("bfl", "Black Forest Labs", "Black Forest Labs (FLUX)"),
+            ("stability", "Stability AI", "Stability AI"),
+            ("recraft", "Recraft", "Recraft"),
+            ("leonardo", "Leonardo.Ai", "Leonardo.Ai"),
+            ("krea", "Krea", "Krea"),
+            ("freepik", "Magnific", "Freepik (Magnific)"),
+            ("photoroom", "Photoroom", "Photoroom"),
+            ("runway", "Runway", "Runway"),
+            ("luma", "Luma", "Luma"),
+            ("pika", "Pika", "Pika"),
+            ("hedra", "Hedra", "Hedra"),
+            ("heygen", "HeyGen", "HeyGen"),
+            ("d-id", "D-ID", "D-ID"),
+            ("synthesia", "Synthesia", "Synthesia"),
+            ("tavus", "Tavus", "Tavus"),
+            ("pixverse", "PixVerse", "PixVerse"),
+            ("vidu", "Vidu", "Vidu"),
+            ("higgsfield", "Higgsfield", "Higgsfield"),
+            ("ltx", "Lightricks", "Lightricks (LTX)"),
+            ("sync", "Sync Labs", "Sync Labs"),
+            ("wavespeed", "WaveSpeedAI", "WaveSpeedAI"),
+            ("segmind", "Segmind", "Segmind"),
+            ("runware", "Runware", "Runware"),
+            ("cartesia", "Cartesia", "Cartesia"),
+            ("deepgram", "Deepgram", "Deepgram"),
+            ("assemblyai", "AssemblyAI", "AssemblyAI"),
+            ("speechmatics", "Speechmatics", "Speechmatics"),
+            ("revai", "Rev AI", "Rev AI"),
+            ("gladia", "Gladia", "Gladia"),
+            ("soniox", "Soniox", "Soniox"),
+            ("resemble", "Resemble AI", "Resemble AI"),
+            ("fish-audio", "Fish Audio", "Fish Audio"),
+            ("murf", "Murf", "Murf"),
+            ("inworld", "Inworld", "Inworld"),
+            ("rime", "Rime", "Rime"),
+            ("speechify", "Speechify", "Speechify"),
+            ("topaz", "Topaz Labs", "Topaz Labs"),
+            ("removebg", "remove.bg", "remove.bg"),
+            ("bria", "Bria", "Bria"),
+            ("mureka", "Mureka", "Mureka"),
+            ("beatoven", "Beatoven.ai", "Beatoven.ai"),
+            ("soundverse", "Soundverse", "Soundverse"),
+            ("soundraw", "SOUNDRAW", "SOUNDRAW"),
+            ("loudly", "Loudly", "Loudly"),
+            ("ideogram", "Ideogram", "Ideogram"),
+            ("wellsaid", "WellSaid Labs", "WellSaid Labs"),
+        ] {
+            let row = api_key_provider(key).unwrap();
+            assert_eq!(row.fusiform_provider_id, Some(key), "{key}");
+            assert_eq!(row.default_provider_ids, [key], "{key}");
+            let published = providers
+                .iter()
+                .find(|provider| provider.id == key)
+                .unwrap();
+            assert_eq!(published.name, name, "{key}");
+            assert_eq!(published.source, "hand_kept", "{key}");
+            assert_eq!(row.display_name, display_name, "{key}");
+        }
+    }
+
+    #[test]
     fn api_key_fusiform_ids_match_offering_host_domains() {
         fn provider_domain(host: &str) -> &str {
             let Some(subdomains) = host.rsplitn(3, '.').nth(2) else {
@@ -2008,6 +2029,18 @@ mod tests {
             ("runinfra", "RunInfra moved its docs to rightnowai.co; keys still go to api.runinfra.ai"),
             ("wandb", "W&B inference docs moved to CoreWeave; keys still go to api.inference.wandb.ai"),
             ("gnani", "Gnani documents its Evon API on gnani.ai; keys go to api.vachana.ai"),
+            (
+                "tavus",
+                "Tavus documents its API on docs.tavus.io; keys go to tavusapi.com",
+            ),
+            (
+                "bria",
+                "Bria documents its API on docs.bria.ai; keys go to engine.prod.bria-api.com",
+            ),
+            (
+                "beatoven",
+                "Beatoven.ai publishes its API specification on GitHub; keys go to public-api.beatoven.ai",
+            ),
         ];
         let mut unchecked_exemptions = std::collections::BTreeSet::new();
         for &(key, reason) in EXEMPTIONS {

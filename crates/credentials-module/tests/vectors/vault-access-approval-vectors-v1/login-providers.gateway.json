@@ -891,7 +891,7 @@
         {
           "account_id": "none",
           "device_option": false,
-          "display_name": "Inworld (TTS)",
+          "display_name": "Inworld",
           "id": "apikey:inworld",
           "mode": "key",
           "provider": "inworld"
@@ -1099,7 +1099,7 @@
         {
           "account_id": "none",
           "device_option": false,
-          "display_name": "Luma AI",
+          "display_name": "Luma",
           "id": "apikey:luma",
           "mode": "key",
           "provider": "luma"
@@ -1603,7 +1603,7 @@
         {
           "account_id": "none",
           "device_option": false,
-          "display_name": "Rev.ai",
+          "display_name": "Rev AI",
           "id": "apikey:revai",
           "mode": "key",
           "provider": "revai"

@@ -5,7 +5,7 @@ use super::super::*;
 pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     ApiKeyProvider {
         key: "bfl",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("bfl"),
         auth: Some(AuthDescriptor { header: "x-key", scheme: AuthScheme::Raw }),
         hosts: &["api.bfl.ai", "api.eu.bfl.ai", "api.us.bfl.ai"],
         hosts_doc: "https://docs.bfl.ai/.well-known/agent-skills/bfl/skill.md",
@@ -24,7 +24,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "stability",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("stability"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.stability.ai"],
         hosts_doc: "https://docs.stability.ai/api-reference/index.md",
@@ -43,7 +43,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "recraft",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("recraft"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["external.api.recraft.ai"],
         hosts_doc: "https://www.recraft.ai/docs/api-reference/endpoints",
@@ -62,7 +62,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "leonardo",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("leonardo"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["cloud.leonardo.ai"],
         hosts_doc: "https://docs.leonardo.ai/reference/getmodels",
@@ -81,7 +81,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "krea",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("krea"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.krea.ai"],
         hosts_doc: "https://www.krea.ai/docs/api-reference/styles/search-styles",
@@ -100,7 +100,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "freepik",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("freepik"),
         auth: Some(AuthDescriptor { header: "x-magnific-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.magnific.com"],
         hosts_doc: "https://docs.magnific.com/api-reference/resources/get-all-resources",
@@ -119,7 +119,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "photoroom",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("photoroom"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["image-api.photoroom.com", "sdk.photoroom.com"],
         hosts_doc: "https://docs.photoroom.com/getting-started/api-reference-openapi",
@@ -138,7 +138,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "runway",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("runway"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.dev.runwayml.com"],
         hosts_doc: "https://docs.dev.runwayml.com/api",
@@ -158,13 +158,13 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "luma",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("luma"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["agents.lumalabs.ai"],
         hosts_doc: "https://docs.agents.lumalabs.ai/guides/usage/",
         invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: Some("AUTH.UNAUTHENTICATED"), error_code_field: Some("/detail/code") }),
         default_provider_ids: &["luma"],
-        display_name: "Luma AI",
+        display_name: "Luma",
         default_id: "apikey:luma",
         dashboard_url: "https://platform.lumalabs.ai",
         placeholder: "luma-api-...",
@@ -177,7 +177,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "pika",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("pika"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.dev.pika.art"],
         hosts_doc: "https://dev.pika.art/models/pika/pikaframes/image-to-video",
@@ -196,7 +196,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "hedra",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("hedra"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Key }),
         hosts: &["api.hedra.com"],
         hosts_doc: "https://www.hedra.com/docs/api-reference/v3/billing/get-balance",
@@ -215,7 +215,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "heygen",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("heygen"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.heygen.com"],
         hosts_doc: "https://developers.heygen.com/docs/reference/list-avatar-groups",
@@ -234,7 +234,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "d-id",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("d-id"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Basic }),
         hosts: &["api.d-id.com"],
         hosts_doc: "https://docs.d-id.com/reference/basic-authentication",
@@ -253,7 +253,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "synthesia",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("synthesia"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Raw }),
         hosts: &["api.synthesia.io"],
         hosts_doc: "https://developers.synthesia.io/docs/video-api-reference/videos/list-videos",
@@ -273,7 +273,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "tavus",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("tavus"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["tavusapi.com"],
         hosts_doc: "https://docs.tavus.io/api-reference/conversations/get-conversations",
@@ -292,7 +292,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "pixverse",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("pixverse"),
         auth: Some(AuthDescriptor { header: "api-key", scheme: AuthScheme::Raw }),
         hosts: &["app-api.pixverse.ai"],
         hosts_doc: "https://docs.platform.pixverse.ai/start-here-2394989m0",
@@ -312,7 +312,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "vidu",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("vidu"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Token }),
         hosts: &["api.vidu.com"],
         hosts_doc: "https://platform.vidu.com/docs/get-account-info",
@@ -331,7 +331,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "higgsfield",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("higgsfield"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Key }),
         hosts: &["api.higgsfield.ai"],
         hosts_doc: "https://docs.higgsfield.ai/docs/authentication",
@@ -350,7 +350,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "ltx",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("ltx"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.ltx.io"],
         hosts_doc: "https://docs.ltx.video/quickstart",
@@ -369,7 +369,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "sync",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("sync"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.sync.so"],
         hosts_doc: "https://docs.sync.so/api-reference",
@@ -388,7 +388,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "wavespeed",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("wavespeed"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.wavespeed.ai"],
         hosts_doc: "https://wavespeed.ai/docs/check-balance",
@@ -407,7 +407,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "segmind",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("segmind"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.segmind.com"],
         hosts_doc: "https://docs.segmind.com/docs/platform/account-and-billing-apis",
@@ -426,7 +426,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "runware",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("runware"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.runware.ai", "ws-api.runware.ai"],
         hosts_doc: "https://runware.ai/docs/models-api/authentication",
@@ -445,7 +445,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "cartesia",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("cartesia"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.cartesia.ai"],
         hosts_doc: "https://docs.cartesia.ai/api-reference/voices/list",
@@ -465,7 +465,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "deepgram",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("deepgram"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Token }),
         hosts: &["api.deepgram.com"],
         hosts_doc: "https://developers.deepgram.com/reference/manage/projects/list",
@@ -484,7 +484,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "assemblyai",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("assemblyai"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Raw }),
         hosts: &["api.assemblyai.com", "api.eu.assemblyai.com"],
         hosts_doc: "https://www.assemblyai.com/docs/pre-recorded-audio/api-reference/transcripts/list",
@@ -503,7 +503,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "speechmatics",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("speechmatics"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["au.rt.speechmatics.com", "au1.asr.api.speechmatics.com", "eu.rt.speechmatics.com", "eu1.asr.api.speechmatics.com", "eu2.asr.api.speechmatics.com", "global.rt.speechmatics.com", "us.rt.speechmatics.com", "us1.asr.api.speechmatics.com", "us2.asr.api.speechmatics.com"],
         hosts_doc: "https://docs.speechmatics.com/get-started/authentication",
@@ -522,13 +522,13 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "revai",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("revai"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.rev.ai"],
         hosts_doc: "https://docs.rev.ai/api/asynchronous/reference",
         invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: None, error_code_field: None }),
         default_provider_ids: &["revai"],
-        display_name: "Rev.ai",
+        display_name: "Rev AI",
         default_id: "apikey:revai",
         dashboard_url: "https://www.rev.ai/access_token",
         placeholder: "API key",
@@ -541,7 +541,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "gladia",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("gladia"),
         auth: Some(AuthDescriptor { header: "x-gladia-key", scheme: AuthScheme::Raw }),
         hosts: &["api.gladia.io"],
         hosts_doc: "https://docs.gladia.io/api-reference/v2/pre-recorded/list",
@@ -560,7 +560,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "soniox",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("soniox"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.soniox.com"],
         hosts_doc: "https://soniox.com/docs/stt/api-reference/models/get_models",
@@ -579,7 +579,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "resemble",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("resemble"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["app.resemble.ai", "f.cluster.resemble.ai"],
         hosts_doc: "https://docs.resemble.ai/api-reference",
@@ -598,7 +598,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "fish-audio",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("fish-audio"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.fish.audio"],
         hosts_doc: "https://docs.fish.audio/developer-guide/getting-started/api-key",
@@ -617,7 +617,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "murf",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("murf"),
         auth: Some(AuthDescriptor { header: "api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.murf.ai"],
         hosts_doc: "https://murf.ai/api/docs/api-reference/voices/get-voices",
@@ -636,13 +636,13 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "inworld",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("inworld"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Basic }),
         hosts: &["api.inworld.ai"],
         hosts_doc: "https://docs.inworld.ai/portal/api-key-auth",
         invalid_key: Some(InvalidKeyEvidence { status: 401, error_code: None, error_code_field: None }),
         default_provider_ids: &["inworld"],
-        display_name: "Inworld (TTS)",
+        display_name: "Inworld",
         default_id: "apikey:inworld",
         dashboard_url: "https://platform.inworld.ai/api-keys",
         placeholder: "Base64 API key",
@@ -655,7 +655,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "rime",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("rime"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["coda.api.rime.ai", "mist.api.rime.ai", "users.rime.ai"],
         hosts_doc: "https://docs.rime.ai/docs/api-cheat-sheet",
@@ -674,7 +674,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "speechify",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("speechify"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.speechify.ai"],
         hosts_doc: "https://docs.speechify.ai/build/api-reference/v1/voices/get",
@@ -693,7 +693,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "topaz",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("topaz"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.topazlabs.com"],
         hosts_doc: "https://developer.topazlabs.com/reference/account/credits",
@@ -712,7 +712,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "removebg",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("removebg"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.remove.bg"],
         hosts_doc: "https://www.remove.bg/api",
@@ -731,7 +731,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "bria",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("bria"),
         auth: Some(AuthDescriptor { header: "api_token", scheme: AuthScheme::Raw }),
         hosts: &["engine.prod.bria-api.com"],
         hosts_doc: "https://docs.bria.ai/getting-started/authentication",
@@ -750,7 +750,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "mureka",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("mureka"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["api.mureka.ai"],
         hosts_doc: "https://platform.mureka.ai/docs/api/operations/get-v1-account-billing.html",
@@ -769,7 +769,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "beatoven",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("beatoven"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["public-api.beatoven.ai"],
         hosts_doc: "https://github.com/Beatoven/public-api/blob/main/docs/api-spec.md",
@@ -788,7 +788,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "soundverse",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("soundverse"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["apiv2.soundverse.ai"],
         hosts_doc: "https://platform.soundverse.ai/agents.md",
@@ -807,7 +807,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "soundraw",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("soundraw"),
         auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Bearer }),
         hosts: &["soundraw.io"],
         hosts_doc: "https://soundraw.io/blog/post/add-copyright-free-music-react-app-ai-music-api",
@@ -826,7 +826,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "loudly",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("loudly"),
         auth: Some(AuthDescriptor { header: "api-key", scheme: AuthScheme::Raw }),
         hosts: &["soundtracks.loudly.com"],
         hosts_doc: "https://www.loudly.com/developers",
@@ -845,7 +845,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "ideogram",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("ideogram"),
         auth: Some(AuthDescriptor { header: "api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.ideogram.ai"],
         hosts_doc: "https://developer.ideogram.ai/v2/api-reference/account/invoices",
@@ -865,7 +865,7 @@ pub(super) const MEDIA_SERVICES: &[ApiKeyProvider] = &[
     },
     ApiKeyProvider {
         key: "wellsaid",
-        fusiform_provider_id: None,
+        fusiform_provider_id: Some("wellsaid"),
         auth: Some(AuthDescriptor { header: "x-api-key", scheme: AuthScheme::Raw }),
         hosts: &["api.wellsaidlabs.com"],
         hosts_doc: "https://docs.wellsaidlabs.com/reference/available-voice-avatars",

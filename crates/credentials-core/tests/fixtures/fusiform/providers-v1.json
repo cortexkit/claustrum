@@ -437,6 +437,14 @@
       ]
     },
     {
+      "id": "assemblyai",
+      "name": "AssemblyAI",
+      "doc": "https://www.assemblyai.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "atomic-chat",
       "name": "Atomic Chat",
       "doc": "https://atomic.chat",
@@ -525,6 +533,14 @@
       ]
     },
     {
+      "id": "beatoven",
+      "name": "Beatoven.ai",
+      "doc": "https://github.com/beatoven/public-api",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "bee",
       "name": "Bee by HEOSSI",
       "doc": "https://bee.heossi.com/docs/sdks",
@@ -547,6 +563,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "bfl",
+      "name": "Black Forest Labs",
+      "doc": "https://docs.bfl.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "blueclaw",
@@ -594,6 +618,14 @@
       "output_modalities": []
     },
     {
+      "id": "bria",
+      "name": "Bria",
+      "doc": "https://docs.bria.ai",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "bumo",
       "name": "Bumo Router",
       "doc": "https://bumo.ai/docs/api",
@@ -630,6 +662,14 @@
         "text",
         "video"
       ]
+    },
+    {
+      "id": "cartesia",
+      "name": "Cartesia",
+      "doc": "https://docs.cartesia.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "cedarllm",
@@ -882,6 +922,14 @@
       ]
     },
     {
+      "id": "d-id",
+      "name": "D-ID",
+      "doc": "https://docs.d-id.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "daoxe",
       "name": "DaoXE",
       "doc": "https://daoxe.com/pricing",
@@ -919,6 +967,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "deepgram",
+      "name": "Deepgram",
+      "doc": "https://developers.deepgram.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "deepinfra",
@@ -1199,6 +1255,14 @@
       "output_modalities": []
     },
     {
+      "id": "fish-audio",
+      "name": "Fish Audio",
+      "doc": "https://docs.fish.audio/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "fortytwo",
       "name": "Fortytwo",
       "doc": "https://docs.fortytwo.network/docs/models",
@@ -1221,6 +1285,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "freepik",
+      "name": "Magnific",
+      "doc": "https://docs.magnific.com",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "frequency",
@@ -1293,6 +1365,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "gladia",
+      "name": "Gladia",
+      "doc": "https://docs.gladia.io/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "gmicloud",
@@ -1392,6 +1472,14 @@
       ]
     },
     {
+      "id": "hedra",
+      "name": "Hedra",
+      "doc": "https://www.hedra.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "helicone",
       "name": "Helicone",
       "doc": "https://helicone.ai/models",
@@ -1414,6 +1502,22 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "heygen",
+      "name": "HeyGen",
+      "doc": "https://docs.heygen.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "higgsfield",
+      "name": "Higgsfield",
+      "doc": "https://docs.higgsfield.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "hopper",
@@ -1511,6 +1615,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "ideogram",
+      "name": "Ideogram",
+      "doc": "https://developer.ideogram.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "impossibl",
@@ -1671,6 +1783,14 @@
         "embedding",
         "text"
       ]
+    },
+    {
+      "id": "inworld",
+      "name": "Inworld",
+      "doc": "https://docs.inworld.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "io-net",
@@ -1943,6 +2063,14 @@
       ]
     },
     {
+      "id": "krea",
+      "name": "Krea",
+      "doc": "https://www.krea.ai/docs/developers/introduction",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "kuae-cloud-coding-plan",
       "name": "KUAE Cloud Coding Plan",
       "doc": "https://docs.mthreads.com/kuaecloud/kuaecloud-doc-online/coding_plan/",
@@ -1965,6 +2093,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "leonardo",
+      "name": "Leonardo.Ai",
+      "doc": "https://docs.leonardo.ai",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "liquid",
@@ -2063,6 +2199,14 @@
       ]
     },
     {
+      "id": "loudly",
+      "name": "Loudly",
+      "doc": "https://www.loudly.com/developers",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "lowrouter",
       "name": "LowRouter",
       "doc": "https://lowrouter.ai/docs/models/available",
@@ -2075,6 +2219,14 @@
       ]
     },
     {
+      "id": "ltx",
+      "name": "Lightricks",
+      "doc": "https://docs.ltx.io",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "lucidquery",
       "name": "LucidQuery",
       "doc": "https://lucidquery.com/docs",
@@ -2085,6 +2237,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "luma",
+      "name": "Luma",
+      "doc": "https://docs.lumalabs.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "lyceum",
@@ -2417,6 +2577,22 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "mureka",
+      "name": "Mureka",
+      "doc": "https://platform.mureka.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "murf",
+      "name": "Murf",
+      "doc": "https://murf.ai/api/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "nan",
@@ -2850,6 +3026,22 @@
       ]
     },
     {
+      "id": "photoroom",
+      "name": "Photoroom",
+      "doc": "https://docs.photoroom.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "pika",
+      "name": "Pika",
+      "doc": "https://dev.pika.art/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "pioneer",
       "name": "Pioneer",
       "doc": "https://agent.fastino.ai/llms.txt",
@@ -2860,6 +3052,14 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "pixverse",
+      "name": "PixVerse",
+      "doc": "https://docs.platform.pixverse.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "poe",
@@ -3015,6 +3215,14 @@
       ]
     },
     {
+      "id": "recraft",
+      "name": "Recraft",
+      "doc": "https://www.recraft.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "reflection",
       "name": "Reflection",
       "doc": "https://developers.reflection.ai/models",
@@ -3053,6 +3261,14 @@
       ]
     },
     {
+      "id": "removebg",
+      "name": "remove.bg",
+      "doc": "https://www.remove.bg/api",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "replicate",
       "name": "Replicate",
       "doc": "https://replicate.com/docs",
@@ -3074,6 +3290,14 @@
       ]
     },
     {
+      "id": "resemble",
+      "name": "Resemble AI",
+      "doc": "https://docs.resemble.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "respan",
       "name": "Respan",
       "doc": "https://respan.ai/docs/gateway/overview",
@@ -3084,6 +3308,22 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "revai",
+      "name": "Rev AI",
+      "doc": "https://docs.rev.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "rime",
+      "name": "Rime",
+      "doc": "https://docs.rime.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "routing-run",
@@ -3132,6 +3372,22 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "runware",
+      "name": "Runware",
+      "doc": "https://runware.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "runway",
+      "name": "Runway",
+      "doc": "https://docs.dev.runwayml.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "sagg",
@@ -3278,6 +3534,14 @@
       "output_modalities": []
     },
     {
+      "id": "segmind",
+      "name": "Segmind",
+      "doc": "https://docs.segmind.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "sensenova",
       "name": "SenseNova (China)",
       "doc": "https://platform.sensenova.cn/docs",
@@ -3355,6 +3619,30 @@
       ]
     },
     {
+      "id": "soniox",
+      "name": "Soniox",
+      "doc": "https://soniox.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "soundraw",
+      "name": "SOUNDRAW",
+      "doc": "https://soundraw.io/api",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "soundverse",
+      "name": "Soundverse",
+      "doc": "https://platform.soundverse.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "sparrowcodes",
       "name": "SparrowCodes",
       "doc": "https://sparrowcodes.com/models",
@@ -3365,6 +3653,30 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "speechify",
+      "name": "Speechify",
+      "doc": "https://docs.speechify.ai/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "speechmatics",
+      "name": "Speechmatics",
+      "doc": "https://docs.speechmatics.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "stability",
+      "name": "Stability AI",
+      "doc": "https://platform.stability.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "stackit",
@@ -3518,6 +3830,22 @@
       ]
     },
     {
+      "id": "sync",
+      "name": "Sync Labs",
+      "doc": "https://sync.so/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "synthesia",
+      "name": "Synthesia",
+      "doc": "https://docs.synthesia.io/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "synthetic",
       "name": "Synthetic",
       "doc": "https://synthetic.new/pricing",
@@ -3547,6 +3875,14 @@
       "doc": "https://docs.tavily.com/documentation/api-reference/endpoint/search",
       "source": "hand_kept",
       "kind": "web_search",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "tavus",
+      "name": "Tavus",
+      "doc": "https://docs.tavus.io",
+      "source": "hand_kept",
       "env": [],
       "output_modalities": []
     },
@@ -3814,6 +4150,14 @@
       ]
     },
     {
+      "id": "topaz",
+      "name": "Topaz Labs",
+      "doc": "https://developer.topazlabs.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "trustedrouter",
       "name": "TrustedRouter",
       "doc": "https://trustedrouter.com/docs",
@@ -4011,6 +4355,14 @@
       ]
     },
     {
+      "id": "vidu",
+      "name": "Vidu",
+      "doc": "https://platform.vidu.com/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
       "id": "vispark",
       "name": "Vispark",
       "doc": "https://lab.vispark.in/#vision",
@@ -4154,6 +4506,22 @@
       "output_modalities": [
         "text"
       ]
+    },
+    {
+      "id": "wavespeed",
+      "name": "WaveSpeedAI",
+      "doc": "https://wavespeed.ai/docs",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
+    },
+    {
+      "id": "wellsaid",
+      "name": "WellSaid Labs",
+      "doc": "https://docs.wellsaidlabs.com/",
+      "source": "hand_kept",
+      "env": [],
+      "output_modalities": []
     },
     {
       "id": "xai",

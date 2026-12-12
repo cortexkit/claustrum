@@ -12,7 +12,7 @@ reviewed Fusiform commit and update this table. The embedded-byte hash test in
 
 | file | source URL | commit | sha256 | fetched (UTC) |
 |---|---|---|---|---|
-| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/1bbba55d/test-vectors/providers-v1.json> | `1bbba55d` | `541c02f95105994e7facdb9f9bbbbe64ef7a34e6ed235951f4f22bc9f1182759` | 2026-12-12 |
+| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/d3acdc9e/test-vectors/providers-v1.json> | `d3acdc9e` | `643fcd26e5539a53debd892c5f2902de053afe500d0f32eaef04d4e34260c165` | 2026-12-12 |
 
 The initial pin, `6ee693a6b093b0d488cfb06ec2ca3bf57bbe4925`, had no provider
 entry for these existing API-key rows: `kiro`, `qianfan`, `qwen-portal`,
@@ -39,10 +39,14 @@ web-search offering, "Kimi Code". The existing Kimi Code key keeps its
 recorded in `FUSIFORM_PROVIDER_SKIPS` in `src/catalog.rs`. Search routing does not
 select credentials by provider id, so the key does not need the search offering id.
 
-The current refresh copies 93,193 bytes unmodified and contains 355 providers.
-It adds the manually maintained (`hand_kept`) media identities `fal` ("fal.ai")
-and `replicate` ("Replicate"), and the `models.dev` gateway id `respan`
-("Respan"). The existing `fal` and `replicate` media rows now join their
-published ids without changing routing defaults, and the catalog gains a row
-for the new checkable `respan` gateway. No ids were removed and no display
-facts changed.
+The current refresh copies 101,538 bytes unmodified and contains 401 providers.
+It adds the 46 manually maintained (`hand_kept`) media identities matching the
+vault's media rows: `assemblyai`, `beatoven`, `bfl`, `bria`, `cartesia`, `d-id`,
+`deepgram`, `fish-audio`, `freepik`, `gladia`, `hedra`, `heygen`, `higgsfield`,
+`ideogram`, `inworld`, `krea`, `leonardo`, `loudly`, `ltx`, `luma`, `mureka`,
+`murf`, `photoroom`, `pika`, `pixverse`, `recraft`, `removebg`, `resemble`,
+`revai`, `rime`, `runware`, `runway`, `segmind`, `soniox`, `soundraw`,
+`soundverse`, `speechify`, `speechmatics`, `stability`, `sync`, `synthesia`,
+`tavus`, `topaz`, `vidu`, `wavespeed` and `wellsaid`. Each media row now joins
+its same-named published id without changing routing defaults. No ids were
+removed and no other display facts changed.

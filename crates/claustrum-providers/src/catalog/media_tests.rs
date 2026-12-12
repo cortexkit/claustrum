@@ -35,7 +35,7 @@ macro_rules! checks_media_row {
         fn $test() {
             let row = api_key_provider($key).unwrap();
             assert_eq!(row.default_id, concat!("apikey:", $key));
-            assert_eq!(row.fusiform_provider_id, None);
+            assert_eq!(row.fusiform_provider_id, Some($key));
             assert_eq!(row.default_provider_ids, [$key]);
             assert_eq!(row.categories, [CredentialCategory::MediaProvider]);
             assert!(row.serves.is_empty());

@@ -198,10 +198,12 @@ test('get_scoped treats omitted and null descriptors as absent', () => {
   }
 })
 
-test('get_scoped decodes key and preserves an unsupported auth scheme', () => {
+test('get_scoped decodes supported and preserves unsupported auth schemes', () => {
   const reply = producerGetScopedReply()
-  reply.result.auth.scheme = 'key'
-  expect(decodeCredential(reply, () => {}).auth).toEqual({ header: 'authorization', scheme: 'key' })
+  for (const scheme of ['key', 'token', 'basic'] as const) {
+    reply.result.auth.scheme = scheme
+    expect(decodeCredential(reply, () => {}).auth).toEqual({ header: 'authorization', scheme })
+  }
   reply.result.auth.scheme = 'future-auth'
   const decoded = decodeCredential(reply, () => {})
   expect(decoded.material).toBe('vector-test-key')

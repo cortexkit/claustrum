@@ -183,6 +183,8 @@ pub enum AuthScheme {
     Bearer,
     Raw,
     Key,
+    Token,
+    Basic,
 }
 
 impl AuthScheme {
@@ -192,6 +194,8 @@ impl AuthScheme {
             Self::Bearer => "bearer",
             Self::Raw => "raw",
             Self::Key => "key",
+            Self::Token => "token",
+            Self::Basic => "basic",
         }
     }
 
@@ -201,6 +205,8 @@ impl AuthScheme {
             Self::Bearer => Cow::Owned(format!("Bearer {key}")),
             Self::Raw => Cow::Borrowed(key),
             Self::Key => Cow::Owned(format!("Key {key}")),
+            Self::Token => Cow::Owned(format!("Token {key}")),
+            Self::Basic => Cow::Owned(format!("Basic {key}")),
         }
     }
 }
@@ -3806,6 +3812,18 @@ mod tests {
     #[test]
     fn key_auth_scheme_serializes_as_key() {
         assert_eq!(serde_json::to_value(AuthScheme::Key).unwrap(), "key");
+    }
+
+    #[test]
+    fn token_and_basic_auth_schemes_prefix_the_stored_value() {
+        for (scheme, wire, header_value) in [
+            (AuthScheme::Token, "token", "Token Zm9vOmJhcg=="),
+            (AuthScheme::Basic, "basic", "Basic Zm9vOmJhcg=="),
+        ] {
+            assert_eq!(scheme.wire_name(), wire);
+            assert_eq!(serde_json::to_value(scheme).unwrap(), wire);
+            assert_eq!(scheme.header_value("Zm9vOmJhcg=="), header_value);
+        }
     }
 
     #[test]

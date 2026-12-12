@@ -455,9 +455,11 @@ fn provider_catalog_listing_keeps_rows_with_new_or_unknown_auth_schemes() {
 }
 
 #[test]
-fn producer_get_scoped_decodes_key_and_preserves_unsupported_auth_scheme() {
+fn producer_get_scoped_decodes_supported_and_preserves_unsupported_auth_schemes() {
     for (wire, scheme) in [
         ("key", AuthScheme::Key),
+        ("token", AuthScheme::Token),
+        ("basic", AuthScheme::Basic),
         ("future-auth", AuthScheme::Other("future-auth".into())),
     ] {
         let mut reply = producer_vector_reply("get-scoped-v1.json", "catalog_with_evidence");

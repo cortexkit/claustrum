@@ -2,7 +2,8 @@
 
 ## 0.21.0
 
-- `AuthScheme` now has `Key` (the `Key ` header prefix) and `Other(String)`.
+- `AuthScheme` now has `Key`, `Token`, `Basic` (the `Key `, `Token `, and
+  `Basic ` prefixes to the stored value) and `Other(String)`.
   Update exhaustive matches and clone rather than copy the enum. An unknown
   scheme no longer rejects a served credential, but callers must not use it to
   construct an auth header. Scoped listings still do not expose auth descriptors.

@@ -42,8 +42,8 @@ export type AuthDescriptor = {
   readonly scheme: AuthScheme
 }
 
-/** `key` adds the `Key ` prefix. An unsupported `other` scheme cannot build a header. */
-export type AuthScheme = 'bearer' | 'raw' | 'key' | { readonly other: string }
+/** `key`, `token` and `basic` prefix the stored value as-is. `other` cannot build a header. */
+export type AuthScheme = 'bearer' | 'raw' | 'key' | 'token' | 'basic' | { readonly other: string }
 
 /** An observation of a rejected key, not a rule evaluated by the vault. */
 export type InvalidKeyEvidence = {
@@ -210,7 +210,16 @@ function decodeOptionalAuth(value: unknown): AuthDescriptor | undefined | null {
   if (value === undefined || value === null) return undefined
   if (!isRecord(value) || typeof value.header !== 'string' || typeof value.scheme !== 'string') return null
   const { header, scheme } = value
-  return { header, scheme: scheme === 'bearer' || scheme === 'raw' || scheme === 'key' ? scheme : { other: scheme } }
+  switch (scheme) {
+    case 'bearer':
+    case 'raw':
+    case 'key':
+    case 'token':
+    case 'basic':
+      return { header, scheme }
+    default:
+      return { header, scheme: { other: scheme } }
+  }
 }
 
 /**

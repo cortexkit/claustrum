@@ -255,6 +255,10 @@ pub enum AuthScheme {
     Raw,
     /// Prefix the key with `Key `.
     Key,
+    /// Prefix the stored value with `Token `.
+    Token,
+    /// Prefix the already encoded stored value with `Basic `.
+    Basic,
     /// Unsupported wire scheme, retained for inspection. Do not construct a header from it.
     Other(String),
 }
@@ -1846,6 +1850,8 @@ fn decode_optional_auth(row: &Value) -> Result<Option<AuthDescriptor>, String> {
         Some("bearer") => AuthScheme::Bearer,
         Some("raw") => AuthScheme::Raw,
         Some("key") => AuthScheme::Key,
+        Some("token") => AuthScheme::Token,
+        Some("basic") => AuthScheme::Basic,
         Some(other) => AuthScheme::Other(other.to_owned()),
         None => return Err("auth.scheme is not a string".into()),
     };

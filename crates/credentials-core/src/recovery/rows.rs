@@ -97,10 +97,6 @@ pub enum RecoveryAudit<'a> {
         key: &'a RecoveryKey,
         actor: &'a str,
     },
-    WordsShown {
-        key: &'a RecoveryKey,
-        actor: RecoveryChangeActor,
-    },
     Used,
     DerivedKeyServed(&'a RecoveryKey),
 }
@@ -398,8 +394,8 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         Ok(())
     }
 
-    /// Record an export, display of words, recovery attempt or derived-key release before
-    /// proceeding. No path or key bytes become audit fields.
+    /// Record an export, recovery attempt or derived-key release before proceeding.
+    /// No path or key bytes become audit fields.
     pub fn append_audit(&self, event: RecoveryAudit<'_>) -> Result<AuditEntry, RecoveryRowError> {
         let (ctx, id) = match event {
             RecoveryAudit::Exported { key, actor } => (
@@ -412,10 +408,6 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                     actor,
                     alarm: Some(AlarmReason::AdminWrite),
                 },
-                recovery_key_id(key),
-            ),
-            RecoveryAudit::WordsShown { key, actor } => (
-                actor.audit_context(AuditOp::RecoveryKeyWordsShown),
                 recovery_key_id(key),
             ),
             RecoveryAudit::Used => (
@@ -808,12 +800,6 @@ mod tests {
             })
             .unwrap();
         store
-            .append_recovery_audit(RecoveryAudit::WordsShown {
-                key: &first,
-                actor: RecoveryChangeActor::AlfonsoDesktop,
-            })
-            .unwrap();
-        store
             .append_recovery_audit(RecoveryAudit::PasskeyExported {
                 key: &first,
                 actor: "operator_app:test-actor",
@@ -858,12 +844,6 @@ mod tests {
                 "recovery_key_exported",
                 &first_id,
                 "route-admin",
-                Some("admin_write"),
-            ),
-            (
-                "recovery_key_words_shown",
-                &first_id,
-                "operator_app:alfonso-desktop",
                 Some("admin_write"),
             ),
             (

@@ -8223,13 +8223,13 @@ and the retry starts again at step 1 without waiting for another reply.
 Pinned frame bodies:
 [recovery-import-desktop-v1](../crates/credentials-module/tests/fixtures/recovery-import-desktop-v1/).
 
-## 19f. Desktop password recovery files and words (`recovery.password_file_create`, `recovery.key_words`)
+## 19f. Desktop password recovery files (`recovery.password_file_create`)
 
-Both operations are `Mutate`, with no grant selector. They use the desktop
+This operation is `Mutate`, with no grant selector. It uses the desktop
 admission, route lifetime and framing in § 19c, including the classless
 `operator_carrier_required` route `Error` before decoding and in-result
 `not_found` on a mismatched bind. `invalid_params` is also in `result.error`.
-Only the channels and epochs of live routes can start a kept-key operation.
+Only the channels and epochs of live routes can start a kept-key export.
 
 **Password file.** Send exactly `{"password":"…"}` for the kept key or add
 `create_request_id` (prepare's `request_id`, 32 lowercase hex characters) for
@@ -8261,17 +8261,10 @@ unpadded base64url. The suggested name is
 does not save the file. Save it before confirming a create request. Files
 from both paths open with the existing password import and recovery readers.
 
-**Words.** Send `recovery.key_words` with exactly `{}` to show the kept key's
-words. Check the pending and kept rows as for a kept-key password file, then
-ask for `operator.confirm`, with `summary` exactly `Show this vault's recovery
-key words` (one line). Recheck the route and recovery rows before committing
-`recovery_key_words_shown`; return `{words, recovery_key_id}` in `result`.
-Treat the 24 words as a secret. This operation does not take the KDF permit.
-
-Both immediate audit rows have actor `operator_app:alfonso-desktop`, the key
-id as `payload_hash`, and the `AdminWrite` alarm. A route that retires before
-hand-off cannot write a row. A handed-off worker can finish after the route
-closes, but the reply is dropped.
+The kept-key export audit row has actor `operator_app:alfonso-desktop`, the
+key id as `payload_hash`, and the `AdminWrite` alarm. A route that retires
+before hand-off cannot write a row. A handed-off worker can finish after the
+route closes, but the reply is dropped.
 
 | Code | Class | Meaning |
 |---|---|---|
@@ -8318,8 +8311,8 @@ size, decoding, and schema version. Those refusals keep their existing text;
 an unsupported schema version is not an unknown variant. Only direct admin
 admission can run these bodies; exempt operator admission refuses them as
 `operator_op_not_allowed` before a recovery request is touched. There are no
-admin equivalents of desktop `recovery.key_words` or desktop passkey prepare
-and seal. See § 19d for the separate phone request and status ops.
+admin equivalents of desktop passkey prepare and seal. See § 19d for the
+separate phone request and status ops.
 
 The operations share the checks, limits, replies and client save/confirm rule
 of §§ 19c and 19f. Use prepare's `request_id` as `create_request_id` for a file

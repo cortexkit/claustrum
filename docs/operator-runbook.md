@@ -1581,7 +1581,11 @@ tests in `crates/credentials-core/src/audit.rs` (`vocabulary_documentation_tests
 
 **Column:** `op` (TEXT)
 
-These values come from the closed `AuditOp` enum and name the mutation or chain event:
+Current writes use the closed `AuditOp` enum to name the mutation or chain event.
+History can also contain retired values. For example, `recovery_key_words_shown`
+recorded when the desktop app displayed the words of a kept recovery key. Its
+`payload_hash` holds the public recovery key id, not the words. Existing rows
+remain visible in history and can still be verified; no new rows use this value.
 
 | Value | Meaning |
 | --- | --- |
@@ -1596,7 +1600,6 @@ These values come from the closed `AuditOp` enum and name the mutation or chain 
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |
 | `recovery_key_change_discarded` | Discard an unfinished recovery-key change without keeping a new key. The pending deletion and audit row commit together; the actor is the repairing CLI or `operator_app:alfonso-desktop`. |
-| `recovery_key_words_shown` | Release the words of the kept recovery key. The audit row records the public recovery key id in `payload_hash`, not the words. |
 | `refresh_commit` | Commit new tokens from a vault-owned refresh. |
 | `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |

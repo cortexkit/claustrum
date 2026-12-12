@@ -13,7 +13,6 @@ request and its stand-in reply, which has either a `response` or an `error` body
 | `request_unknown` | Password file request for a create id expired by advancing the test clock. |
 | `kept-password` | Make a password file for the kept key, with its own check. |
 | `kept-passkey` | Prepare and seal a passkey file for the kept key, with its own check at seal. |
-| `key_words` | Show the kept key's words, with its own check. |
 | `recovery_busy` | Refuse a password file while the password derivation permit is held, before any check. |
 | `operator_declined` | The supervisor returns `operator_declined`; the vault answers `approval_declined`. |
 | `file_limit_reached` | Refuse a ninth file on an open create request. |

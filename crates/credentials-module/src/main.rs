@@ -285,7 +285,6 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         recovery_file_route::PASSWORD_FILE_CREATE,
         "Make a password recovery file",
     ),
-    (recovery_file_route::KEY_WORDS, "Show recovery key words"),
     (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
     (
@@ -1839,7 +1838,6 @@ async fn handle_frame(
                         | recovery_create_route::PREPARE
                         | recovery_create_route::CONFIRM
                         | recovery_file_route::PASSWORD_FILE_CREATE
-                        | recovery_file_route::KEY_WORDS
                         | recovery_import_route::IMPORT
                         | recovery_status_route::STATUS
                         | recovery_status_route::DISCARD
@@ -2451,7 +2449,6 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
                 | recovery_file_route::PASSWORD_FILE_CREATE
-                | recovery_file_route::KEY_WORDS
                 | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
@@ -3011,16 +3008,6 @@ async fn serve_operator(
             bind,
             admin.desktop_confirmation(),
             params,
-        )
-        .await
-    } else if method == recovery_file_route::KEY_WORDS {
-        recovery_file_route::key_words(
-            store,
-            routes,
-            header,
-            bind,
-            admin.desktop_confirmation(),
-            &params,
         )
         .await
     } else if method == recovery_import_route::IMPORT {
@@ -4364,7 +4351,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_confirm".into(), description: Some("Keep a prepared recovery key in this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "recovery.key_words".into(), description: Some("Show the words of this vault's kept recovery key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
@@ -5228,7 +5214,6 @@ mod tests {
                 "recovery.password_file_create",
                 "Make a password recovery file",
             ),
-            ("recovery.key_words", "Show recovery key words"),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
             (

@@ -1,12 +1,11 @@
-//! Show a kept key's words, or seal a password file for a kept or prepared key.
+//! Seal a password file for a kept or prepared recovery key.
 
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
-        encode_words, recovery_key_id, seal_export_file, RecoveryAudit, RecoveryChangeActor,
-        RecoveryFileKind,
+        recovery_key_id, seal_export_file, RecoveryAudit, RecoveryChangeActor, RecoveryFileKind,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -25,9 +24,7 @@ use crate::{
 };
 
 pub(crate) const PASSWORD_FILE_CREATE: &str = "recovery.password_file_create";
-pub(crate) const KEY_WORDS: &str = "recovery.key_words";
 const PASSWORD_SUMMARY: &str = "Make a password-protected file of this vault's recovery key";
-const WORDS_SUMMARY: &str = "Show this vault's recovery key words";
 const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
 const MAX_EXPORT_PASSWORD_BYTES: usize = 1_024;
 
@@ -201,57 +198,6 @@ fn seal_password_file(
         "file_name": format!("cortexkit-recovery-{}-password.ckrec", &id[..8]),
         "recovery_key_id": id,
     }))
-}
-
-pub(crate) async fn key_words(
-    store: &Arc<EncryptedStore>,
-    routes: &Arc<RouteEpochs>,
-    header: EnvelopeHeader,
-    bind: Option<&operator_admission::OperatorBind>,
-    confirmation: Option<&dyn OperatorConfirmation>,
-    params: &Value,
-) -> Option<Value> {
-    let bind = operator_admission::admitted_bind(bind, &routes.0, header, params)?;
-    if !params.as_object().is_some_and(|object| object.is_empty()) {
-        return Some(Refusal::InvalidParams.body());
-    }
-    let route = DesktopRoute {
-        routes,
-        bind,
-        header,
-        confirmation,
-    };
-    desktop_reply(show_words(store, routes, &route).await)
-}
-
-async fn show_words(
-    store: &Arc<EncryptedStore>,
-    routes: &Arc<RouteEpochs>,
-    route: &impl RecoveryRoute,
-) -> Result<Value, Refusal> {
-    let id = preflight_id(store).await?;
-    route.while_live(|| ()).ok_or(Refusal::RouteClosed)?;
-    route.confirm(WORDS_SUMMARY, KEY_WORDS).await?;
-    let store = Arc::clone(store);
-    let routes = Arc::clone(routes);
-    let actor = route.actor();
-    let task = route
-        .while_live(|| {
-            tokio::task::spawn_blocking(move || {
-                let _guard = routes
-                    .recovery_change_lock()
-                    .lock()
-                    .map_err(|_| Refusal::Store)?;
-                let key = recheck_kept_key(&store, &id)?;
-                store
-                    .append_recovery_audit(RecoveryAudit::WordsShown { key: &key, actor })
-                    .map_err(|_| Refusal::Store)?;
-                let words = encode_words(&key);
-                Ok(json!({"words": words.expose(), "recovery_key_id": id}))
-            })
-        })
-        .ok_or(Refusal::RouteClosed)?;
-    task.await.unwrap_or(Err(Refusal::Store))
 }
 
 fn recheck_kept_key(

@@ -5,7 +5,7 @@ mod samples {
     include!("recovery_file_choice_samples.rs");
 }
 use crate::{
-    recovery_file_route::{password_file_request, FileHooks, KEY_WORDS, PASSWORD_FILE_CREATE},
+    recovery_file_route::{password_file_request, FileHooks, PASSWORD_FILE_CREATE},
     recovery_passkey_route as passkey,
     recovery_status_route::STATUS,
 };
@@ -17,7 +17,6 @@ use credentials_core::{
 
 const PASSWORD: &str = "fixture-password";
 const PASSWORD_PROMPT: &str = "Make a password-protected file of this vault's recovery key";
-const WORDS_PROMPT: &str = "Show this vault's recovery key words";
 const PASSKEY_CREDENTIAL: [u8; 3] = [1, 2, 3];
 const PASSKEY_PRF: [u8; 32] = [19; 32];
 
@@ -563,30 +562,24 @@ async fn password_bounds_busy_and_decline_leave_no_plain_request_password_or_row
 }
 
 #[tokio::test]
-async fn desktop_file_ops_match_create_admission_before_parsing_params() {
+async fn desktop_password_file_matches_create_admission_before_parsing_params() {
     let rig = fresh_rig();
     rig.bind(2, 1, None);
-    for (method, invalid) in [
-        (
-            PASSWORD_FILE_CREATE,
-            json!({"password": PASSWORD, "create_request_id": null}),
-        ),
-        (KEY_WORDS, json!({"extra": true})),
-    ] {
-        let frame = reply(rig.dispatch(method, 2, 1, invalid.clone()).await, 2, 1).await;
-        assert_operator_carrier_required(frame.header.ty, &frame.body, method);
-        let mut token = invalid.clone();
-        token["enrollment_token"] = json!("fixture");
-        assert_eq!(
-            result(request(&rig, method, token).await, 1).await,
-            uniform_not_found()["result"]
-        );
-        assert_refusal(
-            result(request(&rig, method, invalid).await, 1).await,
-            "invalid_params",
-            "permanent",
-        );
-    }
+    let method = PASSWORD_FILE_CREATE;
+    let invalid = json!({"password": PASSWORD, "create_request_id": null});
+    let frame = reply(rig.dispatch(method, 2, 1, invalid.clone()).await, 2, 1).await;
+    assert_operator_carrier_required(frame.header.ty, &frame.body, method);
+    let mut token = invalid.clone();
+    token["enrollment_token"] = json!("fixture");
+    assert_eq!(
+        result(request(&rig, method, token).await, 1).await,
+        uniform_not_found()["result"]
+    );
+    assert_refusal(
+        result(request(&rig, method, invalid).await, 1).await,
+        "invalid_params",
+        "permanent",
+    );
     assert!(rig.store.read_audit(None).unwrap().is_empty());
 }
 
@@ -689,39 +682,30 @@ async fn after_handoff_route_close_leaves_import_busy_until_seal_worker_exits() 
 }
 
 #[tokio::test]
-async fn key_words_exact_approval_and_audit_and_no_row_on_decline() {
-    let rig = fresh_rig();
-    let id = rig.seed_key();
-    let mut prompts = rig.prompts();
-    let mut declined = request(&rig, KEY_WORDS, json!({})).await;
-    supervisor_refuses(
-        expect_prompt(&mut prompts, &mut declined, WORDS_PROMPT, 1).await,
-        "operator_declined",
-        "person",
+async fn retired_recovery_key_words_is_undeclared_and_unknown_on_desktop() {
+    const RETIRED: &str = "recovery.key_words";
+    let manifest = crate::manifest("claustrum", None);
+    let subc_protocol::manifest::ProviderRole::ManagementSurface { operations, .. } =
+        &manifest.provides[0]
+    else {
+        panic!("expected a management surface");
+    };
+    assert!(
+        operations.iter().all(|op| op.name != RETIRED),
+        "the manifest still declares {RETIRED}"
     );
-    assert_eq!(
-        without_prompt(declined, &mut prompts).await["error"]["code"],
-        "approval_declined"
-    );
-    assert_eq!(rig.store.read_audit(None).unwrap().len(), 1);
 
-    let mut replies = request(&rig, KEY_WORDS, json!({})).await;
-    approve(expect_prompt(&mut prompts, &mut replies, WORDS_PROMPT, 1).await);
-    let mut words = without_prompt(replies, &mut prompts).await;
-    assert_eq!(recovery_key_id(&opened_key(&mut words)), id);
-    let rows = rig.store.read_audit(None).unwrap();
-    assert_eq!(rows.len(), 2);
-    let shown = rows
-        .iter()
-        .find(|row| row.op == "recovery_key_words_shown")
-        .unwrap();
-    assert_eq!(shown.actor, "operator_app:alfonso-desktop");
-    assert_eq!(shown.payload_hash.as_deref(), Some(id.as_str()));
-    assert_eq!(
-        shown.alarm_reason.as_deref(),
-        Some(AlarmReason::AdminWrite.as_str())
-    );
-    assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+    let rig = fresh_rig();
+    rig.seed_key();
+    for method in ["recovery.unlisted", RETIRED] {
+        let frame = reply(request(&rig, method, json!({})).await, DESKTOP, 1).await;
+        assert_eq!(frame.header.ty, FrameType::Error, "{method}");
+        let body: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(
+            body,
+            json!({"code": "unknown_method", "message": format!("unknown method '{method}'")})
+        );
+    }
 }
 
 // Test the shared route handlers without the admin wire dispatcher.

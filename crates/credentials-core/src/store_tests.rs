@@ -1152,6 +1152,48 @@ fn signature_audit_is_public_sha256_while_seal_audit_is_keyed() {
 }
 
 #[test]
+fn audit_history_and_verification_accept_retired_recovery_words_rows() {
+    let (_root, path) = scratch_db("legacy-recovery-words-audit");
+    let store = store_at(&path, 0x77);
+    let op = "recovery_key_words_shown";
+    let key_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let actor = "operator_app:alfonso-desktop";
+    let prev_mac = audit::GENESIS_MAC;
+    let entry_mac = audit::compute_entry_mac(
+        &store.audit_key,
+        prev_mac,
+        &audit::MacFields {
+            seq: 1,
+            ts_ms: 1000,
+            op,
+            credential_id: None,
+            payload_hash: Some(key_id),
+            actor,
+            alarm: true,
+            alarm_reason: Some("admin_write"),
+        },
+    );
+    // Seed the old on-disk op directly; there is no longer a writer for it.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "INSERT INTO audit_log
+                 (seq, ts_ms, op, payload_hash, actor, alarm, alarm_reason, prev_mac, entry_mac)
+                 VALUES (1, 1000, ?1, ?2, ?3, 1, 'admin_write', ?4, ?5)",
+                rusqlite::params![op, key_id, actor, prev_mac, entry_mac],
+            )
+        })
+        .unwrap();
+
+    let rows = read_audit_read_only(&path, None).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].op, op);
+    assert_eq!(rows[0].payload_hash.as_deref(), Some(key_id));
+    let key = MasterKey::from_bytes([0x77; MASTER_KEY_LEN]);
+    assert_eq!(verify_audit_chain_read_only(&path, &key).unwrap(), None);
+}
+
+#[test]
 fn confidential_audit_payloads_are_keyed_and_preserve_legacy_chain() {
     use hmac::{Hmac, Mac};
 

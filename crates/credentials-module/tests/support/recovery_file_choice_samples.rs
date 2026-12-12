@@ -259,9 +259,6 @@ async fn record_kept_samples(files: &mut FixtureFiles) {
     record(files, "password_rejected", vec![step]);
     record(files, "kept-password", password_sample(&rig, &mut prompts, None, &id).await);
     record(files, "kept-passkey", passkey_sample(&rig, &mut prompts, None, &id).await);
-    let words = exchange(&rig, &mut prompts, KEY_WORDS, json!({}), Some((WORDS_PROMPT, true))).await;
-    assert_words(body(&words), &id);
-    record(files, "key_words", vec![words]);
 
     let audit_before = rig.store.read_audit(None).unwrap();
     let permit = rig.routes.try_acquire_kdf_permit().unwrap();

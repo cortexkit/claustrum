@@ -1886,10 +1886,12 @@ Report checks, in order:
    unreadable login envelopes are refused with `condition_not_admitted`. This does not
    quarantine the record. `needs_reauth` and `retired` logins remain eligible.
 3. The adapter must admit the reason (`condition_not_admitted`). Currently only
-   Antigravity admits conditions: `provider_verification_required` and `provider_ineligible`.
+   Antigravity admits conditions: `provider_verification_required`, `provider_ineligible`
+   and `provider_suspended`. `provider_suspended` means Google suspended the account's
+   access; a new sign-in doesn't lift it, only Google's appeal does.
 4. `provider_status` must be 403 (`condition_status_refused`).
 5. A link is optional for `provider_verification_required`, and forbidden for
-   `provider_ineligible`. The absolute URL must use `https` and the exact host
+   `provider_ineligible` and `provider_suspended`. The absolute URL must use `https` and the exact host
    `accounts.google.com` (case-insensitive); no userinfo, explicit port (even `:443`),
    or fragment. It must be at most 2048 bytes, all printable ASCII `0x21`–`0x7E`.
    Violations give `condition_link_refused`.

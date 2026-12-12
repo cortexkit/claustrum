@@ -1023,6 +1023,13 @@ const LOGIN_CONDITIONS: &[(&str, &str, &[&str])] = &[
         "provider_ineligible",
         &[],
     ),
+    // Google suspended the account's access. Only Google's appeal lifts it, and its
+    // refusal carries no appeal link, so this reason never carries one either.
+    (
+        refresh_adapters::antigravity::ADAPTER_NAME,
+        "provider_suspended",
+        &[],
+    ),
 ];
 
 /// `None` means the adapter does not admit this reason. An empty host list means
@@ -1039,12 +1046,17 @@ pub fn condition_link_hosts(adapter: &str, reason: &str) -> Option<&'static [&'s
 fn only_antigravity_admits_login_conditions() {
     let verification = "provider_verification_required";
     let ineligible = "provider_ineligible";
+    let suspended = "provider_suspended";
     assert_eq!(
         condition_link_hosts("antigravity", verification),
         Some(["accounts.google.com"].as_slice()),
     );
     assert_eq!(
         condition_link_hosts("antigravity", ineligible),
+        Some([].as_slice())
+    );
+    assert_eq!(
+        condition_link_hosts("antigravity", suspended),
         Some([].as_slice())
     );
     assert_eq!(condition_link_hosts("antigravity", "future_reason"), None);
@@ -1054,6 +1066,7 @@ fn only_antigravity_admits_login_conditions() {
     {
         assert_eq!(condition_link_hosts(login.adapter_name, verification), None);
         assert_eq!(condition_link_hosts(login.adapter_name, ineligible), None);
+        assert_eq!(condition_link_hosts(login.adapter_name, suspended), None);
     }
 }
 

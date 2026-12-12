@@ -60,7 +60,12 @@ const SESSION_LIFETIME: Duration = Duration::from_secs(300);
 
 type Route = (u16, u32);
 type AbortRx = watch::Receiver<()>;
-type WatchRx = oneshot::Receiver<Value>;
+enum WatchOutcome {
+    SessionEvent(Value),
+    Cancelled,
+}
+
+type WatchRx = oneshot::Receiver<WatchOutcome>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Method {
@@ -336,7 +341,7 @@ struct Entry {
     generation: Arc<()>,
     route: Route,
     phase: Phase,
-    watcher: Option<(u64, oneshot::Sender<Value>)>,
+    watcher: Option<(u64, oneshot::Sender<WatchOutcome>)>,
 }
 
 enum Phase {
@@ -603,12 +608,8 @@ impl Registry {
             .values_mut()
             .filter(|entry| entry.route == route)
         {
-            if entry
-                .watcher
-                .as_ref()
-                .is_some_and(|(active, _)| *active == corr)
-            {
-                entry.watcher = None;
+            if let Some((_, watcher)) = entry.watcher.take_if(|(active, _)| *active == corr) {
+                let _ = watcher.send(WatchOutcome::Cancelled);
             }
         }
     }
@@ -642,7 +643,7 @@ impl Registry {
             }
             if matches!(entry.phase, Phase::Live(_)) {
                 if let Some((_, watcher)) = entry.watcher.take() {
-                    let _ = watcher.send(failure("cancelled"));
+                    let _ = watcher.send(WatchOutcome::SessionEvent(failure("cancelled")));
                 }
             }
             false
@@ -662,7 +663,7 @@ impl Registry {
         // Drop the listener and abort the workers before making the outcome visible.
         entry.phase = Phase::Terminal(terminal.clone());
         if let Some((_, watch)) = entry.watcher.take() {
-            let _ = watch.send(terminal);
+            let _ = watch.send(WatchOutcome::SessionEvent(terminal));
         }
         let order = self.terminal_order.entry(route).or_default();
         order.push_back(id.to_owned());
@@ -1966,7 +1967,20 @@ async fn serve_watch(
             {
                 return Ok(());
             }
-            receiver.await.ok()
+            match receiver.await {
+                Ok(WatchOutcome::SessionEvent(event)) => Some(event),
+                Ok(WatchOutcome::Cancelled) => {
+                    enqueue(
+                        &writer,
+                        &routes,
+                        header,
+                        crate::cancelled_watch_frame(header)?,
+                    )
+                    .await;
+                    return Ok(());
+                }
+                Err(_) => None,
+            }
         }
     };
     if let Some(event) = terminal {

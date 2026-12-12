@@ -2939,6 +2939,7 @@ mod connectors_contract {
         let (control, _control_rx) = mpsc::channel(4);
         let (route, mut rx) = mpsc::channel(4);
         let egress = Egress { control, route };
+        let mut exited = surface.watches.exited.subscribe();
         for (corr, ending) in [(1, FrameType::Cancel), (2, FrameType::Goodbye)] {
             let open = Frame::build_with_version(
                 PROTOCOL_VERSION,
@@ -2971,8 +2972,12 @@ mod connectors_contract {
                 .await
                 .unwrap();
             assert!(!surface.watches.contains(77));
+            exited.wait_for(|count| *count == corr).await.unwrap();
+            if ending == FrameType::Cancel {
+                assert_cancelled_watch(&rx.try_recv().expect("CANCEL terminal"), 77, 1, corr);
+            }
+            assert!(rx.try_recv().is_err());
         }
-        assert!(rx.try_recv().is_err());
     }
 
     /// AN ENROLLED CONSUMER MUST NOT REACH A FENCED KEY.

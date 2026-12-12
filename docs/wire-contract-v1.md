@@ -2273,9 +2273,16 @@ same body bytes, including after notices have been sent. Domain refusals do not 
 the transport `ERROR` lane. No account enumeration is disclosed by a refusal.
 
 There is one watch per route: opening another replaces it and ends the old
-correlation with `STREAM_END`. The daemon-wide cap is **64** open watches. `CANCEL`
-on the watch correlation and a route close stop the watch and free its slot; route
-close is silent. A channel-0 `PUSH` `module.draining` command ends all watches with
+correlation with `STREAM_END`. The daemon-wide cap is **64** open watches. Both
+`CANCEL` and route close stop the watch and free its slot, but route close is silent.
+For `CANCEL` on a live watch the vault sends one terminal `ERROR` on the same
+channel, route epoch and correlation, with body
+`{"code":"cancelled","message":"request cancelled"}`. The client already settled
+the watch when it cancelled and ignores the terminal. The daemon counts the
+cancelled watch against the route's concurrent request and watch limits until
+the terminal arrives or the route closes. `CANCEL` sends nothing if the watch
+is unknown or already ending.
+A channel-0 `PUSH` `module.draining` command ends all watches with
 `STREAM_END` before routes finish draining and refuses new opens. Graceful daemon
 `GOODBYE` also queues `STREAM_END` for every watch before the frame loop exits.
 
@@ -5405,7 +5412,9 @@ held subscription with `WATCH` delivery). The home admits these under the same p
 member-grant checks as forwarded secret operations. A caller without membership
 or the grant receives uniform `not_found`; for the federation watch this is a
 terminal `Error` frame with `detail.class: "permanent"`. An unreachable home gives
-`home_unavailable`/`transient`. Both operations are declared in the peer-sharing `vault` share.
+`home_unavailable`/`transient`. `CANCEL` ends a live watch, including an open still
+checking its pairing, with the same terminal `ERROR` as `auth.watch_scoped`.
+Both operations are declared in the peer-sharing `vault` share.
 
 `manifest.one_tap` is **off by default**. Missing means off; a malformed setting
 is unreadable and treated as off. After the principal check, while the setting is
@@ -6433,10 +6442,11 @@ are null and `rollout` still names the newest stored pair.
 
 `policy.watch` uses WATCH delivery and the shared local inventory watch contract:
 one subscription per route, a shared maximum of 64, `STREAM_END` on replacement or
-drain, and silent cancellation or route close. An open that fails caller or
-parameter validation does not replace an existing watch. An admitted open with
-valid parameters registers before its first snapshot; a subsequent role refusal
-ends that new watch with one `RESPONSE`, not `STREAM_DATA` or `STREAM_END`.
+drain, a terminal `cancelled` `ERROR` on `CANCEL`, and silent route close. An open
+that fails caller or parameter validation does not replace an existing watch.
+An admitted open with valid parameters registers before its first snapshot; a
+subsequent role refusal ends that new watch with one `RESPONSE`, not `STREAM_DATA`
+or `STREAM_END`.
 
 Each `STREAM_DATA` body is exactly
 `{"version": <int|null>, "policy_sha256": <hex|null>, "kind": "changed", "epoch": "<32 lowercase hex>", "seq": <int>}`.
@@ -9052,10 +9062,14 @@ A retained ended session sends only the terminal event. Data frames are
 - `{"event":"failed","reason":<code>}`
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the
-same session ends the first with `StreamEnd`. These watches do not use the
-route's manifest or scoped-watch slot. `done` always includes `identity` and
-`notes` (possibly `{}` and `[]`); absent identity fields are omitted. Identity
-comes from the deposited record. The closed list of notes is ordered as follows:
+same session ends the first with `StreamEnd`. A transport `CANCEL` ends a live
+watch with the same terminal `ERROR` as `auth.watch_scoped`, without cancelling
+the login session. Login watches do not count toward the vault's one inventory
+watch per route (shared by `auth.watch_scoped`, `connectors.watch`,
+`manifest.watch` and `policy.watch`). `done` always includes `identity` and
+`notes` (possibly `{}` and `[]`);
+absent identity fields are omitted. Identity comes from the deposited record.
+The closed list of notes is ordered as follows:
 
 1. At most one key-check note: `key_unvalidated` for an unvalidated provider
    row, otherwise `key_check_incomplete` for a validation warning or

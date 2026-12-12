@@ -1007,6 +1007,7 @@ mod scoped_watch {
         completed.changed().await.unwrap();
         assert!(rig.rx.try_recv().is_err(), "refresh published a notice");
         rig.dispatch(1, 11, FrameType::Cancel, "", json!({})).await;
+        assert_cancelled_watch(&rig.next().await, 1, 1, 11);
         rig.open(1, 12, json!({})).await;
         assert_eq!(initial, rig.notice(1, 12, 1).await);
     }
@@ -1326,11 +1327,40 @@ mod scoped_watch {
             .expect("initial notice must not wait for the coalescing window");
         assert_eq!(initial["view"], listing["result"]["view"]);
         rig.dispatch(1, 11, FrameType::Cancel, "", json!({})).await;
+        assert_cancelled_watch(&rig.next().await, 1, 1, 11);
         rig.store.invalidate("apikey:active").unwrap();
         rig.open(1, 12, json!({})).await;
         let reopened = rig.notice(1, 12, 1).await;
         assert_ne!(initial["view"], reopened["view"]);
         assert_eq!(initial["epoch"], reopened["epoch"]);
+    }
+
+    #[tokio::test]
+    async fn watch_scoped_cancel_replies_once_and_drain_claims_normal_end() {
+        let mut rig = Rig::new();
+        for channel in [1, 2] {
+            rig.bind(channel, reserved("watcher"));
+            rig.open(channel, 11, json!({})).await;
+            rig.notice(channel, 11, 1).await;
+        }
+        let mut exits = rig.surface.watches.exited.subscribe();
+        rig.dispatch(1, 11, FrameType::Cancel, "", json!({})).await;
+        rig.dispatch(1, 11, FrameType::Cancel, "", json!({})).await;
+        exits.wait_for(|count| *count == 1).await.unwrap();
+        assert_cancelled_watch(&rig.rx.try_recv().expect("CANCEL terminal"), 1, 1, 11);
+        assert!(rig.rx.try_recv().is_err());
+
+        // begin_finish claims the stream synchronously, before waiting for its terminal.
+        let drain = rig.surface.watches.begin_finish();
+        rig.dispatch(2, 11, FrameType::Cancel, "", json!({})).await;
+        drain.await;
+        let end = rig.rx.try_recv().expect("drain terminal");
+        assert_eq!(
+            (end.header.ty, end.header.channel, end.header.epoch, end.header.corr),
+            (FrameType::StreamEnd, 2, 1, 11)
+        );
+        rig.dispatch(2, 11, FrameType::Cancel, "", json!({})).await;
+        assert!(rig.rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1351,6 +1381,7 @@ mod scoped_watch {
         rig.open(65, 65, json!({})).await;
         assert_scoped_not_found(&serde_json::from_slice(&rig.next().await.body).unwrap());
         rig.dispatch(1, 1, FrameType::Cancel, "", json!({})).await;
+        assert_cancelled_watch(&rig.next().await, 1, 1, 1);
         rig.open(65, 65, json!({})).await;
         rig.notice(65, 65, 1).await;
         rig.dispatch(2, 0, FrameType::Goodbye, "", json!({})).await;

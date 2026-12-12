@@ -617,13 +617,26 @@ async fn manifest_watch_shares_route_replacement_cap_cancel_goodbye_and_drain() 
         .unwrap();
     assert!(!rig.surface.watches.contains(65));
     rig.surface.watches.finish_all().await.unwrap();
+    let mut exited = rig.surface.watches.exited.subscribe();
+    // The 64 original watches, the replacement, and the final cancelled open.
+    exited.wait_for(|count| *count == 66).await.unwrap();
     let mut endings = 0;
+    let mut cancellations = Vec::new();
     while let Ok(frame) = rig.rx.try_recv() {
-        assert_eq!(frame.header.ty, FrameType::StreamEnd);
-        assert!((3..=64).contains(&frame.header.channel));
-        endings += 1;
+        match frame.header.channel {
+            1 | 65 => cancellations.push(frame),
+            channel => {
+                assert_eq!(frame.header.ty, FrameType::StreamEnd);
+                assert!((3..=64).contains(&channel));
+                endings += 1;
+            }
+        }
     }
     assert_eq!(endings, 62);
+    cancellations.sort_by_key(|frame| frame.header.channel);
+    assert_eq!(cancellations.len(), 2);
+    crate::assert_cancelled_watch(&cancellations[0], 1, 3, 12);
+    crate::assert_cancelled_watch(&cancellations[1], 65, 3, 33);
     rig.request(caller("aft"), OP_WATCH, json!({}), 3, 44).await;
     let frame = rig.rx.recv().await.unwrap();
     assert_eq!(frame.header.ty, FrameType::Response);
@@ -927,17 +940,51 @@ async fn manifest_federation_watch_shares_upstream_relays_and_ends_on_loss() {
     }
     channels.sort();
     assert_eq!(channels, [7, 8]);
+
+    let routes = Arc::new(crate::RouteEpochs::default());
+    routes.install(7, 3);
+    let (control, _rx) = mpsc::channel(8);
+    let egress = crate::Egress {
+        control,
+        route: rig.member.tx.clone(),
+    };
+    let cancel = Frame::build_with_version(
+        PROTOCOL_VERSION,
+        FrameType::Cancel,
+        Flags::new(false, Priority::Interactive, false),
+        7,
+        3,
+        1,
+        Vec::new(),
+    )
+    .unwrap();
+    crate::handle_frame(
+        cancel,
+        &egress,
+        &rig.member.surface,
+        &rig.member.admin,
+        &routes,
+    )
+    .await
+    .unwrap();
+    let mut exited = rig.member.surface.watches.exited.subscribe();
+    wait_for_signal(exited.wait_for(|count| *count == 1))
+        .await
+        .unwrap();
+    let terminal = rig.member.rx.try_recv().expect("CANCEL terminal");
+    crate::assert_cancelled_watch(&terminal, 7, 3, 1);
+    assert!(rig.member.rx.try_recv().is_err());
+
     wait_for_signal(rig.vaults.callosum.close_connections(false)).await;
-    for _ in 0..2 {
-        assert_eq!(
-            wait_for_signal(rig.member.rx.recv())
-                .await
-                .unwrap()
-                .header
-                .ty,
-            FrameType::StreamEnd
-        );
-    }
+    let end = wait_for_signal(rig.member.rx.recv()).await.unwrap();
+    assert_eq!(
+        (end.header.ty, end.header.channel, end.header.corr),
+        (FrameType::StreamEnd, 8, 2)
+    );
+    wait_for_signal(exited.wait_for(|count| *count == 2))
+        .await
+        .unwrap();
+    assert!(rig.member.rx.try_recv().is_err());
     rig.vaults.callosum.answer(
         "claustrum",
         OP_MANIFEST_WATCH,

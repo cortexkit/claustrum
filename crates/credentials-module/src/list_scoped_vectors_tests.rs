@@ -706,6 +706,10 @@ async fn github_app_attestation_listing_vector() -> serde_json::Value {
 
     rig.dispatch(1, 51, FrameType::Cancel, "", json!({})).await;
     rig.dispatch(2, 52, FrameType::Cancel, "", json!({})).await;
+    let mut endings = [rig.next().await, rig.next().await];
+    endings.sort_by_key(|frame| frame.header.corr);
+    assert_cancelled_watch(&endings[0], 1, 1, 51);
+    assert_cancelled_watch(&endings[1], 2, 1, 52);
     const CREATED_AT: i64 = 1_700_000_000_000;
     rusqlite::Connection::open(&rig.db_path).unwrap().execute(
         "UPDATE credentials SET github_app_created_at_ms=?1 WHERE credential_id=?2",

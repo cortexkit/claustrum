@@ -20,6 +20,7 @@ const COALESCE: Duration = Duration::from_millis(250);
 enum Stop {
     Running,
     Silent,
+    Cancelled,
     Replaced,
     Finished,
 }
@@ -131,7 +132,7 @@ impl WatchHub {
             .is_some_and(|entry| entry.corr == corr)
         {
             let entry = entries.entries.remove(&channel).expect("matched watch");
-            entry.stop.send_replace(Stop::Silent);
+            entry.stop.send_replace(Stop::Cancelled);
         }
     }
 
@@ -461,10 +462,7 @@ impl Subscription {
             }
             self.writes.borrow_and_update();
         }
-        if *self.stopped.borrow() != Stop::Silent {
-            emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await?;
-        }
-        Ok(())
+        self.finish().await
     }
 
     async fn run_manifest_remote(&mut self, home: &str) -> Result<(), ModuleError> {
@@ -516,10 +514,18 @@ impl Subscription {
                 result = current.changed() => { if result.is_err() { break; } }
             }
         }
-        if *self.stopped.borrow() != Stop::Silent {
-            emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await?;
+        self.finish().await
+    }
+
+    async fn finish(&self) -> Result<(), ModuleError> {
+        let stop = *self.stopped.borrow();
+        match stop {
+            Stop::Silent => Ok(()),
+            Stop::Cancelled => send(&self.writer, crate::cancelled_watch_frame(self.header)?).await,
+            Stop::Running | Stop::Replaced | Stop::Finished => {
+                emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await
+            }
         }
-        Ok(())
     }
 }
 

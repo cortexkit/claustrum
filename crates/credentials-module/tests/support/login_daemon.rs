@@ -1062,6 +1062,76 @@ async fn the_fifth_terminal_evicts_only_the_oldest_entry_on_its_route() {
 }
 
 #[tokio::test]
+async fn login_watch_transport_cancel_and_session_end_only_publish_the_winner() {
+    for session_ends_first in [false, true] {
+        let rig = rig(TestHooks::default());
+        bind_desktop(&rig).await;
+        let started = start_key(&rig).await;
+        let session = id(&started);
+        let corr = 23;
+        let (control, _) = mpsc::channel(1);
+        let (route, mut rx) = mpsc::channel(4);
+        let egress = Egress { control, route };
+        handle_frame(
+            request_frame(
+                (CHANNEL, EPOCH),
+                corr,
+                "login.watch",
+                json!({"session": session}),
+            ),
+            &egress,
+            &rig.surface,
+            &rig.admin,
+            &rig.routes,
+        )
+        .await
+        .unwrap();
+        watch_event(&mut rx, corr, json!({"event": "waiting"})).await;
+
+        let cancel_watch = |corr| {
+            handle_frame(
+                Frame::build_with_version(
+                    PROTOCOL_VERSION,
+                    FrameType::Cancel,
+                    crate::control_flags(),
+                    CHANNEL,
+                    EPOCH,
+                    corr,
+                    Vec::new(),
+                )
+                .unwrap(),
+                &egress,
+                &rig.surface,
+                &rig.admin,
+                &rig.routes,
+            )
+        };
+        cancel_watch(corr + 1).await.unwrap();
+        if !session_ends_first {
+            cancel_watch(corr).await.unwrap();
+        }
+        // The request registers its session outcome synchronously. Do not await its
+        // reply before racing the transport CANCEL with the watch's terminal send.
+        let mut reply = request(&rig, 31, "login.cancel", json!({"session": session})).await;
+        cancel_watch(corr).await.unwrap();
+        drop(egress);
+        assert_eq!(
+            frame_result(next_reply(&mut reply, "session cancel reply").await),
+            json!({})
+        );
+
+        if session_ends_first {
+            watch_event(&mut rx, corr, failure("cancelled")).await;
+            watch_end(&mut rx, corr).await;
+        } else {
+            let terminal = next_reply(&mut rx, "CANCEL terminal").await;
+            crate::assert_cancelled_watch(&terminal, CHANNEL, EPOCH, corr);
+            expect_closed(&mut rx, "watch sender to close after CANCEL terminal").await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn second_watch_ends_the_first_and_cancel_ends_the_replacement() {
     let rig = rig(TestHooks::default());
     bind_desktop(&rig).await;

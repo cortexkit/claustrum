@@ -1924,14 +1924,21 @@ async fn handle_frame(
             Ok(true)
         }
         FrameType::Cancel => {
-            routes.3.cancel_watch(frame.header);
-            surface
-                .watches
-                .cancel(frame.header.channel, frame.header.corr);
-            admin
+            let header = frame.header;
+            routes.3.cancel_watch(header);
+            surface.watches.cancel(header.channel, header.corr);
+            if admin
                 .home()
                 .manifest_watches
-                .cancel(frame.header.channel, frame.header.corr);
+                .cancel(header.channel, header.corr)
+            {
+                let terminal = cancelled_watch_frame(header)?;
+                let writer = egress.route.clone();
+                let routes = Arc::clone(routes);
+                tokio::spawn(async move {
+                    send_live_operator_frame(&writer, header, &routes, terminal).await
+                });
+            }
             Ok(true)
         }
         _ => Ok(true),
@@ -3870,6 +3877,30 @@ async fn send_live_operator_carrier_required(
         OPERATOR_CARRIER_MESSAGE,
     )?;
     send_live_operator_frame(writer, header, routes, frame).await
+}
+
+fn cancelled_watch_frame(header: subc_protocol::EnvelopeHeader) -> Result<Frame, ModuleError> {
+    route_error_frame(
+        header.ver,
+        header.channel,
+        header.epoch,
+        header.corr,
+        "cancelled",
+        "request cancelled",
+    )
+}
+
+#[cfg(test)]
+fn assert_cancelled_watch(frame: &Frame, channel: u16, epoch: u32, corr: u64) {
+    assert_eq!(frame.header.ty, FrameType::Error);
+    assert_eq!(
+        (frame.header.channel, frame.header.epoch, frame.header.corr),
+        (channel, epoch, corr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&frame.body).unwrap(),
+        json!({"code":"cancelled","message":"request cancelled"})
+    );
 }
 
 fn route_error_frame(

@@ -238,12 +238,15 @@ impl ManifestWatchHub {
         });
     }
 
-    pub fn cancel(&self, channel: u16, corr: u64) {
+    /// Removing the entry claims the cancelled terminal: every other publication
+    /// checks that the entry is still registered before enqueueing or taking it.
+    pub fn cancel(&self, channel: u16, corr: u64) -> bool {
         self.registry
             .lock()
             .expect("remote watches")
             .entries
-            .remove(&(channel, corr));
+            .remove(&(channel, corr))
+            .is_some()
     }
 
     pub fn close(&self, channel: u16) {
@@ -392,8 +395,8 @@ impl ManifestWatchHub {
                 }
             }
         }
-        // Reserve before rechecking the entry. Cancel/Goodbye during backpressure
-        // removes it, and no frame for that correlation is then enqueued.
+        // Reserve before rechecking the entry. Cancel or Goodbye can remove it
+        // during backpressure, preventing the open from publishing its result.
         let permit = writer
             .reserve()
             .await

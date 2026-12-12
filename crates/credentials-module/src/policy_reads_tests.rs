@@ -536,6 +536,9 @@ async fn policy_watch_registers_in_frame_order_and_releases_stalled_routes() {
         assert!(!rig.surface.watches.contains(1));
         wait_count(&mut exited, index as u64 + 1).await;
         release.send(()).unwrap();
+        if ty == FrameType::Cancel {
+            crate::assert_cancelled_watch(&rig.rx.try_recv().expect("CANCEL terminal"), 1, 3, corr);
+        }
         assert!(rig.rx.try_recv().is_err());
     }
 

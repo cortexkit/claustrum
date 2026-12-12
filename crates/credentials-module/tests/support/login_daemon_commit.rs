@@ -1010,6 +1010,47 @@ impl HttpTransport for Warning {
 }
 
 #[tokio::test]
+async fn d_id_login_encodes_dashboard_pair_once_for_probe_and_storage() {
+    let transport = Arc::new(FixtureTransport::ok(200, "{}"));
+    let rig = rig(TestHooks {
+        transport: Some(transport.clone()),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    for (input, finished) in [
+        ("Zm9vOmJhcg==", failure("key_rejected")),
+        (
+            "foo:bar",
+            json!({"event":"done", "id":"apikey:d-id", "identity":{}, "notes":[]}),
+        ),
+    ] {
+        let start = call(
+            &rig,
+            "login.start",
+            json!({"provider":"d-id", "replace":false}),
+        )
+        .await;
+        assert_eq!(start["mode"], "key", "login.start reply: {start}");
+        let mut watch = watch_waiting(&rig, id(&start), 52).await;
+        assert_eq!(
+            call(
+                &rig,
+                "login.complete",
+                json!({"session":id(&start), "key":input}),
+            )
+            .await,
+            json!({})
+        );
+        watch_event(&mut watch, 52, finished).await;
+        watch_end(&mut watch, 52).await;
+    }
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].headers == [("authorization".to_owned(), "Basic Zm9vOmJhcg==".to_owned())]);
+    assert!(rig.store.get("apikey:d-id").unwrap().payload.expose() == b"Zm9vOmJhcg==");
+}
+
+#[tokio::test]
 async fn key_check_failures_and_warnings_are_closed_and_never_echo_diagnostics() {
     let mut device = DeviceRig::new().await;
     let before = audit_count(&device.rig);

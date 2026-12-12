@@ -274,6 +274,42 @@ are unchanged.
 | zenifra | https://ai.zenifra.com/v1/chat/completions | 2026-11-11 | 401 | invalid_api_key | /error/code |
 | zhipu-coding-plan | https://open.bigmodel.cn/api/coding/paas/v4/chat/completions | 2026-11-10 | 401 | 401 | /error/code |
 | zhipuai | https://open.bigmodel.cn/api/paas/v4/chat/completions | 2026-11-11 | 401 | 401 | /error/code |
+| assemblyai | https://api.assemblyai.com/v2/transcript?limit=1 | 2026-12-12 | 401 | - | - |
+| bfl | https://api.bfl.ai/v1/credits | 2026-12-12 | 403 | - | - |
+| cartesia | https://api.cartesia.ai/voices?limit=1 | 2026-12-12 | 401 | - | - |
+| d-id | https://api.d-id.com/credits | 2026-12-12 | 401 | - | - |
+| deepgram | https://api.deepgram.com/v1/projects | 2026-12-12 | 401 | UNAUTHORIZED | /category |
+| freepik | https://api.magnific.com/v1/resources?limit=1 | 2026-12-12 | 401 | - | - |
+| gladia | https://api.gladia.io/v2/pre-recorded?limit=1 | 2026-12-12 | 401 | - | - |
+| hedra | https://api.hedra.com/v3/balance | 2026-12-12 | 401 | UNAUTHORIZED | /error/code |
+| heygen | https://api.heygen.com/v3/avatars?limit=1 | 2026-12-12 | 401 | - | - |
+| ideogram | https://api.ideogram.ai/v2/account/invoices | 2026-12-12 | 401 | - | - |
+| inworld | https://api.inworld.ai/voices/v1/voices?pageSize=1 | 2026-12-12 | 401 | - | - |
+| krea | https://api.krea.ai/styles?filter=all | 2026-12-12 | 401 | - | - |
+| leonardo | https://cloud.leonardo.ai/api/rest/v2/models | 2026-12-12 | 401 | access-denied | /code |
+| loudly | https://soundtracks.loudly.com/b2b/account/limits | 2026-12-12 | 401 | Unknown API-KEY | /error |
+| luma | https://agents.lumalabs.ai/v1/credits | 2026-12-12 | 401 | AUTH.UNAUTHENTICATED | /detail/code |
+| mureka | https://api.mureka.ai/v1/account/billing | 2026-12-12 | 401 | - | - |
+| murf | https://api.murf.ai/v1/speech/voices?model=gen3 | 2026-12-12 | 403 | - | - |
+| photoroom | https://image-api.photoroom.com/v2/account | 2026-12-12 | 401 | - | - |
+| pika | https://api.dev.pika.art/billing/balance | 2026-12-12 | 401 | - | - |
+| recraft | https://external.api.recraft.ai/v1/users/me | 2026-12-12 | 401 | - | - |
+| removebg | https://api.remove.bg/v1.0/account | 2026-12-12 | 403 | auth_failed | /errors/0/code |
+| resemble | https://app.resemble.ai/api/v2/account | 2026-12-12 | 401 | - | - |
+| revai | https://api.rev.ai/speechtotext/v1/account | 2026-12-12 | 401 | - | - |
+| runway | https://api.dev.runwayml.com/v1/model_catalog | 2026-12-12 | 401 | - | - |
+| segmind | https://api.segmind.com/v1/get-user-credits | 2026-12-12 | 401 | - | - |
+| soniox | https://api.soniox.com/v1/models | 2026-12-12 | 401 | unauthenticated | /error_type |
+| soundverse | https://apiv2.soundverse.ai/v1/account/balance | 2026-12-12 | 401 | INVALID_API_KEY | /error |
+| speechify | https://api.speechify.ai/v1/voices?limit=1 | 2026-12-12 | 401 | unauthorized | /error/code |
+| speechmatics | https://eu1.asr.api.speechmatics.com/v2/jobs/?limit=1 | 2026-12-12 | 401 | - | - |
+| stability | https://api.stability.ai/v1/user/account | 2026-12-12 | 401 | unauthorized | /name |
+| sync | https://api.sync.so/v2/models | 2026-12-12 | 401 | - | - |
+| synthesia | https://api.synthesia.io/v2/videos | 2026-12-12 | 403 | - | - |
+| tavus | https://tavusapi.com/v2/conversations?limit=1 | 2026-12-12 | 401 | - | - |
+| topaz | https://api.topazlabs.com/account/v1/credits/balance | 2026-12-12 | 401 | - | - |
+| vidu | https://api.vidu.com/ent/v2/credits?show_detail=false | 2026-12-12 | 403 | - | - |
+| wavespeed | https://api.wavespeed.ai/api/v3/balance | 2026-12-12 | 401 | - | - |
 
 ## Voyage AI key check
 

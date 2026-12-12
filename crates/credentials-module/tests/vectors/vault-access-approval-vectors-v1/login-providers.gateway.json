@@ -291,6 +291,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "AssemblyAI",
+          "id": "apikey:assemblyai",
+          "mode": "key",
+          "provider": "assemblyai"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Auriko",
           "id": "apikey:auriko",
           "mode": "key",
@@ -315,6 +323,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Beatoven.ai",
+          "id": "apikey:beatoven",
+          "mode": "key",
+          "provider": "beatoven"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Bee by HEOSSI",
           "id": "apikey:bee",
           "mode": "key",
@@ -327,6 +343,14 @@
           "id": "apikey:berget",
           "mode": "key",
           "provider": "berget"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Black Forest Labs (FLUX)",
+          "id": "apikey:bfl",
+          "mode": "key",
+          "provider": "bfl"
         },
         {
           "account_id": "none",
@@ -363,10 +387,26 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Bria",
+          "id": "apikey:bria",
+          "mode": "key",
+          "provider": "bria"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "BytePlus ModelArk",
           "id": "apikey:byteplus",
           "mode": "key",
           "provider": "byteplus"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Cartesia",
+          "id": "apikey:cartesia",
+          "mode": "key",
+          "provider": "cartesia"
         },
         {
           "account_id": "none",
@@ -475,10 +515,26 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "D-ID",
+          "id": "apikey:d-id",
+          "mode": "key",
+          "provider": "d-id"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "DaoXE",
           "id": "apikey:daoxe",
           "mode": "key",
           "provider": "daoxe"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Deepgram",
+          "id": "apikey:deepgram",
+          "mode": "key",
+          "provider": "deepgram"
         },
         {
           "account_id": "none",
@@ -611,10 +667,26 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Fish Audio",
+          "id": "apikey:fish-audio",
+          "mode": "key",
+          "provider": "fish-audio"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "FreeModel",
           "id": "apikey:freemodel",
           "mode": "key",
           "provider": "freemodel"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Freepik (Magnific)",
+          "id": "apikey:freepik",
+          "mode": "key",
+          "provider": "freepik"
         },
         {
           "account_id": "none",
@@ -631,6 +703,14 @@
           "id": "apikey:frogbot",
           "mode": "key",
           "provider": "frogbot"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Gladia",
+          "id": "apikey:gladia",
+          "mode": "key",
+          "provider": "gladia"
         },
         {
           "account_id": "none",
@@ -683,10 +763,34 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Hedra",
+          "id": "apikey:hedra",
+          "mode": "key",
+          "provider": "hedra"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Helicone",
           "id": "apikey:helicone",
           "mode": "key",
           "provider": "helicone"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "HeyGen",
+          "id": "apikey:heygen",
+          "mode": "key",
+          "provider": "heygen"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Higgsfield",
+          "id": "apikey:higgsfield",
+          "mode": "key",
+          "provider": "higgsfield"
         },
         {
           "account_id": "none",
@@ -711,6 +815,14 @@
           "id": "apikey:huggingface",
           "mode": "key",
           "provider": "huggingface"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Ideogram",
+          "id": "apikey:ideogram",
+          "mode": "key",
+          "provider": "ideogram"
         },
         {
           "account_id": "none",
@@ -775,6 +887,14 @@
           "id": "apikey:infomaniak",
           "mode": "key",
           "provider": "infomaniak"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Inworld (TTS)",
+          "id": "apikey:inworld",
+          "mode": "key",
+          "provider": "inworld"
         },
         {
           "account_id": "none",
@@ -891,6 +1011,22 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Krea",
+          "id": "apikey:krea",
+          "mode": "key",
+          "provider": "krea"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Leonardo.Ai",
+          "id": "apikey:leonardo",
+          "mode": "key",
+          "provider": "leonardo"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Liquid Inference",
           "id": "apikey:liquid",
           "mode": "key",
@@ -931,6 +1067,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Loudly",
+          "id": "apikey:loudly",
+          "mode": "key",
+          "provider": "loudly"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "LowRouter",
           "id": "apikey:lowrouter",
           "mode": "key",
@@ -939,10 +1083,26 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Lightricks (LTX)",
+          "id": "apikey:ltx",
+          "mode": "key",
+          "provider": "ltx"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "LucidQuery",
           "id": "apikey:lucidquery",
           "mode": "key",
           "provider": "lucidquery"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Luma AI",
+          "id": "apikey:luma",
+          "mode": "key",
+          "provider": "luma"
         },
         {
           "account_id": "none",
@@ -1103,6 +1263,22 @@
           "id": "apikey:munito-eu",
           "mode": "key",
           "provider": "munito-eu"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Mureka",
+          "id": "apikey:mureka",
+          "mode": "key",
+          "provider": "mureka"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Murf",
+          "id": "apikey:murf",
+          "mode": "key",
+          "provider": "murf"
         },
         {
           "account_id": "none",
@@ -1275,10 +1451,34 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Photoroom",
+          "id": "apikey:photoroom",
+          "mode": "key",
+          "provider": "photoroom"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Pika",
+          "id": "apikey:pika",
+          "mode": "key",
+          "provider": "pika"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Pioneer",
           "id": "apikey:pioneer",
           "mode": "key",
           "provider": "pioneer"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "PixVerse",
+          "id": "apikey:pixverse",
+          "mode": "key",
+          "provider": "pixverse"
         },
         {
           "account_id": "none",
@@ -1339,6 +1539,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Recraft",
+          "id": "apikey:recraft",
+          "mode": "key",
+          "provider": "recraft"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Reflection",
           "id": "apikey:reflection",
           "mode": "key",
@@ -1351,6 +1559,14 @@
           "id": "apikey:regolo-ai",
           "mode": "key",
           "provider": "regolo-ai"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "remove.bg",
+          "id": "apikey:removebg",
+          "mode": "key",
+          "provider": "removebg"
         },
         {
           "account_id": "none",
@@ -1371,6 +1587,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Resemble AI",
+          "id": "apikey:resemble",
+          "mode": "key",
+          "provider": "resemble"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Respan",
           "id": "apikey:respan",
           "mode": "key",
@@ -1379,10 +1603,42 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Rev.ai",
+          "id": "apikey:revai",
+          "mode": "key",
+          "provider": "revai"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Rime",
+          "id": "apikey:rime",
+          "mode": "key",
+          "provider": "rime"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "RunInfra",
           "id": "apikey:runinfra",
           "mode": "key",
           "provider": "runinfra"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Runware",
+          "id": "apikey:runware",
+          "mode": "key",
+          "provider": "runware"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Runway",
+          "id": "apikey:runway",
+          "mode": "key",
+          "provider": "runway"
         },
         {
           "account_id": "none",
@@ -1443,6 +1699,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Segmind",
+          "id": "apikey:segmind",
+          "mode": "key",
+          "provider": "segmind"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "SenseNova (China)",
           "id": "apikey:sensenova",
           "mode": "key",
@@ -1479,6 +1743,54 @@
           "id": "apikey:singularityapi-tech",
           "mode": "key",
           "provider": "singularityapi-tech"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Soniox",
+          "id": "apikey:soniox",
+          "mode": "key",
+          "provider": "soniox"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "SOUNDRAW",
+          "id": "apikey:soundraw",
+          "mode": "key",
+          "provider": "soundraw"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Soundverse",
+          "id": "apikey:soundverse",
+          "mode": "key",
+          "provider": "soundverse"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Speechify",
+          "id": "apikey:speechify",
+          "mode": "key",
+          "provider": "speechify"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Speechmatics",
+          "id": "apikey:speechmatics",
+          "mode": "key",
+          "provider": "speechmatics"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Stability AI",
+          "id": "apikey:stability",
+          "mode": "key",
+          "provider": "stability"
         },
         {
           "account_id": "none",
@@ -1555,6 +1867,22 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Sync Labs",
+          "id": "apikey:sync",
+          "mode": "key",
+          "provider": "sync"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Synthesia",
+          "id": "apikey:synthesia",
+          "mode": "key",
+          "provider": "synthesia"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Synthetic",
           "id": "apikey:synthetic",
           "mode": "key",
@@ -1567,6 +1895,14 @@
           "id": "apikey:tavily",
           "mode": "key",
           "provider": "tavily"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Tavus",
+          "id": "apikey:tavus",
+          "mode": "key",
+          "provider": "tavus"
         },
         {
           "account_id": "none",
@@ -1643,6 +1979,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Topaz Labs",
+          "id": "apikey:topaz",
+          "mode": "key",
+          "provider": "topaz"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "TrustedRouter",
           "id": "apikey:trustedrouter",
           "mode": "key",
@@ -1707,6 +2051,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Vidu",
+          "id": "apikey:vidu",
+          "mode": "key",
+          "provider": "vidu"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "Vivgrid",
           "id": "apikey:vivgrid",
           "mode": "key",
@@ -1767,6 +2119,22 @@
           "id": "apikey:wandb",
           "mode": "key",
           "provider": "wandb"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "WaveSpeedAI",
+          "id": "apikey:wavespeed",
+          "mode": "key",
+          "provider": "wavespeed"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "WellSaid Labs",
+          "id": "apikey:wellsaid",
+          "mode": "key",
+          "provider": "wellsaid"
         },
         {
           "account_id": "none",

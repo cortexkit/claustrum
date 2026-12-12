@@ -1033,6 +1033,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             }
         };
         api_key_login::check_account_id(p, account_id.as_deref()).map_err(CliError::Usage)?;
+        let key = p
+            .key_for_storage(&key)
+            .map_err(|message| CliError::Usage(message.into()))?;
 
         if !matches!(
             p.validation,
@@ -1063,7 +1066,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             }
         }
 
-        let record = login_shared::api_key_record(key, account_id);
+        let record = login_shared::api_key_record(key.into_owned(), account_id);
 
         if replace {
             commit_login_admin(

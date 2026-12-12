@@ -344,7 +344,54 @@ pub struct ApiKeyProvider {
 /// Rows waiting for a decision about their published Fusiform provider id, or for that id
 /// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
-pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
+pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[
+    ("bfl", "pending_fusiform_decision"),
+    ("stability", "pending_fusiform_decision"),
+    ("recraft", "pending_fusiform_decision"),
+    ("leonardo", "pending_fusiform_decision"),
+    ("krea", "pending_fusiform_decision"),
+    ("freepik", "pending_fusiform_decision"),
+    ("photoroom", "pending_fusiform_decision"),
+    ("runway", "pending_fusiform_decision"),
+    ("luma", "pending_fusiform_decision"),
+    ("pika", "pending_fusiform_decision"),
+    ("hedra", "pending_fusiform_decision"),
+    ("heygen", "pending_fusiform_decision"),
+    ("d-id", "pending_fusiform_decision"),
+    ("synthesia", "pending_fusiform_decision"),
+    ("tavus", "pending_fusiform_decision"),
+    ("pixverse", "pending_fusiform_decision"),
+    ("vidu", "pending_fusiform_decision"),
+    ("higgsfield", "pending_fusiform_decision"),
+    ("ltx", "pending_fusiform_decision"),
+    ("sync", "pending_fusiform_decision"),
+    ("wavespeed", "pending_fusiform_decision"),
+    ("segmind", "pending_fusiform_decision"),
+    ("runware", "pending_fusiform_decision"),
+    ("cartesia", "pending_fusiform_decision"),
+    ("deepgram", "pending_fusiform_decision"),
+    ("assemblyai", "pending_fusiform_decision"),
+    ("speechmatics", "pending_fusiform_decision"),
+    ("revai", "pending_fusiform_decision"),
+    ("gladia", "pending_fusiform_decision"),
+    ("soniox", "pending_fusiform_decision"),
+    ("resemble", "pending_fusiform_decision"),
+    ("fish-audio", "pending_fusiform_decision"),
+    ("murf", "pending_fusiform_decision"),
+    ("inworld", "pending_fusiform_decision"),
+    ("rime", "pending_fusiform_decision"),
+    ("speechify", "pending_fusiform_decision"),
+    ("topaz", "pending_fusiform_decision"),
+    ("removebg", "pending_fusiform_decision"),
+    ("bria", "pending_fusiform_decision"),
+    ("mureka", "pending_fusiform_decision"),
+    ("beatoven", "pending_fusiform_decision"),
+    ("soundverse", "pending_fusiform_decision"),
+    ("soundraw", "pending_fusiform_decision"),
+    ("loudly", "pending_fusiform_decision"),
+    ("ideogram", "pending_fusiform_decision"),
+    ("wellsaid", "pending_fusiform_decision"),
+];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1257,6 +1304,23 @@ pub fn api_key_provider_for_credential(id: &str) -> Option<&'static ApiKeyProvid
 }
 
 impl ApiKeyProvider {
+    /// Convert dashboard input to the value consumers use with the row's auth scheme.
+    pub fn key_for_storage<'a>(&self, input: &'a str) -> Result<Cow<'a, str>, &'static str> {
+        if self.key != "d-id" {
+            return Ok(Cow::Borrowed(input));
+        }
+        // D-ID issues a plaintext pair; other Basic-auth providers can issue an
+        // already encoded credential. The Basic scheme itself only adds a prefix.
+        let pair = input.trim();
+        if !pair.split_once(':').is_some_and(|(user, password)| {
+            !user.is_empty() && !password.is_empty() && !pair.chars().any(char::is_control)
+        }) {
+            return Err("Paste the D-ID API key as username:password.");
+        }
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        Ok(Cow::Owned(STANDARD.encode(pair)))
+    }
+
     /// Send the catalog's status-only GET check, optionally capturing one response header.
     pub async fn probe_get(
         &self,
@@ -1405,6 +1469,9 @@ pub fn valid_category_name(name: &str) -> bool {
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
+
+#[cfg(test)]
+mod media_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3136,6 +3203,52 @@ mod tests {
             ("klingai", &[]),
             ("fal", &["fal"]),
             ("replicate", &["replicate"]),
+            ("bfl", &["bfl"]),
+            ("stability", &["stability"]),
+            ("recraft", &["recraft"]),
+            ("leonardo", &["leonardo"]),
+            ("krea", &["krea"]),
+            ("freepik", &["freepik"]),
+            ("photoroom", &["photoroom"]),
+            ("runway", &["runway"]),
+            ("luma", &["luma"]),
+            ("pika", &["pika"]),
+            ("hedra", &["hedra"]),
+            ("heygen", &["heygen"]),
+            ("d-id", &["d-id"]),
+            ("synthesia", &["synthesia"]),
+            ("tavus", &["tavus"]),
+            ("pixverse", &["pixverse"]),
+            ("vidu", &["vidu"]),
+            ("higgsfield", &["higgsfield"]),
+            ("ltx", &["ltx"]),
+            ("sync", &["sync"]),
+            ("wavespeed", &["wavespeed"]),
+            ("segmind", &["segmind"]),
+            ("runware", &["runware"]),
+            ("cartesia", &["cartesia"]),
+            ("deepgram", &["deepgram"]),
+            ("assemblyai", &["assemblyai"]),
+            ("speechmatics", &["speechmatics"]),
+            ("revai", &["revai"]),
+            ("gladia", &["gladia"]),
+            ("soniox", &["soniox"]),
+            ("resemble", &["resemble"]),
+            ("fish-audio", &["fish-audio"]),
+            ("murf", &["murf"]),
+            ("inworld", &["inworld"]),
+            ("rime", &["rime"]),
+            ("speechify", &["speechify"]),
+            ("topaz", &["topaz"]),
+            ("removebg", &["removebg"]),
+            ("bria", &["bria"]),
+            ("mureka", &["mureka"]),
+            ("beatoven", &["beatoven"]),
+            ("soundverse", &["soundverse"]),
+            ("soundraw", &["soundraw"]),
+            ("loudly", &["loudly"]),
+            ("ideogram", &["ideogram"]),
+            ("wellsaid", &["wellsaid"]),
         ];
         assert_eq!(
             API_KEY_PROVIDERS
@@ -3177,8 +3290,9 @@ mod tests {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
         // 9 search APIs, ElevenLabs, fal.ai and Replicate for media, Voyage for embeddings,
+        // 46 additional media and speech APIs,
         // and 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
-        assert_eq!(API_KEY_PROVIDERS.len(), 315);
+        assert_eq!(API_KEY_PROVIDERS.len(), 361);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -3333,7 +3447,58 @@ mod tests {
         "searxng",
     ];
 
-    const MEDIA_ONLY_KEYS: &[&str] = &["elevenlabs", "fal", "klingai", "replicate"];
+    const MEDIA_ONLY_KEYS: &[&str] = &[
+        "assemblyai",
+        "beatoven",
+        "bfl",
+        "bria",
+        "cartesia",
+        "d-id",
+        "deepgram",
+        "elevenlabs",
+        "fal",
+        "fish-audio",
+        "freepik",
+        "gladia",
+        "hedra",
+        "heygen",
+        "higgsfield",
+        "ideogram",
+        "inworld",
+        "klingai",
+        "krea",
+        "leonardo",
+        "loudly",
+        "ltx",
+        "luma",
+        "mureka",
+        "murf",
+        "photoroom",
+        "pika",
+        "pixverse",
+        "recraft",
+        "removebg",
+        "replicate",
+        "resemble",
+        "revai",
+        "rime",
+        "runware",
+        "runway",
+        "segmind",
+        "soniox",
+        "soundraw",
+        "soundverse",
+        "speechify",
+        "speechmatics",
+        "stability",
+        "sync",
+        "synthesia",
+        "tavus",
+        "topaz",
+        "vidu",
+        "wavespeed",
+        "wellsaid",
+    ];
 
     /// Model providers added from Fusiform's provider list, each under its Fusiform id.
     const FUSIFORM_LLM_KEYS: &[&str] = &[
@@ -3726,6 +3891,54 @@ mod tests {
                 .iter()
                 .copied()
                 .chain(["elevenlabs", "voyage", "klingai", "fal", "replicate"])
+                .chain([
+                    "bfl",
+                    "stability",
+                    "recraft",
+                    "leonardo",
+                    "krea",
+                    "freepik",
+                    "photoroom",
+                    "runway",
+                    "luma",
+                    "pika",
+                    "hedra",
+                    "heygen",
+                    "d-id",
+                    "synthesia",
+                    "tavus",
+                    "pixverse",
+                    "vidu",
+                    "higgsfield",
+                    "ltx",
+                    "sync",
+                    "wavespeed",
+                    "segmind",
+                    "runware",
+                    "cartesia",
+                    "deepgram",
+                    "assemblyai",
+                    "speechmatics",
+                    "revai",
+                    "gladia",
+                    "soniox",
+                    "resemble",
+                    "fish-audio",
+                    "murf",
+                    "inworld",
+                    "rime",
+                    "speechify",
+                    "topaz",
+                    "removebg",
+                    "bria",
+                    "mureka",
+                    "beatoven",
+                    "soundverse",
+                    "soundraw",
+                    "loudly",
+                    "ideogram",
+                    "wellsaid",
+                ])
                 .collect::<Vec<_>>()
         );
     }
@@ -3949,6 +4162,15 @@ mod tests {
                 "decisionmodels",
                 "gnani",
                 "kimchi",
+                "pixverse",
+                "higgsfield",
+                "ltx",
+                "runware",
+                "rime",
+                "bria",
+                "beatoven",
+                "soundraw",
+                "wellsaid",
             ]
         );
     }
@@ -4724,6 +4946,52 @@ mod source_ownership_tests {
                 ("klingai", vec![]),
                 ("fal", vec![]),
                 ("replicate", vec![]),
+                ("bfl", vec![]),
+                ("stability", vec![]),
+                ("recraft", vec![]),
+                ("leonardo", vec![]),
+                ("krea", vec![]),
+                ("freepik", vec![]),
+                ("photoroom", vec![]),
+                ("runway", vec![]),
+                ("luma", vec![]),
+                ("pika", vec![]),
+                ("hedra", vec![]),
+                ("heygen", vec![]),
+                ("d-id", vec![]),
+                ("synthesia", vec![]),
+                ("tavus", vec![]),
+                ("pixverse", vec![]),
+                ("vidu", vec![]),
+                ("higgsfield", vec![]),
+                ("ltx", vec![]),
+                ("sync", vec![]),
+                ("wavespeed", vec![]),
+                ("segmind", vec![]),
+                ("runware", vec![]),
+                ("cartesia", vec![]),
+                ("deepgram", vec![]),
+                ("assemblyai", vec![]),
+                ("speechmatics", vec![]),
+                ("revai", vec![]),
+                ("gladia", vec![]),
+                ("soniox", vec![]),
+                ("resemble", vec![]),
+                ("fish-audio", vec![]),
+                ("murf", vec![]),
+                ("inworld", vec![]),
+                ("rime", vec![]),
+                ("speechify", vec![]),
+                ("topaz", vec![]),
+                ("removebg", vec![]),
+                ("bria", vec![]),
+                ("mureka", vec![]),
+                ("beatoven", vec![]),
+                ("soundverse", vec![]),
+                ("soundraw", vec![]),
+                ("loudly", vec![]),
+                ("ideogram", vec![]),
+                ("wellsaid", vec![]),
             ]
         );
         let login: Vec<_> = LOGIN_PROVIDERS

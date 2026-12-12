@@ -1,5 +1,6 @@
 //! API-key provider catalog rows in login-listing order.
 
+mod media;
 mod models;
 mod november;
 mod routers;
@@ -14,6 +15,7 @@ const AREAS: &[&[ApiKeyProvider]] = &[
     routers::ROUTERS,
     models::DECEMBER_MODELS,
     services::DECEMBER_SERVICES,
+    media::MEDIA_SERVICES,
 ];
 
 const fn row_count() -> usize {

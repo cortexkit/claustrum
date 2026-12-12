@@ -1717,6 +1717,9 @@ async fn prepare_record(
             record
         }
         ClaimedInput::Key(row, account, secret) => {
+            let key = row
+                .key_for_storage(secret.expose())
+                .map_err(|_| "key_rejected")?;
             if matches!(row.validation, KeyValidation::Unvalidated { .. }) {
                 notes.push("key_unvalidated");
             } else {
@@ -1724,7 +1727,7 @@ async fn prepare_record(
                 match login_shared::probe_api_key(
                     http.as_ref(),
                     row,
-                    secret.expose(),
+                    key.as_ref(),
                     account.as_deref(),
                 )
                 .await
@@ -1735,7 +1738,7 @@ async fn prepare_record(
                     ValidationOutcome::Valid => {}
                 }
             }
-            login_shared::api_key_record(secret.expose().clone(), account)
+            login_shared::api_key_record(key.into_owned(), account)
         }
         ClaimedInput::Device(wire, kind, tokens, http) => {
             login_shared::device_record(wire, kind, tokens, http.as_ref(), aborted)

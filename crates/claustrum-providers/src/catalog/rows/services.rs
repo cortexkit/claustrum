@@ -249,4 +249,47 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     serves: &[],
     org_id_header: None,
     account_id_prompt: None,
+}, ApiKeyProvider {
+    key: "fal",
+    fusiform_provider_id: None,
+    auth: Some(AuthDescriptor { header: "authorization", scheme: AuthScheme::Key }),
+    hosts: &["api.fal.ai", "fal.run", "queue.fal.run"],
+    hosts_doc: "https://fal.ai/docs/api-reference/inference-api/index",
+    invalid_key: None,
+    default_provider_ids: &["fal"],
+    display_name: "fal.ai",
+    default_id: "apikey:fal",
+    dashboard_url: "https://fal.ai/dashboard/keys",
+    placeholder: "API key",
+    // The standard fal.ai API key preset can read analytics. Request just one aggregate
+    // count without running a model.
+    // https://docs.fal.ai/platform-apis/v1/models/analytics
+    validation: KeyValidation::GetEndpoint {
+        url: "https://api.fal.ai/v1/models/analytics?endpoint_id=fal-ai%2Fflux%2Fdev&limit=1&expand=summary,request_count",
+        extra_headers: &[],
+    },
+    categories: MEDIA,
+    serves: &[],
+    org_id_header: None,
+    account_id_prompt: None,
+}, ApiKeyProvider {
+    key: "replicate",
+    fusiform_provider_id: None,
+    auth: Some(BEARER_AUTH),
+    hosts: &["api.replicate.com"],
+    hosts_doc: "https://replicate.com/docs/reference/http#authentication",
+    invalid_key: None,
+    default_provider_ids: &["replicate"],
+    display_name: "Replicate",
+    default_id: "apikey:replicate",
+    dashboard_url: "https://replicate.com/account/api-tokens",
+    placeholder: "r8_...",
+    validation: KeyValidation::GetEndpoint {
+        url: "https://api.replicate.com/v1/account",
+        extra_headers: &[],
+    },
+    categories: MEDIA,
+    serves: &[],
+    org_id_header: None,
+    account_id_prompt: None,
 }];

@@ -826,7 +826,9 @@ over registrations. Local gateway settings take precedence over both (see
 Company AI gateway credentials below). The three top-level fields are served together:
 
 - `auth: {header, scheme}`: `header` is a lowercase HTTP header name; `scheme` is
-  `bearer` (`Bearer <key>`) or `raw` (the key alone).
+  `bearer` (`Bearer <key>`), `raw` (the key alone), or `key` (`Key <key>`, currently
+  used by the fixed fal.ai catalog row). An unrecognized scheme does not describe
+  a usable auth header; do not treat it as `raw` or `bearer`.
 - `hosts: [..]`: exact lowercase receiving host names, sorted without duplicates,
   with no scheme, port, path or wildcard. A gateway's IPv6 loopback host is the
   bracketed string `[::1]`.

@@ -1,7 +1,7 @@
 //! Admission and wire projection for token-key reads.
 
 use super::*;
-use credentials_core::catalog::{AuthScheme, CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG};
+use credentials_core::catalog::{CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG};
 use credentials_core::store::{
     flow_entries::{valid_token_scope_method, TOKEN_SCOPE_MAX_ENTRY_BYTES},
     TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply,
@@ -66,11 +66,7 @@ pub(super) fn descriptor(row: &TokenKeyProvider) -> Option<ScopedDescriptor> {
     Some(ScopedDescriptor::Key(ScopedKeyDescriptor {
         auth: ScopedKeyAuth {
             header: auth.header.into(),
-            scheme: match auth.scheme {
-                AuthScheme::Bearer => "bearer",
-                AuthScheme::Raw => "raw",
-            }
-            .into(),
+            scheme: auth.scheme.wire_name().into(),
         },
         hosts: row.hosts.iter().map(|host| (*host).into()).collect(),
         invalid_key: None,

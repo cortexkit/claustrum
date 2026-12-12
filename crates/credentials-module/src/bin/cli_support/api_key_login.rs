@@ -203,6 +203,7 @@ mod tests {
             for (scheme, value) in [
                 (AuthScheme::Raw, "fixture-key"),
                 (AuthScheme::Bearer, "Bearer fixture-key"),
+                (AuthScheme::Key, "Key fixture-key"),
             ] {
                 let mut row = *original;
                 row.auth = Some(AuthDescriptor {

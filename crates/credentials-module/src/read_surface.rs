@@ -797,14 +797,11 @@ impl ScopedKeyDescriptor {
                 if row.hosts.is_empty() {
                     return None;
                 }
+                let auth = row.auth?;
                 Some(Self {
                     auth: ScopedKeyAuth {
-                        header: row.auth?.header.into(),
-                        scheme: match row.auth?.scheme {
-                            credentials_core::catalog::AuthScheme::Bearer => "bearer",
-                            credentials_core::catalog::AuthScheme::Raw => "raw",
-                        }
-                        .into(),
+                        header: auth.header.into(),
+                        scheme: auth.scheme.wire_name().into(),
                     },
                     hosts: row.hosts.iter().map(|host| (*host).into()).collect(),
                     invalid_key: row.invalid_key,
@@ -1563,6 +1560,22 @@ mod get_scoped_tests {
             ("apikey:openai", openai_descriptor()),
             ("apikey:nanogpt", null_evidence),
             ("apikey:openai:work", openai_descriptor()),
+            (
+                "apikey:fal",
+                json!({
+                    "auth": {"header": "authorization", "scheme": "key"},
+                    "hosts": ["api.fal.ai", "fal.run", "queue.fal.run"],
+                    "invalid_key": null
+                }),
+            ),
+            (
+                "apikey:replicate",
+                json!({
+                    "auth": {"header": "authorization", "scheme": "bearer"},
+                    "hosts": ["api.replicate.com"],
+                    "invalid_key": null
+                }),
+            ),
             ("apikey:searxng", json!({})),
             (
                 "apikey:typesafe",

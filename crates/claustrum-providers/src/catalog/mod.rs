@@ -4,6 +4,7 @@
 //! `serves` is advisory consumer metadata: it never participates in authorization.
 
 use crate::{google_login as google, refresh_adapters};
+use std::borrow::Cow;
 use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
 use ModelVendor::{DeepSeek, Inception, MiniMax, Qwen, Zhipu};
@@ -181,6 +182,27 @@ const NO_CATEGORIES: &[CredentialCategory] = &[];
 pub enum AuthScheme {
     Bearer,
     Raw,
+    Key,
+}
+
+impl AuthScheme {
+    /// The scheme name used in credential replies.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Bearer => "bearer",
+            Self::Raw => "raw",
+            Self::Key => "key",
+        }
+    }
+
+    /// How the provider expects the key to appear in the request header.
+    pub fn header_value(self, key: &str) -> Cow<'_, str> {
+        match self {
+            Self::Bearer => Cow::Owned(format!("Bearer {key}")),
+            Self::Raw => Cow::Borrowed(key),
+            Self::Key => Cow::Owned(format!("Key {key}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -316,7 +338,10 @@ pub struct ApiKeyProvider {
 /// Rows waiting for a decision about their published Fusiform provider id, or for that id
 /// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
-pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
+pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[
+    ("fal", "pending_fusiform_decision"),
+    ("replicate", "pending_fusiform_decision"),
+];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1244,10 +1269,7 @@ impl ApiKeyProvider {
                 "no authenticated GET probe for this provider".into(),
             ));
         };
-        let value = match auth.scheme {
-            AuthScheme::Bearer => std::borrow::Cow::Owned(format!("Bearer {key}")),
-            AuthScheme::Raw => std::borrow::Cow::Borrowed(key),
-        };
+        let value = auth.scheme.header_value(key);
         let mut headers = vec![(auth.header, value.as_ref())];
         headers.extend_from_slice(extra_headers);
         transport.probe_get(url, &headers, response_header).await
@@ -2158,6 +2180,9 @@ mod tests {
             std::collections::BTreeMap::new();
         for (ids, vendors) in api_rows
             .iter()
+            // Media-only services without a Fusiform id have local routes, not model aliases.
+            // There is no Fusiform entry to resolve those routes against.
+            .filter(|row| row.categories != MEDIA || row.fusiform_provider_id.is_some())
             .map(|row| (row.default_provider_ids, row.serves))
             .chain(
                 login_rows
@@ -2246,6 +2271,27 @@ mod tests {
             .unwrap(),
             [("test-alias".to_owned(), "anthropic".to_owned())].into()
         );
+    }
+
+    #[test]
+    fn fusiform_routing_gate_exempts_only_unmapped_media_routes() {
+        let mut row = API_KEY_PROVIDERS[0];
+        row.default_provider_ids = &["local-route"];
+        row.serves = &[];
+        row.categories = MEDIA;
+        row.fusiform_provider_id = None;
+        let resolve = |row| fusiform_routing_resolutions(&[row], &[], MODEL_VENDOR_FUSIFORM_IDS);
+        assert_eq!(resolve(row), Ok(Default::default()));
+
+        let unresolved = Err(vec![
+            "local-route must resolve to exactly one Fusiform id, got {}".to_owned(),
+        ]);
+        row.categories = LLM;
+        assert_eq!(resolve(row), unresolved);
+
+        row.categories = MEDIA;
+        row.fusiform_provider_id = Some("elevenlabs");
+        assert_eq!(resolve(row), unresolved);
     }
 
     #[test]
@@ -3084,6 +3130,8 @@ mod tests {
             ("subq", &["subq"]),
             ("tokenharbor", &["tokenharbor"]),
             ("klingai", &[]),
+            ("fal", &["fal"]),
+            ("replicate", &["replicate"]),
         ];
         assert_eq!(
             API_KEY_PROVIDERS
@@ -3124,9 +3172,9 @@ mod tests {
     fn both_catalogs_have_exact_owner_supplied_assignments() {
         // 15 original API-key rows, 37 model providers mirrored from oh-my-pi,
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
-        // 9 search APIs, ElevenLabs for media, Voyage for embeddings, and 244 more
-        // rows from the Fusiform provider list (see docs/provider-key-evidence.md).
-        assert_eq!(API_KEY_PROVIDERS.len(), 312);
+        // 9 search APIs, ElevenLabs, fal.ai and Replicate for media, Voyage for embeddings,
+        // and 244 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
+        assert_eq!(API_KEY_PROVIDERS.len(), 314);
         assert_eq!(LOGIN_PROVIDERS.len(), 21);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -3281,7 +3329,7 @@ mod tests {
         "searxng",
     ];
 
-    const MEDIA_ONLY_KEYS: &[&str] = &["elevenlabs", "klingai"];
+    const MEDIA_ONLY_KEYS: &[&str] = &["elevenlabs", "fal", "klingai", "replicate"];
 
     /// Model providers added from Fusiform's provider list, each under its Fusiform id.
     const FUSIFORM_LLM_KEYS: &[&str] = &[
@@ -3672,7 +3720,7 @@ mod tests {
             SEARCH_KEYS
                 .iter()
                 .copied()
-                .chain(["elevenlabs", "voyage", "klingai"])
+                .chain(["elevenlabs", "voyage", "klingai", "fal", "replicate"])
                 .collect::<Vec<_>>()
         );
     }
@@ -3725,6 +3773,69 @@ mod tests {
             })
         );
         assert_eq!(row.hosts, ["api.elevenlabs.io"]);
+    }
+
+    #[test]
+    fn fal_checks_the_authenticated_read_only_analytics_endpoint() {
+        let row = api_key_provider("fal").unwrap();
+        assert_eq!(row.default_id, "apikey:fal");
+        assert_eq!(row.fusiform_provider_id, None);
+        assert_eq!(row.default_provider_ids, ["fal"]);
+        assert_eq!(row.categories, [CredentialCategory::MediaProvider]);
+        assert!(row.serves.is_empty());
+        assert_eq!(row.hosts, ["api.fal.ai", "fal.run", "queue.fal.run"]);
+        assert_eq!(
+            row.hosts_doc,
+            "https://fal.ai/docs/api-reference/inference-api/index"
+        );
+        assert_eq!(
+            row.auth,
+            Some(AuthDescriptor {
+                header: "authorization",
+                scheme: AuthScheme::Key,
+            })
+        );
+        assert!(matches!(
+            row.validation,
+            KeyValidation::GetEndpoint {
+                url: "https://api.fal.ai/v1/models/analytics?endpoint_id=fal-ai%2Fflux%2Fdev&limit=1&expand=summary,request_count",
+                extra_headers: [],
+            }
+        ));
+    }
+
+    #[test]
+    fn key_auth_scheme_serializes_as_key() {
+        assert_eq!(serde_json::to_value(AuthScheme::Key).unwrap(), "key");
+    }
+
+    #[test]
+    fn replicate_checks_the_authenticated_read_only_account_endpoint() {
+        let row = api_key_provider("replicate").unwrap();
+        assert_eq!(row.default_id, "apikey:replicate");
+        assert_eq!(row.fusiform_provider_id, None);
+        assert_eq!(row.default_provider_ids, ["replicate"]);
+        assert_eq!(row.categories, [CredentialCategory::MediaProvider]);
+        assert!(row.serves.is_empty());
+        assert_eq!(row.hosts, ["api.replicate.com"]);
+        assert_eq!(
+            row.hosts_doc,
+            "https://replicate.com/docs/reference/http#authentication"
+        );
+        assert_eq!(
+            row.auth,
+            Some(AuthDescriptor {
+                header: "authorization",
+                scheme: AuthScheme::Bearer,
+            })
+        );
+        assert!(matches!(
+            row.validation,
+            KeyValidation::GetEndpoint {
+                url: "https://api.replicate.com/v1/account",
+                extra_headers: [],
+            }
+        ));
     }
 
     #[test]
@@ -4593,6 +4704,8 @@ mod source_ownership_tests {
                 ("subq", vec![]),
                 ("tokenharbor", vec![]),
                 ("klingai", vec![]),
+                ("fal", vec![]),
+                ("replicate", vec![]),
             ]
         );
         let login: Vec<_> = LOGIN_PROVIDERS

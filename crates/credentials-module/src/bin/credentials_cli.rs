@@ -1545,7 +1545,9 @@ fn help_verb(verb: &str) -> String {
              prompted. github-copilot and kimi always use device authorization.\n\
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
-             was stored unchecked, and why.\n\
+              was stored unchecked, and why.\n\
+              When replacing a key used by automations, the vault can ask the\n\
+              computer to confirm that they should keep using the new key.\n\
              At the ask setting, new keys that would join the media group ask first\n\
              (default No). Without a terminal, skip the group.\n\
              After API-key providers, Company AI gateway enrolls a LiteLLM, Portkey,\n\
@@ -1929,7 +1931,9 @@ fn help_verb(verb: &str) -> String {
                storing. Repair a registered default with ck auth provider set.\n\
                If the id's service contains -gw-, no defaults are inherited and\n\
                --provider-id is a usage error; use ck auth set-providers instead.\n\
-              Use ck auth login to add a provider key, with a check where available.\n\
+               Use ck auth login to add a provider key, with a check where available.\n\
+               When replacing a key used by automations, confirm on the computer to\n\
+               keep them working. Without that check, they need fresh approval.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\
@@ -2302,6 +2306,52 @@ fn commit_admin(
     };
     commit_admin_with_key(global, op, None)
         .map_err(|error| enrollment_admin_error(error, not_found))
+        .inspect(print_flow_pin_replacement)
+}
+
+fn flow_pin_replacement_line(reply: &serde_json::Value) -> Option<String> {
+    let count = |field: &str| {
+        reply
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .filter(|n| *n > 0)
+    };
+    if let Some(n) = count("automations_kept") {
+        let subject = if n == 1 {
+            "automation now uses"
+        } else {
+            "automations now use"
+        };
+        return Some(format!("{n} {subject} the new key."));
+    }
+    count("automations_waiting").map(|n| {
+        let subject = if n == 1 {
+            "automation waits"
+        } else {
+            "automations wait"
+        };
+        format!("{n} {subject} for a fresh approval.")
+    })
+}
+
+fn print_flow_pin_replacement(reply: &serde_json::Value) {
+    if let Some(line) = flow_pin_replacement_line(reply) {
+        println!("{line}");
+    }
+}
+
+#[test]
+fn flow_pin_replacement_cli_receipt_describes_kept_waiting_and_absent_counts() {
+    use serde_json::json;
+    assert_eq!(
+        flow_pin_replacement_line(&json!({"automations_kept": 3})).as_deref(),
+        Some("3 automations now use the new key.")
+    );
+    assert_eq!(
+        flow_pin_replacement_line(&json!({"automations_waiting": 1})).as_deref(),
+        Some("1 automation waits for a fresh approval.")
+    );
+    assert_eq!(flow_pin_replacement_line(&json!({"stored":true})), None);
 }
 
 fn enrollment_admin_error(error: CliError, not_found: Option<String>) -> CliError {
@@ -2336,6 +2386,7 @@ fn commit_login_admin(
     // them, and the default lands only on a credential that holds none.
     let ids = deposit_provider_ids(global, &id, explicit)?;
     let result = commit_login_deposit(global, op, preflighted_key, &id, &ids)?;
+    print_flow_pin_replacement(&result);
     if ids.is_empty() {
         print_missing_provider_note(global, &id);
     }

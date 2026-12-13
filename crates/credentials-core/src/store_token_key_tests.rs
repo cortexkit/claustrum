@@ -30,7 +30,7 @@ fn write(store: &EncryptedStore, replace: bool) -> Result<String, StoreOpError> 
             "conn-7",
             crate::admin_approval::ApprovalGuard::EXEMPT,
         )
-        .map(|(incarnation, _)| incarnation)
+        .map(|(incarnation, _, _)| incarnation)
 }
 
 fn seed_cached_row(store: &EncryptedStore, incarnation: &str) {

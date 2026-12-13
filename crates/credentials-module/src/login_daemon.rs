@@ -29,7 +29,10 @@ use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::HttpTransport;
 use credentials_core::secret::SecretString;
 use credentials_core::settings::MediaKeysForNewKeys;
-use credentials_core::store::{flow_entries::valid_connect_ref, EncryptedStore, StoreOpError};
+use credentials_core::store::{
+    flow_entries::{valid_connect_ref, FlowPinCarryPlan},
+    EncryptedStore, StoreOpError,
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,6 +43,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
+use crate::desktop_confirm::confirm_flow_pin_carry;
 use crate::login_shared::browser_page;
 use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
 use crate::operator_admission::{store_refusal, while_live, OperatorBind};
@@ -840,8 +844,7 @@ pub(crate) fn serve(
         Method::TokenKeyCreate => {
             tokio::spawn(async move {
                 let result =
-                    token_key_create::create(body.params, &admin, &routes, bind, header.channel)
-                        .await;
+                    token_key_create::create(body.params, &admin, &routes, bind, route).await;
                 send_reply(writer, routes, header, result).await
             });
             return;
@@ -1642,7 +1645,7 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, cl
 
     // This task is daemon-owned. Losing the route does not cancel the lock wait
     // or either transaction; the registry discards the outcome on a closed route.
-    let terminal = commit(&routes.3, &admin, target, prepared).await;
+    let terminal = commit(&routes.3, &admin, session.route, target, prepared).await;
     routes.3.registry().finish_commit(&session, terminal);
     #[cfg(all(debug_assertions, feature = "test-support"))]
     if let Some(finished) = &routes.3.hooks.finished {
@@ -1759,12 +1762,31 @@ async fn prepare_record(
 async fn commit(
     sessions: &LoginSessions,
     admin: &AdminSurface,
+    route: Route,
     target: Target,
     record: PreparedRecord,
 ) -> Value {
     #[cfg(not(all(debug_assertions, feature = "test-support")))]
     let _ = sessions;
     let engine = admin.login_engine();
+    let (record, flow_pins) = if target.replace && record.key {
+        let store = Arc::clone(engine.store());
+        let id = target.id.clone();
+        let Ok(Ok((record, plan))) = tokio::task::spawn_blocking(move || {
+            let plan = store.plan_flow_pin_carry(&id, Some(&record.record))?;
+            Ok::<_, StoreOpError>((record, plan))
+        })
+        .await
+        else {
+            return failure("store_error");
+        };
+        let plan =
+            confirm_flow_pin_carry(admin.desktop_confirmation(), route, "login.complete", plan)
+                .await;
+        (record, plan)
+    } else {
+        (record, None)
+    };
     let lock = engine.acquire_admin_lock(&target.id);
     #[cfg(all(debug_assertions, feature = "test-support"))]
     let lock = async {
@@ -1791,6 +1813,7 @@ async fn commit(
             &store,
             target,
             record,
+            flow_pins.as_ref(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
             deposited.as_deref(),
         )
@@ -1803,6 +1826,7 @@ fn commit_locked(
     store: &EncryptedStore,
     target: Target,
     prepared: PreparedRecord,
+    flow_pins: Option<&FlowPinCarryPlan>,
     #[cfg(all(debug_assertions, feature = "test-support"))] deposited: Option<&DepositHook>,
 ) -> Value {
     let Target {
@@ -1840,6 +1864,7 @@ fn commit_locked(
         StoreMode::Create
     };
     let mut identity = None;
+    let mut pin_report = [None, None];
     let result = (|| {
         identity = if let Some(reference) = connect_ref.as_deref() {
             let (sealed_identity, media_dropped) = store
@@ -1869,9 +1894,18 @@ fn commit_locked(
                 },
                 _ => login_shared::store_op(&id, record, audit, mode),
             };
-            let (result, sealed_identity) =
-                apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
-                    .map_err(DepositError::Store)?;
+            let (result, sealed_identity) = apply_unlocked_with_deposit_identity(
+                store,
+                op,
+                actor,
+                ApprovalContext::Exempt,
+                flow_pins,
+            )
+            .map_err(DepositError::Store)?;
+            pin_report = [
+                result.get("automations_kept").cloned(),
+                result.get("automations_waiting").cloned(),
+            ];
             if result["media_dropped"] == true {
                 notes.push("media_dropped");
             }
@@ -1884,7 +1918,7 @@ fn commit_locked(
             }
         }
         login_shared::set_deposit_providers(&id, &ids, |op| {
-            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt, None)
                 .map(|(result, _)| result)
         })
     })();
@@ -1911,7 +1945,16 @@ fn commit_locked(
         }
         Ok(_) => {}
     }
-    json!({"event": "done", "id": id, "identity": identity.unwrap_or_default(), "notes": notes})
+    let mut reply = json!({"event": "done", "id": id, "identity": identity.unwrap_or_default(), "notes": notes});
+    for (field, value) in ["automations_kept", "automations_waiting"]
+        .into_iter()
+        .zip(pin_report)
+    {
+        if let Some(value) = value {
+            reply[field] = value;
+        }
+    }
+    reply
 }
 
 async fn send_reply(

@@ -1,7 +1,7 @@
 //! Checks writes that would let more callers use credentials or secrets.
 //! The transaction reads `terminal_widening` before making the change.
 
-use super::{DeclaredGrantSet, EncryptedStore, StoreOpError};
+use super::{flow_entries::FlowPinCarryPlan, DeclaredGrantSet, EncryptedStore, StoreOpError};
 use crate::{
     admin_ops::AdminOpBody,
     admin_widening::{WideningClass, WideningEffects},
@@ -26,17 +26,36 @@ pub enum ApprovalContext<'a> {
 
 /// The request whose effects a recording transaction must recheck.
 #[derive(Clone, Copy)]
-pub struct ApprovalGuard<'a>(Option<(&'a AdminOpBody, ApprovalContext<'a>)>);
+pub struct ApprovalGuard<'a> {
+    widening: Option<(&'a AdminOpBody, ApprovalContext<'a>)>,
+    flow_pins: Option<&'a FlowPinCarryPlan>,
+}
 
 impl<'a> ApprovalGuard<'a> {
-    pub const EXEMPT: Self = Self(None);
+    pub const EXEMPT: Self = Self {
+        widening: None,
+        flow_pins: None,
+    };
 
     pub fn for_op(op: &'a AdminOpBody, context: ApprovalContext<'a>) -> Self {
         if matches!(context, ApprovalContext::Exempt) || op.widening_class() == WideningClass::Never
         {
             return Self::EXEMPT;
         }
-        Self(Some((op, context)))
+        Self {
+            widening: Some((op, context)),
+            flow_pins: None,
+        }
+    }
+
+    /// Attach the snapshot only after the computer confirms carrying these pins.
+    pub fn with_confirmed_flow_pins(mut self, plan: Option<&'a FlowPinCarryPlan>) -> Self {
+        self.flow_pins = plan;
+        self
+    }
+
+    pub(super) fn confirmed_flow_pins(self) -> Option<&'a FlowPinCarryPlan> {
+        self.flow_pins
     }
 
     fn check(
@@ -44,7 +63,7 @@ impl<'a> ApprovalGuard<'a> {
         store: &EncryptedStore,
         tx: &Transaction<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        let Some((op, context)) = self.0 else {
+        let Some((op, context)) = self.widening else {
             return Ok(Ok(()));
         };
         if TerminalWidening::read(tx)? == TerminalWidening::Allowed {
@@ -77,7 +96,7 @@ impl EncryptedStore {
     /// Admit a daemon operation before it calls out. Reversible calls must also
     /// check approval in the transaction that records the result.
     pub fn check_admin_approval(&self, approval: ApprovalGuard<'_>) -> Result<(), StoreOpError> {
-        if approval.0.is_none() {
+        if approval.widening.is_none() {
             return Ok(());
         }
         self.fenced_write_or_refuse(|tx| approval.check(self, tx))

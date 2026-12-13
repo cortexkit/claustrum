@@ -1062,6 +1062,7 @@ pub enum AcceptReport {
     Accepted {
         credential_id: String,
         record_version: u64,
+        pins: credentials_core::store::flow_entries::FlowPinReplacement,
     },
     /// The transfer was already decided; nothing was written.
     AlreadyDecided(IncomingTransferState),
@@ -1702,9 +1703,13 @@ impl Transfers {
                 _ => TransferRefusal::store_error(),
             })?;
         Ok(match outcome {
-            TransferAcceptOutcome::Accepted { record_version } => AcceptReport::Accepted {
+            TransferAcceptOutcome::Accepted {
+                record_version,
+                pins,
+            } => AcceptReport::Accepted {
                 credential_id: aad.credential_id,
                 record_version,
+                pins,
             },
             TransferAcceptOutcome::AlreadyDecided(state) => AcceptReport::AlreadyDecided(state),
         })

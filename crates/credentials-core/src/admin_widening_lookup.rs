@@ -51,10 +51,14 @@ impl Draft {
         self.effects
     }
 
-    pub(super) fn finish(self, display_names: &BTreeMap<Principal, String>) -> WideningPlan {
+    pub(super) fn finish(
+        self,
+        display_names: &BTreeMap<Principal, String>,
+        automations: usize,
+    ) -> WideningPlan {
         let class = self.class;
         let effects = self.into_effects();
-        let summary = summary::render(class, &effects, display_names);
+        let summary = summary::render(class, &effects, display_names, automations);
         WideningPlan { effects, summary }
     }
 }

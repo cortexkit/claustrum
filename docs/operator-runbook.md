@@ -1034,7 +1034,13 @@ naming it. The declarations and picked keys last seen from modules not connected
 can also identify gains, but
 cannot cancel a gain from another source. If the vault cannot prove the change is
 narrower, it treats it as widening. Replacing an active key with unchanged groups
-and no new access does not ask.
+and no new access does not ask for widening approval.
+
+A separate check can keep live automations working when their key changes. If a
+replacement already requires widening approval, one prompt covers both. If the
+check is only for the automations and does not complete, the replacement still
+goes ahead; the automations need fresh approval. Replacing a key offline never
+carries automation pins.
 
 **Before a service's first key:** saving a registered provider's hosts and auth
 settings does not ask if there is no active or needs-reauth key for that service.
@@ -1609,6 +1615,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `import` | Import a credential from an external source format. |
 | `login` | Mint a vault-native first-party OAuth credential. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
+| `flow_pins_carried` | Carry approved flow pins to the new key in the replacement transaction. The target is the entry id; `payload_hash` is a keyed fingerprint over the old fingerprint, the new fingerprint, and the number of automations carried, with the three fields separated by newlines. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
 | `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |

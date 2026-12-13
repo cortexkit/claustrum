@@ -197,6 +197,7 @@ pub(super) fn render(
     class: WideningClass,
     effects: &WideningEffects,
     names: &BTreeMap<Principal, String>,
+    automations: usize,
 ) -> Option<String> {
     if effects.is_empty() {
         return None;
@@ -242,7 +243,18 @@ pub(super) fn render(
         .collect();
 
     let (principals, keys, changes) = counted(&items);
-    let suffix = if incomplete { INCOMPLETE } else { "" };
+    let mut suffix = if incomplete {
+        INCOMPLETE.to_owned()
+    } else {
+        String::new()
+    };
+    if automations > 0 {
+        use super::super::flow_entries::flow_automations;
+        suffix.push_str(&format!(
+            "; keep {} using the new key",
+            flow_automations(automations)
+        ));
+    }
     let fallback = || {
         let action = match class {
             WideningClass::Reach => "Change key access",
@@ -253,13 +265,13 @@ pub(super) fn render(
             format!("{action}{suffix}")
         } else if class == WideningClass::Reach && principals > 0 {
             format!(
-                "Give {} access to {}",
+                "Give {} access to {}{suffix}",
                 plural(principals, "program", "programs"),
                 plural(keys, "key", "keys")
             )
         } else {
             format!(
-                "{action} ({}; {}; {})",
+                "{action} ({}; {}; {}){suffix}",
                 plural(principals, "program", "programs"),
                 plural(keys, "key", "keys"),
                 plural(changes, "other change", "other changes")

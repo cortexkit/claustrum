@@ -44,7 +44,8 @@ use credentials_core::key::KeyId;
 use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
-    parse_declared_grants, DeclaredGrantSet, EncryptedStore, SettingsRefSet, StoreOpError,
+    flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
+    SettingsRefSet, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -139,7 +140,7 @@ pub fn apply_unlocked(
     actor: &str,
     approval: ApprovalContext<'_>,
 ) -> Result<serde_json::Value, AdminApplyError> {
-    apply_unlocked_with_deposit_identity(store, op, actor, approval).map(|(result, _)| result)
+    apply_unlocked_with_deposit_identity(store, op, actor, approval, None).map(|(result, _)| result)
 }
 
 pub(crate) fn apply_unlocked_with_deposit_identity(
@@ -147,6 +148,7 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
     op: AdminOpBody,
     actor: &str,
     approval: ApprovalContext<'_>,
+    confirmed_flow_pins: Option<&FlowPinCarryPlan>,
 ) -> Result<
     (
         serde_json::Value,
@@ -155,8 +157,14 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
     AdminApplyError,
 > {
     validate_op(&op)?;
-    credentials_core::admin_ops::apply_with_deposit_identity(store, op, actor, approval)
-        .map_err(AdminApplyError::Store)
+    credentials_core::admin_ops::apply_with_deposit_identity_and_flow_pins(
+        store,
+        op,
+        actor,
+        approval,
+        confirmed_flow_pins,
+    )
+    .map_err(AdminApplyError::Store)
 }
 
 pub(crate) enum AdminDispatch {
@@ -276,6 +284,7 @@ pub(crate) struct DirectApproval {
     channel: u16,
     epoch: u32,
     effects: WideningEffects,
+    flow_pins: Option<FlowPinCarryPlan>,
 }
 
 fn live_declarations(binds: &HashMap<u16, BindState>) -> Vec<DeclaredGrantSet> {
@@ -289,6 +298,7 @@ fn advisory_plan(
     store: &EncryptedStore,
     binds: &AdminBinds,
     op: &AdminOpBody,
+    automations: usize,
 ) -> Option<WideningPlan> {
     if op.widening_class() == WideningClass::Never
         || store.advisory_safety_settings().terminal_widening != TerminalWidening::Approve
@@ -296,7 +306,31 @@ fn advisory_plan(
         return None;
     }
     let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
-    Some(store.plan_admin_widening(op, &live))
+    Some(store.plan_admin_widening_with_flow_pins(op, &live, automations))
+}
+
+fn advisory_flow_pins(
+    store: &EncryptedStore,
+    op: &AdminOpBody,
+) -> Result<Option<FlowPinCarryPlan>, StoreOpError> {
+    if let Some((id, record)) = op.flow_pin_replacement() {
+        return store.plan_flow_pin_carry(id, Some(record));
+    }
+    if let AdminOpBody::TransferAccept {
+        from,
+        transfer_id,
+        replace: true,
+        ..
+    } = op
+    {
+        if let Some(row) = store.incoming_transfer(from, transfer_id)?.filter(|row| {
+            row.state == credentials_core::federation::IncomingTransferState::Pending
+                && row.kind == credentials_core::record::CredentialKind::ApiKey.as_str()
+        }) {
+            return store.plan_flow_pin_carry(&row.credential_id, None);
+        }
+    }
+    Ok(None)
 }
 
 fn with_approval<T>(
@@ -321,12 +355,13 @@ struct RecordingApproval<'a> {
     binds: &'a AdminBinds,
     effects: Option<&'a WideningEffects>,
     op: &'a AdminOpBody,
+    flow_pins: Option<&'a FlowPinCarryPlan>,
 }
 
 impl RecordingApproval<'_> {
     fn write<T>(&self, write: impl FnOnce(ApprovalGuard<'_>) -> T) -> T {
         with_approval(self.binds, self.effects, |context| {
-            write(ApprovalGuard::for_op(self.op, context))
+            write(ApprovalGuard::for_op(self.op, context).with_confirmed_flow_pins(self.flow_pins))
         })
     }
 }
@@ -1138,7 +1173,15 @@ impl AdminSurface {
             return match tokio::task::spawn_blocking(move || {
                 // Material is intentionally blank in a preview. Only the authenticated
                 // commit validates it, before any request for confirmation.
-                advisory_plan(&store, &binds, &body).and_then(|plan| plan.summary)
+                let pins = advisory_flow_pins(&store, &body).ok().flatten();
+                advisory_plan(
+                    &store,
+                    &binds,
+                    &body,
+                    pins.as_ref().map_or(0, FlowPinCarryPlan::count),
+                )
+                .and_then(|plan| plan.summary)
+                .or_else(|| pins.map(|pins| pins.summary()))
             })
             .await
             {
@@ -1153,11 +1196,17 @@ impl AdminSurface {
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
-            let plan = advisory_plan(&store, &binds, &op);
-            Ok::<_, StoreOpError>((op, plan))
+            let pins = advisory_flow_pins(&store, &op)?;
+            let plan = advisory_plan(
+                &store,
+                &binds,
+                &op,
+                pins.as_ref().map_or(0, FlowPinCarryPlan::count),
+            );
+            Ok::<_, StoreOpError>((op, plan, pins))
         })
         .await;
-        let (op, plan) = match plan {
+        let (op, plan, mut flow_pins) = match plan {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => return store_err(error),
             Err(_) => return store_err(StoreOpError::Store("admin plan task failed".into())),
@@ -1167,17 +1216,26 @@ impl AdminSurface {
             planned.notify_one();
         }
         let mut effects = WideningEffects::new();
-        if let Some(plan) = plan.filter(|plan| !plan.effects.is_empty()) {
-            let summary = plan.summary.expect("nonempty effects have a summary");
+        let mandatory = plan.filter(|plan| !plan.effects.is_empty());
+        let summary = mandatory
+            .as_ref()
+            .and_then(|plan| plan.summary.clone())
+            .or_else(|| flow_pins.as_ref().map(FlowPinCarryPlan::summary));
+        if let Some(summary) = summary {
             let request = OperatorConfirmRequest::new(summary, channel, epoch);
             match confirm_admin(self.desktop_confirmation(), request).await {
-                Ok(()) => effects = plan.effects,
-                Err(AdminConfirmRefusal::Declined(_reason)) => {
+                Ok(()) => {
+                    if let Some(plan) = mandatory {
+                        effects = plan.effects;
+                    }
+                }
+                Err(AdminConfirmRefusal::Declined(_reason)) if mandatory.is_some() => {
                     return refused("approval_declined", "permanent", None);
                 }
-                Err(AdminConfirmRefusal::Unavailable(reason)) => {
+                Err(AdminConfirmRefusal::Unavailable(reason)) if mandatory.is_some() => {
                     return approval_unavailable(&reason)
                 }
+                Err(_) => flow_pins = None,
             }
         }
         self.dispatch(
@@ -1187,6 +1245,7 @@ impl AdminSurface {
                 channel,
                 epoch,
                 effects,
+                flow_pins,
             }),
         )
         .await
@@ -1230,7 +1289,7 @@ impl AdminSurface {
         if op.requires_daemon() {
             let started = tokio::time::Instant::now();
             let budget = started + self.federation_budget;
-            let (op, approval) = match admission {
+            let (op, approval, flow_pins) = match admission {
                 AdminAdmission::Direct(approval)
                     if matches!(
                         op,
@@ -1246,7 +1305,7 @@ impl AdminSurface {
                     {
                         return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                     }
-                    (op, None)
+                    (op, None, None)
                 }
                 AdminAdmission::Direct(approval) => {
                     let guard = if let Some(id) = op
@@ -1274,6 +1333,7 @@ impl AdminSurface {
                         channel,
                         epoch,
                         effects,
+                        flow_pins,
                     } = approval;
                     let Some(worker) = self.while_direct(channel, epoch, || {
                         tokio::task::spawn_blocking(move || {
@@ -1287,7 +1347,7 @@ impl AdminSurface {
                         return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                     };
                     match worker.await {
-                        Ok(Ok((op, effects))) => (op, Some(effects)),
+                        Ok(Ok((op, effects))) => (op, Some(effects), flow_pins),
                         Ok(Err(error)) => return AdminDispatch::Daemon(store_err(error)),
                         Err(_) => {
                             return AdminDispatch::Daemon(store_err(StoreOpError::Store(
@@ -1296,7 +1356,7 @@ impl AdminSurface {
                         }
                     }
                 }
-                AdminAdmission::Exempt(_) => (op, None),
+                AdminAdmission::Exempt(_) => (op, None, None),
             };
             return AdminDispatch::Daemon(match op {
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
@@ -1343,7 +1403,7 @@ impl AdminSurface {
                     }
                 }
                 other => {
-                    self.dispatch_federation(other, approval.as_ref(), budget)
+                    self.dispatch_federation(other, approval.as_ref(), flow_pins.as_ref(), budget)
                         .await
                 }
             });
@@ -1366,13 +1426,24 @@ impl AdminSurface {
         };
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
-        let spawn = move |effects: Option<WideningEffects>| {
+        let spawn = move |effects: Option<WideningEffects>, flow_pins: Option<FlowPinCarryPlan>| {
             tokio::task::spawn_blocking(move || {
                 // The worker owns the admission guard: a dropped reply cannot unlock
                 // the credential before this mutation commits.
                 let _guard = guard;
                 let mut result = with_approval(&binds, effects.as_ref(), |context| {
-                    apply_unlocked(&store, op, actor, context)
+                    if let Some(flow_pins) = flow_pins.as_ref() {
+                        apply_unlocked_with_deposit_identity(
+                            &store,
+                            op,
+                            actor,
+                            context,
+                            Some(flow_pins),
+                        )
+                        .map(|(result, _)| result)
+                    } else {
+                        apply_unlocked(&store, op, actor, context)
+                    }
                 });
                 if let (Ok(value), Some((dir, fleet))) = (&mut result, recovery_status) {
                     let (fleet_id, conflict) = fleet.status();
@@ -1389,18 +1460,20 @@ impl AdminSurface {
         };
         let worker = match admission {
             AdminAdmission::Exempt(Some((bind, epochs))) => {
-                match bind.while_live(epochs, || spawn(None)) {
+                match bind.while_live(epochs, || spawn(None, None)) {
                     Some(worker) => worker,
                     None => return AdminDispatch::BindChanged,
                 }
             }
-            AdminAdmission::Exempt(None) => spawn(None),
+            AdminAdmission::Exempt(None) => spawn(None, None),
             AdminAdmission::Direct(DirectApproval {
                 channel,
                 epoch,
                 effects,
+                flow_pins,
             }) => {
-                let Some(worker) = self.while_direct(channel, epoch, || spawn(Some(effects)))
+                let Some(worker) =
+                    self.while_direct(channel, epoch, || spawn(Some(effects), flow_pins))
                 else {
                     return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                 };
@@ -1477,6 +1550,7 @@ impl AdminSurface {
         &self,
         op: AdminOpBody,
         effects: Option<&WideningEffects>,
+        flow_pins: Option<&FlowPinCarryPlan>,
         budget: tokio::time::Instant,
     ) -> AdminOutcome {
         let store = self.engine.store();
@@ -1484,6 +1558,7 @@ impl AdminSurface {
             binds: &self.binds,
             effects,
             op: &op,
+            flow_pins,
         };
         match op.clone() {
             AdminOpBody::FederationSelfSet { member, .. } => {
@@ -1900,11 +1975,16 @@ fn accept_report(report: &crate::federation::AcceptReport) -> serde_json::Value 
         crate::federation::AcceptReport::Accepted {
             credential_id,
             record_version,
-        } => serde_json::json!({
-            "state": "accepted",
-            "credential_id": credential_id,
-            "record_version": record_version,
-        }),
+            pins,
+        } => {
+            let mut reply = serde_json::json!({
+                "state": "accepted",
+                "credential_id": credential_id,
+                "record_version": record_version,
+            });
+            pins.report(&mut reply);
+            reply
+        }
         crate::federation::AcceptReport::AlreadyDecided(state) => serde_json::json!({
             "state": state.as_str(),
             "already_decided": true,

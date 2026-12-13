@@ -8,7 +8,7 @@ use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
 
 pub struct StandIn {
     pub requests: Mutex<Vec<OperatorConfirmRequest>>,
-    reply: Result<Value, &'static str>,
+    reply: Mutex<Result<Value, &'static str>>,
     during_prompt: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -20,11 +20,16 @@ impl StandIn {
     ) -> Arc<Self> {
         let stand = Arc::new(Self {
             requests: Mutex::default(),
-            reply,
+            reply: Mutex::new(reply),
             during_prompt,
         });
         admin.attach_desktop_confirmation(Arc::clone(&stand) as Arc<dyn OperatorConfirmation>);
         stand
+    }
+
+    #[allow(dead_code)] // Some test targets use an immutable confirmation provider.
+    pub fn set_reply(&self, reply: Result<Value, &'static str>) {
+        *self.reply.lock().unwrap() = reply;
     }
 }
 
@@ -38,8 +43,8 @@ impl OperatorConfirmation for StandIn {
         if let Some(hook) = &self.during_prompt {
             hook();
         }
-        let reply = self
-            .reply
+        let configured = self.reply.lock().unwrap();
+        let reply = configured
             .as_ref()
             .map_err(|reason| ConfirmFailure::Unavailable(reason))?;
         if reply.get("code").is_some() {

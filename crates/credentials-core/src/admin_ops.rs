@@ -2029,12 +2029,42 @@ pub fn apply_with_deposit_identity(
     actor: &str,
     context: ApprovalContext<'_>,
 ) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
+    apply_with_deposit_identity_and_flow_pins(store, op, actor, context, None)
+}
+
+pub fn apply_with_deposit_identity_and_flow_pins(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
+) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
     let mut identity = None;
-    let result = apply_inner(store, op, actor, context, &mut identity)?;
+    let result = apply_inner(
+        store,
+        op,
+        actor,
+        context,
+        confirmed_flow_pins,
+        &mut identity,
+    )?;
     Ok((result, identity))
 }
 
 impl AdminOpBody {
+    pub fn flow_pin_replacement(&self) -> Option<(&str, &VaultRecord)> {
+        match self {
+            Self::Store {
+                id,
+                record,
+                mode: StoreMode::ReplaceUnconditional | StoreMode::ReplaceCas { .. },
+                ..
+            }
+            | Self::StoreWithIdentityPolicy { id, record, .. } => Some((id, record)),
+            _ => None,
+        }
+    }
+
     /// Keep put validation ahead of the confirmation prompt. Preview has no material.
     pub fn validate_before_approval(&self) -> Result<(), StoreOpError> {
         if matches!(self, Self::SecretPut { .. }) {
@@ -2094,6 +2124,7 @@ fn apply_store(
 ) -> Result<serde_json::Value, StoreOpError> {
     crate::store::refuse_token_key_deposit(id, record.kind)?;
     crate::store::validate_deposit_credential_id(id)?;
+    let mut reply = serde_json::json!({"stored": true});
     match mode {
         StoreMode::Create => {
             let (identity, media_dropped) =
@@ -2104,16 +2135,20 @@ fn apply_store(
             }
         }
         StoreMode::ReplaceUnconditional => {
-            *deposit_identity =
-                Some(store.overwrite_audited_with_identity(id, record, true, ctx, approval)?);
+            let (identity, pins) =
+                store.overwrite_audited_with_identity(id, record, true, ctx, approval)?;
+            *deposit_identity = Some(identity);
+            pins.report(&mut reply);
         }
         StoreMode::ReplaceCas { expected_hash_hex } => {
             let expected = decode_hash32(&expected_hash_hex)
                 .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
-            store.overwrite_cas_audited_approved(id, record, &expected, ctx, approval)?;
+            store
+                .overwrite_cas_audited_approved(id, record, &expected, ctx, approval)?
+                .report(&mut reply);
         }
     }
-    Ok(serde_json::json!({"stored": true}))
+    Ok(reply)
 }
 
 fn apply_inner(
@@ -2121,6 +2156,7 @@ fn apply_inner(
     op: AdminOpBody,
     actor: &str,
     context: ApprovalContext<'_>,
+    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     if !op.has_valid_schema_version() {
@@ -2145,9 +2181,12 @@ fn apply_inner(
     let checked_op = (!matches!(context, ApprovalContext::Exempt)
         && op.widening_class() != WideningClass::Never)
         .then(|| op.clone());
-    let approval = checked_op.as_ref().map_or(ApprovalGuard::EXEMPT, |op| {
-        ApprovalGuard::for_op(op, context)
-    });
+    let approval = checked_op
+        .as_ref()
+        .map_or(ApprovalGuard::EXEMPT, |op| {
+            ApprovalGuard::for_op(op, context)
+        })
+        .with_confirmed_flow_pins(confirmed_flow_pins);
     match op {
         AdminOpBody::ApprovalPreview { .. } => Err(StoreOpError::Encode(
             "invalid_params: approval preview is only available on the live admin route".into(),
@@ -2517,14 +2556,17 @@ fn apply_inner(
         } => {
             crate::store::refuse_token_key_deposit(&id, record.kind)?;
             crate::store::validate_deposit_credential_id(&id)?;
-            *deposit_identity = Some(store.overwrite_audited_with_identity(
+            let (identity, pins) = store.overwrite_audited_with_identity(
                 &id,
                 &record,
                 !clear_identity,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
                 approval,
-            )?);
-            Ok(serde_json::json!({ "stored": true }))
+            )?;
+            *deposit_identity = Some(identity);
+            let mut reply = serde_json::json!({"stored": true});
+            pins.report(&mut reply);
+            Ok(reply)
         }
         AdminOpBody::SetIdentity { id, identity, .. } => {
             store.set_identity_audited(

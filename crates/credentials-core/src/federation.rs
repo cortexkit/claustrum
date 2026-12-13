@@ -896,7 +896,10 @@ pub struct TransferAcceptance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferAcceptOutcome {
     /// The record was written at this version and the transfer is now accepted.
-    Accepted { record_version: u64 },
+    Accepted {
+        record_version: u64,
+        pins: crate::store::flow_entries::FlowPinReplacement,
+    },
     /// The transfer was already decided (another accept won, or it was rejected or
     /// expired); nothing was written.
     AlreadyDecided(IncomingTransferState),

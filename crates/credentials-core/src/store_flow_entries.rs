@@ -198,7 +198,187 @@ impl EntryPin {
     }
 }
 
+/// A snapshot of the live grants and bindings presented for operator confirmation.
+/// The recording transaction compares it with the pins that actually precede the write.
+#[derive(PartialEq, Eq)]
+pub struct FlowPinCarryPlan {
+    pin: EntryPin,
+    grant_ids: Vec<String>,
+    bindings: Vec<(String, String)>,
+    count: usize,
+}
+
+impl FlowPinCarryPlan {
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn summary(&self) -> String {
+        super::store_agent_secrets::desktop::summary(
+            &[
+                "Replace ",
+                &format!(
+                    " and keep {} using the new key.",
+                    flow_automations(self.count)
+                ),
+            ],
+            &[&self.pin.id],
+        )
+    }
+}
+
+pub(in crate::store) fn flow_automations(count: usize) -> String {
+    format!(
+        "{count} {}",
+        if count == 1 {
+            "automation"
+        } else {
+            "automations"
+        }
+    )
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlowPinReplacement {
+    kept: usize,
+    waiting: usize,
+}
+
+impl FlowPinReplacement {
+    pub fn report(self, reply: &mut Value) {
+        if self.kept > 0 {
+            reply["automations_kept"] = json!(self.kept);
+        } else if self.waiting > 0 {
+            reply["automations_waiting"] = json!(self.waiting);
+        }
+    }
+}
+
+pub(super) struct FlowPinChange<'a> {
+    pub id: &'a str,
+    pub old_incarnation: &'a str,
+    pub new_incarnation: &'a str,
+    pub previous: Option<&'a VaultRecord>,
+    pub next: &'a VaultRecord,
+    pub actor: &'a str,
+}
+
 impl EncryptedStore {
+    /// Plan only real pin changes. A token key also changes incarnation, so its
+    /// replacement can affect automations even when its field set is unchanged.
+    pub fn plan_flow_pin_carry(
+        &self,
+        id: &str,
+        incoming: Option<&VaultRecord>,
+    ) -> Result<Option<FlowPinCarryPlan>, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let Some((pin, kind)) = self.local_flow_entry(conn, id, false)? else {
+                    return Ok(None);
+                };
+                if !matches!(kind, CredentialKind::ApiKey | CredentialKind::TokenKey)
+                    || incoming.is_some_and(|record| {
+                        record.kind != kind
+                            || (kind == CredentialKind::ApiKey
+                                && pin.fingerprint
+                                    == audit::payload_fingerprint(
+                                        &self.audit_key,
+                                        record.payload.expose(),
+                                    ))
+                    })
+                {
+                    return Ok(None);
+                }
+                let plan = read_carry_plan(conn, pin)?;
+                Ok((plan.count > 0).then_some(plan))
+            })
+            .map_err(Into::into)
+    }
+
+    pub(super) fn finish_flow_pin_replacement(
+        &self,
+        tx: &Transaction<'_>,
+        change: FlowPinChange<'_>,
+        confirmed: Option<&FlowPinCarryPlan>,
+    ) -> rusqlite::Result<FlowPinReplacement> {
+        let FlowPinChange {
+            id,
+            old_incarnation,
+            new_incarnation,
+            previous,
+            next,
+            actor,
+        } = change;
+        let old_fp = previous
+            .map(|record| audit::payload_fingerprint(&self.audit_key, record.payload.expose()));
+        let new_fp = audit::payload_fingerprint(&self.audit_key, next.payload.expose());
+        if old_fp == Some(new_fp) && old_incarnation == new_incarnation {
+            return Ok(FlowPinReplacement::default());
+        }
+
+        let plan = old_fp
+            .map(|old_fp| {
+                read_carry_plan(
+                    tx,
+                    EntryPin {
+                        id: id.into(),
+                        incarnation: old_incarnation.into(),
+                        fingerprint: old_fp.to_vec(),
+                        replaced: false,
+                    },
+                )
+            })
+            .transpose()?;
+        let carrying = plan
+            .as_ref()
+            .filter(|plan| plan.count > 0 && confirmed == Some(*plan));
+
+        // Never retarget an outstanding approval statement or revive a stale pin.
+        tx.execute("UPDATE flow_entry_requests SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, old_incarnation])?;
+        let carry_fingerprint = carrying.map(|plan| plan.pin.fingerprint.as_slice());
+        tx.execute("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0 AND (?3 IS NULL OR fingerprint!=?3)", params![id, old_incarnation, carry_fingerprint])?;
+        tx.execute("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0 AND (?3 IS NULL OR fingerprint!=?3)", params![id, old_incarnation, carry_fingerprint])?;
+
+        let mut outcome = FlowPinReplacement::default();
+        if let (Some(old_fp), Some(plan)) = (old_fp, carrying) {
+            let values = params![
+                id,
+                old_incarnation,
+                old_fp.as_slice(),
+                new_incarnation,
+                new_fp.as_slice()
+            ];
+            tx.execute(
+                "UPDATE flow_entry_grants SET incarnation=?4, fingerprint=?5 \
+                    WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
+                values,
+            )?;
+            tx.execute(
+                "UPDATE flow_connect_bindings SET incarnation=?4, fingerprint=?5 \
+                    WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
+                values,
+            )?;
+            let fields = format!("{}\n{}\n{}", hex32(&old_fp), hex32(&new_fp), plan.count);
+            append_audit_tx(
+                tx,
+                &self.audit_key,
+                &AuditRecord {
+                    op: AuditOp::FlowPinsCarried,
+                    credential_id: Some(id.into()),
+                    payload_hash: Some(hex32(&audit::payload_fingerprint(
+                        &self.audit_key,
+                        fields.as_bytes(),
+                    ))),
+                    actor: actor.into(),
+                    alarm: None,
+                },
+            )?;
+            outcome.kept = plan.count;
+        } else if let Some(plan) = plan {
+            outcome.waiting = plan.count;
+        }
+        Ok(outcome)
+    }
+
     /// Read only the local table. The caller chooses whether state is relevant; a pin stays
     /// live in needs_reauth, but a new request can select only an active entry.
     pub(in crate::store) fn local_flow_entry(
@@ -416,24 +596,32 @@ pub(in crate::store) fn connect_binding(
         .flatten())
 }
 
-pub(super) fn mark_overwritten_pins(
-    tx: &Transaction<'_>,
-    id: &str,
-    incarnation: &str,
-    key: &[u8; 32],
-    previous: Option<&VaultRecord>,
-    next: &VaultRecord,
-) -> rusqlite::Result<()> {
-    if previous.is_some_and(|previous| {
-        audit::payload_fingerprint(key, previous.payload.expose())
-            == audit::payload_fingerprint(key, next.payload.expose())
-    }) {
-        return Ok(());
+fn read_carry_plan(conn: &Connection, pin: EntryPin) -> rusqlite::Result<FlowPinCarryPlan> {
+    let values = params![pin.id, pin.incarnation, pin.fingerprint];
+    let mut statement = conn.prepare(
+        "SELECT grant_id, flow_install_id FROM flow_entry_grants \
+         WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0 ORDER BY grant_id",
+    )?;
+    let mut grants = statement.query(values)?;
+    let mut grant_ids = Vec::new();
+    let mut installs = std::collections::BTreeSet::<String>::new();
+    while let Some(grant) = grants.next()? {
+        grant_ids.push(grant.get(0)?);
+        installs.insert(grant.get(1)?);
     }
-    tx.execute("UPDATE flow_entry_requests SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
-    tx.execute("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
-    tx.execute("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, incarnation])?;
-    Ok(())
+    let mut statement = conn.prepare(
+        "SELECT provider, connect_ref FROM flow_connect_bindings \
+         WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0 ORDER BY provider, connect_ref",
+    )?;
+    let bindings = statement
+        .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(FlowPinCarryPlan {
+        pin,
+        grant_ids,
+        bindings,
+        count: installs.len(),
+    })
 }
 
 pub(in crate::store) fn clean_flow_requests(

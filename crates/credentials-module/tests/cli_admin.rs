@@ -59,6 +59,9 @@ mod gateway_put_cli;
 #[path = "support/generate_hex_put_cli.rs"]
 mod generate_hex_put_cli;
 
+#[path = "support/flow_pin_replace_cli.rs"]
+mod flow_pin_replace_cli;
+
 #[path = "support/gateway_list_cli.rs"]
 mod gateway_list_cli;
 

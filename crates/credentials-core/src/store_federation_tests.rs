@@ -3332,7 +3332,10 @@ fn an_accept_that_fails_part_way_writes_nothing() {
         .unwrap();
     assert_eq!(
         outcome,
-        crate::federation::TransferAcceptOutcome::Accepted { record_version: 1 }
+        crate::federation::TransferAcceptOutcome::Accepted {
+            record_version: 1,
+            pins: Default::default()
+        }
     );
     assert_eq!(local_rows(&store, "apikey:openai"), 1);
     assert_eq!(
@@ -3391,7 +3394,10 @@ fn media_setting_does_not_change_categories_on_an_incoming_copy() {
     accepted.categories = incoming.categories;
     assert_eq!(
         store.accept_incoming_transfer_audited(&accepted).unwrap(),
-        crate::federation::TransferAcceptOutcome::Accepted { record_version: 1 }
+        crate::federation::TransferAcceptOutcome::Accepted {
+            record_version: 1,
+            pins: Default::default()
+        }
     );
     assert_eq!(
         store.categories("apikey:openai").unwrap(),

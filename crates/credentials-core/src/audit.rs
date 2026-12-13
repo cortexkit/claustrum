@@ -149,6 +149,7 @@ pub enum AuditOp {
     /// A provider JWT made from a token key; no credential version changes.
     TokenKeyMint,
     FlowGrantBind,
+    FlowPinsCarried,
     /// A consumer-reported auth failure that marked the credential needs_reauth.
     ReportAuthFailure,
     /// A consumer set or replaced a provider login condition.
@@ -371,6 +372,7 @@ impl AuditOp {
             AuditOp::RefreshCommit => "refresh_commit",
             AuditOp::TokenKeyMint => "token_key_mint",
             AuditOp::FlowGrantBind => "flow_grant_bind",
+            AuditOp::FlowPinsCarried => "flow_pins_carried",
             AuditOp::ReportAuthFailure => "report_auth_failure",
             AuditOp::ReportCondition => "report_condition",
             AuditOp::ClearCondition => "clear_condition",
@@ -1172,6 +1174,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::RefreshCommit => AuditOp::RefreshCommit.as_str(),
                 AuditOp::TokenKeyMint => AuditOp::TokenKeyMint.as_str(),
                 AuditOp::FlowGrantBind => AuditOp::FlowGrantBind.as_str(),
+                AuditOp::FlowPinsCarried => AuditOp::FlowPinsCarried.as_str(),
                 AuditOp::ReportAuthFailure => AuditOp::ReportAuthFailure.as_str(),
                 AuditOp::ReportCondition => AuditOp::ReportCondition.as_str(),
                 AuditOp::ClearCondition => AuditOp::ClearCondition.as_str(),

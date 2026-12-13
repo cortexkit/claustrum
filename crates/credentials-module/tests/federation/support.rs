@@ -1898,15 +1898,22 @@ impl TwoVaults {
     }
 }
 
+static TEMP_ROOTS: AtomicU64 = AtomicU64::new(0);
+
 /// A fresh directory for one test, unique across processes. Same shape as
 /// `tests/common/mod.rs`'s `tmp_root`, so two federation test files running at once
-/// cannot adopt each other's vault.
+/// cannot adopt each other's vault. The counter keeps two tests in one process apart
+/// when they read the same clock value; the clock alone collided on Linux CI.
 pub fn temp_root(tag: &str) -> TestTempDir {
+    let n = TEMP_ROOTS.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    TestTempDir::new(format!("ck-fed-{tag}-{}-{nanos:09}", std::process::id()))
+    TestTempDir::new(format!(
+        "ck-fed-{tag}-{}-{n}-{nanos:09}",
+        std::process::id()
+    ))
 }
 
 /// A member's vault endpoint as callosum names it: `fed:<fp>:claustrum`, derived from

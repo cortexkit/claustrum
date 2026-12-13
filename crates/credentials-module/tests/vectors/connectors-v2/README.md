@@ -5,7 +5,9 @@
 with different labels and dates, named and unlisted Claude plans, and a retired
 key whose name comes from the Model Catalog. The test fixes the stored timestamps
 and incarnations before calling the real route handler. `SHA256SUMS` pins the
-recording, including its canonical rows hash. The other route recordings remain
+recording, including its canonical rows hash. `inventory-groups.json` is a second
+`connectors.list` Response body from a fresh store holding only a DeepSeek key
+and a fal key, recorded the same way. The other route recordings remain
 in `connectors-v1`.
 
 Regenerate on Linux with:

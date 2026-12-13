@@ -2545,6 +2545,53 @@ mod connectors_contract {
         crate::connectors::project_historical_inventory(&mut body["result"]);
     }
 
+    /// Fresh store holding a DeepSeek key and a fal key with the catalog's own
+    /// defaults, the way a real `ck auth login --provider deepseek` stores them:
+    /// no hand-written category lists, synthetic key material, and fixed
+    /// incarnations and deposit instants so the recording is byte-stable.
+    fn seed_v2_groups(store: &EncryptedStore, db: &std::path::Path) {
+        let key = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "vector",
+            b"synthetic-vector-key".to_vec(),
+            None,
+        );
+        let conn = rusqlite::Connection::open(db).unwrap();
+        for (index, (id, created_at_ms)) in [
+            ("apikey:deepseek", 1_767_657_600_000i64),
+            ("apikey:fal", 1_767_744_000_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store.create(id, &key).unwrap();
+            store.force_credential_incarnation_for_test(id, &format!("{:032x}", index + 1));
+            conn.execute(
+                "UPDATE credentials SET created_at_ms = ?2 WHERE credential_id = ?1",
+                rusqlite::params![id, created_at_ms],
+            )
+            .unwrap();
+        }
+    }
+
+    fn assert_v2_groups_rows(body: &serde_json::Value) {
+        let rows = body["rows"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["apikey:deepseek", "apikey:fal"]
+        );
+        let by_id = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(by_id("apikey:deepseek")["category"], "ai_models");
+        assert_eq!(
+            by_id("apikey:deepseek")["groups"],
+            json!(["llm-provider", "web-search"])
+        );
+        assert_eq!(by_id("apikey:fal")["category"], "ai_models");
+        assert_eq!(by_id("apikey:fal")["groups"], json!(["media-provider"]));
+    }
+
     #[tokio::test]
     async fn connectors_v2_vectors_are_generated_by_handler_and_pinned_to_sha256sums() {
         use credentials_core::store::SetProvidersMode;
@@ -2630,11 +2677,36 @@ mod connectors_contract {
             by_id("oauth:anthropic:studio")["plan"],
             json!({"tier":"unlisted","source":"operator"})
         );
+        let (groups_surface, groups_admin, groups_store, groups_db, _groups_root) = rig(234);
+        seed_v2_groups(&groups_store, &groups_db);
+        let groups_body = reply(&groups_surface, &groups_admin).await;
+        assert_v2_groups_rows(&groups_body);
         connector_vectors(
-            [("inventory.json", json!({"result":body}))].into(),
+            [
+                ("inventory.json", json!({"result":body})),
+                ("inventory-groups.json", json!({"result":groups_body})),
+            ]
+            .into(),
             "connectors-v2",
             "CK_EMIT_CONNECTOR_V2_VECTORS",
         );
+    }
+
+    #[tokio::test]
+    async fn connectors_v2_groups_sample_is_replayed_by_handler_and_pinned() {
+        let (surface, admin, store, db, _root) = rig(234);
+        seed_v2_groups(&store, &db);
+        let body = reply(&surface, &admin).await;
+        assert_v2_groups_rows(&body);
+        let sample = json!({"result": body});
+        let bytes =
+            format!("{}\n", serde_json::to_string_pretty(&sample).unwrap()).into_bytes();
+        let pinned = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/vectors/connectors-v2/inventory-groups.json"),
+        )
+        .unwrap();
+        assert_eq!(pinned, bytes, "inventory-groups.json");
     }
 
     #[tokio::test]

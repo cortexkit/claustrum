@@ -35,6 +35,8 @@ pub(crate) const KEY_DEPOSIT_OP: &str = "key.deposit";
 pub(crate) const OP_CONNECT_DESCRIBE: &str = "connect.describe";
 // THRESHOLD: bound the number of provider descriptions resolved by one request.
 const MAX_DESCRIBED_PROVIDERS: usize = 32;
+// THRESHOLD: bound the number of MCP resources resolved by one request.
+const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
 pub const PHONE_OPS: [&str; 13] = [
@@ -111,7 +113,8 @@ pub enum PhoneAnswer {
     Reply(Value),
     ConnectDescription {
         providers: Vec<String>,
-        connected: BTreeSet<String>,
+        resources: Option<Vec<String>>,
+        connected: credentials_core::store::CatalogConnections,
     },
     InvalidParams(String),
     PermissionsOperatorRequired,
@@ -270,11 +273,16 @@ pub async fn serve_trusted_desktop(
         Ok(op) => op,
         Err(error) => return answer(Err(error)),
     };
-    if let PhoneOperation::ConnectedProviders(catalog, providers) = op {
+    if let PhoneOperation::ConnectedProviders(catalog, providers, resources) = op {
         return tokio::task::spawn_blocking(move || {
-            match store.connected_catalog_providers(catalog, &providers) {
+            match store.connected_catalog_entries(
+                catalog,
+                &providers,
+                resources.as_deref().unwrap_or_default(),
+            ) {
                 Ok(connected) => PhoneAnswer::ConnectDescription {
                     providers,
+                    resources,
                     connected,
                 },
                 Err(_) => answer(Err(SecretError::StoreError)),
@@ -510,10 +518,13 @@ async fn serve_with_pairing(
     match (op, result) {
         // The store returns role refusals unchanged; the daemon projects a
         // successful set of connected ids through the same catalog as the desktop.
-        (PhoneOperation::ConnectedProviders(_, providers), Ok(value)) if value.is_array() => {
+        (PhoneOperation::ConnectedProviders(_, providers, resources), Ok(value))
+            if value.get("providers").is_some() =>
+        {
             match serde_json::from_value(value) {
                 Ok(connected) => PhoneAnswer::ConnectDescription {
                     providers,
+                    resources,
                     connected,
                 },
                 Err(_) => answer(Err(SecretError::StoreError)),
@@ -623,8 +634,13 @@ fn provider_id_valid(id: &str) -> bool {
         })
 }
 
-pub(crate) fn parse_connect_describe(params: &Value) -> Result<Vec<String>, SecretError> {
-    keys(params, &["providers"], &[])?;
+pub(crate) struct ConnectDescribeParams {
+    providers: Vec<String>,
+    resources: Option<Vec<String>>,
+}
+
+pub(crate) fn parse_connect_describe(params: &Value) -> Result<ConnectDescribeParams, SecretError> {
+    keys(params, &["providers"], &["resources"])?;
     let list = params["providers"]
         .as_array()
         .ok_or(SecretError::InvalidParams)?;
@@ -641,7 +657,26 @@ pub(crate) fn parse_connect_describe(params: &Value) -> Result<Vec<String>, Secr
             return Err(SecretError::InvalidParams);
         }
     }
-    Ok(ids.into_iter().map(str::to_owned).collect())
+    let resources = params
+        .get("resources")
+        .map(|list| {
+            list.as_array()
+                .filter(|list| list.len() <= MAX_DESCRIBED_RESOURCES)
+                .ok_or(SecretError::InvalidParams)?
+                .iter()
+                .map(|item| {
+                    let exact = item.as_str().ok_or(SecretError::InvalidParams)?;
+                    credentials_core::refresh_adapters::mcp::Resource::parse(exact.to_owned())
+                        .map_err(|_| SecretError::InvalidParams)?;
+                    Ok(exact.to_owned())
+                })
+                .collect::<Result<Vec<_>, SecretError>>()
+        })
+        .transpose()?;
+    Ok(ConnectDescribeParams {
+        providers: ids.into_iter().map(str::to_owned).collect(),
+        resources,
+    })
 }
 
 enum RoutedOperation {
@@ -728,8 +763,9 @@ pub(crate) fn parse(
     allow_rsa: bool,
 ) -> Result<PhoneOperation, SecretError> {
     match method {
-        OP_CONNECT_DESCRIBE => parse_connect_describe(params)
-            .map(|ids| PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, ids)),
+        OP_CONNECT_DESCRIBE => parse_connect_describe(params).map(|params| {
+            PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, params.providers, params.resources)
+        }),
         "secret.deposit_keys" | LIST_OP | HOME_OP => {
             keys(params, &[], &[])?;
             Ok(match method {

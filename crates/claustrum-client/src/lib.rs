@@ -374,6 +374,8 @@ pub struct ListedCredential {
     /// Read-time join key for Fusiform's provider card, not a stored routing id.
     pub fusiform_provider_id: Option<String>,
     pub hosts: Option<Vec<String>>,
+    /// Exact audience URL for a remote MCP login.
+    pub resource: Option<String>,
     pub incarnation: Option<String>,
     pub plan_tier_observed_at_ms: Option<i64>,
     /// Operator-supplied effective start; fall back to the observation time if absent.
@@ -1975,6 +1977,7 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
         provider: decode_optional_string(row, "provider")?,
         fusiform_provider_id: decode_optional_string(row, "fusiform_provider_id")?,
         hosts: decode_optional_hosts(row)?,
+        resource: decode_optional_string(row, "resource")?,
         incarnation: decode_optional_string(row, "incarnation")?,
         plan_tier_observed_at_ms: match row.get("plan_tier_observed_at_ms") {
             None | Some(Value::Null) => None,

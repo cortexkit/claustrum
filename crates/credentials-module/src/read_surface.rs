@@ -375,6 +375,9 @@ pub struct ListScopedCredential {
     /// Receiving hosts from the same descriptor served by `credential.get_scoped`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<String>>,
+    /// Exact OAuth audience of an MCP login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -729,7 +732,13 @@ pub struct GetResult {
 #[serde(untagged)]
 pub enum ScopedDescriptor {
     Key(ScopedKeyDescriptor),
-    Login { hosts: &'static [&'static str] },
+    Login { hosts: Vec<String> },
+}
+
+fn mcp_resource_hosts(resource: Option<&str>) -> Option<Vec<String>> {
+    let resource =
+        credentials_core::refresh_adapters::mcp::Resource::parse(resource?.to_owned()).ok()?;
+    Some(vec![resource.host().to_owned()])
 }
 
 #[derive(Debug, Serialize)]
@@ -767,7 +776,9 @@ impl ScopedDescriptor {
         if let Some(hosts) = login_adapter
             .and_then(|adapter| credentials_core::catalog::login_hosts(credential_id, adapter))
         {
-            return Some(Self::Login { hosts });
+            return Some(Self::Login {
+                hosts: hosts.iter().map(|host| (*host).into()).collect(),
+            });
         }
         ScopedKeyDescriptor::for_id(credential_id, providers).map(Self::Key)
     }
@@ -2480,6 +2491,10 @@ pub(crate) fn list_scoped_view(
             digest_input.push(9);
             push_string(&mut digest_input, person_id);
         }
+        if let Some(resource) = &credential.resource {
+            digest_input.push(10);
+            push_string(&mut digest_input, resource);
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2648,9 +2663,17 @@ fn project_list_scoped_with_providers(
                     )
                 }
             };
+            let hosts = if login_adapter
+                == Some(credentials_core::refresh_adapters::mcp::GENERIC_ADAPTER_NAME)
+            {
+                mcp_resource_hosts(row.resource.as_deref())
+            } else {
+                hosts
+            };
             ListScopedCredential {
                 fusiform_provider_id,
                 hosts,
+                resource: row.resource,
                 provider: row.provider,
                 github_app: row.github_app,
                 condition: conditions
@@ -4643,13 +4666,20 @@ impl ReadSurface {
                     } else {
                         None
                     };
-                let descriptor = ScopedDescriptor::for_record(
-                    &params.credential_id,
-                    login_adapter,
-                    gateway.as_ref(),
-                    &providers,
-                    None,
-                );
+                let descriptor = if login_adapter
+                    == Some(credentials_core::refresh_adapters::mcp::GENERIC_ADAPTER_NAME)
+                {
+                    mcp_resource_hosts(record.resource.as_deref())
+                        .map(|hosts| ScopedDescriptor::Login { hosts })
+                } else {
+                    ScopedDescriptor::for_record(
+                        &params.credential_id,
+                        login_adapter,
+                        gateway.as_ref(),
+                        &providers,
+                        None,
+                    )
+                };
                 GetOutcome::Ok(GetResult {
                     payload: record.payload.into_inner().to_vec(),
                     expires_at_ms: record.expires_at_ms,
@@ -6155,6 +6185,7 @@ mod list_scoped_tests {
         identity: Option<RecordIdentity>,
     ) -> ScopedListRow {
         ScopedListRow {
+            resource: None,
             github_app: None,
             org_id: None,
             token_ends_at_ms: None,
@@ -6236,6 +6267,7 @@ mod list_scoped_tests {
 
     fn scoped_row_with_adapter(id: &str, adapter: Option<&str>) -> ScopedListRow {
         ScopedListRow {
+            resource: None,
             github_app: None,
             org_id: None,
             token_ends_at_ms: None,
@@ -6556,6 +6588,7 @@ mod list_scoped_tests {
             out.extend_from_slice(value.as_bytes());
         }
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
+            resource: None,
             github_app: None,
             org_id: None,
             token_ends_at_ms: None,

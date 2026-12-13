@@ -860,6 +860,17 @@ client secret for Figma and Supabase. Use a labeled id such as
 `--id oauth:notion:work` for an additional account. If the provider revokes the
 refresh token, sign in again with `--replace`.
 
+**Other remote MCP servers.** Choose **MCP server** in the desktop sign-in
+picker, or run `ck auth login --provider mcp --resource <server-url>`. Use the
+full server URL, including its path. HTTPS is supported on public and private
+networks; plain HTTP is only for a server and endpoints on loopback. The server
+must advertise dynamic public client registration and PKCE S256. If another
+server on the same host already uses the default id, pass a different id such
+as `--id oauth:mcp:work`. To sign in again to the same server under the same id,
+pass `--replace` and the original URL. `ck auth list --json` shows the exact URL
+as `resource` for both generic and built-in MCP logins. Service Connections uses
+that value to match the server, not just its host.
+
 ---
 
 ## 4. Categories and routing metadata
@@ -1607,7 +1618,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | --- | --- |
 | `put` | Create a new credential without replacing an existing row. With `--category`, the same write also appends a `set_category` row. |
 | `import` | Import a credential from an external source format. |
-| `login` | Mint a vault-native first-party OAuth credential. |
+| `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |

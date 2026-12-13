@@ -3426,6 +3426,7 @@ mod tests {
 
     fn inventory_meta() -> RecordMeta {
         RecordMeta {
+            resource: None,
             incarnation: Some("fixture-incarnation".into()),
             plan_tier_observed_at_ms: None,
             plan_tier_since_ms: None,
@@ -3451,6 +3452,7 @@ mod tests {
             (
                 id.to_owned(),
                 RecordMeta {
+                    resource: None,
                     state,
                     token_ends_at_ms: Some(end),
                     ..inventory_meta()

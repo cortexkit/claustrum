@@ -925,7 +925,12 @@ impl RefreshEngine {
 
         // The provider call (rotating). Tokens are staged in memory only.
         match adapter
-            .refresh_for_record_with_metadata(credential_id, oauth, &*self.http)
+            .refresh_for_record_with_metadata(
+                credential_id,
+                oauth,
+                record.resource.as_deref(),
+                &*self.http,
+            )
             .await
         {
             Ok((tokens, _)) if tokens.access_token.expose().is_empty() => {

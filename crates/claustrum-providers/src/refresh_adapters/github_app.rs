@@ -488,7 +488,7 @@ impl RefreshAdapter for GithubAppAdapter {
         cred: &OAuthCredential,
         http: &dyn HttpTransport,
     ) -> Result<RefreshedTokens, RefreshError> {
-        self.refresh_for_record_with_metadata(record_id, cred, http)
+        self.refresh_for_record_with_metadata(record_id, cred, None, http)
             .await
             .map(|(tokens, _)| tokens)
     }
@@ -497,6 +497,7 @@ impl RefreshAdapter for GithubAppAdapter {
         &self,
         record_id: &str,
         cred: &OAuthCredential,
+        _resource: Option<&str>,
         http: &dyn HttpTransport,
     ) -> Result<(RefreshedTokens, Option<GithubAppIdentity>), RefreshError> {
         // Retrying an import with no App client ID cannot supply it. InvalidGrant

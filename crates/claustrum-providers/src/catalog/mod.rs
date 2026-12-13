@@ -558,6 +558,7 @@ pub enum ExchangeWire {
     AnthropicJson,
     RfcForm,
     HostedMcp(refresh_adapters::mcp::Profile),
+    GenericMcp,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -606,10 +607,25 @@ const fn mcp_login(
     key: &'static str,
     display: &'static str,
     category: &'static str,
-    profile: refresh_adapters::mcp::Profile,
+    profile: Option<refresh_adapters::mcp::Profile>,
     hosts: &'static [&'static str],
     provider_ids: &'static [&'static str],
 ) -> LoginProvider {
+    use refresh_adapters::mcp;
+    let (scopes, adapter_name, default_id, exchange) = match profile {
+        Some(profile) => (
+            profile.scopes,
+            mcp::ADAPTER_NAME,
+            profile.default_id,
+            ExchangeWire::HostedMcp(profile),
+        ),
+        None => (
+            &[] as &[&str],
+            mcp::GENERIC_ADAPTER_NAME,
+            mcp::GENERIC_DEFAULT_ID,
+            ExchangeWire::GenericMcp,
+        ),
+    };
     LoginProvider {
         key,
         connector_display_name: Some(display),
@@ -619,11 +635,11 @@ const fn mcp_login(
         token_url: "",
         client_id: "",
         redirect_uri: refresh_adapters::mcp::LOOPBACK_REDIRECT,
-        scopes: profile.scopes,
+        scopes,
         extra_authorize_params: &[],
-        adapter_name: refresh_adapters::mcp::ADAPTER_NAME,
-        default_id: profile.default_id,
-        exchange: ExchangeWire::HostedMcp(profile),
+        adapter_name,
+        default_id,
+        exchange,
         needs_oidc_nonce: false,
         exchange_echoes_challenge: false,
         paste_prompt:
@@ -970,14 +986,15 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         hosts: &[],
         default_provider_ids: &[],
     },
-    mcp_login("notion", "Notion", "connector", refresh_adapters::mcp::NOTION, &[refresh_adapters::mcp::NOTION.host], &["notion"]),
-    mcp_login("linear", "Linear", "connector", refresh_adapters::mcp::LINEAR, &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
-    mcp_login("atlassian", "Atlassian", "documents", refresh_adapters::mcp::ATLASSIAN, &[refresh_adapters::mcp::ATLASSIAN.host], &["atlassian"]),
-    mcp_login("canva", "Canva", "design", refresh_adapters::mcp::CANVA, &[refresh_adapters::mcp::CANVA.host], &["canva"]),
-    mcp_login("stripe", "Stripe", "data", refresh_adapters::mcp::STRIPE, &[refresh_adapters::mcp::STRIPE.host], &["stripe"]),
-    mcp_login("vercel", "Vercel", "infrastructure", refresh_adapters::mcp::VERCEL, &[refresh_adapters::mcp::VERCEL.host], &["vercel"]),
-    mcp_login("figma", "Figma", "design", refresh_adapters::mcp::FIGMA, &[refresh_adapters::mcp::FIGMA.host], &["figma"]),
-    mcp_login("supabase", "Supabase", "data", refresh_adapters::mcp::SUPABASE, &[refresh_adapters::mcp::SUPABASE.host], &["supabase"]),
+    mcp_login("notion", "Notion", "connector", Some(refresh_adapters::mcp::NOTION), &[refresh_adapters::mcp::NOTION.host], &["notion"]),
+    mcp_login("linear", "Linear", "connector", Some(refresh_adapters::mcp::LINEAR), &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
+    mcp_login("atlassian", "Atlassian", "documents", Some(refresh_adapters::mcp::ATLASSIAN), &[refresh_adapters::mcp::ATLASSIAN.host], &["atlassian"]),
+    mcp_login("canva", "Canva", "design", Some(refresh_adapters::mcp::CANVA), &[refresh_adapters::mcp::CANVA.host], &["canva"]),
+    mcp_login("stripe", "Stripe", "data", Some(refresh_adapters::mcp::STRIPE), &[refresh_adapters::mcp::STRIPE.host], &["stripe"]),
+    mcp_login("vercel", "Vercel", "infrastructure", Some(refresh_adapters::mcp::VERCEL), &[refresh_adapters::mcp::VERCEL.host], &["vercel"]),
+    mcp_login("figma", "Figma", "design", Some(refresh_adapters::mcp::FIGMA), &[refresh_adapters::mcp::FIGMA.host], &["figma"]),
+    mcp_login("supabase", "Supabase", "data", Some(refresh_adapters::mcp::SUPABASE), &[refresh_adapters::mcp::SUPABASE.host], &["supabase"]),
+    mcp_login("mcp", "MCP server", "connector", None, &[], &[]),
 ];
 
 pub fn api_key_provider(key: &str) -> Option<&'static ApiKeyProvider> {
@@ -2314,7 +2331,12 @@ mod tests {
                 login_rows
                     .iter()
                     // Connector ids route to hosted services, not to Fusiform models.
-                    .filter(|row| !matches!(row.exchange, ExchangeWire::HostedMcp(_)))
+                    .filter(|row| {
+                        !matches!(
+                            row.exchange,
+                            ExchangeWire::HostedMcp(_) | ExchangeWire::GenericMcp
+                        )
+                    })
                     .map(|row| (row.default_provider_ids, row.serves)),
             )
         {

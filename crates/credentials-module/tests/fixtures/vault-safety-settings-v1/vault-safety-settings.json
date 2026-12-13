@@ -3268,6 +3268,15 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "MCP server",
+                "id": "oauth:mcp",
+                "mode": "browser",
+                "provider": "mcp",
+                "resource_required": true
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Meta AI",
                 "id": "oauth:meta",
                 "mode": "device",
@@ -6381,6 +6390,15 @@
                 "id": "oauth:linear",
                 "mode": "browser",
                 "provider": "linear"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "MCP server",
+                "id": "oauth:mcp",
+                "mode": "browser",
+                "provider": "mcp",
+                "resource_required": true
               },
               {
                 "account_id": "none",

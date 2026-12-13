@@ -262,8 +262,8 @@ fn sc_now_ms() -> i64 {
 fn sc_answer(answer: crate::secret_phone::PhoneAnswer) -> serde_json::Value {
     match answer {
         crate::secret_phone::PhoneAnswer::Reply(value) => value,
-        crate::secret_phone::PhoneAnswer::ConnectDescription { providers, connected } => {
-            connect_describe::reply(&providers, &connected)
+        crate::secret_phone::PhoneAnswer::ConnectDescription { providers, resources, connected } => {
+            connect_describe::reply(&providers, resources.as_deref(), &connected)
         }
         crate::secret_phone::PhoneAnswer::InvalidParams(_) => {
             json!({"transport":"invalid_params"})

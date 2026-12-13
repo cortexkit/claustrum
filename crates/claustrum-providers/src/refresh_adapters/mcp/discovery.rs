@@ -1,0 +1,447 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use serde::{de::DeserializeOwned, Deserialize};
+use url::{Host, Url};
+
+use super::super::{HttpTransport, OAuthDiscoveryResponse};
+
+#[cfg(test)]
+#[path = "discovery_tests.rs"]
+mod tests;
+
+// THRESHOLD: bound the work of one discovery request even if redirects never repeat.
+const MAX_DISCOVERY_REDIRECTS: usize = 10;
+const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
+const AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
+
+/// Discovery failures carry only fixed messages, not request URLs or provider replies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscoveryError {
+    AddressRefused,
+    RegistrationUnsupported,
+    PkceUnsupported,
+    InvalidMetadata,
+    Unavailable,
+}
+
+impl DiscoveryError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::AddressRefused => "address_refused",
+            Self::RegistrationUnsupported => "registration_unsupported",
+            Self::PkceUnsupported => "pkce_unsupported",
+            Self::InvalidMetadata | Self::Unavailable => "discovery_failed",
+        }
+    }
+}
+
+impl std::fmt::Display for DiscoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AddressRefused => "MCP server or discovery address is not allowed",
+            Self::RegistrationUnsupported => {
+                "MCP authorization server does not advertise dynamic client registration"
+            }
+            Self::PkceUnsupported => "MCP authorization server does not advertise PKCE S256",
+            Self::InvalidMetadata => "MCP discovery returned invalid or mismatched metadata",
+            Self::Unavailable => "MCP discovery request failed; try again",
+        })
+    }
+}
+
+impl std::error::Error for DiscoveryError {}
+
+/// The URL's original spelling is the OAuth audience, not its URL-parser serialization.
+#[derive(Clone)]
+pub struct Resource {
+    exact: String,
+    url: Url,
+}
+
+impl Resource {
+    pub fn parse(exact: String) -> Result<Self, DiscoveryError> {
+        let url = parse_absolute(&exact)?;
+        check_address(&url, is_loopback(&url))?;
+        Ok(Self { exact, url })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.exact
+    }
+
+    pub fn host(&self) -> &str {
+        self.url.host_str().expect("validated MCP URL has a host")
+    }
+
+    pub(super) fn endpoint(&self, raw: &str) -> Result<Url, DiscoveryError> {
+        let url = parse_absolute(raw)?;
+        check_address(&url, is_loopback(&self.url))?;
+        Ok(url)
+    }
+}
+
+fn parse_absolute(raw: &str) -> Result<Url, DiscoveryError> {
+    let (_, after_scheme) = raw
+        .split_once("://")
+        .ok_or(DiscoveryError::AddressRefused)?;
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    // URL parsing discards an empty userinfo marker, such as `https://@host`.
+    if authority.is_empty()
+        || authority.contains('@')
+        || raw.contains('\\')
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(DiscoveryError::AddressRefused);
+    }
+    Url::parse(raw).map_err(|_| DiscoveryError::AddressRefused)
+}
+
+fn check_address(url: &Url, loopback_resource: bool) -> Result<(), DiscoveryError> {
+    if url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && (url.scheme() == "https"
+            || (url.scheme() == "http" && loopback_resource && is_loopback(url)))
+    {
+        Ok(())
+    } else {
+        Err(DiscoveryError::AddressRefused)
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+        Some(Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+        None => false,
+    }
+}
+
+#[derive(Deserialize)]
+struct ProtectedResource {
+    resource: String,
+    authorization_servers: Vec<String>,
+    #[serde(default)]
+    scopes_supported: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct AuthorizationServer {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    registration_endpoint: Option<String>,
+    code_challenge_methods_supported: Option<Vec<String>>,
+}
+
+pub(super) struct Discovered {
+    pub authorize: String,
+    pub token: String,
+    pub register: String,
+    pub scope: Option<String>,
+}
+
+pub(super) async fn discover(
+    resource: &Resource,
+    http: &dyn HttpTransport,
+) -> Result<Discovered, DiscoveryError> {
+    let probe = fetch(http, resource, resource.url.clone(), true).await?;
+    let challenge = match probe.response.status {
+        401 => bearer_challenge(&probe.authenticate)?,
+        500..=599 => return Err(DiscoveryError::Unavailable),
+        _ => Challenge::default(),
+    };
+
+    let hinted = challenge
+        .metadata
+        .as_deref()
+        .map(|url| resource.endpoint(url))
+        .transpose()?;
+    let protected: Option<ProtectedResource> = well_known(
+        http,
+        resource,
+        &resource.url,
+        PROTECTED_RESOURCE,
+        resource.url.path(),
+        hinted,
+    )
+    .await?;
+    let (issuer, scope, fallback) = if let Some(protected) = protected {
+        if protected.resource != resource.exact {
+            return Err(DiscoveryError::InvalidMetadata);
+        }
+        let issuer = protected
+            .authorization_servers
+            .into_iter()
+            .next()
+            .ok_or(DiscoveryError::InvalidMetadata)?;
+        let scope = challenge.scope.or_else(|| {
+            (!protected.scopes_supported.is_empty()).then(|| protected.scopes_supported.join(" "))
+        });
+        (issuer, scope, false)
+    } else {
+        (
+            resource.url.origin().ascii_serialization(),
+            challenge.scope,
+            true,
+        )
+    };
+    let issuer_url = resource.endpoint(&issuer)?;
+    let path = if fallback {
+        ""
+    } else {
+        issuer_url.path().trim_end_matches('/')
+    };
+    let metadata: AuthorizationServer = well_known(
+        http,
+        resource,
+        &issuer_url,
+        AUTHORIZATION_SERVER,
+        path,
+        None,
+    )
+    .await?
+    .ok_or(DiscoveryError::InvalidMetadata)?;
+    if metadata.issuer != issuer {
+        return Err(DiscoveryError::InvalidMetadata);
+    }
+    let register = metadata
+        .registration_endpoint
+        .ok_or(DiscoveryError::RegistrationUnsupported)?;
+    for endpoint in [
+        &metadata.authorization_endpoint,
+        &metadata.token_endpoint,
+        &register,
+    ] {
+        resource.endpoint(endpoint)?;
+    }
+    // The authorize URL may supply routing parameters, but must not supply a
+    // second value for a parameter that binds this particular sign-in.
+    if resource
+        .endpoint(&metadata.authorization_endpoint)?
+        .query_pairs()
+        .any(|(key, _)| {
+            matches!(
+                key.as_ref(),
+                "client_id"
+                    | "response_type"
+                    | "redirect_uri"
+                    | "scope"
+                    | "code_challenge"
+                    | "code_challenge_method"
+                    | "state"
+                    | "resource"
+            )
+        })
+    {
+        return Err(DiscoveryError::InvalidMetadata);
+    }
+    if !metadata
+        .code_challenge_methods_supported
+        .is_some_and(|methods| methods.iter().any(|method| method == "S256"))
+    {
+        return Err(DiscoveryError::PkceUnsupported);
+    }
+    Ok(Discovered {
+        authorize: metadata.authorization_endpoint,
+        token: metadata.token_endpoint,
+        register,
+        scope,
+    })
+}
+
+async fn well_known<T: DeserializeOwned>(
+    http: &dyn HttpTransport,
+    resource: &Resource,
+    origin: &Url,
+    name: &str,
+    path: &str,
+    hinted: Option<Url>,
+) -> Result<Option<T>, DiscoveryError> {
+    let mut urls = Vec::new();
+    urls.extend(hinted);
+    let mut root = origin.clone();
+    root.set_query(None);
+    root.set_path(name);
+    if !path.is_empty() && path != "/" {
+        let mut path_aware = root.clone();
+        path_aware.set_path(&format!("{name}{path}"));
+        if !urls.contains(&path_aware) {
+            urls.push(path_aware);
+        }
+    }
+    if !urls.contains(&root) {
+        urls.push(root);
+    }
+    for url in urls {
+        let reply = fetch(http, resource, url, false).await?.response;
+        match reply.status {
+            200 => {
+                let body = reply.body.ok_or(DiscoveryError::InvalidMetadata)?;
+                return serde_json::from_slice(&body)
+                    .map(Some)
+                    .map_err(|_| DiscoveryError::InvalidMetadata);
+            }
+            404 | 410 => continue,
+            500..=599 => return Err(DiscoveryError::Unavailable),
+            _ => return Err(DiscoveryError::InvalidMetadata),
+        }
+    }
+    Ok(None)
+}
+
+async fn fetch(
+    http: &dyn HttpTransport,
+    resource: &Resource,
+    mut url: Url,
+    mut probe: bool,
+) -> Result<OAuthDiscoveryResponse, DiscoveryError> {
+    for redirects in 0..=MAX_DISCOVERY_REDIRECTS {
+        let reply = http
+            .oauth_discovery(url.as_str(), probe)
+            .await
+            .map_err(|_| DiscoveryError::Unavailable)?;
+        if !matches!(reply.response.status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(reply);
+        }
+        let [location] = reply.location.as_slice() else {
+            return Err(DiscoveryError::InvalidMetadata);
+        };
+        let location = std::str::from_utf8(location).map_err(|_| DiscoveryError::AddressRefused)?;
+        let next = if let Some(authority) = location.strip_prefix("//") {
+            resource.endpoint(&format!("{}://{authority}", url.scheme()))?
+        } else if location.contains("://") {
+            resource.endpoint(location)?
+        } else {
+            if location.contains('\\')
+                || location
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                return Err(DiscoveryError::AddressRefused);
+            }
+            let next = url
+                .join(location)
+                .map_err(|_| DiscoveryError::AddressRefused)?;
+            check_address(&next, is_loopback(&resource.url))?;
+            next
+        };
+        if next.host() != url.host() {
+            return Err(DiscoveryError::AddressRefused);
+        }
+        if redirects == MAX_DISCOVERY_REDIRECTS {
+            return Err(DiscoveryError::InvalidMetadata);
+        }
+        // HTTP permits converting the unauthenticated POST to GET on these redirects.
+        probe &= matches!(reply.response.status, 307 | 308);
+        url = next;
+    }
+    unreachable!("discovery loop returns at the redirect limit")
+}
+
+#[derive(Default)]
+struct Challenge {
+    metadata: Option<String>,
+    scope: Option<String>,
+}
+
+fn bearer_challenge(headers: &[Vec<u8>]) -> Result<Challenge, DiscoveryError> {
+    let mut scoped = Challenge::default();
+    for header in headers {
+        let value = std::str::from_utf8(header).map_err(|_| DiscoveryError::InvalidMetadata)?;
+        let mut bearer = false;
+        let mut challenge = Challenge::default();
+        for field in split_challenge(value)? {
+            let field = field.trim();
+            let first_end = field
+                .find(|c: char| c == '=' || c.is_ascii_whitespace())
+                .unwrap_or(field.len());
+            let (first, rest) = field.split_at(first_end);
+            let rest = rest.trim_start();
+            let param = if !rest.starts_with('=') {
+                if challenge.metadata.is_some() {
+                    return Ok(challenge);
+                }
+                if scoped.scope.is_none() {
+                    scoped.scope = challenge.scope.take();
+                }
+                bearer = first.eq_ignore_ascii_case("bearer");
+                rest
+            } else {
+                field
+            };
+            if !bearer {
+                continue;
+            }
+            if let Some((name, value)) = param.split_once('=') {
+                let slot = if name.trim().eq_ignore_ascii_case("resource_metadata") {
+                    &mut challenge.metadata
+                } else if name.trim().eq_ignore_ascii_case("scope") {
+                    &mut challenge.scope
+                } else {
+                    continue;
+                };
+                if slot.replace(challenge_value(value.trim())?).is_some() {
+                    return Err(DiscoveryError::InvalidMetadata);
+                }
+            }
+        }
+        if challenge.metadata.is_some() {
+            return Ok(challenge);
+        }
+        if scoped.scope.is_none() {
+            scoped.scope = challenge.scope;
+        }
+    }
+    Ok(scoped)
+}
+
+fn split_challenge(value: &str) -> Result<Vec<&str>, DiscoveryError> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut fields = Vec::new();
+    let mut start = 0;
+    for (index, ch) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if !quoted && ch == ',' {
+            fields.push(&value[start..index]);
+            start = index + 1;
+        }
+    }
+    if quoted {
+        return Err(DiscoveryError::InvalidMetadata);
+    }
+    fields.push(&value[start..]);
+    Ok(fields)
+}
+
+fn challenge_value(value: &str) -> Result<String, DiscoveryError> {
+    if let Some(quoted) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        let mut decoded = String::new();
+        let mut chars = quoted.chars();
+        while let Some(ch) = chars.next() {
+            decoded.push(match ch {
+                '\\' => chars.next().ok_or(DiscoveryError::InvalidMetadata)?,
+                '"' => return Err(DiscoveryError::InvalidMetadata),
+                _ => ch,
+            });
+        }
+        Ok(decoded)
+    } else if !value.is_empty() && !value.chars().any(|c| c == '"' || c.is_whitespace()) {
+        Ok(value.to_owned())
+    } else {
+        Err(DiscoveryError::InvalidMetadata)
+    }
+}

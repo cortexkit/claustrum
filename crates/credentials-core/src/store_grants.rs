@@ -81,6 +81,12 @@ fn scoped_remote_rows(
         );
         rows.push(ScopedListRow {
             github_app: None,
+            resource: refresh_adapter
+                .as_deref()
+                .and_then(|adapter| {
+                    crate::refresh_adapters::mcp::hosted_resource(&record.credential_id, adapter)
+                })
+                .map(str::to_owned),
             org_id: None,
             token_ends_at_ms: None,
             plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") {
@@ -1229,21 +1235,23 @@ impl EncryptedStore {
                         if include_keys && record.kind.is_vault_held_key() {
                             keys.push((id.clone(), record_version));
                         }
-                        disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms))
+                        let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
+                        disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource))
                     } else {
                         None
                     };
-                    let (identity, refresh_adapter, auth_method, detected_plan, detected_observed_at_ms) = match decoded_record {
-                        Some((identity, adapter, auth_method, detected_plan, observed)) => {
-                            (Some(identity), adapter, auth_method, detected_plan, observed)
+                    let (identity, refresh_adapter, auth_method, detected_plan, detected_observed_at_ms, resource) = match decoded_record {
+                        Some((identity, adapter, auth_method, detected_plan, observed, resource)) => {
+                            (Some(identity), adapter, auth_method, detected_plan, observed, resource)
                         }
-                        None => (None, None, is_gateway.then_some(crate::ListAuthMethod::Gateway), None, None),
+                        None => (None, None, is_gateway.then_some(crate::ListAuthMethod::Gateway), None, None, None),
                     };
                     let (plan_tier, plan_tier_source) = crate::plan_detection::effective_plan(
                         identity.as_ref().and(plan_tier), detected_plan.as_ref(),
                     );
                     rows.push(ScopedListRow {
                         github_app,
+                        resource,
                         token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),

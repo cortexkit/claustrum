@@ -34,11 +34,25 @@ impl StandIn {
     async fn start(
         replies: Vec<HttpResponse>,
     ) -> (Arc<Self>, tokio::task::JoinHandle<Vec<RecordedRequest>>) {
+        Self::start_with(false, |_| {
+            replies
+                .into_iter()
+                .map(|reply| (reply, String::new()))
+                .collect()
+        })
+        .await
+    }
+
+    async fn start_with(
+        direct: bool,
+        replies: impl FnOnce(std::net::SocketAddr) -> Vec<(HttpResponse, String)>,
+    ) -> (Arc<Self>, tokio::task::JoinHandle<Vec<RecordedRequest>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let replies = replies(addr);
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for reply in replies {
+            for (reply, extra_headers) in replies {
                 let (mut stream, _) = wait_for_event("MCP provider request", listener.accept())
                     .await
                     .unwrap();
@@ -49,7 +63,11 @@ impl StandIn {
                 let (target, _) = tail.split_once(' ').unwrap();
                 let mut request = RecordedRequest {
                     method: method.into(),
-                    url: format!("https://{target}"),
+                    url: if direct {
+                        format!("http://{addr}/{target}")
+                    } else {
+                        format!("https://{target}")
+                    },
                     headers: Vec::new(),
                     content_type: String::new(),
                     body: Vec::new(),
@@ -74,7 +92,7 @@ impl StandIn {
                 request.body.resize(length, 0);
                 reader.read_exact(&mut request.body).await.unwrap();
                 requests.push(request);
-                let head = format!("HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.status, reply.body.len());
+                let head = format!("HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n", reply.status, reply.body.len());
                 stream.write_all(head.as_bytes()).await.unwrap();
                 stream.write_all(&reply.body).await.unwrap();
             }
@@ -150,6 +168,10 @@ fn params(raw: &[u8]) -> BTreeMap<String, String> {
 
 async fn sign_in(rig: &Rig, start_params: Value, credential_id: &str) -> reqwest::Url {
     let start = call(rig, "login.start", start_params).await;
+    finish_sign_in(rig, start, credential_id).await
+}
+
+async fn finish_sign_in(rig: &Rig, start: Value, credential_id: &str) -> reqwest::Url {
     assert_eq!(start["mode"], "loopback");
     let authorize = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
     let session = id(&start);
@@ -170,6 +192,169 @@ async fn sign_in(rig: &Rig, start_params: Value, credential_id: &str) -> reqwest
     .await;
     watch_end(&mut watch, 41).await;
     authorize
+}
+
+#[tokio::test]
+async fn generic_mcp_desktop_uses_the_resource_hint_for_registration_token_and_refresh() {
+    let (standin, server) = StandIn::start_with(true, |addr| {
+        let origin = format!("http://{addr}");
+        let audience = format!("{origin}/team/mcp");
+        vec![
+            (provider_reply(401, json!(null)), format!("WWW-Authenticate: Basic realm=\"other\", Bearer resource_metadata=\"{origin}/hint\", scope=\"read write\"\r\n")),
+            (provider_reply(200, json!({"resource":audience, "authorization_servers":[format!("{origin}/issuer")], "scopes_supported":["fallback"]})), String::new()),
+            (provider_reply(200, json!({"issuer":format!("{origin}/issuer"), "registration_endpoint":format!("{origin}/register"), "authorization_endpoint":format!("{origin}/authorize"), "token_endpoint":format!("{origin}/token"), "code_challenge_methods_supported":["S256"]})), String::new()),
+            (provider_reply(201, json!({"client_id":"public-mcp", "client_secret":"inert-extra-secret", "token_endpoint_auth_method":"none"})), String::new()),
+            (provider_reply(200, json!({"user_approved":true})), String::new()),
+            (provider_reply(200, json!({"access_token":"inert-access", "refresh_token":"inert-refresh", "expires_in":3456})), String::new()),
+            (provider_reply(200, json!({"access_token":"inert-rotation", "expires_in":3600})), String::new()),
+            (provider_reply(400, json!({"error":"invalid_grant", "error_description":"inert-refresh"})), String::new()),
+        ]
+    }).await;
+    let (clock, _) = Clock::new();
+    let http = Arc::new(ReqwestTransport::new().unwrap());
+    let rig = rig(TestHooks {
+        clock: Some(clock),
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let origin = format!("http://{}", standin.addr);
+    let resource = format!("{origin}/team/mcp");
+    let credential_id = "oauth:mcp:127.0.0.1";
+    let started = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":resource, "replace":false}),
+    )
+    .await;
+    let authorize_url = started["url"].as_str().unwrap();
+    assert_eq!(http.get(authorize_url, &[]).await.unwrap().status, 200);
+    let authorize = finish_sign_in(&rig, started, credential_id).await;
+    let query = params(authorize.query().unwrap().as_bytes());
+    assert_eq!(query["resource"], resource);
+    assert_eq!(query["scope"], "read write");
+    assert_eq!(query["code_challenge_method"], "S256");
+
+    let record = rig.store.get(credential_id).unwrap();
+    assert_eq!(record.kind, CredentialKind::Oauth);
+    assert_eq!(record.refresh_adapter.as_deref(), Some("mcp"));
+    assert_eq!(record.resource.as_deref(), Some(resource.as_str()));
+    let stored = rig.store.meta(credential_id).unwrap();
+    assert_eq!(stored.resource, record.resource);
+    assert_eq!(stored.categories, ["connector", "mcp-native"]);
+    let oauth = record.oauth.unwrap();
+    assert_eq!(oauth.client_id.as_deref(), Some("public-mcp"));
+    assert!(oauth
+        .client_secret
+        .is_some_and(|secret| secret.expose() == "inert-extra-secret"));
+    assert_eq!(oauth.token_url, format!("{origin}/token"));
+
+    let engine = RefreshEngine::new(
+        rig.store.clone(),
+        registered_refresh_adapters(Default::default()),
+        http,
+    );
+    assert_eq!(
+        engine
+            .get_with_refresh_status(credential_id, None, true)
+            .await
+            .unwrap()
+            .record
+            .resource
+            .as_deref(),
+        Some(resource.as_str())
+    );
+    assert!(engine
+        .get_with_refresh_status(credential_id, None, true)
+        .await
+        .is_err());
+    assert_eq!(
+        rig.store.meta(credential_id).unwrap().state,
+        credentials_core::store::RecordState::NeedsReauth
+    );
+
+    let requests = wait_for_event("generic MCP provider requests", server)
+        .await
+        .unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "GET", "POST", "GET", "POST", "POST", "POST"]
+    );
+    assert_eq!(requests[1].url, format!("{origin}/hint"));
+    assert_eq!(
+        requests[2].url,
+        format!("{origin}/.well-known/oauth-authorization-server/issuer")
+    );
+    assert_eq!(requests[3].url, format!("{origin}/register"));
+    let registration: Value = serde_json::from_slice(&requests[3].body).unwrap();
+    assert_eq!(registration["token_endpoint_auth_method"], "none");
+    assert_eq!(
+        registration["redirect_uris"],
+        json!([query["redirect_uri"]])
+    );
+    assert_eq!(registration["scope"], "read write");
+    let exchange = params(&requests[5].body);
+    let verifier_hash =
+        URL_SAFE_NO_PAD.encode(Sha256::digest(exchange["code_verifier"].as_bytes()));
+    assert!(verifier_hash == query["code_challenge"]);
+    for request in &requests[5..] {
+        let body = params(&request.body);
+        assert_eq!(request.url, format!("{origin}/token"));
+        assert_eq!(body["resource"], resource);
+        assert_eq!(body["client_id"], "public-mcp");
+        assert!(request.headers.is_empty());
+        assert!(!body.contains_key("client_secret"));
+    }
+    assert_eq!(params(&requests[6].body)["grant_type"], "refresh_token");
+}
+
+#[tokio::test]
+async fn generic_mcp_desktop_refuses_a_different_resource_for_the_same_id_before_discovery() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(FixtureTransport::new(Vec::new()))),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let id = "oauth:mcp:server.example.test";
+    let mut record = VaultRecord::new_oauth(
+        "test",
+        "mcp",
+        credentials_core::oauth::OAuthCredential {
+            access_token: "inert-access".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://server.example.test/token".into(),
+            client_id: Some("public-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"inert-access".to_vec(),
+    );
+    record.resource = Some("https://server.example.test/first/mcp".into());
+    rig.store.create(id, &record).unwrap();
+    for replace in [false, true] {
+        let reply = call(&rig, "login.start", json!({"provider":"mcp", "resource":"https://server.example.test/other/mcp", "replace":replace})).await;
+        assert_eq!(reply["error"]["code"], "id_in_use");
+        assert_eq!(reply["error"]["class"], "permanent");
+    }
+    let reply = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":record.resource, "replace":false}),
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], "exists");
+    for params in [
+        json!({"provider":"mcp", "replace":false}),
+        json!({"provider":"notion", "resource":"https://server.example.test/mcp", "replace":false}),
+        json!({"provider":"mcp", "resource":"https://server.example.test/mcp", "connect_ref":"test", "replace":false}),
+    ] {
+        let reply = call(&rig, "login.start", params).await;
+        assert_eq!(reply["error"]["code"], "invalid_params");
+    }
 }
 
 fn check_sign_in_requests(

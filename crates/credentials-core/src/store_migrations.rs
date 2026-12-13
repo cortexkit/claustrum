@@ -1201,6 +1201,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE credentials ADD COLUMN github_app_install_pending INTEGER \
                      NOT NULL DEFAULT 0 CHECK (github_app_install_pending IN (0, 1));",
     },
+    Migration {
+        version: MCP_RESOURCE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN resource TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

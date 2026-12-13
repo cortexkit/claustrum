@@ -5735,6 +5735,51 @@ fn exact_selectors_are_literal_not_like_patterns() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn mcp_login_create_and_replace_refuse_an_id_bound_to_another_url() {
+    let (_root, store) = tmp_store(174);
+    let id = "oauth:mcp:resource";
+    let url = "https://server.example.test/team/mcp";
+    let mut record = VaultRecord::new_oauth(
+        "test",
+        "mcp",
+        crate::oauth::OAuthCredential {
+            access_token: "same-payload".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://server.example.test/token".into(),
+            client_id: Some("fixture-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"same-payload".to_vec(),
+    );
+    record.resource = Some(url.into());
+    let login = AuditCtx::admin(AuditOp::Login);
+    store.create_audited(id, &record, login).unwrap();
+    assert_eq!(store.meta(id).unwrap().resource.as_deref(), Some(url));
+    assert!(matches!(
+        store.create_audited(id, &record, login),
+        Err(StoreOpError::AlreadyExists)
+    ));
+    store
+        .overwrite_unconditional_audited(id, &record, login)
+        .unwrap();
+    record.resource = Some("https://server.example.test/other/mcp".into());
+    assert!(matches!(
+        store.create_audited(id, &record, login),
+        Err(StoreOpError::McpIdInUse)
+    ));
+    assert!(matches!(
+        store.overwrite_unconditional_audited(id, &record, login),
+        Err(StoreOpError::McpIdInUse)
+    ));
+    assert_eq!(store.get(id).unwrap().resource.as_deref(), Some(url));
+    let meta = store.meta(id).unwrap();
+    assert_eq!(meta.resource.as_deref(), Some(url));
+    assert_eq!(meta.record_version, 2);
+}
+
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.
 ///
@@ -5746,7 +5791,7 @@ fn exact_selectors_are_literal_not_like_patterns() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        66,
+        67,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

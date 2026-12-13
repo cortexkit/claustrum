@@ -397,6 +397,9 @@ impl CliError {
     }
 
     fn route_refused(message: String) -> Self {
+        if message == "id_in_use/permanent" {
+            return Self::Store(StoreOpError::McpIdInUse);
+        }
         Self::route_approval_refusal(&message).unwrap_or(Self::RouteRefused(message))
     }
 
@@ -862,6 +865,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "clear-condition" => &["--id"],
         "login" => &[
             "--provider",
+            "--resource",
             "--approve-on",
             "--browser",
             "--id",
@@ -1228,7 +1232,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth/device/API-key login; picker also enrolls gateways\n\
+           login               OAuth incl. MCP, device, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
         status              vault health, safety settings, recovery and inventory\n\
@@ -1508,7 +1512,7 @@ fn help_verb(verb: &str) -> String {
             "ck auth login [--provider <name>] [--id <id>] [--account <id>] [--replace]\n\
              \x20             [--no-listener] [--no-browser] [--device] [--payload-file <path>]\n\
              \x20             [--account-id <id>] [--approve-on this|other]\n\
-             \x20             [--browser open|copy|show]\n\
+             \x20             [--browser open|copy|show] [--resource <server-url>]\n\
              \n\
              \x20 --provider <name>      pick a provider; omit for an interactive picker of\n\
              \x20                        every provider\n\
@@ -1519,6 +1523,7 @@ fn help_verb(verb: &str) -> String {
              \x20 --client-id <id>       gmail only: your Google Cloud Desktop OAuth client id\n\
              \x20 --client-secret-file <path>  gmail only: read your client secret from a file\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
+             \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\
              \x20 --approve-on this|other  choose where to approve a browser OAuth login;\n\
              \x20                        default: this, or other on Linux with no display\n\
              \x20 --browser open|copy|show  open the browser, copy the link, or just show it;\n\
@@ -2741,6 +2746,16 @@ fn preflight_login(
     replace: bool,
     already_exists_message: String,
 ) -> Result<MasterKey, CliError> {
+    preflight_login_with_resource(global, id, replace, already_exists_message, None)
+}
+
+fn preflight_login_with_resource(
+    global: &GlobalArgs,
+    id: &str,
+    replace: bool,
+    already_exists_message: String,
+    resource: Option<&str>,
+) -> Result<MasterKey, CliError> {
     let path = store_path(global);
     let key = resolve_store_key(global)?;
 
@@ -2749,7 +2764,13 @@ fn preflight_login(
         // than two that could drift. This caller only needs existence, so the version is
         // discarded here; the verbs that render a reduced view are the ones that use it.
         match credentials_core::store::list_meta_read_only_with_schema(&path) {
-            Ok((rows, _)) => rows.iter().any(|(stored_id, _)| stored_id == id),
+            Ok((rows, _)) => match rows.iter().find(|(stored_id, _)| stored_id == id) {
+                Some((_, meta)) if resource.is_some() && meta.resource.as_deref() != resource => {
+                    return Err(CliError::Store(StoreOpError::McpIdInUse));
+                }
+                Some(_) => true,
+                None => false,
+            },
             Err(StoreOpError::NotFound) => false,
             Err(error) => return Err(CliError::Store(error)),
         }

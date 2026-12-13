@@ -2901,12 +2901,17 @@ async fn send_phone_answer(
         }
         secret_phone::PhoneAnswer::ConnectDescription {
             providers,
+            resources,
             connected,
         } => {
             send_route_result(
                 writer,
                 header,
-                wrap_result(connect_describe::reply(&providers, &connected)),
+                wrap_result(connect_describe::reply(
+                    &providers,
+                    resources.as_deref(),
+                    &connected,
+                )),
             )
             .await
         }
@@ -13193,6 +13198,7 @@ mod tests {
             plan_tier_source: Option<&'a str>,
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
+            resource: None,
             org_id: None,
             token_ends_at_ms: None,
             provider: credentials_core::catalog::provider(stored.id).map(str::to_owned),
@@ -17111,6 +17117,7 @@ mod tests {
             ("cursor", Some("oauth")),
             ("github-copilot", Some("oauth")),
             ("hosted-mcp", Some("oauth")),
+            ("mcp", Some("oauth")),
             ("antigravity", Some("antigravity")),
             ("github_app", None),
             ("devin", None),
@@ -17632,6 +17639,7 @@ mod tests {
             (
                 id.to_string(),
                 RecordMeta {
+                    resource: None,
                     incarnation: None,
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -23725,6 +23733,10 @@ mod tests {
     #[test]
     fn every_daemon_output_site_is_enumerated() {
         let request_action = include_str!("broker_action.rs");
+        let mcp_sources = [
+            include_str!("../../claustrum-providers/src/refresh_adapters/mcp.rs"),
+            include_str!("../../claustrum-providers/src/refresh_adapters/mcp/discovery.rs"),
+        ];
         let policy_token = include_str!("policy_token.rs");
         let hub_tasks = include_str!("federation/hub_tasks.rs");
         let hub_recovery_key = include_str!("federation/hub_recovery_key.rs");
@@ -23838,6 +23850,9 @@ mod tests {
         let shapes = [
             "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
+        for source in mcp_sources {
+            assert!(output_site_arguments(source, &shapes).is_empty());
+        }
         assert_eq!(
             output_site_arguments(recovery_create, &shapes),
             vec![(

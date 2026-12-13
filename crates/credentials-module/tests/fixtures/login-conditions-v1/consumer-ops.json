@@ -204,6 +204,20 @@
       }
     }
   },
+  "report_suspended": {
+    "result": {
+      "accepted": true
+    }
+  },
+  "report_suspended_with_link": {
+    "result": {
+      "accepted": false,
+      "error": {
+        "class": "permanent",
+        "code": "condition_link_refused"
+      }
+    }
+  },
   "report_unknown_reason": {
     "result": {
       "accepted": false,

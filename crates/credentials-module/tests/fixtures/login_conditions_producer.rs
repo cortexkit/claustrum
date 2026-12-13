@@ -12,6 +12,7 @@ mod peer_conditions {
 const ID: &str = "oauth:antigravity:condition-fixture";
 const VERIFY: &str = "provider_verification_required";
 const INELIGIBLE: &str = "provider_ineligible";
+const SUSPENDED: &str = "provider_suspended";
 const QUERY: &str = "condition-query-not-for-diagnostics";
 const SEED: u8 = 94;
 const CHANNEL: u16 = 51;
@@ -536,6 +537,13 @@ async fn applied_and_noop_samples(samples: &mut BTreeMap<&'static str, Value>) {
             true,
             Some((INELIGIBLE, None)),
         ),
+        (
+            "report_suspended",
+            OP_REPORT_CONDITION,
+            report(1, SUSPENDED, 403, None),
+            true,
+            Some((SUSPENDED, None)),
+        ),
     ] {
         if name == "report_new_link" {
             rig.db()
@@ -622,7 +630,7 @@ async fn applied_and_noop_samples(samples: &mut BTreeMap<&'static str, Value>) {
             assert_eq!(events[1].kind, "scoped_first_use");
         }
     }
-    assert_eq!(rig.store.read_audit(None).unwrap().len(), before_audit + 5);
+    assert_eq!(rig.store.read_audit(None).unwrap().len(), before_audit + 6);
     assert_eq!(
         rig.store.connector_auth_reason(ID).unwrap().as_deref(),
         Some("read")
@@ -789,6 +797,14 @@ async fn refusal_samples(samples: &mut BTreeMap<&'static str, Value>) {
         (
             "report_ineligible_with_link",
             INELIGIBLE,
+            403,
+            link.clone(),
+            "antigravity",
+            "condition_link_refused",
+        ),
+        (
+            "report_suspended_with_link",
+            SUSPENDED,
             403,
             link.clone(),
             "antigravity",

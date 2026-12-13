@@ -31,6 +31,7 @@ fn condition_reply_decoders_use_producer_samples() {
     for case in [
         "report_verification_required",
         "report_ineligible",
+        "report_suspended",
         "report_identical",
         "report_new_link",
         "report_reason_replacement",

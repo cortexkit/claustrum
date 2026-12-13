@@ -3,7 +3,6 @@ use std::{env, fs, path::Path};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::agent_policy::github_rule_set_for_named_release;
 
 const FILE: &str = "github-vocabulary.json";
 const PUBLISHED: &[u8] =
@@ -12,6 +11,13 @@ const SUMS: &str = include_str!("../../../../../test-vectors/github-vocabulary-v
 
 fn release() -> RuleSet {
     github_rule_set_for_named_release(RULES_RELEASE).unwrap()
+}
+
+fn generate(
+    rules: &RuleSet,
+    presentation: &[(&str, &'static str, Effect)],
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(encode_jcs(&vocabulary(rules, presentation)?)?)
 }
 
 fn published() -> Value {

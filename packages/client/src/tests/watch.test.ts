@@ -139,6 +139,18 @@ test('policyToken sends the exact request and never falls back after a refusal',
       'claustrum', 'credential.policy_token',
       { identity: 'github_app:agent', service: 'github', kind: 'add_issue_comment', resource: 'org/r', policy_version: 1 },
     ]))
+    daemon.reply = { result: { error: { code: 'action_digest_unsupported', class: 'permanent' } } }
+    const action = 'github.issues.read'
+    const actionDigest = 'fixture-digest'
+    expect(await rejectionOf(client.policyToken({ ...input, action, actionDigest }))).toMatchObject({
+      code: 'action_digest_unsupported', class: 'permanent',
+    })
+    expect(daemon.reads).toHaveLength(3)
+    expect(daemon.reads[2]?.slice(0, 3)).toEqual([
+      'claustrum', 'credential.policy_token',
+      { identity: 'github_app:agent', service: 'github', kind: 'add_issue_comment', resource: 'org/r', policy_version: 1,
+        action: 'github.issues.read', action_digest: 'fixture-digest' },
+    ])
   } finally {
     client.close()
   }

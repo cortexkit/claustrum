@@ -903,6 +903,8 @@ async fn policy_calls_use_the_attested_route_and_decode_vault_samples() {
         kind: "add_issue_comment",
         resource: "org/r",
         policy_version: 1,
+        action: None,
+        action_digest: None,
     };
     let calls = async {
         assert!(resolver.policy_active().await.unwrap().is_none());

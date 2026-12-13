@@ -184,6 +184,23 @@ fn params() -> Value {
     json!({"identity":APP,"service":"github","kind":"add_issue_comment","resource":"org/r","policy_version":1})
 }
 
+fn params_with_action() -> Value {
+    let published: Value = serde_json::from_slice(include_bytes!(
+        "../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"
+    ))
+    .unwrap();
+    let action = published["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "comment")
+        .unwrap();
+    let mut request = params();
+    request["action"] = action["id"].clone();
+    request["action_digest"] = action["definition_digest"].clone();
+    request
+}
+
 fn grant(rig: &Rig, module: &str, id: &str, op: GrantOperation) {
     rig.store
         .create_read_grant_audited(
@@ -230,6 +247,109 @@ async fn signal(signal: oneshot::Receiver<()>) {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn policy_token_action_pair_and_legacy_requests_have_the_same_reply_bytes() {
+    let (mut rig, github, _) = setup();
+    let expected = br#"{"result":{"expires_at_ms":4102444800000,"permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#;
+    for (corr, request) in [(1, params_with_action()), (2, params())] {
+        rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, corr)
+            .await;
+        let response = frame(&mut rig).await;
+        assert_eq!(
+            (response.header.ty, response.header.corr),
+            (FrameType::Response, corr)
+        );
+        assert_eq!(response.body.as_slice(), expected);
+    }
+    let mut unbound = params_with_action();
+    unbound["resource"] = json!("org/unbound");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, unbound).await,
+        refusal("not_found", "permanent")
+    );
+    github.counts(1, 1);
+}
+
+async fn assert_action_refused(request: Value) {
+    let (mut rig, github, _) = setup();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request).await,
+        refusal("action_digest_unsupported", "permanent")
+    );
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_action_refuses_wrong_digest_before_policy_evaluation() {
+    let mut request = params_with_action();
+    request["action_digest"] = json!("synthetic-wrong-action-digest");
+    request["policy_version"] = json!(2);
+    assert_action_refused(request).await;
+}
+
+#[tokio::test]
+async fn policy_token_action_refuses_kind_outside_action() {
+    let mut request = params_with_action();
+    request["kind"] = json!("update_issue_comment");
+    assert_action_refused(request).await;
+}
+
+#[tokio::test]
+async fn policy_token_action_refuses_unknown_action() {
+    let mut request = params_with_action();
+    request["action"] = json!("synthetic-unknown-action");
+    assert_action_refused(request).await;
+}
+
+#[tokio::test]
+async fn policy_token_action_refuses_incomplete_or_nonstring_pairs_as_invalid_params() {
+    let (mut rig, github, _) = setup();
+    let mut corr = 1;
+    for field in ["action", "action_digest"] {
+        let mut missing = params_with_action();
+        missing.as_object_mut().unwrap().remove(field);
+        let mut null = params_with_action();
+        null[field] = Value::Null;
+        let mut number = params_with_action();
+        number[field] = json!(7);
+        for request in [missing, null, number] {
+            rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, corr)
+                .await;
+            let response = frame(&mut rig).await;
+            assert_eq!(
+                (response.header.ty, response.header.corr),
+                (FrameType::Error, corr)
+            );
+            assert_eq!(body(&response)["code"], "invalid_params");
+            corr += 1;
+        }
+    }
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_action_preserves_caller_grant_and_service_refusals() {
+    let (mut rig, github, _) = setup();
+    grant(&rig, "other", APP, GrantOperation::PolicyToken);
+    let mut request = params_with_action();
+    request["action_digest"] = json!("synthetic-wrong-action-digest");
+    for module in ["other", "plexus"] {
+        assert_eq!(
+            rig.call(module, OP_POLICY_TOKEN, request.clone()).await,
+            refusal("not_found", "permanent")
+        );
+    }
+    request["service"] = json!("other");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request).await,
+        refusal("not_found", "permanent")
+    );
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
 }
 
 #[tokio::test]

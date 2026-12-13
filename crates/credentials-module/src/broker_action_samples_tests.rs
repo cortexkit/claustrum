@@ -1044,6 +1044,37 @@ async fn record_change_cases(samples: &mut Samples, github: &Github) {
     }
 }
 
+async fn token_action_cases(samples: &mut Samples) {
+    let valid = changed(params_with_action(), "policy_version", json!(2));
+    for (name, params, expected) in [
+        (
+            "issue_action_wrong_digest",
+            changed(valid.clone(), "action_digest", json!("0".repeat(64))),
+            "action_digest_unsupported",
+        ),
+        (
+            "issue_action_wrong_kind",
+            changed(valid.clone(), "kind", json!("update_issue_comment")),
+            "action_digest_unsupported",
+        ),
+        (
+            "issue_action_unknown",
+            changed(valid.clone(), "action", json!("synthetic-unknown-action")),
+            "action_digest_unsupported",
+        ),
+        (
+            "issue_action_without_digest",
+            without(valid.clone(), "action_digest"),
+            "invalid_params",
+        ),
+        ("issue_action_valid", valid, ""),
+    ] {
+        samples
+            .reserved(name, OP_POLICY_TOKEN, "aft", params, expected)
+            .await;
+    }
+}
+
 async fn generate() -> Samples {
     // The published samples were generated under revision 1 and must stay byte-identical.
     const RELEASE: &str = "cortexkit-defaults-2026.11";
@@ -1100,6 +1131,7 @@ async fn generate() -> Samples {
         .set_secret_home_audited(Some(SELF), AuditCtx::admin(AuditOp::SecretHomeSet))
         .unwrap();
     record_change_cases(&mut samples, &github).await;
+    token_action_cases(&mut samples).await;
     samples
 }
 

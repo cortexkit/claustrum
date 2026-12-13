@@ -25,6 +25,44 @@ pub struct PolicyTokenRequest<'a> {
     pub kind: &'a str,
     pub resource: &'a str,
     pub policy_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_digest: Option<&'a str>,
+}
+
+#[cfg(test)]
+#[test]
+fn policy_token_request_serializes_action_fields_only_when_set() {
+    let request = PolicyTokenRequest {
+        identity: "github_app:agent",
+        service: "github",
+        kind: "github.issues.read",
+        resource: "org/r",
+        policy_version: 1,
+        action: None,
+        action_digest: None,
+    };
+    let mut expected = json!({
+        "identity": "github_app:agent",
+        "service": "github",
+        "kind": "github.issues.read",
+        "resource": "org/r",
+        "policy_version": 1,
+    });
+    assert_eq!(serde_json::to_value(request).unwrap(), expected);
+
+    expected["action"] = json!("github.issues.read");
+    expected["action_digest"] = json!("fixture-digest");
+    assert_eq!(
+        serde_json::to_value(PolicyTokenRequest {
+            action: Some("github.issues.read"),
+            action_digest: Some("fixture-digest"),
+            ..request
+        })
+        .unwrap(),
+        expected
+    );
 }
 
 #[derive(Debug)]

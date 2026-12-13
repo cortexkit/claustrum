@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::{
-    agent_policy::{AgentPolicy, Approval, Binding, Class, Identity, Kind},
+    agent_policy::{supports_github_action, AgentPolicy, Approval, Binding, Class, Identity, Kind},
     audit::{AuditOp, AuditRecord},
     broker_action::{valid_ulid, BrokerActionLeg},
     envelope::EnvelopeError,
@@ -55,6 +55,10 @@ pub struct PolicyTokenRequest {
     pub resource: String,
     pub policy_version: i64,
     #[serde(default, deserialize_with = "present_value")]
+    pub action: Option<Value>,
+    #[serde(default, deserialize_with = "present_value")]
+    pub action_digest: Option<Value>,
+    #[serde(default, deserialize_with = "present_value")]
     pub approval_request_id: Option<Value>,
     #[serde(default, deserialize_with = "present_value")]
     pub request_sha256: Option<Value>,
@@ -71,6 +75,21 @@ struct ApprovalProof<'a> {
 }
 
 impl PolicyTokenRequest {
+    fn check_action(&self) -> Result<(), PolicyTokenError> {
+        match (&self.action, &self.action_digest) {
+            (None, None) => Ok(()),
+            (Some(Value::String(action)), Some(Value::String(digest)))
+                if supports_github_action(action, digest, &self.kind) =>
+            {
+                Ok(())
+            }
+            (Some(Value::String(_)), Some(Value::String(_))) => {
+                Err(PolicyTokenError::ActionDigestUnsupported)
+            }
+            _ => Err(PolicyTokenError::InvalidParams),
+        }
+    }
+
     fn approval_proof(&self) -> Result<Option<ApprovalProof<'_>>, PolicyTokenError> {
         match (&self.approval_request_id, &self.request_sha256) {
             (None, None) => Ok(None),
@@ -92,6 +111,7 @@ pub enum PolicyTokenError {
     NotFound,
     StoreError,
     InvalidParams,
+    ActionDigestUnsupported,
     VersionNotActive,
     ApprovalRequired,
     ApprovalInvalid,
@@ -260,6 +280,9 @@ fn prepare(
         Ok(proof) => proof,
         Err(error) => return Ok(Err(error)),
     };
+    if let Err(error) = request.check_action() {
+        return Ok(Err(error));
+    }
     let fleet = agent_policy_fleet_conn(conn)?;
     let active = fleet.ready.clone();
     let active_version = active.as_ref().map(|policy| policy.version);

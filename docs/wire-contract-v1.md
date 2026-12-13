@@ -101,6 +101,8 @@ produces them. Every other code in the table is a `ReadError` the read surface e
 `read_error_wire_codes_are_golden_and_match_the_doc_table` in `read_surface.rs` checks
 both directions.
 
+`credential.policy_token` refusals, including `action_digest_unsupported` (`permanent`), are listed in [Policy-narrowed GitHub token](#policy-narrowed-github-token).
+
 For `kind_mismatch`, `admin.op` returns the existing `admin_refused` route Error with
 message `kind_mismatch/permanent: '<id>' holds a <kind>; remove it first with ck auth remove --id <id> to store a different kind.`
 Older `ck auth` clients display that message without decoding the code. A replace that
@@ -6528,12 +6530,17 @@ with `SHA256SUMS`. They come from the real query handler. Regenerate with
 ### Policy-narrowed GitHub token
 
 `credential.policy_token` is a Query, not a watch. It takes a closed object
-`{identity, service, kind, resource, policy_version, approval_request_id?, request_sha256?}`.
+`{identity, service, kind, resource, policy_version, action?, action_digest?, approval_request_id?, request_sha256?}`.
 The version is an integer; the other members are strings. `identity` is a
 credential ID, not a handle.
 `kind` names one request kind, not an action. Only `reserved:plexus` and
 `reserved:aft` may call it. It serves on Single and Home vaults only and is never
 relayed. Other callers and non-serving vaults receive `not_found`/`permanent`.
+The vault advertises action-pair support as `policy-token-action/v1` in its manifest.
+`action` names an action ID in the published GitHub vocabulary;
+`action_digest` is the action's exact `definition_digest` string from that vocabulary.
+Clients may omit both fields. A valid pair does not change the reply or replace
+the signed policy's authorization.
 
 Before using the cache or making any GitHub request, the vault checks, in order:
 
@@ -6543,31 +6550,35 @@ Before using the cache or making any GitHub request, the vault checks, in order:
 3. If either approval member is present, both must be present: the 26-character
    uppercase request ID (ULID) returned by `policy.request_action` and the leg's
    digest of 64 lowercase hexadecimal digits. A missing partner or a malformed
-   value, including explicit `null`, gets transport `invalid_params`. If the supplied
-   version is active and that kind exists there with approval other than `once`,
-   the pair gets `invalid_params` without looking up the approval.
-4. With the pair, the request must exist, be approved and unexpired, and belong
-   to the minting module. Its policy version must still be active. Its identity
-   and the next unissued leg's kind, resource and digest must match the call.
+   value, including explicit `null`, gets transport `invalid_params`.
+4. If either action member is present, both fields must be strings and present together,
+   or the request gets transport `invalid_params`. The action must exist in the
+   vault's vocabulary, the digest must match exactly, and `kind` must belong to
+   the action. Any mismatch gets `action_digest_unsupported`/`permanent`.
+5. With an approval pair, a kind with approval other than `once` in the active
+   policy version gets `invalid_params` without looking up the approval.
+   Otherwise, the approval request must exist, be approved and unexpired, and
+   belong to the minting module. Its policy version must still be active. Its
+   identity and the next unissued leg's kind, resource and digest must match the call.
    This call carries no `stamp` member: unlike `policy.request_action`, it
    names no daemon-attested agent and scope. The vault checked the agent when it
    minted the approval request, and it binds the issue to the minting module and
    identity under the same policy.
-5. `policy_version` equals the ready policy version from `policy.active`. If the
+6. `policy_version` equals the ready policy version from `policy.active`. If the
    newest stored manifest or any currently reported manifest has no paired policy,
    minting refuses with `policy_version_not_active`, even with a ready pair.
-6. The ready policy, every distinct currently reported pair, and the newest stored
+7. The ready policy, every distinct currently reported pair, and the newest stored
    pair bind that service and App identity to the same agent.
-7. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
+8. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
    class other than `denied`. The permission map keeps only names that all pairs
    allow, at the lowest allowed level (`read`, `write`, `admin`); an empty map
    refuses with `policy_token_scope_unavailable`.
-8. `resource` exactly matches a canonical lowercase repository in every binding.
+9. `resource` exactly matches a canonical lowercase repository in every binding.
    Only `node_repository` may instead use `"binding"`. It selects the intersection
    of the bindings' repository sets, which must contain 1–500 repositories.
-9. The local App credential exists and is active, and any attested agent matches
-   the binding. A remote copy does not count.
-10. If any pair requires `approval: once` and neither member was supplied, the
+10. The local App credential exists and is active, and any attested agent matches
+    the binding. A remote copy does not count.
+11. If any pair requires `approval: once` and neither approval member was supplied, the
      vault returns `approval_required`. Proofs remain bound to the ready policy:
      a newly gated kind cannot release a token until the ready policy also
      requires approval. An approval from the ready pair still works if a newer
@@ -6614,6 +6625,7 @@ the new row once; an unusable row or a failed authorization is not retried.
 | Class | Code | Meaning |
 |---|---|---|
 | `permanent` | `not_found` | Caller, role, grant, service, binding, kind, or resource refused |
+| `permanent` | `action_digest_unsupported` | The vault's vocabulary does not know the action, its definition digest differs, or the kind is not a member of the action |
 | `permanent` | `approval_required` | An otherwise eligible local request names a `once` kind but carries no approval; request one with `policy.request_action` and have the person approve it on an approving device |
 | `permanent` | `approval_invalid` | No live approved request matches this caller, identity, and next leg; check the approval status and leg order, and file a new card if the approval expired or was spent |
 | `permanent` | `approval_policy_changed` | The approval's policy is no longer active; request a new approval under the active policy |
@@ -6631,9 +6643,9 @@ the new row once; an unusable row or a failed authorization is not retried.
 
 Application refusals use only `{"error":{"code","class"}}`. For transport
 `invalid_params`, correct the request shape; omit both approval members for a
-kind that does not require approval. No refusal returns a token or a provider
-response body. An unreadable credential is not quarantined by this method,
-and mint failures do not change its state.
+kind that does not require approval. No refusal returns a token, the caller's
+action digest, or a provider response body. An unreadable credential is not
+quarantined by this method, and mint failures do not change its state.
 
 For a `once` kind, mint the statement with
 [`policy.request_action`](#request-broker-action-approval) and file it as a

@@ -160,6 +160,8 @@ export interface PolicyTokenRequest {
   readonly kind: string
   readonly resource: string
   readonly policyVersion: number
+  readonly action?: string
+  readonly actionDigest?: string
 }
 
 export interface PolicyToken {
@@ -488,6 +490,8 @@ export class ClaustrumClient {
       kind: input.kind,
       resource: input.resource,
       policy_version: input.policyVersion,
+      ...(input.action === undefined ? {} : { action: input.action }),
+      ...(input.actionDigest === undefined ? {} : { action_digest: input.actionDigest }),
     })
     const { token, expires_at_ms, repositories, permissions } = policyResult(response, this.#logger)
     if (typeof token !== 'string' || token.length === 0 ||

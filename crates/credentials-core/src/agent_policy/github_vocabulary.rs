@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::sync::LazyLock;
 
 use serde::Serialize;
 
-use super::{encode_jcs, policy_sha256, Kind, Request, RuleSet};
+use super::{encode_jcs, github_rule_set_for_named_release, policy_sha256, Kind, Request, RuleSet};
 
 mod presentation;
 
@@ -47,10 +48,26 @@ struct DigestInput<'a> {
     matcher_version: &'a str,
 }
 
-fn generate(
-    rules: &RuleSet,
+pub(crate) fn supports_github_action(id: &str, digest: &str, kind: &str) -> bool {
+    static ACTIONS: LazyLock<Option<Vec<VocabularyAction<'static>>>> = LazyLock::new(|| {
+        static RULES: LazyLock<Option<RuleSet>> =
+            LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
+        vocabulary(RULES.as_ref()?, presentation::V1)
+            .ok()
+            .map(|vocabulary| vocabulary.actions)
+    });
+    ACTIONS
+        .as_ref()
+        .and_then(|actions| actions.iter().find(|action| action.id == id))
+        .is_some_and(|action| {
+            action.definition_digest == digest && action.definition.contains(kind)
+        })
+}
+
+fn vocabulary<'a>(
+    rules: &'a RuleSet,
     presentation: &[(&str, &'static str, Effect)],
-) -> Result<Vec<u8>, Box<dyn Error>> {
+) -> Result<Vocabulary<'a>, Box<dyn Error>> {
     let kinds: BTreeMap<_, _> = rules
         .kinds
         .iter()
@@ -98,7 +115,7 @@ fn generate(
     }
     require_read_effect_for_equivalent_kinds(rules, &actions)?;
 
-    Ok(encode_jcs(&Vocabulary {
+    Ok(Vocabulary {
         kind: KIND,
         rules_release: &rules.source.release,
         matcher_version,
@@ -106,7 +123,7 @@ fn generate(
         redirect_hosts: &rules.redirect_hosts,
         kinds: kinds.into_values().collect(),
         actions,
-    })?)
+    })
 }
 
 fn require_read_effect_for_equivalent_kinds(
@@ -141,4 +158,5 @@ fn require_read_effect_for_equivalent_kinds(
     Ok(())
 }
 
+#[cfg(test)]
 mod tests;

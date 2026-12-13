@@ -1070,6 +1070,8 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
         kind: "add_issue_comment".into(),
         resource: "org/r".into(),
         policy_version: 1,
+        action: None,
+        action_digest: None,
         approval_request_id: None,
         request_sha256: None,
     };
@@ -1159,6 +1161,8 @@ fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
         kind: "add_issue_comment".into(),
         resource: "org/r".into(),
         policy_version: 1,
+        action: None,
+        action_digest: None,
         approval_request_id: None,
         request_sha256: None,
     };

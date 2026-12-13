@@ -4107,6 +4107,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
             "secret-use-query/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
+            "policy-token-action/v1".to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4962,6 +4963,7 @@ mod tests {
                 "caller-attestation/v1",
                 "secret-use-query/v1",
                 "approval-key-rsa/v1",
+                "policy-token-action/v1",
             ]
         );
     }

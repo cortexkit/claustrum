@@ -132,3 +132,30 @@ pub(super) const V1: &[(&str, &str, Effect)] = &[
         Read,
     ),
 ];
+
+// Pre-reads are reads the gateway performs to carry out an action. They belong
+// to the vocabulary, not the signed rules release. Equivalent GraphQL reads
+// match identical requests, so adding one as a pre-read admits no request
+// beyond what that read kind already matches.
+pub(super) const V1_1_PRE_READS: &[(&str, &[&str])] = &[
+    ("comment_edit", &["github.issue_comment.get"]),
+    (
+        "comment_edit_last",
+        &["github.issue_comment.get", "github.issue_comments.list"],
+    ),
+    ("github.actions.job_log", &["github.actions.job.get"]),
+    ("issue_edit", &["github.issue.get"]),
+    ("pr_dequeue", &["github.pull_request.queue_state.get"]),
+    ("pr_draft", &["github.pull_request.get"]),
+    ("pr_edit", &["github.pull_request.get"]),
+    ("pr_enqueue", &["github.pull_request.queue_state.get"]),
+    ("pr_ready", &["github.pull_request.get"]),
+    (
+        "resolve_thread",
+        &["github.pull_request.get", "github.review_thread.get"],
+    ),
+    ("stack_add", &["github.pull_request.get"]),
+    ("stack_create", &["github.pull_request.get"]),
+    ("stack_unstack", &["github.stack.get"]),
+    ("unresolve_thread", &["github.review_thread.get"]),
+];

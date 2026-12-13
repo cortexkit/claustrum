@@ -7,12 +7,33 @@ use std::sync::LazyLock;
 
 use serde::Serialize;
 
-use super::{encode_jcs, github_rule_set_for_named_release, policy_sha256, Kind, Request, RuleSet};
+use super::{
+    encode_jcs, github_rule_set_for_named_release, policy_sha256, Class, Kind, Request, RuleSet,
+};
 
 mod presentation;
 
-const KIND: &str = "github-vocabulary/v1";
 const RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
+
+type DisplayEntry = (&'static str, &'static str, Effect);
+type PreReads = &'static [(&'static str, &'static [&'static str])];
+
+struct Version {
+    kind: &'static str,
+    pre_reads: PreReads,
+}
+
+const V1: Version = Version {
+    kind: "github-vocabulary/v1",
+    pre_reads: &[],
+};
+const V1_1: Version = Version {
+    kind: "github-vocabulary/v1.1",
+    pre_reads: presentation::V1_1_PRE_READS,
+};
+
+// A published version stays supported until explicitly withdrawn.
+const CARRIED_VERSIONS: &[Version] = &[V1, V1_1];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,24 +70,27 @@ struct DigestInput<'a> {
 }
 
 pub(crate) fn supports_github_action(id: &str, digest: &str, kind: &str) -> bool {
-    static ACTIONS: LazyLock<Option<Vec<VocabularyAction<'static>>>> = LazyLock::new(|| {
-        static RULES: LazyLock<Option<RuleSet>> =
-            LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
-        vocabulary(RULES.as_ref()?, presentation::V1)
-            .ok()
-            .map(|vocabulary| vocabulary.actions)
+    static RULES: LazyLock<Option<RuleSet>> =
+        LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
+    static ACTIONS: LazyLock<Vec<VocabularyAction<'static>>> = LazyLock::new(|| {
+        let Some(rules) = RULES.as_ref() else {
+            return Vec::new();
+        };
+        CARRIED_VERSIONS
+            .iter()
+            .filter_map(|version| vocabulary(rules, version, presentation::V1).ok())
+            .flat_map(|vocabulary| vocabulary.actions)
+            .collect()
     });
-    ACTIONS
-        .as_ref()
-        .and_then(|actions| actions.iter().find(|action| action.id == id))
-        .is_some_and(|action| {
-            action.definition_digest == digest && action.definition.contains(kind)
-        })
+    ACTIONS.iter().any(|action| {
+        action.id == id && action.definition_digest == digest && action.definition.contains(kind)
+    })
 }
 
 fn vocabulary<'a>(
     rules: &'a RuleSet,
-    presentation: &[(&str, &'static str, Effect)],
+    version: &Version,
+    presentation: &[DisplayEntry],
 ) -> Result<Vocabulary<'a>, Box<dyn Error>> {
     let kinds: BTreeMap<_, _> = rules
         .kinds
@@ -92,6 +116,25 @@ fn vocabulary<'a>(
             return Err(format!("duplicate vocabulary display entry for {id}").into());
         }
     }
+    require_read_effect_for_equivalent_kinds(rules, &definitions, &display)?;
+    for (id, pre_reads) in version.pre_reads {
+        let definition = definitions
+            .get_mut(id)
+            .ok_or_else(|| format!("unknown action {id} in vocabulary pre-read table"))?;
+        for &pre_read in *pre_reads {
+            let kind = kinds
+                .get(pre_read)
+                .ok_or_else(|| format!("unknown pre-read kind {pre_read} for {id}"))?;
+            if kind.class != Class::Read
+                || !matches!(display.get(pre_read), Some((_, Effect::Read)))
+            {
+                return Err(
+                    format!("pre-read kind {pre_read} for {id} must have read effect").into(),
+                );
+            }
+            definition.insert(pre_read);
+        }
+    }
     let matcher_version = rules.extractor.as_str();
     let mut actions = Vec::new();
     for (id, definition) in definitions {
@@ -113,10 +156,8 @@ fn vocabulary<'a>(
     if let Some((id, _)) = display.first_key_value() {
         return Err(format!("unused vocabulary display entry for {id}").into());
     }
-    require_read_effect_for_equivalent_kinds(rules, &actions)?;
-
     Ok(Vocabulary {
-        kind: KIND,
+        kind: version.kind,
         rules_release: &rules.source.release,
         matcher_version,
         hosts: &rules.hosts,
@@ -128,7 +169,8 @@ fn vocabulary<'a>(
 
 fn require_read_effect_for_equivalent_kinds(
     rules: &RuleSet,
-    actions: &[VocabularyAction<'_>],
+    definitions: &BTreeMap<&str, BTreeSet<&str>>,
+    display: &BTreeMap<&str, (&str, Effect)>,
 ) -> Result<(), String> {
     // RuleSet validation rejects REST overlap and only admits equivalent reads
     // among distinct kinds with the same GraphQL signature. The vocabulary
@@ -145,14 +187,15 @@ fn require_read_effect_for_equivalent_kinds(
         }
     }
     for group in groups.values().filter(|group| group.len() > 1) {
-        if let Some(action) = actions
-            .iter()
-            .find(|a| a.effect != Effect::Read && !a.definition.is_disjoint(group))
-        {
-            return Err(format!(
-                "equivalent kinds {group:?} require read effect, but {} is {:?}",
-                action.id, action.effect
-            ));
+        for (id, definition) in definitions {
+            let Some((_, effect)) = display.get(id) else {
+                continue;
+            };
+            if *effect != Effect::Read && !definition.is_disjoint(group) {
+                return Err(format!(
+                    "equivalent kinds {group:?} require read effect, but {id} is {effect:?}"
+                ));
+            }
         }
     }
     Ok(())

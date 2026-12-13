@@ -185,15 +185,19 @@ fn params() -> Value {
 }
 
 fn params_with_action() -> Value {
-    let published: Value = serde_json::from_slice(include_bytes!(
-        "../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"
-    ))
-    .unwrap();
+    params_with_published_action(
+        include_bytes!("../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"),
+        "comment",
+    )
+}
+
+fn params_with_published_action(bytes: &[u8], id: &str) -> Value {
+    let published: Value = serde_json::from_slice(bytes).unwrap();
     let action = published["actions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["id"] == "comment")
+        .find(|entry| entry["id"] == id)
         .unwrap();
     let mut request = params();
     request["action"] = action["id"].clone();

@@ -6552,9 +6552,11 @@ Before using the cache or making any GitHub request, the vault checks, in order:
    digest of 64 lowercase hexadecimal digits. A missing partner or a malformed
    value, including explicit `null`, gets transport `invalid_params`.
 4. If either action member is present, both fields must be strings and present together,
-   or the request gets transport `invalid_params`. The action must exist in the
-   vault's vocabulary, the digest must match exactly, and `kind` must belong to
-   the action. Any mismatch gets `action_digest_unsupported`/`permanent`.
+   or the request gets transport `invalid_params`. The vault accepts every carried
+   GitHub vocabulary version until it is explicitly withdrawn. The action and digest
+   must match exactly in a carried version, and `kind` must belong to that same
+   version's definition. A v1 digest does not cover pre-reads added in v1.1. Any
+   mismatch gets `action_digest_unsupported`/`permanent`.
 5. With an approval pair, a kind with approval other than `once` in the active
    policy version gets `invalid_params` without looking up the approval.
    Otherwise, the approval request must exist, be approved and unexpired, and
@@ -6625,7 +6627,7 @@ the new row once; an unusable row or a failed authorization is not retried.
 | Class | Code | Meaning |
 |---|---|---|
 | `permanent` | `not_found` | Caller, role, grant, service, binding, kind, or resource refused |
-| `permanent` | `action_digest_unsupported` | The vault's vocabulary does not know the action, its definition digest differs, or the kind is not a member of the action |
+| `permanent` | `action_digest_unsupported` | No carried vocabulary version has the action with that exact definition digest and the requested kind in its definition |
 | `permanent` | `approval_required` | An otherwise eligible local request names a `once` kind but carries no approval; request one with `policy.request_action` and have the person approve it on an approving device |
 | `permanent` | `approval_invalid` | No live approved request matches this caller, identity, and next leg; check the approval status and leg order, and file a new card if the approval expired or was spent |
 | `permanent` | `approval_policy_changed` | The approval's policy is no longer active; request a new approval under the active policy |

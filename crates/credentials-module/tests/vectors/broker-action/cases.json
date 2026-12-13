@@ -2758,6 +2758,34 @@
         "service": "github"
       },
       "route": "reserved:aft"
+    },
+    {
+      "at_ms": 1800000000000,
+      "body": {
+        "result": {
+          "expires_at_ms": 4102444800000,
+          "permissions": {
+            "actions": "read"
+          },
+          "repositories": [
+            "org/r"
+          ],
+          "token": "fixture-token-10"
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "issue_action_v1_1_pre_read",
+      "params": {
+        "action": "github.actions.job_log",
+        "action_digest": "328aeab3a08d126b7e46ce23bda9a7af8972141bc2448801d07b17b9776be079",
+        "identity": "github_app:plex-alfonso",
+        "kind": "github.actions.job.get",
+        "policy_version": 2,
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
     }
   ],
   "phone_approval_pub_sec1_hex": "0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1"

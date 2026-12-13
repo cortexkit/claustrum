@@ -1073,10 +1073,30 @@ async fn token_action_cases(samples: &mut Samples) {
             .reserved(name, OP_POLICY_TOKEN, "aft", params, expected)
             .await;
     }
+
+    let mut pre_read = params_with_published_action(
+        include_bytes!("../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json"),
+        "github.actions.job_log",
+    );
+    pre_read["kind"] = json!("github.actions.job.get");
+    pre_read["policy_version"] = json!(2);
+    let minted = samples
+        .reserved(
+            "issue_action_v1_1_pre_read",
+            OP_POLICY_TOKEN,
+            "aft",
+            pre_read,
+            "",
+        )
+        .await;
+    assert!(minted["token"].is_string());
+    assert_eq!(minted["repositories"], json!(["org/r"]));
+    assert_eq!(minted["permissions"], json!({"actions":"read"}));
 }
 
 async fn generate() -> Samples {
-    // The published samples were generated under revision 1 and must stay byte-identical.
+    // Keep the sample policy on revision 1 of the GitHub rules so existing cases
+    // stay byte-identical.
     const RELEASE: &str = "cortexkit-defaults-2026.11";
     const SHA256: &str = "aca7b285dce9d1ebff602aae291d0205779a932fc47cf2afd380b3ee5d91f1a7";
     let bytes = include_bytes!("../../credentials-core/policy-defaults/github-2026.11.json");

@@ -1,0 +1,55 @@
+{
+  "result": {
+    "rows": [
+      {
+        "added_at_ms": 1767657600000,
+        "category": "ai_models",
+        "fusiform_provider_id": "deepseek",
+        "groups": [
+          "llm-provider",
+          "web-search"
+        ],
+        "id": "apikey:deepseek",
+        "incarnation": "00000000000000000000000000000001",
+        "kind": "api_key",
+        "name": "DeepSeek",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 1767744000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "fal",
+        "groups": [
+          "media-provider"
+        ],
+        "id": "apikey:fal",
+        "incarnation": "00000000000000000000000000000002",
+        "kind": "api_key",
+        "name": "fal.ai",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "7dee0a8def611710702a33c4645169ebda73636182d1d15443fe0e94bf18c02d",
+    "watch": true
+  }
+}

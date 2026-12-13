@@ -5230,7 +5230,8 @@ ends an existing phone watch with the same `phone_access_off` refusal.
 The current inventory recording and its `SHA256SUMS` are in
 `crates/credentials-module/tests/vectors/connectors-v2/`. It shows an embeddings
 key, two individually labeled and dated OpenAI keys, recognized and unlisted
-plan tiers, and a retired key with a Model Catalog name.
+plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
+shows a DeepSeek key in both the models and search groups and a media-only fal key.
 
 Earlier recordings and their `SHA256SUMS` remain in
 `crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes

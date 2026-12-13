@@ -289,6 +289,11 @@ impl PreparedEd25519Signature<'_> {
             key_id: self.key_id,
         }
     }
+
+    pub(crate) fn sign_b64url(self) -> String {
+        let sig = self.key.sign(self.payload);
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.as_ref())
+    }
 }
 
 /// Validate the payload size and decode the key before any signature audit is written.

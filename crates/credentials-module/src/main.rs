@@ -34,6 +34,7 @@ mod admin_surface;
 #[path = "../tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
 mod broker_action;
+mod callosum_fleet;
 #[cfg(test)]
 #[path = "../tests/support/claude_token_samples.rs"]
 mod claude_token_samples;
@@ -1511,6 +1512,7 @@ async fn build_surface(
     .with_login_data_dir(resolver_config.data_dir);
     Ok((
         ReadSurface::new(engine, FetchLimiter::new(Caps::default()))
+            .with_fleet_record_machine(ack.machine_id.as_deref())
             .with_refresh_adapter_names(adapter_names)
             .with_recovery_health_details(recovery_health_details),
         admin,
@@ -2566,6 +2568,13 @@ async fn dispatch_request(
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
+    if let Some(request) = method {
+        if let Some(admission) = callosum_fleet::admission(&caller, &request.method) {
+            return admission
+                .serve(writer, header, surface, &request.params)
+                .await;
+        }
+    }
     if let Some(request) = method.filter(|request| request.method == desktop_confirm::BATCH_OP) {
         if !matches!(secret_carrier, SecretCarrier::Desktop)
             || !matches!(caller, federation::RouteCaller::Principal(_))
@@ -4108,6 +4117,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-use-query/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
+            callosum_fleet::CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4464,6 +4474,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation {
                 name: "fleet.list".into(),
                 description: Some("List your current computer group and other computer groups available to this device.".into()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: callosum_fleet::RECORD_SIGN.into(),
+                description: Some("Sign a fleet record result with this computer's key.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
@@ -4964,6 +4979,7 @@ mod tests {
                 "secret-use-query/v1",
                 "approval-key-rsa/v1",
                 "policy-token-action/v1",
+                "fleet-record-sign/v1",
             ]
         );
     }

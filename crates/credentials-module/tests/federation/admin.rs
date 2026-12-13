@@ -1829,6 +1829,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "log_policy_tests.rs",
         "fleet_ops.rs",
         "fleet_ops_tests.rs",
+        "callosum_fleet.rs",
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",

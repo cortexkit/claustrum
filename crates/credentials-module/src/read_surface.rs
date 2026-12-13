@@ -2284,6 +2284,7 @@ type IncarnationHooks = HashMap<&'static str, Box<dyn FnOnce() + Send>>;
 /// report_auth_failure go in the same chain as admin writes).
 pub struct ReadSurface {
     engine: Arc<RefreshEngine>,
+    fleet_record_guard: Option<credentials_core::fleet_record_guard::FleetRecordGuard>,
     account_tokens: account_token::AccountTokens,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
@@ -2933,6 +2934,12 @@ impl ReadSurface {
         self.engine.store()
     }
 
+    pub(crate) fn fleet_record_guard(
+        &self,
+    ) -> Option<&credentials_core::fleet_record_guard::FleetRecordGuard> {
+        self.fleet_record_guard.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_incarnation_hook(
         &self,
@@ -2968,6 +2975,7 @@ impl ReadSurface {
         ));
         ReadSurface {
             engine,
+            fleet_record_guard: None,
             account_tokens: account_token::AccountTokens::new(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),
@@ -2996,6 +3004,13 @@ impl ReadSurface {
             #[cfg(test)]
             incarnation_hooks: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn with_fleet_record_machine(mut self, machine: Option<&str>) -> Self {
+        self.fleet_record_guard = machine
+            .and_then(|id| subc_protocol::MachineId::parse(id).ok())
+            .map(|id| credentials_core::fleet_record_guard::FleetRecordGuard::new(id.into()));
+        self
     }
 
     /// Validate remote replies against these refresh adapter names: the ones this

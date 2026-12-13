@@ -23,6 +23,9 @@ use crate::{EncryptedStore, StoreOpError};
 mod delivery;
 mod dispatch;
 mod effect;
+mod record_sign;
+
+pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 
 #[cfg(test)]
 mod tests;
@@ -265,9 +268,10 @@ impl FleetRecordGuard {
         Ok(())
     }
 
-    /// Run the result authorization and the caller's signing action under the
-    /// same lock as report handoff. The signing action must not call the carrier.
-    pub fn with_reported_result<T>(
+    /// Authorize and sign under the report handoff lock. Only Claustrum reports
+    /// pass through this guard; other guards' results have no report here.
+    /// The signing action must not call the carrier.
+    fn with_signable_result<T>(
         &self,
         store: &EncryptedStore,
         result: &ResultRecord,
@@ -282,20 +286,22 @@ impl FleetRecordGuard {
             if self.machine != result.machine_id {
                 return Ok(Some("machine_mismatch"));
             }
+            if result.guard != "claustrum" {
+                return Ok(None);
+            }
             let key = RecordKey {
                 id: result.record_id.clone(),
                 digest: result.record_digest.clone(),
             };
-            let matches = result.guard == "claustrum"
-                && tx.held(&key)?.is_some_and(|row| {
-                    row.header.fleet_id == fleet
-                        && row.last_reported.is_some_and(|report| {
-                            report.fleet_id.as_deref() == Some(fleet.as_str())
-                                && report.answer.state == result.state
-                                && report.answer.reason == result.reason
-                                && report.answer.superseded_by == result.superseded_by
-                        })
-                });
+            let matches = tx.held(&key)?.is_some_and(|row| {
+                row.header.fleet_id == fleet
+                    && row.last_reported.is_some_and(|report| {
+                        report.fleet_id.as_deref() == Some(fleet.as_str())
+                            && report.answer.state == result.state
+                            && report.answer.reason == result.reason
+                            && report.answer.superseded_by == result.superseded_by
+                    })
+            });
             Ok((!matches).then_some("result_not_reported"))
         })?;
         Ok(refusal.map_or_else(|| Ok(sign()), Err))

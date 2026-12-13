@@ -1,6 +1,90 @@
 use super::*;
 use credentials_core::fleet::{BUS_KEY_ID, RECORD_KEY_ID, WRAP_KEY_ID};
 
+#[tokio::test]
+async fn fleet_record_sign_admits_only_local_callosum_before_decoding() {
+    let (surface, admin, _) = scoped_rig(229);
+    let op = "fleet.record_sign";
+    assert!(!fleet_ops::OPS.contains(&op));
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    for (channel, module) in [(121, "entorhinal"), (122, "prefrontal"), (123, "magic-context"), (124, "cingulate")] {
+        admin.record_bind_at(channel, 1, reserved(module), "");
+    }
+    for channel in [119, 121, 122, 123, 124] {
+        assert_eq!(routed_json(&surface, &admin, channel, op, json!(null)).await, uniform_not_found());
+    }
+    for caller in [
+        federation::RouteCaller::Refused,
+        federation::RouteCaller::Member("fed-computer:11111111111111111111111111111111".into()),
+        federation::RouteCaller::Phone("11".repeat(32).into()),
+    ] {
+        assert!(matches!(callosum_fleet::admission(&caller, op), Some(callosum_fleet::Admission::Refuse)));
+    }
+    for params in [json!({"record_b64url":"", "signer":null}), json!([""]), json!({})] {
+        assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
+    }
+    assert_eq!(
+        routed_json(&surface, &admin, 120, op, json!({"record_b64url":"!"})).await,
+        wrap_result(json!({"error":{"code":"record_invalid","class":"permanent"}}))
+    );
+}
+
+#[tokio::test]
+async fn fleet_record_sign_uses_the_local_machine_and_allows_subc_results() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let machine = "0123456789abcdef0123456789abcdef";
+    let fleet = "a".repeat(32);
+    let (surface, admin, store) = scoped_rig(230);
+    let surface = Arc::new(Arc::try_unwrap(surface).ok().unwrap().with_fleet_record_machine(Some(machine)));
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    store.fleet_name_current(&fleet).unwrap();
+    store.ensure_fleet_keys(1).unwrap();
+
+    let record = json!({
+        "at_ms":1, "fleet_id":fleet, "guard":"subc", "kind":"fleet-record-result/v1",
+        "machine_id":machine, "record_digest":"11".repeat(32), "record_id":"22".repeat(16),
+        "revision":1, "state":"applied"
+    });
+    let params = |record| json!({"record_b64url":URL_SAFE_NO_PAD.encode(serde_json::to_vec(&record).unwrap())});
+    let op = "fleet.record_sign";
+    let reply = routed_json(&surface, &admin, 120, op, params(record.clone())).await;
+    let signed = reply["result"].as_object().unwrap();
+    assert_eq!(signed.len(), 2);
+    assert_eq!(signed["signer"], json!({"key":"computer","box_id":machine}));
+    assert_eq!(URL_SAFE_NO_PAD.decode(signed["signature_b64url"].as_str().unwrap()).unwrap().len(), 64);
+
+    for (field, value, code) in [
+        ("fleet_id", "b".repeat(32), "fleet_mismatch"),
+        ("machine_id", "1".repeat(32), "machine_mismatch"),
+        ("guard", "claustrum".into(), "result_not_reported"),
+    ] {
+        let mut wrong = record.clone();
+        wrong[field] = json!(value);
+        assert_eq!(routed_json(&surface, &admin, 120, op, params(wrong)).await,
+            wrap_result(json!({"error":{"code":code,"class":"permanent"}})));
+    }
+}
+
+#[tokio::test]
+async fn fleet_record_sign_admission_gives_callosum_only_the_query_list_of_epoch_ops() {
+    let (surface, admin, store) = scoped_rig(231);
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    assert!(!fleet_ops::admitted(Some(&reserved("callosum")), "fleet.list"));
+    let fleet = "b".repeat(32);
+    store.fleet_name_current(&fleet).unwrap();
+    let before = store.audit_tip().unwrap();
+    assert_eq!(
+        routed_json(&surface, &admin, 120, "fleet.list", json!({})).await,
+        wrap_result(json!({"current":fleet,"fleets":[{"fleet":fleet,"current_epoch":null,"epochs":[]}]})),
+    );
+    assert_invalid_fleet_params(&surface, &admin, 120, "fleet.list", json!({"extra":true})).await;
+    for op in fleet_ops::OPS.into_iter().filter(|op| *op != "fleet.list") {
+        assert_eq!(routed_json(&surface, &admin, 120, op, json!(null)).await, uniform_not_found(), "{op}");
+    }
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
 fn valid_fleet_open_params() -> serde_json::Value {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     json!({"epoch":1,"nonce":URL_SAFE_NO_PAD.encode([0;24]),

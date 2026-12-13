@@ -3,6 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{cell::Cell, future::ready};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{
     Action, Decision, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput,
     Subject, SubjectKind,
@@ -303,6 +304,274 @@ fn result(report: &FleetReport, fleet_id: &str) -> ResultRecord {
     }
 }
 
+fn record_sign_input(record: &Record) -> String {
+    URL_SAFE_NO_PAD.encode(record.canonical_bytes().unwrap())
+}
+
+fn unreported_result() -> ResultRecord {
+    ResultRecord {
+        fleet_id: FLEET.into(),
+        record_id: id(1),
+        record_digest: "22".repeat(32),
+        machine_id: MACHINE.into(),
+        guard: "claustrum".into(),
+        state: State::Applied,
+        reason: None,
+        superseded_by: None,
+        revision: 1,
+        at_ms: 10,
+    }
+}
+
+#[test]
+fn record_sign_checks_decode_kind_fleet_machine_report_and_revoke_intent_in_order() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let refuse = |input: &str| sign_record(&store, Some(&guard), input).unwrap_err();
+    let check = |record, code| {
+        assert_eq!(
+            refuse(&record_sign_input(&record)),
+            RecordSignRefusal {
+                code,
+                class: "permanent"
+            }
+        );
+    };
+
+    let mut noncanonical = Record::Result(unreported_result())
+        .canonical_bytes()
+        .unwrap();
+    noncanonical.push(b' ');
+    for input in [
+        "!".to_owned(),
+        URL_SAFE_NO_PAD.encode(b"{}"),
+        URL_SAFE_NO_PAD.encode(noncanonical),
+    ] {
+        assert_eq!(refuse(&input).code, "record_invalid");
+    }
+    let (grant, _) = grant(grant_input(1), 10, 100);
+    check(grant, "record_kind_not_signable");
+
+    let mut result = unreported_result();
+    result.machine_id = OTHER.into();
+    check(Record::Result(result.clone()), "no_current_fleet");
+    let revoke = revoke(2, 20, vec![cancel(1)]);
+    check(revoke.clone(), "no_current_fleet");
+
+    fleet(&store, FLEET_B);
+    check(Record::Result(result.clone()), "fleet_mismatch");
+    check(revoke.clone(), "fleet_mismatch");
+
+    fleet(&store, FLEET);
+    check(Record::Result(result.clone()), "machine_mismatch");
+    result.machine_id = MACHINE.into();
+    check(Record::Result(result.clone()), "result_not_reported");
+    check(revoke, "revoke_not_requested");
+    assert_eq!(
+        sign_record(&store, None, &record_sign_input(&Record::Result(result))).unwrap_err(),
+        RecordSignRefusal {
+            code: "machine_id_unavailable",
+            class: "transient"
+        },
+    );
+}
+
+#[tokio::test]
+async fn record_sign_binds_the_last_claustrum_report_under_the_current_fleet() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let bytes = signed(
+        &revoke(2, 10, vec![cancel(1)]),
+        None,
+        &device(&secret),
+        &secret,
+    );
+    let calls = Cell::new(0);
+    let mut book = Book {
+        keys: vec![],
+        calls: &calls,
+    };
+    deliver(&guard, &store, &bytes, 20, &book, &reports).await;
+    let first = result(&reports.sent()[0], FLEET);
+    assert_eq!(first.reason.as_deref(), Some("signer_unknown"));
+    let sign = |result| {
+        sign_record(
+            &store,
+            Some(&guard),
+            &record_sign_input(&Record::Result(result)),
+        )
+    };
+    assert!(sign(first.clone()).is_ok());
+    let assert_unreported =
+        |result| assert_eq!(sign(result).unwrap_err().code, "result_not_reported");
+    assert_unreported(ResultRecord {
+        reason: reason("guard_unavailable"),
+        ..first.clone()
+    });
+
+    book.keys.push(public(&secret, None));
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 21, &book, &reports).await,
+        applied()
+    );
+    let latest = result(&reports.sent()[1], FLEET);
+    assert!(sign(ResultRecord {
+        revision: 4,
+        at_ms: 25,
+        ..latest.clone()
+    })
+    .is_ok());
+    assert_unreported(first);
+    assert_unreported(ResultRecord {
+        record_id: id(3),
+        ..latest.clone()
+    });
+    assert_unreported(ResultRecord {
+        record_digest: "33".repeat(32),
+        ..latest.clone()
+    });
+    assert_unreported(ResultRecord {
+        state: State::Expired,
+        ..latest.clone()
+    });
+
+    app(&store, "demo", "20418", Some(AGENT));
+    let (older, payload) = grant(grant_input(10), 10, 100);
+    let older_key = record_key(&older);
+    let signer = device(&secret);
+    let bytes = signed(&older, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 22, &book, &reports).await,
+        applied()
+    );
+    let mut replacement = grant_input(11);
+    replacement.replaces = vec![id(10)];
+    let (record, payload) = grant(replacement, 11, 100);
+    let bytes = signed(&record, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 23, &book, &reports).await,
+        applied()
+    );
+    let superseded = result(
+        reports
+            .sent()
+            .iter()
+            .rev()
+            .find(|r| r.key == older_key)
+            .unwrap(),
+        FLEET,
+    );
+    assert_eq!(superseded.superseded_by, Some(id(11)));
+    assert!(sign(superseded.clone()).is_ok());
+    assert_unreported(ResultRecord {
+        superseded_by: Some(id(12)),
+        ..superseded
+    });
+
+    fleet(&store, FLEET_B);
+    assert_eq!(sign(latest.clone()).unwrap_err().code, "fleet_mismatch");
+    assert_unreported(ResultRecord {
+        fleet_id: FLEET_B.into(),
+        ..latest
+    });
+}
+
+#[test]
+fn record_sign_verifies_as_a_computer_result_and_requires_its_audit_append() {
+    use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
+
+    struct Computer([u8; 32]);
+    impl KeyBook for Computer {
+        fn device(&self, _: &str) -> Option<DeviceKey> {
+            None
+        }
+        fn computer(&self, machine: &str) -> Vec<[u8; 32]> {
+            assert_eq!(machine, MACHINE);
+            vec![self.0]
+        }
+    }
+
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let result = ResultRecord {
+        guard: "subc".into(),
+        ..unreported_result()
+    };
+    let record = Record::Result(result.clone());
+    let canonical = record.canonical_bytes().unwrap();
+    let input = record_sign_input(&record);
+    let sign = || sign_record(&store, Some(&guard), &input);
+    let mut key = store.get(RECORD_KEY_ID).unwrap();
+    let public = ed25519_public_bytes(std::str::from_utf8(key.payload.expose()).unwrap()).unwrap();
+    let before = store.read_audit(None).unwrap().len();
+    assert!(sign().is_ok());
+    assert_eq!(store.read_audit(None).unwrap().len(), before);
+
+    key.audit_each_signature = true;
+    store.replace_envelope_for_test(RECORD_KEY_ID, key);
+    let signed = sign().unwrap();
+    assert_eq!(
+        signed.signer,
+        Signer::Computer {
+            box_id: MACHINE.into()
+        }
+    );
+    let container = serde_json::to_vec(
+        &serde_json::json!({"record":record,"signature":signed.signature_b64url}),
+    )
+    .unwrap();
+    assert_eq!(
+        records::result::verify(
+            &container,
+            &records::result::ResultContext {
+                fleet_id: FLEET,
+                machine_id: MACHINE,
+                expected_guard: "subc",
+                now_ms: 20,
+                keys: &Computer(public),
+                record_id: &result.record_id,
+                record_digest: &result.record_digest,
+            }
+        )
+        .unwrap(),
+        result
+    );
+
+    let audit = store.read_audit(None).unwrap();
+    assert_eq!(audit.len(), before + 1);
+    let row = audit.iter().find(|row| row.op == "sign").unwrap();
+    assert_eq!(row.actor, "reserved:callosum");
+    assert_eq!(row.credential_id.as_deref(), Some(RECORD_KEY_ID));
+    assert_eq!(
+        row.payload_hash.as_deref(),
+        Some(records::fingerprint(&canonical).as_str())
+    );
+
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "CREATE TRIGGER reject_sign_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'sign' \
+         BEGIN SELECT RAISE(ABORT, 'signature audit unavailable'); END;",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        sign().unwrap_err(),
+        RecordSignRefusal {
+            code: "store_error",
+            class: "transient"
+        }
+    );
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
 #[test]
 fn result_mapping_matches_pinned_validator() {
     let key = RecordKey {
@@ -569,7 +838,7 @@ async fn invalid_signature_is_reply_only_and_does_not_displace_a_valid_container
                 );
                 assert_eq!(
                     guard
-                        .with_reported_result(&store, &forbidden, || ())
+                        .with_signable_result(&store, &forbidden, || ())
                         .unwrap(),
                     Err("result_not_reported")
                 );
@@ -830,7 +1099,7 @@ async fn reservation_deletes_other_held_digest_and_its_signing_authority() {
     let old_report = result(&reports.sent()[0], FLEET);
     assert_eq!(
         guard
-            .with_reported_result(&store, &old_report, || ())
+            .with_signable_result(&store, &old_report, || ())
             .unwrap(),
         Ok(())
     );
@@ -840,7 +1109,7 @@ async fn reservation_deletes_other_held_digest_and_its_signing_authority() {
     );
     assert_eq!(
         guard
-            .with_reported_result(&store, &old_report, || ())
+            .with_signable_result(&store, &old_report, || ())
             .unwrap(),
         Err("result_not_reported")
     );
@@ -1069,13 +1338,13 @@ async fn accepted_revoke_replays_off_fleet_and_reports_unconditionally_on_startu
     assert_eq!(reports.sent().len(), 1);
     assert_eq!(
         guard
-            .with_reported_result(&store, &signed_result, || ())
+            .with_signable_result(&store, &signed_result, || ())
             .unwrap(),
         Err("fleet_mismatch")
     );
     assert_eq!(
         guard
-            .with_reported_result(
+            .with_signable_result(
                 &store,
                 &ResultRecord {
                     fleet_id: FLEET_B.into(),
@@ -1097,7 +1366,7 @@ async fn accepted_revoke_replays_off_fleet_and_reports_unconditionally_on_startu
     );
     assert_eq!(
         guard
-            .with_reported_result(&store, &signed_result, || ())
+            .with_signable_result(&store, &signed_result, || ())
             .unwrap(),
         Err("no_current_fleet")
     );
@@ -1136,7 +1405,7 @@ async fn accepted_revoke_replays_off_fleet_and_reports_unconditionally_on_startu
     );
     assert_eq!(
         guard
-            .with_reported_result(&store, &signed_result, || ())
+            .with_signable_result(&store, &signed_result, || ())
             .unwrap(),
         Ok(())
     );
@@ -1222,13 +1491,13 @@ async fn report_commit_and_enqueue_share_sign_lock_and_ignore_old_completions() 
     assert_eq!(second.answer.state, State::Expired);
     assert_eq!(
         guard
-            .with_reported_result(&store, &result(&second, FLEET), || ())
+            .with_signable_result(&store, &result(&second, FLEET), || ())
             .unwrap(),
         Ok(())
     );
     assert_eq!(
         guard
-            .with_reported_result(&store, &result(&first, FLEET), || ())
+            .with_signable_result(&store, &result(&first, FLEET), || ())
             .unwrap(),
         Err("result_not_reported")
     );
@@ -1256,7 +1525,7 @@ async fn report_commit_and_enqueue_share_sign_lock_and_ignore_old_completions() 
         .unwrap();
     assert_eq!(
         guard
-            .with_reported_result(&store, &result(&second, FLEET), || ())
+            .with_signable_result(&store, &result(&second, FLEET), || ())
             .unwrap(),
         Ok(())
     );

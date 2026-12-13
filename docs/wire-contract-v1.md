@@ -7280,6 +7280,7 @@ caller name from parameters or a credential grant:
 | `reserved:entorhinal` | All operations below |
 | `reserved:prefrontal` | `fleet.epoch_seal`, `fleet.epoch_open`, `fleet.epoch_seal_batch`, `fleet.epoch_open_batch` only |
 | `reserved:magic-context` | `fleet.epoch_seal`, `fleet.epoch_open`, `fleet.epoch_seal_batch`, `fleet.epoch_open_batch` only |
+| `reserved:callosum` | `fleet.list` only; can read the fleet list but cannot seal or open epoch data |
 | Every other caller, including `reserved:prefrontal-core` | None |
 
 An unadmitted caller receives exactly
@@ -7521,6 +7522,54 @@ exact `open` to `reserved:ckbus` and `reserved:engram` (caller-specific domains
 in §10). Other grants and handle minting refuse `fleet_key_reserved`. At runtime,
 bearer handles and category grants do not authorize access, and unauthorized
 calls receive `not_found`. Rotations use new numbered keys alongside existing ones.
+
+### Fleet record signing (`fleet-record-sign/v1`)
+
+The vault advertises `fleet-record-sign/v1` for the local query
+`fleet.record_sign {record_b64url}`. Only the attested local `reserved:callosum`
+principal is admitted, never a federated caller. Other callers get the usual
+`not_found` before parameter decoding. The sole parameter is a string; missing,
+mistyped or unknown fields fail with the `invalid_params` frame. `record_b64url`
+is the bare canonical fleet record, not a signed container or signing envelope,
+encoded as unpadded base64url.
+
+The vault checks in the order shown. Refusals are `{"error":{"code":code,"class":class}}`:
+
+| Code | Class | Condition |
+|---|---|---|
+| `record_invalid` | `permanent` | The string is not unpadded base64url or the pinned fleet-records crate cannot decode its bytes as a canonical record. |
+| `record_kind_not_signable` | `permanent` | The decoded kind is neither `fleet-revoke/v1` nor `fleet-record-result/v1`. |
+| `no_current_fleet` | `permanent` | The vault has no named current fleet. |
+| `fleet_mismatch` | `permanent` | The record's fleet differs from the current fleet. |
+| `machine_id_unavailable` | `transient` | The record is a result and the supervisor did not supply a valid local machine id. |
+| `machine_mismatch` | `permanent` | The result names a different machine. |
+| `result_not_reported` | `permanent` | A `claustrum` result does not match the vault's last report under the current fleet. |
+| `revoke_not_requested` | `permanent` | No local revoke intent matches. This version stores no intents, so every revoke that reaches this check is refused. |
+
+For `guard: "claustrum"`, the vault checks under its report handoff lock that it
+retained a record with the same `record_id` and `record_digest` for the current
+fleet, its last report was under that fleet, and `state`, `reason` and
+`superseded_by` exactly match that report. Other guards, including `subc`, do
+not report through this vault, so their results need only pass the record, fleet
+and machine checks. `revision` and `at_ms` are supplied by Connected Devices,
+subject to the pinned crate's record validation. In this version of the crate a
+revoke has no box id field.
+
+On success the body is `{signer, signature_b64url}`. The vault selects its own
+computer signer (`{key: "computer", box_id: <local machine id>}`), not a signer
+from the request. A result binds the machine in `machine_id`; the signer is
+returned for a uniform reply and is not embedded in the signed bytes. The vault
+signs the canonical result bytes that the pinned crate verifies. The detached
+Ed25519 signature uses unpadded base64url. This path calls the current
+`signing:fleet-record:<n>` key directly. Callosum still cannot use
+`credential.sign` on that key, and Entorhinal's scoped raw requests still need
+the Agents and Projects prefix described above.
+
+An unavailable signing key is `not_found`, unusable key material is `corrupt`,
+and a stale master key is `vault_locked`. A store failure is `store_error`
+(`transient`). If the key requires per-signature audit, the vault first appends
+the `sign` audit row with actor `reserved:callosum` and the SHA-256 of the exact
+signed bytes. A failed append returns `store_error` and produces no signature.
 
 ## 19. Module-owned secrets (`module_secret.*`)
 

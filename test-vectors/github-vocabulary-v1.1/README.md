@@ -16,6 +16,15 @@ definition; it does not gain any pre-reads. Use the v1.1 digest when requesting 
 token for a kind added to an action in v1.1. Signed-policy authorization still
 applies.
 
+## Query parameters
+
+In matcher `github-rest-graphql/v1`, a REST alternative without a `query`
+member allows any query parameters when the kind's `class` is `read`, and none
+for any other class. A present `query` allows only the parameters it names
+(`required`, `optional`, `fixed`), plus others only when `additional` is
+`"allow"`; so `query: {}` allows no query parameters for any class. The same
+rule holds in v1.
+
 ## Regeneration
 
 From the repository root:

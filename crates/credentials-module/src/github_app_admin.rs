@@ -823,8 +823,8 @@ async fn call_entorhinal_identity(
         .await
 }
 
+// Entorhinal may add reply members later; a write it confirmed stays confirmed.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct IdentityWriteReply {
     #[serde(rename = "changed")]
     _changed: bool,

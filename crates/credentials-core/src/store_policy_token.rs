@@ -10,7 +10,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::{
-    agent_policy::{supports_github_action, AgentPolicy, Approval, Binding, Class, Identity, Kind},
+    agent_policy::{
+        github_vocabulary::DEFAULT_GITHUB_VOCABULARY, AgentPolicy, Approval, Binding, Class,
+        Identity, Kind,
+    },
     audit::{AuditOp, AuditRecord},
     broker_action::{valid_ulid, BrokerActionLeg},
     envelope::EnvelopeError,
@@ -79,7 +82,7 @@ impl PolicyTokenRequest {
         match (&self.action, &self.action_digest) {
             (None, None) => Ok(()),
             (Some(Value::String(action)), Some(Value::String(digest)))
-                if supports_github_action(action, digest, &self.kind) =>
+                if DEFAULT_GITHUB_VOCABULARY.supports_kind(action, digest, &self.kind) =>
             {
                 Ok(())
             }
@@ -232,6 +235,42 @@ fn policy_token_binding_accepts_500_and_refuses_501() {
     assert_eq!(
         checked_repositories(resources),
         Err(PolicyTokenError::ScopeUnavailable)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn policy_token_action_kind_must_belong_to_the_matching_carried_definition() {
+    let published_action = |bytes| {
+        let vocabulary: Value = serde_json::from_slice(bytes).unwrap();
+        vocabulary["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| action["id"] == "github.actions.job_log")
+            .unwrap()["definition_digest"]
+            .clone()
+    };
+    let mut request = PolicyTokenRequest {
+        identity: "agent".into(),
+        service: "github".into(),
+        kind: "github.actions.job.get".into(),
+        resource: "org/repo".into(),
+        policy_version: 1,
+        action: Some("github.actions.job_log".into()),
+        action_digest: Some(published_action(include_bytes!(
+            "../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json"
+        ))),
+        approval_request_id: None,
+        request_sha256: None,
+    };
+    assert_eq!(request.check_action(), Ok(()));
+    request.action_digest = Some(published_action(include_bytes!(
+        "../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"
+    )));
+    assert_eq!(
+        request.check_action(),
+        Err(PolicyTokenError::ActionDigestUnsupported)
     );
 }
 

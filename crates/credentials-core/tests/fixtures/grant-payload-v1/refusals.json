@@ -1,0 +1,1188 @@
+{
+  "cases": [
+    {
+      "case": "wrong-kind",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v2\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "5215821731783d09242d1766acd98760b89a8036630eca337d268d0a4c2540ee"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "kind"
+      }
+    },
+    {
+      "case": "malformed-grant-id",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"ABCDEF\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "ABCDEF",
+        "issued_at_ms": 10000,
+        "payload_digest": "46638b567ac358b34dbed0a91d64c6750009bbe6b299f9725e069d92729ca6d1"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "grant_id"
+      }
+    },
+    {
+      "case": "malformed-issuer",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"Example_Guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "71e66a810791e6721ae18bb13ca50d817f6024342838a44987852ea3e0764fa5"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "issuer"
+      }
+    },
+    {
+      "case": "wrong-decision",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"approve\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "0c89c2d5a6a69bcc2b3da7beaae08051f061d394a49776708082f44963f9c26b"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "decision"
+      }
+    },
+    {
+      "case": "no-rows",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "9c611509c3368c944f22e040426b6fceeae2ecee004bd3587cc716b397ab5afc"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows"
+      }
+    },
+    {
+      "case": "too-many-rows",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "9599551115a0c12386604a07aaa53f5e98619f7a41546570f7d7c89b86fb9b83"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows"
+      }
+    },
+    {
+      "case": "duplicate-row-key",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "9d4ea895b82d4964cc65f61a656b78dd11f32ecd2fcd9748c6b9ba81dc21d689"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[1]"
+      }
+    },
+    {
+      "case": "unknown-holder",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"fleet\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "a2281f21dd58365e80b75e0b4a2f9936df16cd5c708ccbbaee7829cd698c7720"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.kind"
+      }
+    },
+    {
+      "case": "agent-id-too-long",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "f429e1099f34aa32eb86f0c58c7f494cf0d368fa47f88f98b581525c6f8d5fe8"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.agent_id"
+      }
+    },
+    {
+      "case": "relative-project",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"kind\":\"project\",\"project_root\":\"work/demo\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "6484e7d56c506a608de4651e481023989a61ed27c8d5bd8c75e21e992d9e6795"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.project_root"
+      }
+    },
+    {
+      "case": "nul-project",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"kind\":\"project\",\"project_root\":\"/work/\\u0000demo\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "3c6725b5dd495c9b92f0fc02a6b0a66a91c57edf78bb478dbf4366efae47c760"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.project_root"
+      }
+    },
+    {
+      "case": "empty-package-name",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"kind\":\"package\",\"name\":\"\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "d58d3771487f5fc4429ef90948812ff75b2be1f42085c051640e77ac856fcd7c"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.name"
+      }
+    },
+    {
+      "case": "unknown-subject",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"service\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "0fb4ae42fcceccce09f3a89bfc265e42d899c1394807f13f013deb484da87c12"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.kind"
+      }
+    },
+    {
+      "case": "bot-slug",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:demo-bot\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "86233fb6221a7b5e012324a395470549cba305019c1e1b47813e1ae112eaca9b"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.id"
+      }
+    },
+    {
+      "case": "bot-leading-zero",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:020418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "4d13175c6a2197c4460c6bf3897a6ca7d13195dacf9377aafc7737481710a217"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.id"
+      }
+    },
+    {
+      "case": "bot-app-id-too-long",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:123456789012345678901\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "fc1bdc1863eadae0756a9ef42de3eb6e660aebdd0310074d363f1d112b15bbb7"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.id"
+      }
+    },
+    {
+      "case": "credential-no-prefix",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"42\",\"kind\":\"credential\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "5b8537063a7192c2e2d29130515ca7c42c17994461ef4daec6dac852cce7fb01"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.id"
+      }
+    },
+    {
+      "case": "subject-control",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"\",\"kind\":\"ability\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "f3950e731442c7754f772cb741d8f5608200dcb80c523c380961883d114db14b"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.id"
+      }
+    },
+    {
+      "case": "null-resource",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":null,\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "7375227ecb76c7432df26ac4c242f504d622b11314fb95eb8c5ee178dc20f491"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource"
+      }
+    },
+    {
+      "case": "unknown-resource",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"private\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "c43be875e904c9a22894bd597ba7172f935a53cf07c10d67430c21242f6cd05b"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.kind"
+      }
+    },
+    {
+      "case": "uppercase-repository",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:Example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "033a34701115b969a8915f984728368bcbcbfeff27b68f03395e03d5fef59d73"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.key"
+      }
+    },
+    {
+      "case": "numeric-repository",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:123456\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "e73d16672edd6b96a58992faf2b388a55d8f29668ff5a883c7f93466fe62bba0"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.key"
+      }
+    },
+    {
+      "case": "resource-label-too-long",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "94f5b84e230cff5ed248f8d1d08f1afcc78efdb31a57deadc83b4b813ecb9eb6"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.label"
+      }
+    },
+    {
+      "case": "empty-resource-label",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "356e3d00dc367839b194e6354f864064f225aa0857e819d1d19d6d2349b308e3"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.label"
+      }
+    },
+    {
+      "case": "resource-label-line-break",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "21a89c01d213812ff1a94259f23bcde7defbf0941f84d9bdbb36de81cf56b844"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.label"
+      }
+    },
+    {
+      "case": "no-actions",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "9935ac19c183c9248ebc095efc6903a604b5364929c536c00c94668c8941c597"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions"
+      }
+    },
+    {
+      "case": "too-many-actions",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "f55946aa98478e24cca7109842a2b8127fa9e889d649b51aa2b55688e3c57be8"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions"
+      }
+    },
+    {
+      "case": "action-id-too-long",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "39948df9eb1ec383fe9be2ec946c462fdea78e2c72c9476b9d61d52e15ecf4f5"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].id"
+      }
+    },
+    {
+      "case": "bad-definition-digest",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "afa651914c902ad49285c930ac6bb65781cf24e3a7b45d3cdeb59ff98e0c4c0f"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].definition_digest"
+      }
+    },
+    {
+      "case": "action-label-bidi",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close‮ issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "1b3a849ae380eab8a72fcb3711d340da564d54f01ad57f77be7c2ed611101ca1"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].label"
+      }
+    },
+    {
+      "case": "action-label-control",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close\\tissues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "2c641c36ad408adb2580b0144b3b42175413e7dfdafb58dc228bcf777fb07e1c"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].label"
+      }
+    },
+    {
+      "case": "unknown-effect",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"deny\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "2af83733e71690452f06b1a8f5a4c58bc8c0fe6d79548196df36f30adb6c7f1e"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].effect"
+      }
+    },
+    {
+      "case": "no-computers",
+      "payload_utf8": "{\"computers\":[],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "3168f02cd6b87146373b302b8af473c8c744070bb6d9d7d86f5e65b2db1dce61"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers"
+      }
+    },
+    {
+      "case": "too-many-computers",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "5e8deb229df2a171a6d0732ae35b90db166b137b9d7472db4ee7bb89023d9ea2"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers"
+      }
+    },
+    {
+      "case": "fleet-computer",
+      "payload_utf8": "{\"computers\":[\"fleet\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "fleet"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "7e847bb883786b9c69bfdbad39d095fe8841f35700fff437d9eef823f446b18a"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers[0]"
+      }
+    },
+    {
+      "case": "wrong-computer-type",
+      "payload_utf8": "{\"computers\":[1],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "921caa4eb682c8759d62b62d3fd76abace53baa9ea5efed3dd9a720f32a50f80"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers[0]"
+      }
+    },
+    {
+      "case": "uppercase-computer",
+      "payload_utf8": "{\"computers\":[\"DEADBEEF100000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "DEADBEEF100000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "82aca8d8f89cfec7d8736dc8b7f3d19a4cf5bcb673e0ee611de87ef71d24edf7"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers[0]"
+      }
+    },
+    {
+      "case": "unsorted-computers",
+      "payload_utf8": "{\"computers\":[\"deadbeef200000000000000000000000\",\"deadbeef100000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef200000000000000000000000",
+          "deadbeef100000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "822c17dedbceb6fa9aa0199c38438ec7c8ea636327bc846587e083350297fffb"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers[1]"
+      }
+    },
+    {
+      "case": "duplicate-computers",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef100000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef100000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "3b4f910fa653b080c0d9e1ad1a7169702d90c4bec798cf6e1aca706f5e8d6969"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "computers[1]"
+      }
+    },
+    {
+      "case": "float-expiry",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":10000.5,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "c96654f9be0e7772c70bc3a05f21dd4e77feed0675852b3d9322fd2ab15bbf09"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "expires_at_ms"
+      }
+    },
+    {
+      "case": "expiry-at-issuance",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":10000,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "7b29373821919b3cd6ac9e0123a511d2457f904d3e7aff04e6d103fadc3f80ff"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "expires_at_ms"
+      }
+    },
+    {
+      "case": "too-large-expiry",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":9007199254740992,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "d4666c291f2b6d27e95e30fd2654f6ec24ef019bc62b711e2a174ac6b71bfcaf"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "expires_at_ms"
+      }
+    },
+    {
+      "case": "too-many-replaces",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\",\"02020202020202020202020202020202\"],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "8388e11eaaef1611904e470e4f1e59ce5a75a3db33997c03b673f34fe44ef7cd"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "replaces"
+      }
+    },
+    {
+      "case": "bad-replaces-id",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[\"old-grant\"],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "c2ca8ef77d902551863cc54faad990437a412454b860f04204f615f17d9d86fc"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "replaces[0]"
+      }
+    },
+    {
+      "case": "unsorted-replaces",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[\"03030303030303030303030303030303\",\"02020202020202020202020202020202\"],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "204290aa091faa623e3616608d1dd76bfe395d91685ccab53e45dcfbdf66062d"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "replaces[1]"
+      }
+    },
+    {
+      "case": "duplicate-replaces",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[\"02020202020202020202020202020202\",\"02020202020202020202020202020202\"],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "fd3777e5cf19ebb522a393411dcb843f08053e5f9b338bca88638b604292eb9d"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "replaces[1]"
+      }
+    },
+    {
+      "case": "unknown-top-level-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}],\"unexpected\":true}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "1b0f5230bd4fa7e183335f3de22fb0c0ecad6793365ff9c6763f7b1a86a84035"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "unexpected"
+      }
+    },
+    {
+      "case": "unknown-row-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"},\"unexpected\":true}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "6394e1cd1823951b9bb8bbe71d434423d31602bfbd3d762e7ff3310468b161aa"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].unexpected"
+      }
+    },
+    {
+      "case": "unknown-holder-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\",\"unexpected\":true},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "74118f20d6e6baffb34dd8fb3d578af8236a96147a989c4e6a94b80c1de1a010"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].holder.unexpected"
+      }
+    },
+    {
+      "case": "unknown-subject-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\",\"unexpected\":true}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "6009cb9340a9c8a2a26547e1d3d52f5ec035f8d9f2b1b4d82b047caeaa219a24"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].subject.unexpected"
+      }
+    },
+    {
+      "case": "unknown-resource-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\",\"unexpected\":true},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "edd896c89711cc447e3fa0ca5940c26b230027218a0ff1d26e4cdfa3c0b7c858"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].resource.unexpected"
+      }
+    },
+    {
+      "case": "unknown-action-member",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\",\"unexpected\":true},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "2a1d9c6b4fbf726ea1d54bf20ccdb52ae5f2d362b2b74411c2760123aae34b64"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[0].unexpected"
+      }
+    },
+    {
+      "case": "missing-expiry",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "93d7996a2ab9da02f822636103472f3785f3fa8b7df3a56bbffdb7345bf0e813"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "expires_at_ms"
+      }
+    },
+    {
+      "case": "unsorted-actions",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "e6358e85d854b335529481372541ca2ef18c646e6e07faed1f628b919d162cfe"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[1].id"
+      }
+    },
+    {
+      "case": "duplicate-action-id",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.close\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "8de9bcf4f6f60e0c03b8060f367938ae61d315232c98c005fc44b5f6d72295ff"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[0].actions[1].id"
+      }
+    },
+    {
+      "case": "unsorted-rows",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_z\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "0256cec6377543ed74ff4da3e8cb2ae26944bb1b1dd2a73178006b0670eb02a2"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "rows[1]"
+      }
+    },
+    {
+      "case": "negative-expiry",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":-1,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": -2,
+        "payload_digest": "eb4e9191988cba5d2fafb5e06caef3a77997310cf32353f253652f5a100c4516"
+      },
+      "refusal": {
+        "code": "invalid_field",
+        "field": "expires_at_ms"
+      }
+    },
+    {
+      "case": "malformed-json",
+      "payload_utf8": "{",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "021fb596db81e6d02bf3d2586ee3981fe519f275c0ac9ca76bbcf2ebb4097d96"
+      },
+      "refusal": {
+        "code": "invalid_json",
+        "field": "$"
+      }
+    },
+    {
+      "case": "noncanonical-whitespace",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}\n",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "fa035be271169f9e02e5825d2c654e7525f6b824dbfe72cf410e0f282dca3ce4"
+      },
+      "refusal": {
+        "code": "payload_not_canonical",
+        "field": "$"
+      }
+    },
+    {
+      "case": "duplicate-json-member",
+      "payload_utf8": "{\"kind\":\"grant-payload/v1\",\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "edcbdabdb309a6beb6d558230340c3178d7259ec90fa08ab389dbc7a8da10c3d"
+      },
+      "refusal": {
+        "code": "payload_not_canonical",
+        "field": "$"
+      }
+    },
+    {
+      "case": "exponent-expiry",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":2e4,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "a63ba67d2009b0dafd26701c820166d6dc156338055a15ff82b4e4ed94f5c63b"
+      },
+      "refusal": {
+        "code": "payload_not_canonical",
+        "field": "$"
+      }
+    },
+    {
+      "case": "invalid-utf8",
+      "payload_hex": "22ff22",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "2c1ba6ac713bfc21e74f3429be952fca3e7a796734394fd18a48eb6713880d89"
+      },
+      "refusal": {
+        "code": "invalid_json",
+        "field": "$"
+      }
+    },
+    {
+      "case": "over-size-limit",
+      "payload_repeat": {
+        "count": 65537,
+        "utf8": " "
+      },
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "76c002eec0c9da854ca2ee5dae9fb0069a622274b6638ab712fcb70384304899"
+      },
+      "refusal": {
+        "code": "payload_too_large",
+        "field": "$"
+      }
+    },
+    {
+      "case": "digest-mismatch",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "D115F9FD877A95492326AA03CFA54A9C292C80E900ECB80829DFDFDCBB6BAA5A"
+      },
+      "refusal": {
+        "code": "payload_digest_mismatch",
+        "field": "payload_digest"
+      }
+    },
+    {
+      "case": "grant-id-mismatch",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "02020202020202020202020202020202",
+        "issued_at_ms": 10000,
+        "payload_digest": "d115f9fd877a95492326aa03cfa54a9c292c80e900ecb80829dfdfdcbb6baa5a"
+      },
+      "refusal": {
+        "code": "grant_id_mismatch",
+        "field": "grant_id"
+      }
+    },
+    {
+      "case": "computer-list-mismatch",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef200000000000000000000000",
+          "deadbeef100000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "d115f9fd877a95492326aa03cfa54a9c292c80e900ecb80829dfdfdcbb6baa5a"
+      },
+      "refusal": {
+        "code": "computers_mismatch",
+        "field": "computers"
+      }
+    }
+  ],
+  "kind": "grant-payload-v1"
+}

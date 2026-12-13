@@ -10,20 +10,147 @@ const PUBLISHED: &[u8] =
 const PUBLISHED_V1_1: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json");
 
+// Keep published pins here after withdrawal so a newly carried version cannot
+// change the presentation of a pair shared only with a withdrawn version.
+const HISTORY: &[(&str, &[u8], &str)] = &[
+    (
+        "github-vocabulary/v1",
+        PUBLISHED,
+        "62298a8cb76c88b4e332020c4ca2e1ec889ebbb59b95d67d133852f6e7277362",
+    ),
+    (
+        "github-vocabulary/v1.1",
+        PUBLISHED_V1_1,
+        "28969cee3d732f0eb54e6c015199489d8c12bac4a060d756130b4a17c0056b7e",
+    ),
+];
+
+const JOB_LOG: &str = "github.actions.job_log";
+const JOB_GET: &str = "github.actions.job.get";
+
 fn release() -> RuleSet {
     github_rule_set_for_named_release(RULES_RELEASE).unwrap()
 }
 
-fn generate(
-    rules: &RuleSet,
-    version: &Version,
-    presentation: &[DisplayEntry],
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    Ok(encode_jcs(&vocabulary(rules, version, presentation)?)?)
+fn generate(rules: &RuleSet, version: &Version<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(encode_jcs(&vocabulary(rules, version)?)?)
 }
 
 fn published() -> Value {
     serde_json::from_slice(PUBLISHED).unwrap()
+}
+
+fn pinned_history() -> BTreeMap<&'static str, Value> {
+    HISTORY
+        .iter()
+        .map(|&(kind, bytes, digest)| {
+            assert_eq!(policy_sha256(bytes), digest, "historical bytes for {kind}");
+            let document: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(document["kind"], kind);
+            (kind, document)
+        })
+        .collect()
+}
+
+fn presentation_pins(document: &Value) -> impl Iterator<Item = (&str, &str, &str, &str)> {
+    document["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| {
+            let text = |field| action[field].as_str().unwrap();
+            (
+                text("id"),
+                text("definition_digest"),
+                text("label"),
+                text("effect"),
+            )
+        })
+}
+
+fn check_historical_presentation(
+    carried: &CarriedGithubVocabulary,
+    history: &BTreeMap<&str, Value>,
+) -> Result<(), String> {
+    for (version, document) in history {
+        for (id, digest, label, effect) in presentation_pins(document) {
+            for entry in carried
+                .actions
+                .iter()
+                .filter(|entry| entry.id == id && entry.definition_digest == digest)
+            {
+                if !entry.matches_display(label, effect) {
+                    return Err(format!(
+                        "{id} ({digest}) changes the label or effect pinned by {version}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn github_vocabulary_pins_every_carried_version_and_keeps_withdrawn_history() {
+    let history = pinned_history();
+    let rules = release();
+    for version in CARRIED_VERSIONS {
+        let generated = vocabulary(&rules, version).unwrap();
+        let actual: Vec<_> = generated
+            .actions
+            .iter()
+            .map(|action| {
+                (
+                    action.id,
+                    action.definition_digest.as_str(),
+                    action.label,
+                    action.effect.as_str(),
+                )
+            })
+            .collect();
+        let published: Vec<_> = presentation_pins(&history[version.kind]).collect();
+        assert_eq!(actual, published, "carried version {}", version.kind);
+    }
+    check_historical_presentation(&DEFAULT_GITHUB_VOCABULARY, &history).unwrap();
+}
+
+#[test]
+fn github_vocabulary_rejects_relabeling_a_pair_from_a_withdrawn_version() {
+    let history = pinned_history();
+    let (_, digest, _, _) = presentation_pins(&history[V1_1.kind])
+        .find(|&(id, ..)| id == JOB_LOG)
+        .unwrap();
+    let next = Version {
+        kind: "github-vocabulary/v2",
+        ..V1_1
+    };
+    let unchanged = CarriedGithubVocabulary::new(&[V1, next]);
+    assert!(unchanged.supports_kind(JOB_LOG, digest, JOB_GET));
+    assert!(!CarriedGithubVocabulary::new(&[V1]).supports_kind(JOB_LOG, digest, JOB_GET));
+    check_historical_presentation(&unchanged, &history).unwrap();
+
+    let mut renamed = presentation::V1.to_vec();
+    renamed
+        .iter_mut()
+        .find(|entry| entry.0 == JOB_LOG)
+        .unwrap()
+        .1 = "Renamed job log";
+    let next = Version {
+        presentation: &renamed,
+        ..next
+    };
+    let changed = CarriedGithubVocabulary::new(&[V1, next]);
+    assert!(
+        changed.supports_kind(JOB_LOG, digest, JOB_GET),
+        "the label does not change the pair"
+    );
+    assert_eq!(
+        check_historical_presentation(&changed, &history),
+        Err(format!(
+            "{JOB_LOG} ({digest}) changes the label or effect pinned by {}",
+            V1_1.kind
+        )),
+    );
 }
 
 #[test]
@@ -36,8 +163,8 @@ fn regenerates_github_vocabulary_with_pre_reads_v1_1() {
     assert_regenerates(&V1_1, "github-vocabulary-v1.1");
 }
 
-fn assert_regenerates(version: &Version, directory: &str) {
-    let bytes = generate(&release(), version, presentation::V1).unwrap();
+fn assert_regenerates(version: &Version<'_>, directory: &str) {
+    let bytes = generate(&release(), version).unwrap();
     let generated_digest = policy_sha256(&bytes);
     let sums = format!("{generated_digest}  {FILE}\n");
     let out = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,8 +187,8 @@ fn assert_regenerates(version: &Version, directory: &str) {
 #[test]
 fn v1_1_adds_only_the_listed_pre_reads_without_changing_labels_or_effects() {
     let rules = release();
-    let v1 = vocabulary(&rules, &V1, presentation::V1).unwrap();
-    let v1_1 = vocabulary(&rules, &V1_1, presentation::V1).unwrap();
+    let v1 = vocabulary(&rules, &V1).unwrap();
+    let v1_1 = vocabulary(&rules, &V1_1).unwrap();
     assert_eq!(v1.actions.len(), v1_1.actions.len());
     let mut additions = Vec::new();
     for (before, after) in v1.actions.iter().zip(&v1_1.actions) {
@@ -127,21 +254,78 @@ fn github_action_digest_uses_only_the_matching_version_definition() {
     let v1 = digest(PUBLISHED);
     let v1_1 = digest(PUBLISHED_V1_1);
     assert!(
-        supports_github_action(ACTION, &v1, ACTION),
+        DEFAULT_GITHUB_VOCABULARY.supports_kind(ACTION, &v1, ACTION),
         "v1 still supports its original kind"
     );
     assert!(
-        supports_github_action(ACTION, &v1_1, PRE_READ),
+        DEFAULT_GITHUB_VOCABULARY.supports_kind(ACTION, &v1_1, PRE_READ),
         "v1.1 supports its pre-read"
     );
     assert!(
-        !supports_github_action(ACTION, &v1, PRE_READ),
+        !DEFAULT_GITHUB_VOCABULARY.supports_kind(ACTION, &v1, PRE_READ),
         "v1 does not gain a pre-read"
     );
     assert!(
-        !supports_github_action(ACTION, &"0".repeat(64), ACTION),
+        !DEFAULT_GITHUB_VOCABULARY.supports_kind(ACTION, &"0".repeat(64), ACTION),
         "unknown digest is refused"
     );
+}
+
+#[test]
+fn github_vocabulary_checks_display_only_for_carried_action_pairs() {
+    let history = pinned_history();
+    let (_, digest, label, _) = presentation_pins(&history[V1_1.kind])
+        .find(|&(id, ..)| id == JOB_LOG)
+        .unwrap();
+    let mut action = Action {
+        id: JOB_LOG.into(),
+        definition_digest: digest.into(),
+        label: label.into(),
+        effect: Effect::Read,
+    };
+    let withdrawn = CarriedGithubVocabulary::new(&[V1]);
+    let latest = CarriedGithubVocabulary::new(&[V1_1]);
+    assert_eq!(
+        withdrawn.check_action(&action),
+        GithubActionSupport::Unknown
+    );
+    assert_eq!(latest.check_action(&action), GithubActionSupport::Matched);
+    assert_eq!(
+        DEFAULT_GITHUB_VOCABULARY.check_action(&action),
+        GithubActionSupport::Matched
+    );
+
+    action.label.push_str(" (renamed)");
+    assert_eq!(
+        latest.check_action(&action),
+        GithubActionSupport::DisplayMismatch
+    );
+    assert_eq!(
+        withdrawn.check_action(&action),
+        GithubActionSupport::Unknown
+    );
+
+    action.label = label.into();
+    action.effect = Effect::Send;
+    assert_eq!(
+        latest.check_action(&action),
+        GithubActionSupport::DisplayMismatch
+    );
+
+    let (id, digest, label, _) = presentation_pins(&history[V1.kind])
+        .find(|&(id, ..)| id == JOB_GET)
+        .unwrap();
+    let shared = Action {
+        id: id.into(),
+        definition_digest: digest.into(),
+        label: label.into(),
+        effect: Effect::Read,
+    };
+    assert_eq!(
+        withdrawn.check_action(&shared),
+        GithubActionSupport::Matched
+    );
+    assert_eq!(latest.check_action(&shared), GithubActionSupport::Matched);
 }
 
 #[test]
@@ -150,9 +334,7 @@ fn github_vocabulary_rejects_unknown_kinds_as_pre_reads() {
         pre_reads: &[("comment_edit", &["github.unknown"])],
         ..V1_1
     };
-    let problem = generate(&release(), &version, presentation::V1)
-        .unwrap_err()
-        .to_string();
+    let problem = generate(&release(), &version).unwrap_err().to_string();
     assert!(
         problem.contains("unknown pre-read kind github.unknown for comment_edit"),
         "{problem}"
@@ -167,9 +349,11 @@ fn github_vocabulary_rejects_pre_reads_without_read_effect() {
         .find(|(id, _, _)| *id == "github.actions.job.get")
         .unwrap();
     *effect = Effect::Change;
-    let problem = generate(&release(), &V1_1, &presentation)
-        .unwrap_err()
-        .to_string();
+    let version = Version {
+        presentation: &presentation,
+        ..V1_1
+    };
+    let problem = generate(&release(), &version).unwrap_err().to_string();
     assert!(
         problem.contains(
             "pre-read kind github.actions.job.get for github.actions.job_log must have read effect"
@@ -270,9 +454,11 @@ fn github_vocabulary_rejects_non_read_effects_on_equivalent_graphql_kinds() {
             .find(|(id, _, _)| *id == "github.pr.review_threads")
             .unwrap();
         *effect = rejected;
-        let problem = generate(&rules, &V1, &presentation)
-            .unwrap_err()
-            .to_string();
+        let version = Version {
+            presentation: &presentation,
+            ..V1
+        };
+        let problem = generate(&rules, &version).unwrap_err().to_string();
         assert!(problem.contains("equivalent kinds"), "{problem}");
         assert!(problem.contains("github.pulls.open"), "{problem}");
         assert!(problem.contains("github.pr.review_threads"), "{problem}");

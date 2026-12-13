@@ -13,13 +13,12 @@ use crate::gh_manifest::{
 use crate::signing::MAX_SIGN_PAYLOAD;
 
 mod defaults;
-mod github_vocabulary;
+pub(crate) mod github_vocabulary;
 mod matching;
 mod narrowing;
 
 pub use defaults::github_default_rule_set;
 pub(crate) use defaults::{github_release_names, github_rule_set_for_named_release};
-pub(crate) use github_vocabulary::supports_github_action;
 pub(crate) use matching::valid_resource;
 pub(crate) use narrowing::validate_signer_rule_sets;
 

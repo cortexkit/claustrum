@@ -1,0 +1,1005 @@
+{
+  "cases": [
+    {
+      "case": "vault-bot",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "d115f9fd877a95492326aa03cfa54a9c292c80e900ecb80829dfdfdcbb6baa5a"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"Agent 1\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"Demo GitHub App\",\"name_source\":\"catalog\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {
+              "agent_example_a": {
+                "name": "Agent 1",
+                "source": "directory"
+              }
+            },
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "github_app:20418": {
+                "name": "Demo GitHub App",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    },
+    {
+      "case": "holder-subject-resource-kinds",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"install_and_use\",\"expires_at_ms\":25000,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[\"02020202020202020202020202020202\",\"03030303030303030303030303030303\"],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"docs.example.test\",\"kind\":\"host\",\"label\":\"docs.example.test\"},\"subject\":{\"id\":\"browser-1\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"sandbox-build\",\"kind\":\"target\",\"label\":\"Sandbox build\"},\"subject\":{\"id\":\"category:build\",\"kind\":\"credential\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"acct-42\",\"kind\":\"account\",\"label\":\"Demo account\"},\"subject\":{\"id\":\"credential:42\",\"kind\":\"credential\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"package\",\"name\":\"example.tools\"},\"resource\":{\"key\":\"shared-reports\",\"kind\":\"folder\",\"label\":\"Shared reports\"},\"subject\":{\"id\":\"tools-1\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"project\",\"project_root\":\"/work/demo\"},\"resource\":{\"key\":\"example.test\",\"kind\":\"mail_domain\",\"label\":\"example.test\"},\"subject\":{\"id\":\"mail-1\",\"kind\":\"connection\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "8652387520d8cea9c8a24e08bc9f5a1fbb687c1fbb34a31fbcbae51ee266e97a"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install_and_use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:browser-1|host:docs.example.test\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:category:build|target:sandbox-build\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:credential:42|account:acct-42\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\"}]},\"expires_at_ms\":25000,\"replaces\":[\"02020202020202020202020202020202\",\"03030303030303030303030303030303\"],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"docs.example.test\",\"label\":\"docs.example.test\"},\"row_key\":\"computer|ability:browser-1|host:docs.example.test\",\"sends\":[],\"subject\":{\"id\":\"browser-1\",\"name\":\"Catalog item 1\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"sandbox-build\",\"label\":\"Sandbox build\"},\"row_key\":\"computer|credential:category:build|target:sandbox-build\",\"sends\":[],\"subject\":{\"id\":\"category:build\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"acct-42\",\"label\":\"Demo account\"},\"row_key\":\"computer|credential:credential:42|account:acct-42\",\"sends\":[],\"subject\":{\"id\":\"credential:42\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"example.tools\",\"name\":\"Demo tools\",\"name_source\":\"catalog\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"shared-reports\",\"label\":\"Shared reports\"},\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\",\"sends\":[],\"subject\":{\"id\":\"tools-1\",\"name\":\"Catalog item 4\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"/work/demo\",\"name\":\"Demo project\",\"name_source\":\"directory\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"example.test\",\"label\":\"example.test\"},\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\",\"sends\":[],\"subject\":{\"id\":\"mail-1\",\"name\":\"Catalog item 5\",\"name_source\":\"catalog\"}}],\"title\":\"Install and allow this access?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {
+              "example.tools": {
+                "name": "Demo tools",
+                "source": "catalog"
+              }
+            },
+            "projects": {
+              "/work/demo": {
+                "name": "Demo project",
+                "source": "directory"
+              }
+            },
+            "subjects": {
+              "browser-1": {
+                "name": "Catalog item 1",
+                "source": "catalog"
+              },
+              "category:build": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              },
+              "credential:42": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "mail-1": {
+                "name": "Catalog item 5",
+                "source": "catalog"
+              },
+              "tools-1": {
+                "name": "Catalog item 4",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install_and_use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:browser-1|host:docs.example.test\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:category:build|target:sandbox-build\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:credential:42|account:acct-42\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\"}]},\"expires_at_ms\":25000,\"replaces\":[\"02020202020202020202020202020202\",\"03030303030303030303030303030303\"],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"docs.example.test\",\"label\":\"docs.example.test\"},\"row_key\":\"computer|ability:browser-1|host:docs.example.test\",\"sends\":[],\"subject\":{\"id\":\"browser-1\",\"name\":\"browser-1\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"sandbox-build\",\"label\":\"Sandbox build\"},\"row_key\":\"computer|credential:category:build|target:sandbox-build\",\"sends\":[],\"subject\":{\"id\":\"category:build\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"acct-42\",\"label\":\"Demo account\"},\"row_key\":\"computer|credential:credential:42|account:acct-42\",\"sends\":[],\"subject\":{\"id\":\"credential:42\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"example.tools\",\"name\":\"example.tools\",\"name_source\":\"unknown\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"shared-reports\",\"label\":\"Shared reports\"},\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\",\"sends\":[],\"subject\":{\"id\":\"tools-1\",\"name\":\"Catalog item 4\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"/work/demo\",\"name\":\"/work/demo\",\"name_source\":\"unknown\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"example.test\",\"label\":\"example.test\"},\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\",\"sends\":[],\"subject\":{\"id\":\"mail-1\",\"name\":\"Catalog item 5\",\"name_source\":\"catalog\"}}],\"title\":\"Install and allow this access?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "category:build": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              },
+              "credential:42": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "mail-1": {
+                "name": "Catalog item 5",
+                "source": "catalog"
+              },
+              "tools-1": {
+                "name": "Catalog item 4",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install_and_use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:browser-1|host:docs.example.test\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:category:build|target:sandbox-build\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|credential:credential:42|account:acct-42\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\"}]},\"expires_at_ms\":25000,\"replaces\":[\"02020202020202020202020202020202\",\"03030303030303030303030303030303\"],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"docs.example.test\",\"label\":\"docs.example.test\"},\"row_key\":\"computer|ability:browser-1|host:docs.example.test\",\"sends\":[],\"subject\":{\"id\":\"browser-1\",\"name\":\"browser-1\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"sandbox-build\",\"label\":\"Sandbox build\"},\"row_key\":\"computer|credential:category:build|target:sandbox-build\",\"sends\":[],\"subject\":{\"id\":\"category:build\",\"name\":\"category:build\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"acct-42\",\"label\":\"Demo account\"},\"row_key\":\"computer|credential:credential:42|account:acct-42\",\"sends\":[],\"subject\":{\"id\":\"credential:42\",\"name\":\"credential:42\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"example.tools\",\"name\":\"example.tools\",\"name_source\":\"unknown\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"shared-reports\",\"label\":\"Shared reports\"},\"row_key\":\"package:example.tools|package:tools-1|folder:shared-reports\",\"sends\":[],\"subject\":{\"id\":\"tools-1\",\"name\":\"tools-1\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"/work/demo\",\"name\":\"/work/demo\",\"name_source\":\"unknown\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"example.test\",\"label\":\"example.test\"},\"row_key\":\"project:/work/demo|connection:mail-1|mail_domain:example.test\",\"sends\":[],\"subject\":{\"id\":\"mail-1\",\"name\":\"mail-1\",\"name_source\":\"unknown\"}}],\"title\":\"Install and allow this access?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    },
+    {
+      "case": "64-rows",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"install\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-00\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-01\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-02\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-03\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-04\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-05\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-06\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-07\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-08\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-09\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-10\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-11\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-12\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-13\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-14\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-15\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-16\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-17\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-18\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-19\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-20\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-21\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-22\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-23\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-24\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-25\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-26\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-27\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-28\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-29\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-30\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-31\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-32\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-33\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-34\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-35\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-36\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-37\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-38\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-39\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-40\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-41\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-42\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-43\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-44\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-45\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-46\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-47\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-48\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-49\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-50\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-51\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-52\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-53\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-54\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-55\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-56\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-57\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-58\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-59\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-60\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-61\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-62\",\"kind\":\"package\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"package-63\",\"kind\":\"package\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "d6eace15693ac22561ddb4f47cd28d4974b21f4113655abe6e3df4485d1af42c"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-00|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-01|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-02|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-03|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-04|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-05|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-06|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-07|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-08|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-09|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-10|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-11|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-12|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-13|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-14|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-15|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-16|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-17|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-18|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-19|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-20|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-21|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-22|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-23|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-24|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-25|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-26|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-27|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-28|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-29|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-30|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-31|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-32|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-33|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-34|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-35|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-36|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-37|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-38|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-39|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-40|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-41|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-42|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-43|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-44|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-45|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-46|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-47|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-48|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-49|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-50|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-51|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-52|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-53|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-54|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-55|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-56|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-57|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-58|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-59|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-60|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-61|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-62|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-63|*\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-00|*\",\"sends\":[],\"subject\":{\"id\":\"package-00\",\"name\":\"Catalog item 1\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-01|*\",\"sends\":[],\"subject\":{\"id\":\"package-01\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-02|*\",\"sends\":[],\"subject\":{\"id\":\"package-02\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-03|*\",\"sends\":[],\"subject\":{\"id\":\"package-03\",\"name\":\"Catalog item 4\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-04|*\",\"sends\":[],\"subject\":{\"id\":\"package-04\",\"name\":\"Catalog item 5\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-05|*\",\"sends\":[],\"subject\":{\"id\":\"package-05\",\"name\":\"Catalog item 6\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-06|*\",\"sends\":[],\"subject\":{\"id\":\"package-06\",\"name\":\"Catalog item 7\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-07|*\",\"sends\":[],\"subject\":{\"id\":\"package-07\",\"name\":\"Catalog item 8\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-08|*\",\"sends\":[],\"subject\":{\"id\":\"package-08\",\"name\":\"Catalog item 9\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-09|*\",\"sends\":[],\"subject\":{\"id\":\"package-09\",\"name\":\"Catalog item 10\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-10|*\",\"sends\":[],\"subject\":{\"id\":\"package-10\",\"name\":\"Catalog item 11\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-11|*\",\"sends\":[],\"subject\":{\"id\":\"package-11\",\"name\":\"Catalog item 12\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-12|*\",\"sends\":[],\"subject\":{\"id\":\"package-12\",\"name\":\"Catalog item 13\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-13|*\",\"sends\":[],\"subject\":{\"id\":\"package-13\",\"name\":\"Catalog item 14\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-14|*\",\"sends\":[],\"subject\":{\"id\":\"package-14\",\"name\":\"Catalog item 15\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-15|*\",\"sends\":[],\"subject\":{\"id\":\"package-15\",\"name\":\"Catalog item 16\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-16|*\",\"sends\":[],\"subject\":{\"id\":\"package-16\",\"name\":\"Catalog item 17\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-17|*\",\"sends\":[],\"subject\":{\"id\":\"package-17\",\"name\":\"Catalog item 18\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-18|*\",\"sends\":[],\"subject\":{\"id\":\"package-18\",\"name\":\"Catalog item 19\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-19|*\",\"sends\":[],\"subject\":{\"id\":\"package-19\",\"name\":\"Catalog item 20\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-20|*\",\"sends\":[],\"subject\":{\"id\":\"package-20\",\"name\":\"Catalog item 21\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-21|*\",\"sends\":[],\"subject\":{\"id\":\"package-21\",\"name\":\"Catalog item 22\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-22|*\",\"sends\":[],\"subject\":{\"id\":\"package-22\",\"name\":\"Catalog item 23\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-23|*\",\"sends\":[],\"subject\":{\"id\":\"package-23\",\"name\":\"Catalog item 24\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-24|*\",\"sends\":[],\"subject\":{\"id\":\"package-24\",\"name\":\"Catalog item 25\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-25|*\",\"sends\":[],\"subject\":{\"id\":\"package-25\",\"name\":\"Catalog item 26\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-26|*\",\"sends\":[],\"subject\":{\"id\":\"package-26\",\"name\":\"Catalog item 27\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-27|*\",\"sends\":[],\"subject\":{\"id\":\"package-27\",\"name\":\"Catalog item 28\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-28|*\",\"sends\":[],\"subject\":{\"id\":\"package-28\",\"name\":\"Catalog item 29\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-29|*\",\"sends\":[],\"subject\":{\"id\":\"package-29\",\"name\":\"Catalog item 30\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-30|*\",\"sends\":[],\"subject\":{\"id\":\"package-30\",\"name\":\"Catalog item 31\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-31|*\",\"sends\":[],\"subject\":{\"id\":\"package-31\",\"name\":\"Catalog item 32\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-32|*\",\"sends\":[],\"subject\":{\"id\":\"package-32\",\"name\":\"Catalog item 33\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-33|*\",\"sends\":[],\"subject\":{\"id\":\"package-33\",\"name\":\"Catalog item 34\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-34|*\",\"sends\":[],\"subject\":{\"id\":\"package-34\",\"name\":\"Catalog item 35\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-35|*\",\"sends\":[],\"subject\":{\"id\":\"package-35\",\"name\":\"Catalog item 36\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-36|*\",\"sends\":[],\"subject\":{\"id\":\"package-36\",\"name\":\"Catalog item 37\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-37|*\",\"sends\":[],\"subject\":{\"id\":\"package-37\",\"name\":\"Catalog item 38\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-38|*\",\"sends\":[],\"subject\":{\"id\":\"package-38\",\"name\":\"Catalog item 39\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-39|*\",\"sends\":[],\"subject\":{\"id\":\"package-39\",\"name\":\"Catalog item 40\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-40|*\",\"sends\":[],\"subject\":{\"id\":\"package-40\",\"name\":\"Catalog item 41\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-41|*\",\"sends\":[],\"subject\":{\"id\":\"package-41\",\"name\":\"Catalog item 42\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-42|*\",\"sends\":[],\"subject\":{\"id\":\"package-42\",\"name\":\"Catalog item 43\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-43|*\",\"sends\":[],\"subject\":{\"id\":\"package-43\",\"name\":\"Catalog item 44\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-44|*\",\"sends\":[],\"subject\":{\"id\":\"package-44\",\"name\":\"Catalog item 45\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-45|*\",\"sends\":[],\"subject\":{\"id\":\"package-45\",\"name\":\"Catalog item 46\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-46|*\",\"sends\":[],\"subject\":{\"id\":\"package-46\",\"name\":\"Catalog item 47\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-47|*\",\"sends\":[],\"subject\":{\"id\":\"package-47\",\"name\":\"Catalog item 48\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-48|*\",\"sends\":[],\"subject\":{\"id\":\"package-48\",\"name\":\"Catalog item 49\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-49|*\",\"sends\":[],\"subject\":{\"id\":\"package-49\",\"name\":\"Catalog item 50\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-50|*\",\"sends\":[],\"subject\":{\"id\":\"package-50\",\"name\":\"Catalog item 51\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-51|*\",\"sends\":[],\"subject\":{\"id\":\"package-51\",\"name\":\"Catalog item 52\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-52|*\",\"sends\":[],\"subject\":{\"id\":\"package-52\",\"name\":\"Catalog item 53\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-53|*\",\"sends\":[],\"subject\":{\"id\":\"package-53\",\"name\":\"Catalog item 54\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-54|*\",\"sends\":[],\"subject\":{\"id\":\"package-54\",\"name\":\"Catalog item 55\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-55|*\",\"sends\":[],\"subject\":{\"id\":\"package-55\",\"name\":\"Catalog item 56\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-56|*\",\"sends\":[],\"subject\":{\"id\":\"package-56\",\"name\":\"Catalog item 57\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-57|*\",\"sends\":[],\"subject\":{\"id\":\"package-57\",\"name\":\"Catalog item 58\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-58|*\",\"sends\":[],\"subject\":{\"id\":\"package-58\",\"name\":\"Catalog item 59\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-59|*\",\"sends\":[],\"subject\":{\"id\":\"package-59\",\"name\":\"Catalog item 60\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-60|*\",\"sends\":[],\"subject\":{\"id\":\"package-60\",\"name\":\"Catalog item 61\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-61|*\",\"sends\":[],\"subject\":{\"id\":\"package-61\",\"name\":\"Catalog item 62\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-62|*\",\"sends\":[],\"subject\":{\"id\":\"package-62\",\"name\":\"Catalog item 63\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-63|*\",\"sends\":[],\"subject\":{\"id\":\"package-63\",\"name\":\"Catalog item 64\",\"name_source\":\"catalog\"}}],\"title\":\"Install this?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "package-00": {
+                "name": "Catalog item 1",
+                "source": "catalog"
+              },
+              "package-01": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              },
+              "package-02": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "package-03": {
+                "name": "Catalog item 4",
+                "source": "catalog"
+              },
+              "package-04": {
+                "name": "Catalog item 5",
+                "source": "catalog"
+              },
+              "package-05": {
+                "name": "Catalog item 6",
+                "source": "catalog"
+              },
+              "package-06": {
+                "name": "Catalog item 7",
+                "source": "catalog"
+              },
+              "package-07": {
+                "name": "Catalog item 8",
+                "source": "catalog"
+              },
+              "package-08": {
+                "name": "Catalog item 9",
+                "source": "catalog"
+              },
+              "package-09": {
+                "name": "Catalog item 10",
+                "source": "catalog"
+              },
+              "package-10": {
+                "name": "Catalog item 11",
+                "source": "catalog"
+              },
+              "package-11": {
+                "name": "Catalog item 12",
+                "source": "catalog"
+              },
+              "package-12": {
+                "name": "Catalog item 13",
+                "source": "catalog"
+              },
+              "package-13": {
+                "name": "Catalog item 14",
+                "source": "catalog"
+              },
+              "package-14": {
+                "name": "Catalog item 15",
+                "source": "catalog"
+              },
+              "package-15": {
+                "name": "Catalog item 16",
+                "source": "catalog"
+              },
+              "package-16": {
+                "name": "Catalog item 17",
+                "source": "catalog"
+              },
+              "package-17": {
+                "name": "Catalog item 18",
+                "source": "catalog"
+              },
+              "package-18": {
+                "name": "Catalog item 19",
+                "source": "catalog"
+              },
+              "package-19": {
+                "name": "Catalog item 20",
+                "source": "catalog"
+              },
+              "package-20": {
+                "name": "Catalog item 21",
+                "source": "catalog"
+              },
+              "package-21": {
+                "name": "Catalog item 22",
+                "source": "catalog"
+              },
+              "package-22": {
+                "name": "Catalog item 23",
+                "source": "catalog"
+              },
+              "package-23": {
+                "name": "Catalog item 24",
+                "source": "catalog"
+              },
+              "package-24": {
+                "name": "Catalog item 25",
+                "source": "catalog"
+              },
+              "package-25": {
+                "name": "Catalog item 26",
+                "source": "catalog"
+              },
+              "package-26": {
+                "name": "Catalog item 27",
+                "source": "catalog"
+              },
+              "package-27": {
+                "name": "Catalog item 28",
+                "source": "catalog"
+              },
+              "package-28": {
+                "name": "Catalog item 29",
+                "source": "catalog"
+              },
+              "package-29": {
+                "name": "Catalog item 30",
+                "source": "catalog"
+              },
+              "package-30": {
+                "name": "Catalog item 31",
+                "source": "catalog"
+              },
+              "package-31": {
+                "name": "Catalog item 32",
+                "source": "catalog"
+              },
+              "package-32": {
+                "name": "Catalog item 33",
+                "source": "catalog"
+              },
+              "package-33": {
+                "name": "Catalog item 34",
+                "source": "catalog"
+              },
+              "package-34": {
+                "name": "Catalog item 35",
+                "source": "catalog"
+              },
+              "package-35": {
+                "name": "Catalog item 36",
+                "source": "catalog"
+              },
+              "package-36": {
+                "name": "Catalog item 37",
+                "source": "catalog"
+              },
+              "package-37": {
+                "name": "Catalog item 38",
+                "source": "catalog"
+              },
+              "package-38": {
+                "name": "Catalog item 39",
+                "source": "catalog"
+              },
+              "package-39": {
+                "name": "Catalog item 40",
+                "source": "catalog"
+              },
+              "package-40": {
+                "name": "Catalog item 41",
+                "source": "catalog"
+              },
+              "package-41": {
+                "name": "Catalog item 42",
+                "source": "catalog"
+              },
+              "package-42": {
+                "name": "Catalog item 43",
+                "source": "catalog"
+              },
+              "package-43": {
+                "name": "Catalog item 44",
+                "source": "catalog"
+              },
+              "package-44": {
+                "name": "Catalog item 45",
+                "source": "catalog"
+              },
+              "package-45": {
+                "name": "Catalog item 46",
+                "source": "catalog"
+              },
+              "package-46": {
+                "name": "Catalog item 47",
+                "source": "catalog"
+              },
+              "package-47": {
+                "name": "Catalog item 48",
+                "source": "catalog"
+              },
+              "package-48": {
+                "name": "Catalog item 49",
+                "source": "catalog"
+              },
+              "package-49": {
+                "name": "Catalog item 50",
+                "source": "catalog"
+              },
+              "package-50": {
+                "name": "Catalog item 51",
+                "source": "catalog"
+              },
+              "package-51": {
+                "name": "Catalog item 52",
+                "source": "catalog"
+              },
+              "package-52": {
+                "name": "Catalog item 53",
+                "source": "catalog"
+              },
+              "package-53": {
+                "name": "Catalog item 54",
+                "source": "catalog"
+              },
+              "package-54": {
+                "name": "Catalog item 55",
+                "source": "catalog"
+              },
+              "package-55": {
+                "name": "Catalog item 56",
+                "source": "catalog"
+              },
+              "package-56": {
+                "name": "Catalog item 57",
+                "source": "catalog"
+              },
+              "package-57": {
+                "name": "Catalog item 58",
+                "source": "catalog"
+              },
+              "package-58": {
+                "name": "Catalog item 59",
+                "source": "catalog"
+              },
+              "package-59": {
+                "name": "Catalog item 60",
+                "source": "catalog"
+              },
+              "package-60": {
+                "name": "Catalog item 61",
+                "source": "catalog"
+              },
+              "package-61": {
+                "name": "Catalog item 62",
+                "source": "catalog"
+              },
+              "package-62": {
+                "name": "Catalog item 63",
+                "source": "catalog"
+              },
+              "package-63": {
+                "name": "Catalog item 64",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-00|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-01|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-02|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-03|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-04|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-05|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-06|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-07|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-08|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-09|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-10|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-11|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-12|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-13|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-14|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-15|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-16|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-17|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-18|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-19|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-20|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-21|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-22|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-23|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-24|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-25|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-26|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-27|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-28|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-29|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-30|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-31|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-32|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-33|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-34|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-35|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-36|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-37|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-38|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-39|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-40|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-41|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-42|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-43|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-44|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-45|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-46|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-47|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-48|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-49|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-50|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-51|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-52|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-53|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-54|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-55|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-56|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-57|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-58|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-59|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-60|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-61|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-62|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-63|*\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-00|*\",\"sends\":[],\"subject\":{\"id\":\"package-00\",\"name\":\"package-00\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-01|*\",\"sends\":[],\"subject\":{\"id\":\"package-01\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-02|*\",\"sends\":[],\"subject\":{\"id\":\"package-02\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-03|*\",\"sends\":[],\"subject\":{\"id\":\"package-03\",\"name\":\"Catalog item 4\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-04|*\",\"sends\":[],\"subject\":{\"id\":\"package-04\",\"name\":\"Catalog item 5\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-05|*\",\"sends\":[],\"subject\":{\"id\":\"package-05\",\"name\":\"Catalog item 6\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-06|*\",\"sends\":[],\"subject\":{\"id\":\"package-06\",\"name\":\"Catalog item 7\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-07|*\",\"sends\":[],\"subject\":{\"id\":\"package-07\",\"name\":\"Catalog item 8\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-08|*\",\"sends\":[],\"subject\":{\"id\":\"package-08\",\"name\":\"Catalog item 9\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-09|*\",\"sends\":[],\"subject\":{\"id\":\"package-09\",\"name\":\"Catalog item 10\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-10|*\",\"sends\":[],\"subject\":{\"id\":\"package-10\",\"name\":\"Catalog item 11\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-11|*\",\"sends\":[],\"subject\":{\"id\":\"package-11\",\"name\":\"Catalog item 12\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-12|*\",\"sends\":[],\"subject\":{\"id\":\"package-12\",\"name\":\"Catalog item 13\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-13|*\",\"sends\":[],\"subject\":{\"id\":\"package-13\",\"name\":\"Catalog item 14\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-14|*\",\"sends\":[],\"subject\":{\"id\":\"package-14\",\"name\":\"Catalog item 15\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-15|*\",\"sends\":[],\"subject\":{\"id\":\"package-15\",\"name\":\"Catalog item 16\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-16|*\",\"sends\":[],\"subject\":{\"id\":\"package-16\",\"name\":\"Catalog item 17\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-17|*\",\"sends\":[],\"subject\":{\"id\":\"package-17\",\"name\":\"Catalog item 18\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-18|*\",\"sends\":[],\"subject\":{\"id\":\"package-18\",\"name\":\"Catalog item 19\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-19|*\",\"sends\":[],\"subject\":{\"id\":\"package-19\",\"name\":\"Catalog item 20\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-20|*\",\"sends\":[],\"subject\":{\"id\":\"package-20\",\"name\":\"Catalog item 21\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-21|*\",\"sends\":[],\"subject\":{\"id\":\"package-21\",\"name\":\"Catalog item 22\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-22|*\",\"sends\":[],\"subject\":{\"id\":\"package-22\",\"name\":\"Catalog item 23\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-23|*\",\"sends\":[],\"subject\":{\"id\":\"package-23\",\"name\":\"Catalog item 24\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-24|*\",\"sends\":[],\"subject\":{\"id\":\"package-24\",\"name\":\"Catalog item 25\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-25|*\",\"sends\":[],\"subject\":{\"id\":\"package-25\",\"name\":\"Catalog item 26\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-26|*\",\"sends\":[],\"subject\":{\"id\":\"package-26\",\"name\":\"Catalog item 27\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-27|*\",\"sends\":[],\"subject\":{\"id\":\"package-27\",\"name\":\"Catalog item 28\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-28|*\",\"sends\":[],\"subject\":{\"id\":\"package-28\",\"name\":\"Catalog item 29\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-29|*\",\"sends\":[],\"subject\":{\"id\":\"package-29\",\"name\":\"Catalog item 30\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-30|*\",\"sends\":[],\"subject\":{\"id\":\"package-30\",\"name\":\"Catalog item 31\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-31|*\",\"sends\":[],\"subject\":{\"id\":\"package-31\",\"name\":\"Catalog item 32\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-32|*\",\"sends\":[],\"subject\":{\"id\":\"package-32\",\"name\":\"Catalog item 33\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-33|*\",\"sends\":[],\"subject\":{\"id\":\"package-33\",\"name\":\"Catalog item 34\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-34|*\",\"sends\":[],\"subject\":{\"id\":\"package-34\",\"name\":\"Catalog item 35\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-35|*\",\"sends\":[],\"subject\":{\"id\":\"package-35\",\"name\":\"Catalog item 36\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-36|*\",\"sends\":[],\"subject\":{\"id\":\"package-36\",\"name\":\"Catalog item 37\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-37|*\",\"sends\":[],\"subject\":{\"id\":\"package-37\",\"name\":\"Catalog item 38\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-38|*\",\"sends\":[],\"subject\":{\"id\":\"package-38\",\"name\":\"Catalog item 39\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-39|*\",\"sends\":[],\"subject\":{\"id\":\"package-39\",\"name\":\"Catalog item 40\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-40|*\",\"sends\":[],\"subject\":{\"id\":\"package-40\",\"name\":\"Catalog item 41\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-41|*\",\"sends\":[],\"subject\":{\"id\":\"package-41\",\"name\":\"Catalog item 42\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-42|*\",\"sends\":[],\"subject\":{\"id\":\"package-42\",\"name\":\"Catalog item 43\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-43|*\",\"sends\":[],\"subject\":{\"id\":\"package-43\",\"name\":\"Catalog item 44\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-44|*\",\"sends\":[],\"subject\":{\"id\":\"package-44\",\"name\":\"Catalog item 45\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-45|*\",\"sends\":[],\"subject\":{\"id\":\"package-45\",\"name\":\"Catalog item 46\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-46|*\",\"sends\":[],\"subject\":{\"id\":\"package-46\",\"name\":\"Catalog item 47\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-47|*\",\"sends\":[],\"subject\":{\"id\":\"package-47\",\"name\":\"Catalog item 48\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-48|*\",\"sends\":[],\"subject\":{\"id\":\"package-48\",\"name\":\"Catalog item 49\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-49|*\",\"sends\":[],\"subject\":{\"id\":\"package-49\",\"name\":\"Catalog item 50\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-50|*\",\"sends\":[],\"subject\":{\"id\":\"package-50\",\"name\":\"Catalog item 51\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-51|*\",\"sends\":[],\"subject\":{\"id\":\"package-51\",\"name\":\"Catalog item 52\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-52|*\",\"sends\":[],\"subject\":{\"id\":\"package-52\",\"name\":\"Catalog item 53\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-53|*\",\"sends\":[],\"subject\":{\"id\":\"package-53\",\"name\":\"Catalog item 54\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-54|*\",\"sends\":[],\"subject\":{\"id\":\"package-54\",\"name\":\"Catalog item 55\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-55|*\",\"sends\":[],\"subject\":{\"id\":\"package-55\",\"name\":\"Catalog item 56\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-56|*\",\"sends\":[],\"subject\":{\"id\":\"package-56\",\"name\":\"Catalog item 57\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-57|*\",\"sends\":[],\"subject\":{\"id\":\"package-57\",\"name\":\"Catalog item 58\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-58|*\",\"sends\":[],\"subject\":{\"id\":\"package-58\",\"name\":\"Catalog item 59\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-59|*\",\"sends\":[],\"subject\":{\"id\":\"package-59\",\"name\":\"Catalog item 60\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-60|*\",\"sends\":[],\"subject\":{\"id\":\"package-60\",\"name\":\"Catalog item 61\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-61|*\",\"sends\":[],\"subject\":{\"id\":\"package-61\",\"name\":\"Catalog item 62\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-62|*\",\"sends\":[],\"subject\":{\"id\":\"package-62\",\"name\":\"Catalog item 63\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-63|*\",\"sends\":[],\"subject\":{\"id\":\"package-63\",\"name\":\"Catalog item 64\",\"name_source\":\"catalog\"}}],\"title\":\"Install this?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "package-01": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              },
+              "package-02": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "package-03": {
+                "name": "Catalog item 4",
+                "source": "catalog"
+              },
+              "package-04": {
+                "name": "Catalog item 5",
+                "source": "catalog"
+              },
+              "package-05": {
+                "name": "Catalog item 6",
+                "source": "catalog"
+              },
+              "package-06": {
+                "name": "Catalog item 7",
+                "source": "catalog"
+              },
+              "package-07": {
+                "name": "Catalog item 8",
+                "source": "catalog"
+              },
+              "package-08": {
+                "name": "Catalog item 9",
+                "source": "catalog"
+              },
+              "package-09": {
+                "name": "Catalog item 10",
+                "source": "catalog"
+              },
+              "package-10": {
+                "name": "Catalog item 11",
+                "source": "catalog"
+              },
+              "package-11": {
+                "name": "Catalog item 12",
+                "source": "catalog"
+              },
+              "package-12": {
+                "name": "Catalog item 13",
+                "source": "catalog"
+              },
+              "package-13": {
+                "name": "Catalog item 14",
+                "source": "catalog"
+              },
+              "package-14": {
+                "name": "Catalog item 15",
+                "source": "catalog"
+              },
+              "package-15": {
+                "name": "Catalog item 16",
+                "source": "catalog"
+              },
+              "package-16": {
+                "name": "Catalog item 17",
+                "source": "catalog"
+              },
+              "package-17": {
+                "name": "Catalog item 18",
+                "source": "catalog"
+              },
+              "package-18": {
+                "name": "Catalog item 19",
+                "source": "catalog"
+              },
+              "package-19": {
+                "name": "Catalog item 20",
+                "source": "catalog"
+              },
+              "package-20": {
+                "name": "Catalog item 21",
+                "source": "catalog"
+              },
+              "package-21": {
+                "name": "Catalog item 22",
+                "source": "catalog"
+              },
+              "package-22": {
+                "name": "Catalog item 23",
+                "source": "catalog"
+              },
+              "package-23": {
+                "name": "Catalog item 24",
+                "source": "catalog"
+              },
+              "package-24": {
+                "name": "Catalog item 25",
+                "source": "catalog"
+              },
+              "package-25": {
+                "name": "Catalog item 26",
+                "source": "catalog"
+              },
+              "package-26": {
+                "name": "Catalog item 27",
+                "source": "catalog"
+              },
+              "package-27": {
+                "name": "Catalog item 28",
+                "source": "catalog"
+              },
+              "package-28": {
+                "name": "Catalog item 29",
+                "source": "catalog"
+              },
+              "package-29": {
+                "name": "Catalog item 30",
+                "source": "catalog"
+              },
+              "package-30": {
+                "name": "Catalog item 31",
+                "source": "catalog"
+              },
+              "package-31": {
+                "name": "Catalog item 32",
+                "source": "catalog"
+              },
+              "package-32": {
+                "name": "Catalog item 33",
+                "source": "catalog"
+              },
+              "package-33": {
+                "name": "Catalog item 34",
+                "source": "catalog"
+              },
+              "package-34": {
+                "name": "Catalog item 35",
+                "source": "catalog"
+              },
+              "package-35": {
+                "name": "Catalog item 36",
+                "source": "catalog"
+              },
+              "package-36": {
+                "name": "Catalog item 37",
+                "source": "catalog"
+              },
+              "package-37": {
+                "name": "Catalog item 38",
+                "source": "catalog"
+              },
+              "package-38": {
+                "name": "Catalog item 39",
+                "source": "catalog"
+              },
+              "package-39": {
+                "name": "Catalog item 40",
+                "source": "catalog"
+              },
+              "package-40": {
+                "name": "Catalog item 41",
+                "source": "catalog"
+              },
+              "package-41": {
+                "name": "Catalog item 42",
+                "source": "catalog"
+              },
+              "package-42": {
+                "name": "Catalog item 43",
+                "source": "catalog"
+              },
+              "package-43": {
+                "name": "Catalog item 44",
+                "source": "catalog"
+              },
+              "package-44": {
+                "name": "Catalog item 45",
+                "source": "catalog"
+              },
+              "package-45": {
+                "name": "Catalog item 46",
+                "source": "catalog"
+              },
+              "package-46": {
+                "name": "Catalog item 47",
+                "source": "catalog"
+              },
+              "package-47": {
+                "name": "Catalog item 48",
+                "source": "catalog"
+              },
+              "package-48": {
+                "name": "Catalog item 49",
+                "source": "catalog"
+              },
+              "package-49": {
+                "name": "Catalog item 50",
+                "source": "catalog"
+              },
+              "package-50": {
+                "name": "Catalog item 51",
+                "source": "catalog"
+              },
+              "package-51": {
+                "name": "Catalog item 52",
+                "source": "catalog"
+              },
+              "package-52": {
+                "name": "Catalog item 53",
+                "source": "catalog"
+              },
+              "package-53": {
+                "name": "Catalog item 54",
+                "source": "catalog"
+              },
+              "package-54": {
+                "name": "Catalog item 55",
+                "source": "catalog"
+              },
+              "package-55": {
+                "name": "Catalog item 56",
+                "source": "catalog"
+              },
+              "package-56": {
+                "name": "Catalog item 57",
+                "source": "catalog"
+              },
+              "package-57": {
+                "name": "Catalog item 58",
+                "source": "catalog"
+              },
+              "package-58": {
+                "name": "Catalog item 59",
+                "source": "catalog"
+              },
+              "package-59": {
+                "name": "Catalog item 60",
+                "source": "catalog"
+              },
+              "package-60": {
+                "name": "Catalog item 61",
+                "source": "catalog"
+              },
+              "package-61": {
+                "name": "Catalog item 62",
+                "source": "catalog"
+              },
+              "package-62": {
+                "name": "Catalog item 63",
+                "source": "catalog"
+              },
+              "package-63": {
+                "name": "Catalog item 64",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"install\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-00|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-01|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-02|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-03|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-04|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-05|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-06|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-07|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-08|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-09|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-10|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-11|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-12|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-13|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-14|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-15|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-16|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-17|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-18|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-19|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-20|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-21|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-22|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-23|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-24|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-25|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-26|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-27|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-28|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-29|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-30|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-31|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-32|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-33|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-34|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-35|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-36|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-37|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-38|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-39|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-40|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-41|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-42|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-43|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-44|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-45|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-46|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-47|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-48|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-49|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-50|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-51|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-52|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-53|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-54|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-55|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-56|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-57|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-58|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-59|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-60|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-61|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-62|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|package:package-63|*\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-00|*\",\"sends\":[],\"subject\":{\"id\":\"package-00\",\"name\":\"package-00\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-01|*\",\"sends\":[],\"subject\":{\"id\":\"package-01\",\"name\":\"package-01\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-02|*\",\"sends\":[],\"subject\":{\"id\":\"package-02\",\"name\":\"package-02\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-03|*\",\"sends\":[],\"subject\":{\"id\":\"package-03\",\"name\":\"package-03\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-04|*\",\"sends\":[],\"subject\":{\"id\":\"package-04\",\"name\":\"package-04\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-05|*\",\"sends\":[],\"subject\":{\"id\":\"package-05\",\"name\":\"package-05\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-06|*\",\"sends\":[],\"subject\":{\"id\":\"package-06\",\"name\":\"package-06\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-07|*\",\"sends\":[],\"subject\":{\"id\":\"package-07\",\"name\":\"package-07\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-08|*\",\"sends\":[],\"subject\":{\"id\":\"package-08\",\"name\":\"package-08\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-09|*\",\"sends\":[],\"subject\":{\"id\":\"package-09\",\"name\":\"package-09\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-10|*\",\"sends\":[],\"subject\":{\"id\":\"package-10\",\"name\":\"package-10\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-11|*\",\"sends\":[],\"subject\":{\"id\":\"package-11\",\"name\":\"package-11\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-12|*\",\"sends\":[],\"subject\":{\"id\":\"package-12\",\"name\":\"package-12\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-13|*\",\"sends\":[],\"subject\":{\"id\":\"package-13\",\"name\":\"package-13\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-14|*\",\"sends\":[],\"subject\":{\"id\":\"package-14\",\"name\":\"package-14\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-15|*\",\"sends\":[],\"subject\":{\"id\":\"package-15\",\"name\":\"package-15\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-16|*\",\"sends\":[],\"subject\":{\"id\":\"package-16\",\"name\":\"package-16\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-17|*\",\"sends\":[],\"subject\":{\"id\":\"package-17\",\"name\":\"package-17\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-18|*\",\"sends\":[],\"subject\":{\"id\":\"package-18\",\"name\":\"package-18\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-19|*\",\"sends\":[],\"subject\":{\"id\":\"package-19\",\"name\":\"package-19\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-20|*\",\"sends\":[],\"subject\":{\"id\":\"package-20\",\"name\":\"package-20\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-21|*\",\"sends\":[],\"subject\":{\"id\":\"package-21\",\"name\":\"package-21\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-22|*\",\"sends\":[],\"subject\":{\"id\":\"package-22\",\"name\":\"package-22\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-23|*\",\"sends\":[],\"subject\":{\"id\":\"package-23\",\"name\":\"package-23\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-24|*\",\"sends\":[],\"subject\":{\"id\":\"package-24\",\"name\":\"package-24\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-25|*\",\"sends\":[],\"subject\":{\"id\":\"package-25\",\"name\":\"package-25\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-26|*\",\"sends\":[],\"subject\":{\"id\":\"package-26\",\"name\":\"package-26\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-27|*\",\"sends\":[],\"subject\":{\"id\":\"package-27\",\"name\":\"package-27\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-28|*\",\"sends\":[],\"subject\":{\"id\":\"package-28\",\"name\":\"package-28\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-29|*\",\"sends\":[],\"subject\":{\"id\":\"package-29\",\"name\":\"package-29\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-30|*\",\"sends\":[],\"subject\":{\"id\":\"package-30\",\"name\":\"package-30\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-31|*\",\"sends\":[],\"subject\":{\"id\":\"package-31\",\"name\":\"package-31\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-32|*\",\"sends\":[],\"subject\":{\"id\":\"package-32\",\"name\":\"package-32\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-33|*\",\"sends\":[],\"subject\":{\"id\":\"package-33\",\"name\":\"package-33\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-34|*\",\"sends\":[],\"subject\":{\"id\":\"package-34\",\"name\":\"package-34\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-35|*\",\"sends\":[],\"subject\":{\"id\":\"package-35\",\"name\":\"package-35\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-36|*\",\"sends\":[],\"subject\":{\"id\":\"package-36\",\"name\":\"package-36\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-37|*\",\"sends\":[],\"subject\":{\"id\":\"package-37\",\"name\":\"package-37\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-38|*\",\"sends\":[],\"subject\":{\"id\":\"package-38\",\"name\":\"package-38\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-39|*\",\"sends\":[],\"subject\":{\"id\":\"package-39\",\"name\":\"package-39\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-40|*\",\"sends\":[],\"subject\":{\"id\":\"package-40\",\"name\":\"package-40\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-41|*\",\"sends\":[],\"subject\":{\"id\":\"package-41\",\"name\":\"package-41\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-42|*\",\"sends\":[],\"subject\":{\"id\":\"package-42\",\"name\":\"package-42\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-43|*\",\"sends\":[],\"subject\":{\"id\":\"package-43\",\"name\":\"package-43\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-44|*\",\"sends\":[],\"subject\":{\"id\":\"package-44\",\"name\":\"package-44\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-45|*\",\"sends\":[],\"subject\":{\"id\":\"package-45\",\"name\":\"package-45\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-46|*\",\"sends\":[],\"subject\":{\"id\":\"package-46\",\"name\":\"package-46\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-47|*\",\"sends\":[],\"subject\":{\"id\":\"package-47\",\"name\":\"package-47\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-48|*\",\"sends\":[],\"subject\":{\"id\":\"package-48\",\"name\":\"package-48\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-49|*\",\"sends\":[],\"subject\":{\"id\":\"package-49\",\"name\":\"package-49\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-50|*\",\"sends\":[],\"subject\":{\"id\":\"package-50\",\"name\":\"package-50\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-51|*\",\"sends\":[],\"subject\":{\"id\":\"package-51\",\"name\":\"package-51\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-52|*\",\"sends\":[],\"subject\":{\"id\":\"package-52\",\"name\":\"package-52\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-53|*\",\"sends\":[],\"subject\":{\"id\":\"package-53\",\"name\":\"package-53\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-54|*\",\"sends\":[],\"subject\":{\"id\":\"package-54\",\"name\":\"package-54\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-55|*\",\"sends\":[],\"subject\":{\"id\":\"package-55\",\"name\":\"package-55\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-56|*\",\"sends\":[],\"subject\":{\"id\":\"package-56\",\"name\":\"package-56\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-57|*\",\"sends\":[],\"subject\":{\"id\":\"package-57\",\"name\":\"package-57\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-58|*\",\"sends\":[],\"subject\":{\"id\":\"package-58\",\"name\":\"package-58\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-59|*\",\"sends\":[],\"subject\":{\"id\":\"package-59\",\"name\":\"package-59\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-60|*\",\"sends\":[],\"subject\":{\"id\":\"package-60\",\"name\":\"package-60\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-61|*\",\"sends\":[],\"subject\":{\"id\":\"package-61\",\"name\":\"package-61\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-62|*\",\"sends\":[],\"subject\":{\"id\":\"package-62\",\"name\":\"package-62\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|package:package-63|*\",\"sends\":[],\"subject\":{\"id\":\"package-63\",\"name\":\"package-63\",\"name_source\":\"unknown\"}}],\"title\":\"Install this?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    },
+    {
+      "case": "multi-agent-approval",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_b\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "65a53ed21de4fd414a80f9e25fb88d81289163089e83bca6e3b00d8ab24fbed0"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"Agent 1\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"Demo GitHub App\",\"name_source\":\"catalog\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"Agent 2\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"Demo GitHub App\",\"name_source\":\"catalog\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {
+              "agent_example_a": {
+                "name": "Agent 1",
+                "source": "directory"
+              },
+              "agent_example_b": {
+                "name": "Agent 2",
+                "source": "directory"
+              }
+            },
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "github_app:20418": {
+                "name": "Demo GitHub App",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"Agent 2\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {
+              "agent_example_b": {
+                "name": "Agent 2",
+                "source": "directory"
+              }
+            },
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"agent_example_b\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    },
+    {
+      "case": "keep-existing",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"keep_existing\",\"expires_at_ms\":null,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_a\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"change\",\"id\":\"github.issues.close\",\"label\":\"Close issues\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"send\",\"id\":\"github.issues.comment\",\"label\":\"Post comments on issues and pull requests\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"github.issues.read\",\"label\":\"Read issues\"}],\"holder\":{\"agent_id\":\"agent_example_b\",\"kind\":\"agent\"},\"resource\":{\"key\":\"github:example-org/demo\",\"kind\":\"repository\",\"label\":\"example-org/demo\"},\"subject\":{\"id\":\"github_app:20418\",\"kind\":\"bot\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "98f836a40c0cf350ecb54d833db1eb6e6801dab3dfc44bea8e6e7cbab15c7f51"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"keep_existing\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"Agent 1\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"Demo GitHub App\",\"name_source\":\"catalog\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"Agent 2\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"Demo GitHub App\",\"name_source\":\"catalog\"}}],\"title\":\"Keep what your bots can do today?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {
+              "agent_example_a": {
+                "name": "Agent 1",
+                "source": "directory"
+              },
+              "agent_example_b": {
+                "name": "Agent 2",
+                "source": "directory"
+              }
+            },
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "github_app:20418": {
+                "name": "Demo GitHub App",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"keep_existing\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"Agent 2\",\"name_source\":\"directory\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Keep what your bots can do today?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {
+              "agent_example_b": {
+                "name": "Agent 2",
+                "source": "directory"
+              }
+            },
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"keep_existing\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.close\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.comment\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"github.issues.read\"}],\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\"}]},\"expires_at_ms\":null,\"replaces\":[],\"rows\":[{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_a\",\"name\":\"agent_example_a\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}},{\"changes\":[\"Close issues\"],\"holder\":{\"id\":\"agent_example_b\",\"name\":\"agent_example_b\",\"name_source\":\"unknown\"},\"reads\":[\"Read issues\"],\"resource\":{\"key\":\"github:example-org/demo\",\"label\":\"example-org/demo\"},\"row_key\":\"agent:agent_example_b|bot:github_app:20418|repository:github:example-org/demo\",\"sends\":[\"Post comments on issues and pull requests\"],\"subject\":{\"id\":\"github_app:20418\",\"name\":\"github_app:20418\",\"name_source\":\"unknown\"}}],\"title\":\"Keep what your bots can do today?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    },
+    {
+      "case": "row-key-escaping-and-byte-order",
+      "payload_utf8": "{\"computers\":[\"deadbeef100000000000000000000000\",\"deadbeef200000000000000000000000\"],\"decision\":\"use\",\"expires_at_ms\":9007199254740991,\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"kind\":\"grant-payload/v1\",\"replaces\":[],\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"é\",\"label\":\"Decomposed action\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"é\",\"label\":\"Composed action\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"unicode-actions\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"z\",\"kind\":\"target\",\"label\":\"Z\"},\"subject\":{\"id\":\"x|y\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"subject\":{\"id\":\"x\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"y|z\",\"kind\":\"account\",\"label\":\"Demo account\"},\"subject\":{\"id\":\"x\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"%2A\",\"kind\":\"target\",\"label\":\"Literal percent sequence\"},\"subject\":{\"id\":\"x\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"*\",\"kind\":\"target\",\"label\":\"Literal asterisk\"},\"subject\":{\"id\":\"x\",\"kind\":\"ability\"}},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"effect\":\"read\",\"id\":\"example.read\",\"label\":\"Read items\"}],\"holder\":{\"kind\":\"computer\"},\"resource\":{\"key\":\"y|z\",\"kind\":\"target\",\"label\":\"Y and Z\"},\"subject\":{\"id\":\"x\",\"kind\":\"ability\"}}]}",
+      "record": {
+        "computers": [
+          "deadbeef100000000000000000000000",
+          "deadbeef200000000000000000000000"
+        ],
+        "id": "01010101010101010101010101010101",
+        "issued_at_ms": 10000,
+        "payload_digest": "3bae2b3178d24d87982db746fff0d0576cdb5a3f1495dbe233f5838acf1d8765"
+      },
+      "renders": [
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Studio computer\",\"name_source\":\"fleet\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"}],\"row_key\":\"computer|ability:unicode-actions|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x%7Cy|target:z\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|account:y%7Cz\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%252A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%2A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:y%7Cz\"}]},\"expires_at_ms\":9007199254740991,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Decomposed action\",\"Composed action\"],\"resource\":null,\"row_key\":\"computer|ability:unicode-actions|*\",\"sends\":[],\"subject\":{\"id\":\"unicode-actions\",\"name\":\"Catalog item 1\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"z\",\"label\":\"Z\"},\"row_key\":\"computer|ability:x%7Cy|target:z\",\"sends\":[],\"subject\":{\"id\":\"x|y\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|ability:x|*\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Demo account\"},\"row_key\":\"computer|ability:x|account:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"%2A\",\"label\":\"Literal percent sequence\"},\"row_key\":\"computer|ability:x|target:%252A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"*\",\"label\":\"Literal asterisk\"},\"row_key\":\"computer|ability:x|target:%2A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Y and Z\"},\"row_key\":\"computer|ability:x|target:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "full",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Studio computer",
+                "source": "paired"
+              },
+              "deadbeef200000000000000000000000": {
+                "name": "Studio computer",
+                "source": "fleet"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "unicode-actions": {
+                "name": "Catalog item 1",
+                "source": "catalog"
+              },
+              "x": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "x|y": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":true,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"paired\",\"short_id\":\"deadbeef1\"},{\"clash\":true,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"}],\"row_key\":\"computer|ability:unicode-actions|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x%7Cy|target:z\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|account:y%7Cz\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%252A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%2A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:y%7Cz\"}]},\"expires_at_ms\":9007199254740991,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Decomposed action\",\"Composed action\"],\"resource\":null,\"row_key\":\"computer|ability:unicode-actions|*\",\"sends\":[],\"subject\":{\"id\":\"unicode-actions\",\"name\":\"unicode-actions\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"z\",\"label\":\"Z\"},\"row_key\":\"computer|ability:x%7Cy|target:z\",\"sends\":[],\"subject\":{\"id\":\"x|y\",\"name\":\"Catalog item 2\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|ability:x|*\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Demo account\"},\"row_key\":\"computer|ability:x|account:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"%2A\",\"label\":\"Literal percent sequence\"},\"row_key\":\"computer|ability:x|target:%252A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"*\",\"label\":\"Literal asterisk\"},\"row_key\":\"computer|ability:x|target:%2A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Y and Z\"},\"row_key\":\"computer|ability:x|target:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"Catalog item 3\",\"name_source\":\"catalog\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "partial",
+          "names": {
+            "agents": {},
+            "computers": {
+              "deadbeef100000000000000000000000": {
+                "name": "Unknown computer ‹deadbeef2›",
+                "source": "paired"
+              }
+            },
+            "packages": {},
+            "projects": {},
+            "subjects": {
+              "x": {
+                "name": "Catalog item 3",
+                "source": "catalog"
+              },
+              "x|y": {
+                "name": "Catalog item 2",
+                "source": "catalog"
+              }
+            }
+          }
+        },
+        {
+          "card_jcs": "{\"computers\":[{\"clash\":false,\"machine_id\":\"deadbeef100000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef1›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef1\"},{\"clash\":false,\"machine_id\":\"deadbeef200000000000000000000000\",\"name\":\"Unknown computer ‹deadbeef2›\",\"name_source\":\"unknown\",\"short_id\":\"deadbeef2\"}],\"decision\":\"use\",\"expert\":{\"grant_id\":\"01010101010101010101010101010101\",\"issuer\":\"example-guard\",\"rows\":[{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"},{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"é\"}],\"row_key\":\"computer|ability:unicode-actions|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x%7Cy|target:z\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|*\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|account:y%7Cz\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%252A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:%2A\"},{\"actions\":[{\"definition_digest\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7\",\"id\":\"example.read\"}],\"row_key\":\"computer|ability:x|target:y%7Cz\"}]},\"expires_at_ms\":9007199254740991,\"replaces\":[],\"rows\":[{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Decomposed action\",\"Composed action\"],\"resource\":null,\"row_key\":\"computer|ability:unicode-actions|*\",\"sends\":[],\"subject\":{\"id\":\"unicode-actions\",\"name\":\"unicode-actions\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"z\",\"label\":\"Z\"},\"row_key\":\"computer|ability:x%7Cy|target:z\",\"sends\":[],\"subject\":{\"id\":\"x|y\",\"name\":\"x|y\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":null,\"row_key\":\"computer|ability:x|*\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"x\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Demo account\"},\"row_key\":\"computer|ability:x|account:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"x\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"%2A\",\"label\":\"Literal percent sequence\"},\"row_key\":\"computer|ability:x|target:%252A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"x\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"*\",\"label\":\"Literal asterisk\"},\"row_key\":\"computer|ability:x|target:%2A\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"x\",\"name_source\":\"unknown\"}},{\"changes\":[],\"holder\":{\"id\":\"computer\",\"name\":\"This computer\",\"name_source\":\"fixed\"},\"reads\":[\"Read items\"],\"resource\":{\"key\":\"y|z\",\"label\":\"Y and Z\"},\"row_key\":\"computer|ability:x|target:y%7Cz\",\"sends\":[],\"subject\":{\"id\":\"x\",\"name\":\"x\",\"name_source\":\"unknown\"}}],\"title\":\"Allow this access?\"}",
+          "mode": "empty",
+          "names": {
+            "agents": {},
+            "computers": {},
+            "packages": {},
+            "projects": {},
+            "subjects": {}
+          }
+        }
+      ]
+    }
+  ],
+  "kind": "grant-payload-v1"
+}

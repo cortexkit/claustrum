@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::LazyLock;
 
+use cingulate_grant::{Action, Effect};
 use serde::Serialize;
 
 use super::{
@@ -18,29 +19,42 @@ const RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 type DisplayEntry = (&'static str, &'static str, Effect);
 type PreReads = &'static [(&'static str, &'static [&'static str])];
 
-struct Version {
+#[derive(Clone, Copy)]
+pub(crate) struct Version<'a> {
     kind: &'static str,
     pre_reads: PreReads,
+    presentation: &'a [DisplayEntry],
 }
 
-const V1: Version = Version {
+pub(crate) const V1: Version<'static> = Version {
     kind: "github-vocabulary/v1",
     pre_reads: &[],
+    presentation: presentation::V1,
 };
-const V1_1: Version = Version {
+pub(crate) const V1_1: Version<'static> = Version {
     kind: "github-vocabulary/v1.1",
     pre_reads: presentation::V1_1_PRE_READS,
+    presentation: presentation::V1,
 };
 
-// A published version stays supported until explicitly withdrawn.
-const CARRIED_VERSIONS: &[Version] = &[V1, V1_1];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Effect {
-    Read,
-    Change,
-    Send,
+/// Compiled action definitions for a release's carried GitHub vocabulary versions.
+/// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
+/// definition or historical pins.
+pub(crate) struct CarriedGithubVocabulary {
+    actions: Vec<VocabularyAction<'static>>,
+}
+
+pub(crate) static DEFAULT_GITHUB_VOCABULARY: LazyLock<CarriedGithubVocabulary> =
+    LazyLock::new(CarriedGithubVocabulary::default);
+
+#[allow(dead_code, reason = "used by the fleet grant guard once wired")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GithubActionSupport {
+    Unknown,
+    Matched,
+    DisplayMismatch,
 }
 
 #[derive(Serialize)]
@@ -69,28 +83,60 @@ struct DigestInput<'a> {
     matcher_version: &'a str,
 }
 
-pub(crate) fn supports_github_action(id: &str, digest: &str, kind: &str) -> bool {
-    static RULES: LazyLock<Option<RuleSet>> =
-        LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
-    static ACTIONS: LazyLock<Vec<VocabularyAction<'static>>> = LazyLock::new(|| {
-        let Some(rules) = RULES.as_ref() else {
-            return Vec::new();
-        };
-        CARRIED_VERSIONS
+impl Default for CarriedGithubVocabulary {
+    fn default() -> Self {
+        Self::new(CARRIED_VERSIONS)
+    }
+}
+
+impl CarriedGithubVocabulary {
+    pub(crate) fn new(versions: &[Version<'_>]) -> Self {
+        static RULES: LazyLock<Option<RuleSet>> =
+            LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
+        let actions = RULES
             .iter()
-            .filter_map(|version| vocabulary(rules, version, presentation::V1).ok())
+            .flat_map(|rules| {
+                versions
+                    .iter()
+                    .filter_map(|version| vocabulary(rules, version).ok())
+            })
             .flat_map(|vocabulary| vocabulary.actions)
-            .collect()
-    });
-    ACTIONS.iter().any(|action| {
-        action.id == id && action.definition_digest == digest && action.definition.contains(kind)
-    })
+            .collect();
+        Self { actions }
+    }
+
+    fn find(&self, id: &str, digest: &str) -> Option<&VocabularyAction<'static>> {
+        self.actions
+            .iter()
+            .find(|action| action.id == id && action.definition_digest == digest)
+    }
+
+    pub(crate) fn supports_kind(&self, id: &str, digest: &str, kind: &str) -> bool {
+        self.find(id, digest)
+            .is_some_and(|action| action.definition.contains(kind))
+    }
+
+    #[allow(dead_code, reason = "used by the fleet grant guard once wired")]
+    pub(crate) fn check_action(&self, action: &Action) -> GithubActionSupport {
+        match self.find(&action.id, &action.definition_digest) {
+            None => GithubActionSupport::Unknown,
+            Some(entry) if entry.matches_display(&action.label, action.effect.as_str()) => {
+                GithubActionSupport::Matched
+            }
+            Some(_) => GithubActionSupport::DisplayMismatch,
+        }
+    }
+}
+
+impl VocabularyAction<'_> {
+    fn matches_display(&self, label: &str, effect: &str) -> bool {
+        self.label == label && self.effect.as_str() == effect
+    }
 }
 
 fn vocabulary<'a>(
     rules: &'a RuleSet,
-    version: &Version,
-    presentation: &[DisplayEntry],
+    version: &Version<'_>,
 ) -> Result<Vocabulary<'a>, Box<dyn Error>> {
     let kinds: BTreeMap<_, _> = rules
         .kinds
@@ -111,7 +157,7 @@ fn vocabulary<'a>(
     }
 
     let mut display = BTreeMap::new();
-    for &(id, label, effect) in presentation {
+    for &(id, label, effect) in version.presentation {
         if display.insert(id, (label, effect)).is_some() {
             return Err(format!("duplicate vocabulary display entry for {id}").into());
         }

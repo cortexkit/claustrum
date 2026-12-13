@@ -836,3 +836,152 @@ async fn claude_account_reply_bytes(stamped: bool) -> (Vec<u8>, Option<Vec<u8>>)
     assert_eq!(result["org_id"], ORG_ID);
     (frame.body, Some(get.body))
 }
+
+#[tokio::test]
+async fn claude_org_identity_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
+    const ID: &str = "oauth:anthropic:example";
+    const ACCOUNT_ID: &str =
+        "11111111-2222-4333-8444-555555555555:66666666-7777-4888-9999-000000000000";
+    const PERSON_ID: &str = "11111111-2222-4333-8444-555555555555";
+    const ORG_ID: &str = "66666666-7777-4888-9999-000000000000";
+    const EMAIL: &str = "combined@example.invalid";
+    const ORG: &str = "Combined Example Org";
+    const CATEGORY: &str = "anthropic-native";
+    const READER: &str = "claude-vector-reader";
+    // January 1, 2100 UTC, so readers replaying with a wall clock see a fresh token.
+    const EXPIRY_MS: i64 = 4_102_444_800_000;
+
+    let mut rig = Rig::new();
+    let record = VaultRecord::new_oauth(
+        "vector",
+        "anthropic",
+        credentials_core::oauth::OAuthCredential {
+            access_token: "vector-test-access".to_owned().into(),
+            refresh_token: "vector-test-refresh".to_owned().into(),
+            expires_at_ms: Some(EXPIRY_MS),
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"vector-test-key".to_vec(),
+    );
+    rig.store.create(ID, &record).unwrap();
+    rig.store
+        .set_identity_audited(
+            ID,
+            credentials_core::record::RecordIdentity {
+                account_id: Some(ACCOUNT_ID.into()),
+                email: Some(EMAIL.into()),
+                org_name: Some(ORG.into()),
+                person_id: Some(PERSON_ID.into()),
+                org_id: Some(ORG_ID.into()),
+            },
+            AuditCtx::admin(AuditOp::SetIdentity),
+        )
+        .unwrap();
+    rig.store
+        .force_credential_incarnation_for_test(ID, "0123456789abcdef0123456789abcdef");
+    for operation in [GrantOperation::List, GrantOperation::Read] {
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                READER,
+                SelectorKind::Category,
+                CATEGORY,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    rig.bind(1, reserved(READER));
+
+    rig.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({}))
+        .await;
+    let list = rig.next().await;
+    assert_eq!(list.header.ty, FrameType::Response);
+    let list_reply: serde_json::Value = serde_json::from_slice(&list.body).unwrap();
+    let listing = &list_reply["result"];
+    assert_eq!(listing["grants"], 2);
+    assert_eq!(
+        listing["grant_tuples"],
+        json!([
+            {"operation": "list", "selector": CATEGORY, "selector_kind": "category"},
+            {"operation": "read", "selector": CATEGORY, "selector_kind": "category"},
+        ])
+    );
+    let rows = listing["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["id"], ID);
+    assert_eq!(row["operations"], json!(["read", "list"]));
+
+    rig.dispatch(
+        1,
+        2,
+        FrameType::Request,
+        OP_GET_SCOPED,
+        json!({"credential_id": ID}),
+    )
+    .await;
+    let get = rig.next().await;
+    assert_eq!(get.header.ty, FrameType::Response);
+    let get_reply: serde_json::Value = serde_json::from_slice(&get.body).unwrap();
+    let served = &get_reply["result"];
+    assert_eq!(served["credential_id"], ID);
+    assert_eq!(served["expires_at_ms"], EXPIRY_MS);
+    for result in [row, served] {
+        assert_eq!(result["account_id"], ACCOUNT_ID);
+        assert_eq!(result["person_id"], PERSON_ID);
+        assert_eq!(result["org_id"], ORG_ID);
+        assert_eq!(result["email"], EMAIL);
+        assert_eq!(result["org_name"], ORG);
+    }
+
+    pin_claude_org_identity_v2_vectors(&[
+        ("get-scoped-claude-org-identity-v2.json", &get.body),
+        ("list-scoped-claude-org-identity-v2.json", &list.body),
+    ]);
+}
+
+fn pin_claude_org_identity_v2_vectors(produced: &[(&str, &[u8])]) {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+    let sums_path = directory.join("SHA256SUMS");
+    let sums = std::fs::read_to_string(&sums_path).expect("pinned vector hashes");
+    let owned = |entry: &str| {
+        entry
+            .split_once("  ")
+            .is_some_and(|(_, name)| produced.iter().any(|(file, _)| *file == name))
+    };
+    let lines: Vec<_> = produced
+        .iter()
+        .map(|(name, bytes)| format!("{}  {name}", hex_digest(bytes)))
+        .collect();
+    if std::env::var("CK_EMIT_LIST_SCOPED_VECTORS").as_deref() == Ok("1")
+        || std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1")
+    {
+        for (name, bytes) in produced {
+            std::fs::write(directory.join(name), bytes).unwrap();
+        }
+        let mut all: Vec<_> = sums
+            .lines()
+            .filter(|entry| !owned(entry))
+            .chain(lines.iter().map(String::as_str))
+            .collect();
+        all.sort_by_key(|entry| entry.split_once("  ").unwrap().1);
+        std::fs::write(&sums_path, format!("{}\n", all.join("\n"))).unwrap();
+    } else {
+        for (name, bytes) in produced {
+            assert_eq!(
+                *bytes,
+                std::fs::read(directory.join(name)).unwrap(),
+                "changed vector: {name}"
+            );
+        }
+        assert_eq!(
+            sums.lines().filter(|entry| owned(entry)).collect::<Vec<_>>(),
+            lines,
+            "SHA256SUMS must list each Claude org identity v2 vector once, with its hash"
+        );
+    }
+}

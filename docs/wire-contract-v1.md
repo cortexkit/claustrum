@@ -1494,10 +1494,14 @@ fixed test values; only the process-local watch boot nonce is normalized to zero
 `list-scoped-claude-org-identity-v1.json` and `get-scoped-claude-org-identity-v1.json`
 in the same directory record the list and get response bodies for that synthetic login
 with `person_id` and `org_id` present.
+Prefer `list-scoped-claude-org-identity-v2.json` and `get-scoped-claude-org-identity-v2.json`
+for reader checks: they use `list` and `read` grants on `anthropic-native` and a fixed,
+far-future access-token expiry so replays using the wall clock see a fresh token.
 Each case in the bundled suites carries decoded JSON, base64url reply bytes and a reply
-hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. Regenerate
-the set with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
-`list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` test.
+hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. With
+`CK_EMIT_LIST_SCOPED_VECTORS=1`, run
+`list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` for the original set or
+`claude_org_identity_v2_vectors_are_emitted_by_real_handlers_and_pinned` for the reader samples.
 
 ### `admin.set_plan`
 

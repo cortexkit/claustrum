@@ -12,7 +12,7 @@ reviewed Fusiform commit and update this table. The embedded-byte hash test in
 
 | file | source URL | commit | sha256 | fetched (UTC) |
 |---|---|---|---|---|
-| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/d3acdc9e/test-vectors/providers-v1.json> | `d3acdc9e` | `643fcd26e5539a53debd892c5f2902de053afe500d0f32eaef04d4e34260c165` | 2026-12-12 |
+| `providers-v1.json` | <https://raw.githubusercontent.com/cortexkit/fusiform/d274be5a/test-vectors/providers-v1.json> | `d274be5a` | `cfa0e92e92972862adb7aa66a1295b6ab7d8feb4d10f1d6d76449015305b7f8c` | 2026-12-13 |
 
 The initial pin, `6ee693a6b093b0d488cfb06ec2ca3bf57bbe4925`, had no provider
 entry for these existing API-key rows: `kiro`, `qianfan`, `qwen-portal`,
@@ -39,14 +39,8 @@ web-search offering, "Kimi Code". The existing Kimi Code key keeps its
 recorded in `FUSIFORM_PROVIDER_SKIPS` in `src/catalog.rs`. Search routing does not
 select credentials by provider id, so the key does not need the search offering id.
 
-The current refresh copies 101,538 bytes unmodified and contains 401 providers.
-It adds the 46 manually maintained (`hand_kept`) media identities matching the
-vault's media rows: `assemblyai`, `beatoven`, `bfl`, `bria`, `cartesia`, `d-id`,
-`deepgram`, `fish-audio`, `freepik`, `gladia`, `hedra`, `heygen`, `higgsfield`,
-`ideogram`, `inworld`, `krea`, `leonardo`, `loudly`, `ltx`, `luma`, `mureka`,
-`murf`, `photoroom`, `pika`, `pixverse`, `recraft`, `removebg`, `resemble`,
-`revai`, `rime`, `runware`, `runway`, `segmind`, `soniox`, `soundraw`,
-`soundverse`, `speechify`, `speechmatics`, `stability`, `sync`, `synthesia`,
-`tavus`, `topaz`, `vidu`, `wavespeed` and `wellsaid`. Each media row now joins
-its same-named published id without changing routing defaults. No ids were
-removed and no other display facts changed.
+The current refresh copies 101,618 bytes unmodified and contains 401 providers.
+It declares output modalities on two of the manually maintained (`hand_kept`)
+media identities: `fal` ("fal.ai") now lists audio, image and video, and
+`replicate` ("Replicate") now lists video. No ids were added or removed and
+no other display facts changed.

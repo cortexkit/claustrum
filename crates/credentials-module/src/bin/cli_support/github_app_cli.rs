@@ -379,6 +379,7 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
     match reply {
         RouteCommit::Committed(value) => Ok(value),
         RouteCommit::NoLiveModule(_) => Err(CliError::LocalFailure("GitHub App commands require the running vault daemon on this computer".into())),
+        RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message)),
         RouteCommit::LocalFailure(_) => Err(CliError::LocalFailure("could not authorize the GitHub App request; check the local vault key".into())),
         RouteCommit::Indeterminate(_) => Err(CliError::RouteIndeterminate("The daemon did not confirm the GitHub App operation. Check the vault before repeating it.".into())),
         // Relay and GitHub can return arbitrary text. Only render the daemon's

@@ -51,6 +51,11 @@ pub(super) fn request_admin_status_with_schema(
             admin_client::RouteCommit::Indeterminate(m) => {
                 return Err(CliError::RouteIndeterminate(m))
             }
+            // Reads take no writer lease, so a restarting vault is no reason to
+            // refuse: say so and read directly, as for no live module below.
+            admin_client::RouteCommit::VaultRestarting(m) => {
+                eprintln!("({m}; reading plaintext metadata directly)");
+            }
             admin_client::RouteCommit::NoLiveModule(m) => {
                 // NOT the lease path: read verbs do not take the writer lease, and the
                 // message must not say they do. The test pins stdout AND stderr

@@ -152,7 +152,9 @@ operate on the store as a whole:
 | `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
 
 Every other write verb commits through the running daemon, and falls back to the offline
-lease path automatically when no daemon is reachable.
+lease path automatically when no daemon is reachable. If the vault is restarting or
+starting, the CLI refuses with a try-again message instead of taking the offline path,
+which the draining vault still holds.
 
 General exit codes (recovery-specific codes are in [section 10](#recovery-exit-statuses)):
 

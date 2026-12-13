@@ -95,6 +95,7 @@ where
 }
 
 /// The outcome of attempting a route-plane commit.
+#[derive(Debug)]
 pub enum RouteCommit {
     /// The op committed on the running module; carries its JSON result.
     Committed(Value),
@@ -102,6 +103,11 @@ pub enum RouteCommit {
     /// module is not in the catalog). The caller MAY fall back to the offline path
     /// — nothing was dispatched.
     NoLiveModule(String),
+    /// The vault module is `restarting` or `starting`: the daemon still holds
+    /// its single-writer lease, so the offline path cannot write either. The
+    /// caller must refuse with a try-again message and MUST NOT fall back —
+    /// nothing was dispatched.
+    VaultRestarting(String),
     /// The module refused the op (auth, gate, or a store error). Terminal — do NOT
     /// fall back (the module is alive and said no).
     ///
@@ -324,9 +330,18 @@ async fn commit_route(
     };
 
     // The vault module must be catalog-live; otherwise there is no module to admin.
-    match route_client::catalog_has_module(&mut stream).await {
-        Ok(true) => {}
-        Ok(false) => {
+    // A restarting or starting vault is present but not serving: refuse with a
+    // try-again message instead of falling back offline, where the lease the
+    // draining vault still holds would refuse with a "stop the daemon" message
+    // for a daemon that is already on its way back.
+    match route_client::catalog_vault_presence(&mut stream).await {
+        Ok(route_client::ModulePresence::Present) => {}
+        Ok(route_client::ModulePresence::Restarting) => {
+            return RouteCommit::VaultRestarting(
+                "the vault is restarting; try again in a few seconds".into(),
+            );
+        }
+        Ok(route_client::ModulePresence::Absent) => {
             return RouteCommit::NoLiveModule("vault module not in catalog".into());
         }
         Err(e) => return RouteCommit::NoLiveModule(format!("catalog.list: {e}")),
@@ -764,5 +779,112 @@ mod tests {
 
         assert_eq!(calls.get(), 0, "a matching key must not be resolved twice");
         assert_eq!(selected.as_master_key().key_id(), preflighted.key_id());
+    }
+
+    /// A restarting vault refuses before `route.open`: the offline fallback must
+    /// never see this outcome, so the test serves the vendored drain replies
+    /// (with the vault's own module id) and then proves the peer sees the
+    /// client go away instead of opening a route.
+    #[tokio::test]
+    async fn restarting_catalog_refuses_without_opening_a_route() {
+        use credentials_core::test_support::TestTempDir;
+        use subc_protocol::{Flags, Frame, FrameType, Priority};
+        use subc_transport::{
+            authenticate_server, connection_file, read_frame, write_frame, ConnectionInfo, Endpoint,
+        };
+
+        for sample in [
+            include_str!(
+                "../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json"
+            ),
+            include_str!(
+                "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
+            ),
+        ] {
+            let scratch = TestTempDir::new("admin-restarting-catalog");
+            let vault_id = vault_id_for(scratch.path()).expect("vault id for a scratch dir");
+            // The vendored drain names an invented module; point its entry at the
+            // vault so the decision under test sees the states the daemon records.
+            let mut catalog: Value = serde_json::from_str(sample).unwrap();
+            catalog["modules"][0]["module_id"] = json!(credentials_core::MODULE_ID);
+            let catalog = serde_json::to_vec(&catalog).unwrap();
+
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let transport_key = vec![9; 32];
+            let daemon_id = [4; 16];
+            let conn = scratch.path().join("subc-connection.json");
+            connection_file::write_atomic(
+                &conn,
+                &ConnectionInfo {
+                    schema: connection_file::SCHEMA_VERSION,
+                    wire_version: None,
+                    endpoints: vec![Endpoint {
+                        host: "127.0.0.1".into(),
+                        port,
+                    }],
+                    key: transport_key.clone(),
+                    daemon_id,
+                    pid: std::process::id(),
+                    daemon_ver: "test".into(),
+                },
+            )
+            .unwrap();
+
+            let peer = tokio::spawn(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (mut stream, _) = listener.accept().await.unwrap();
+                authenticate_server(
+                    &mut stream,
+                    &transport_key,
+                    &daemon_id,
+                    "test",
+                    std::time::Duration::from_secs(3),
+                )
+                .await
+                .unwrap();
+                let request = read_frame(&mut stream)
+                    .await
+                    .unwrap()
+                    .expect("catalog.list");
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(body, json!({ "op": "catalog.list" }));
+                let reply = Frame::build(
+                    FrameType::Response,
+                    Flags::new(false, Priority::Passive, false),
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr,
+                    catalog,
+                )
+                .unwrap();
+                write_frame(&mut stream, &reply).await.unwrap();
+                // The refusal must come before route.open: the next read sees
+                // the client going away, not an admin route open.
+                assert!(read_frame(&mut stream).await.unwrap().is_none());
+            });
+
+            let outcome = commit_route(
+                &conn,
+                &vault_id,
+                Secret::new(b"{}".to_vec()),
+                None,
+                &mut None,
+                |_: KeyId| -> Result<MasterKey, RouteCommit> {
+                    panic!("no challenge is fetched while the vault is restarting")
+                },
+                route_client::RPC_TIMEOUT,
+            )
+            .await;
+            assert!(
+                matches!(outcome, RouteCommit::VaultRestarting(_)),
+                "a restarting vault must not read as no-live-module"
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(10), peer)
+                .await
+                .expect("the peer answered catalog.list")
+                .unwrap();
+        }
     }
 }

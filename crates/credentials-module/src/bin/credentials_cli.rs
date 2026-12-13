@@ -273,6 +273,11 @@ enum CliError {
     DaemonRunning {
         route_path_exists: bool,
     },
+    /// The vault module is restarting or starting. Exit 3, like DaemonRunning:
+    /// the daemon is up and still holds the lease, so scripts already key off
+    /// that code — only the message changes, from "stop the daemon" to the
+    /// try-again wording carried here.
+    VaultRestarting(String),
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
     VaultInRoaming(PathBuf),
@@ -371,6 +376,18 @@ fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn vault_restarting_refuses_with_the_try_again_message_and_the_stopped_daemon_exit() {
+    let error =
+        CliError::VaultRestarting("the vault is restarting; try again in a few seconds".into());
+    assert_eq!(error.exit_code(), ExitCode::from(3));
+    assert_eq!(
+        error.to_string(),
+        "the vault is restarting; try again in a few seconds"
+    );
+}
+
 impl CliError {
     fn with_hint(self, hint: String) -> Self {
         Self::WithHint {
@@ -427,6 +444,9 @@ impl CliError {
                 error.exit_code()
             }
             CliError::DaemonRunning { .. } => ExitCode::from(3),
+            // A restarting vault holds the lease like a running one, so the
+            // code stays 3 — only the message changes to "try again".
+            CliError::VaultRestarting(_) => ExitCode::from(3),
             CliError::MasterKey(_) => ExitCode::from(4),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
@@ -475,6 +495,9 @@ impl std::fmt::Display for CliError {
                  (ck module stop claustrum), run it, then start the daemon again. \
                  --subc will NOT help here.",
             ),
+            // A restarting vault holds the lease too, but "stop the daemon" is the
+            // wrong remedy for a daemon that is already on its way back.
+            CliError::VaultRestarting(m) => f.write_str(m),
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
                 "master key: no master key has been provisioned; run `ck auth bootstrap`, or \
@@ -2482,6 +2505,7 @@ fn provider_route_result(
         admin_client::RouteCommit::Committed(result) => Ok(result),
         admin_client::RouteCommit::Refused(m) => Err(CliError::route_refused(m)),
         admin_client::RouteCommit::Indeterminate(m) => Err(CliError::RouteIndeterminate(m)),
+        admin_client::RouteCommit::VaultRestarting(m) => Err(CliError::VaultRestarting(m)),
         admin_client::RouteCommit::LocalFailure(m) | admin_client::RouteCommit::NoLiveModule(m) => {
             Err(CliError::LocalFailure(m))
         }
@@ -2586,6 +2610,11 @@ fn commit_admin_with_key(
             admin_client::RouteCommit::LocalFailure(m) => return Err(CliError::LocalFailure(m)),
             admin_client::RouteCommit::Indeterminate(m) => {
                 return Err(CliError::RouteIndeterminate(m))
+            }
+            // A restarting vault still holds the lease, so the offline path
+            // below cannot write either. Refuse without falling back.
+            admin_client::RouteCommit::VaultRestarting(m) => {
+                return Err(CliError::VaultRestarting(m));
             }
             admin_client::RouteCommit::NoLiveModule(m) => {
                 if non_empty_env("SUBC_CONNECTION_FILE")

@@ -590,6 +590,20 @@ mod provider_cli_tests {
             );
         }
         assert!(provider_route_result(RouteCommit::Committed(serde_json::json!({}))).is_ok());
+        // A restarting vault refuses with the stopped-daemon exit, never the
+        // generic failure, and still points at the add retry.
+        let error = provider_route_result(RouteCommit::VaultRestarting(
+            "the vault is restarting; try again in a few seconds".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(
+            provider_deposit_error_lines("oauth:cursor", &ids, &error)[1],
+            "retry: ck auth set-providers --id oauth:cursor --add aa"
+        );
+        assert_eq!(
+            provider_deposit_error("oauth:cursor", &ids, error).exit_code(),
+            ExitCode::from(3)
+        );
     }
 
     #[test]

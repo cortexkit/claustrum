@@ -237,21 +237,32 @@ pub(crate) mod flow {
         fn catalog_unavailable(_: String) -> CliError {
             engram_unavailable("could not read the CortexKit module catalog")
         }
-        if route_client::catalog_has_running_module(stream, MODULE_ID)
-            .await
-            .map_err(catalog_unavailable)?
-        {
+        // A restarting or starting vault still holds the single-writer lease,
+        // so recover must not proceed: it counts as running.
+        if !matches!(
+            route_client::catalog_module_presence(stream, MODULE_ID)
+                .await
+                .map_err(catalog_unavailable)?,
+            route_client::ModulePresence::Absent
+        ) {
             return Err(CliError::DaemonRunning {
                 route_path_exists: false,
             });
         }
-        if !route_client::catalog_has_running_module(stream, ENGRAM_MODULE_ID)
+        match route_client::catalog_module_presence(stream, ENGRAM_MODULE_ID)
             .await
             .map_err(catalog_unavailable)?
         {
-            return Err(engram_unavailable("the Engram module isn't running"));
+            route_client::ModulePresence::Present => Ok(()),
+            // The drain holds no route yet, but it is coming back: retry
+            // instead of reporting Engram as down.
+            route_client::ModulePresence::Restarting => Err(engram_unavailable(
+                "the Engram module is restarting; try again in a few seconds",
+            )),
+            route_client::ModulePresence::Absent => {
+                Err(engram_unavailable("the Engram module isn't running"))
+            }
         }
-        Ok(())
     }
 
     fn engram_unavailable(detail: &'static str) -> CliError {
@@ -837,6 +848,116 @@ pub(crate) mod flow {
             let reply = &samples["samples"][name]["reply"];
             assert!(reply.is_object());
             reply.clone()
+        }
+
+        const CATALOG_RUNNING: &str = include_str!(
+            "../../../tests/fixtures/catalog-state-v1/catalog-list.running.reply.json"
+        );
+        const CATALOG_ACCEPTING: &str = include_str!(
+            "../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json"
+        );
+        const CATALOG_WARMING: &str = include_str!(
+            "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
+        );
+        const CATALOG_REPLACED: &str = include_str!(
+            "../../../tests/fixtures/catalog-state-v1/catalog-list.replaced.reply.json"
+        );
+
+        /// A vendored `catalog-state-v1` reply with its invented module id
+        /// pointed at `module_id`, so the checks under test see the states the
+        /// daemon recorded during a real restart drain.
+        fn vendored_catalog(sample: &str, module_id: &str) -> Value {
+            let mut catalog: Value = serde_json::from_str(sample).unwrap();
+            catalog["modules"][0]["module_id"] = json!(module_id);
+            catalog
+        }
+
+        #[tokio::test]
+        async fn backup_catalog_restarting_vault_and_engram_refuse_with_try_again() {
+            // A restarting vault counts as running for the "vault must be
+            // stopped" check: running again, restarting (accepting drain and
+            // after cutoff) and starting all refuse with the stopped-vault
+            // exit instead of proceeding.
+            for catalog in [
+                vendored_catalog(CATALOG_REPLACED, "claustrum"),
+                vendored_catalog(CATALOG_ACCEPTING, "claustrum"),
+                vendored_catalog(CATALOG_WARMING, "claustrum"),
+                json!({"modules":[{"module_id":"claustrum","state":"starting"}]}),
+            ] {
+                let (mut client, mut server) = loopback_streams().await;
+                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                    let request = read_request(&mut server, 0, 0).await;
+                    reply(
+                        &mut server,
+                        &request,
+                        FrameType::Response,
+                        &serde_json::to_vec(&catalog).unwrap(),
+                    )
+                    .await;
+                });
+                refusal(result, 3, "can only run offline");
+            }
+
+            // A restarting or starting Engram gets the try-again refusal, not
+            // "isn't running". The vault check reads first and finds nothing,
+            // so each case serves its catalog twice.
+            for catalog in [
+                vendored_catalog(CATALOG_ACCEPTING, "engram"),
+                vendored_catalog(CATALOG_WARMING, "engram"),
+                json!({"modules":[{"module_id":"engram","state":"starting"}]}),
+            ] {
+                let (mut client, mut server) = loopback_streams().await;
+                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                    for _ in 0..2 {
+                        let request = read_request(&mut server, 0, 0).await;
+                        reply(
+                            &mut server,
+                            &request,
+                            FrameType::Response,
+                            &serde_json::to_vec(&catalog).unwrap(),
+                        )
+                        .await;
+                    }
+                });
+                refusal(result, 33, "is restarting; try again");
+            }
+
+            // A running Engram with the vault stopped still proceeds, and a
+            // stopped or absent Engram still reports "isn't running".
+            let (mut client, mut server) = loopback_streams().await;
+            let running = vendored_catalog(CATALOG_REPLACED, "engram");
+            let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                for _ in 0..2 {
+                    let request = read_request(&mut server, 0, 0).await;
+                    reply(
+                        &mut server,
+                        &request,
+                        FrameType::Response,
+                        &serde_json::to_vec(&running).unwrap(),
+                    )
+                    .await;
+                }
+            });
+            result.unwrap();
+            for catalog in [
+                json!({"modules":[{"module_id":"engram","state":"stopped"}]}),
+                json!({"modules":[]}),
+            ] {
+                let (mut client, mut server) = loopback_streams().await;
+                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                    for _ in 0..2 {
+                        let request = read_request(&mut server, 0, 0).await;
+                        reply(
+                            &mut server,
+                            &request,
+                            FrameType::Response,
+                            &serde_json::to_vec(&catalog).unwrap(),
+                        )
+                        .await;
+                    }
+                });
+                refusal(result, 33, "isn't running");
+            }
         }
 
         fn refusal<T>(result: Result<T, CliError>, exit: u8, detail: &str) -> String {

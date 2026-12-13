@@ -400,6 +400,9 @@ fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
                 RouteCommit::NoLiveModule(_) => {
                     return Err(CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))
                 }
+                RouteCommit::VaultRestarting(message) => {
+                    return Err(CliError::VaultRestarting(message));
+                }
                 RouteCommit::Refused(reason) => {
                     return Err(CliError::PhoneRequest(format!(
                         "refused: {}",
@@ -454,6 +457,11 @@ async fn wait_for_phone<Sleep: Future<Output = ()>>(
                 return Err(CliError::PhoneRequest(
                     "The request ended on the vault (restarted or replaced)".into(),
                 ));
+            }
+            // The vault never saw a request that was never sent: refuse instead
+            // of reporting the vault as lost.
+            RouteCommit::VaultRestarting(message) => {
+                return Err(CliError::VaultRestarting(message));
             }
             _ => return Err(CliError::PhoneRequest(LOST_VAULT.into())),
         };

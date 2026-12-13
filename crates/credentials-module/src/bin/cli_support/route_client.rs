@@ -39,15 +39,20 @@ pub async fn connect(connection_file_path: &Path) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
-pub async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> {
+/// Test-only: the permissive vault check the online path used before the
+/// restarting distinction. Production now reads [`catalog_vault_presence`].
+#[cfg(test)]
+async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> {
     let response = read_catalog_response(stream).await?;
     let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
     Ok(catalog_lists_running_module(&value))
 }
 
 /// A failed or malformed catalog read is not evidence that a module is absent.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-pub async fn catalog_has_running_module(
+/// Test-only: the strict bool check recover used before the restarting
+/// distinction. Production now reads [`catalog_module_presence`].
+#[cfg(test)]
+async fn catalog_has_running_module(
     stream: &mut TcpStream,
     module_id: &str,
 ) -> Result<bool, String> {
@@ -63,6 +68,38 @@ pub async fn catalog_has_running_module(
     Ok(modules_list_running_module(modules, module_id))
 }
 
+/// The strict presence of one module: the reply must be a `Response` with a
+/// `modules` array, like [`catalog_has_running_module`].
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub async fn catalog_module_presence(
+    stream: &mut TcpStream,
+    module_id: &str,
+) -> Result<ModulePresence, String> {
+    let response = read_catalog_response(stream).await?;
+    if response.header.ty != FrameType::Response {
+        return Err("catalog.list was refused".into());
+    }
+    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
+    let modules = value
+        .get("modules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "catalog.list returned no modules array".to_string())?;
+    Ok(module_presence(modules, module_id))
+}
+
+/// The vault's presence from one permissive `catalog.list` read: an `Error`
+/// frame with a decodable body still counts, and a missing `modules` array
+/// reads as absent, like [`catalog_has_module`].
+pub async fn catalog_vault_presence(stream: &mut TcpStream) -> Result<ModulePresence, String> {
+    let response = read_catalog_response(stream).await?;
+    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
+    Ok(value
+        .get("modules")
+        .and_then(Value::as_array)
+        .map(|modules| module_presence(modules, MODULE_ID))
+        .unwrap_or(ModulePresence::Absent))
+}
+
 async fn read_catalog_response(stream: &mut TcpStream) -> Result<Frame, String> {
     let frame = control_request(1, json!({ "op": "catalog.list" }));
     write_frame(stream, &frame)
@@ -71,30 +108,52 @@ async fn read_catalog_response(stream: &mut TcpStream) -> Result<Frame, String> 
     read_control_response(stream, 1).await
 }
 
-/// Whether the parsed `catalog.list` reply shows the vault as able to serve
-/// the admin route. The daemon also lists modules that are not serving —
-/// stopped, restarting, failed — with a `state` member, while older daemons
-/// list modules with no `state` at all. A vault entry with no `state` (older
-/// daemon) or `state == "running"` counts as present; any other state counts
-/// as absent, so the caller sees no live module and falls back to the offline
-/// single-writer lease instead of opening a route the stopped module cannot
-/// serve.
+/// Whether the parsed `catalog.list` reply lists the vault at all — `running`
+/// (or no `state` on an older daemon), `restarting` or `starting`. The daemon
+/// also lists modules that are not serving — stopped, failed, disabled — with
+/// a `state` member. A `restarting` or `starting` vault counts as present so
+/// the caller refuses with a try-again message instead of falling back to the
+/// offline single-writer lease, which the draining vault still holds.
+#[cfg(test)]
 fn catalog_lists_running_module(catalog: &Value) -> bool {
     catalog["modules"]
         .as_array()
         .is_some_and(|modules| modules_list_running_module(modules, MODULE_ID))
 }
 
-fn modules_list_running_module(modules: &[Value], module_id: &str) -> bool {
-    modules.iter().any(|module| {
+/// What a `catalog.list` entry says about one module. `Restarting` covers both
+/// `restarting` and `starting`: the daemon still holds the module's
+/// single-writer lease, but the module is not serving routes yet. Callers must
+/// refuse with a try-again message instead of falling back to the offline
+/// lease path, which the draining module still holds and would refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModulePresence {
+    /// No entry, or a state that never serves: stopped, failed, disabled, or
+    /// an unknown state.
+    Absent,
+    /// `running`, or no `state` on an older daemon.
+    Present,
+    /// `restarting` or `starting`.
+    Restarting,
+}
+
+fn module_presence(modules: &[Value], module_id: &str) -> ModulePresence {
+    for module in modules {
         if module.get("module_id").and_then(Value::as_str) != Some(module_id) {
-            return false;
+            continue;
         }
-        match module.get("state") {
-            None => true,
-            Some(state) => state.as_str() == Some("running"),
-        }
-    })
+        return match module.get("state").and_then(Value::as_str) {
+            None | Some("running") => ModulePresence::Present,
+            Some("restarting") | Some("starting") => ModulePresence::Restarting,
+            _ => ModulePresence::Absent,
+        };
+    }
+    ModulePresence::Absent
+}
+
+#[cfg(test)]
+fn modules_list_running_module(modules: &[Value], module_id: &str) -> bool {
+    module_presence(modules, module_id) != ModulePresence::Absent
 }
 
 pub async fn open_route(
@@ -753,9 +812,111 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn vault_restarting_counts_as_absent() {
+    fn vault_restarting_counts_as_present() {
         let catalog = catalog_with_entries(vec![vault_entry(Some("restarting"))]);
-        assert!(!catalog_lists_running_module(&catalog));
+        assert!(catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_starting_counts_as_present() {
+        let catalog = catalog_with_entries(vec![vault_entry(Some("starting"))]);
+        assert!(catalog_lists_running_module(&catalog));
+    }
+
+    #[test]
+    fn vault_stopped_failed_and_disabled_count_as_absent() {
+        for state in ["stopped", "failed", "disabled"] {
+            let catalog = catalog_with_entries(vec![vault_entry(Some(state))]);
+            assert!(!catalog_lists_running_module(&catalog), "state {state}");
+        }
+    }
+
+    #[test]
+    fn vault_restarting_or_starting_is_detected_for_the_try_again_refusal() {
+        for (state, expected) in [
+            (None, ModulePresence::Present),
+            (Some("running"), ModulePresence::Present),
+            (Some("restarting"), ModulePresence::Restarting),
+            (Some("starting"), ModulePresence::Restarting),
+            (Some("stopped"), ModulePresence::Absent),
+            (Some("failed"), ModulePresence::Absent),
+            (Some("disabled"), ModulePresence::Absent),
+            (Some("draining"), ModulePresence::Absent),
+        ] {
+            let modules = vec![vault_entry(state)];
+            assert_eq!(
+                module_presence(&modules, MODULE_ID),
+                expected,
+                "state {state:?}"
+            );
+        }
+        assert_eq!(
+            module_presence(
+                &[json!({ "module_id": "other-module", "state": "running" })],
+                MODULE_ID
+            ),
+            ModulePresence::Absent
+        );
+    }
+
+    /// The `catalog-state-v1` drain recording replays through the same helpers
+    /// the CLI decides on: running, restarting (accepting drain and after
+    /// cutoff) and running again. Both `restarting` replies read as
+    /// present-but-restarting — a list reader cannot tell from the entry
+    /// whether the old registration still accepts routes.
+    #[test]
+    fn vendored_restart_drain_reads_as_present_but_restarting() {
+        for (name, body, present, restarting) in [
+            (
+                "running",
+                include_str!(
+                    "../../../tests/fixtures/catalog-state-v1/catalog-list.running.reply.json"
+                ),
+                true,
+                false,
+            ),
+            (
+                "accepting",
+                include_str!(
+                    "../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json"
+                ),
+                true,
+                true,
+            ),
+            (
+                "warming",
+                include_str!(
+                    "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
+                ),
+                true,
+                true,
+            ),
+            (
+                "replaced",
+                include_str!(
+                    "../../../tests/fixtures/catalog-state-v1/catalog-list.replaced.reply.json"
+                ),
+                true,
+                false,
+            ),
+        ] {
+            let catalog: Value = serde_json::from_str(body).unwrap();
+            let modules = catalog["modules"].as_array().unwrap();
+            assert_eq!(
+                modules_list_running_module(modules, "sample-reader"),
+                present,
+                "{name}"
+            );
+            assert_eq!(
+                module_presence(modules, "sample-reader"),
+                if restarting {
+                    ModulePresence::Restarting
+                } else {
+                    ModulePresence::Present
+                },
+                "{name}"
+            );
+        }
     }
 
     #[test]

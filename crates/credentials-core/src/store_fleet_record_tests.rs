@@ -647,6 +647,55 @@ fn local_replacement_then_restore_recovers_only_the_new_registered_key() {
 }
 
 #[test]
+fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key() {
+    let (_dir, _, store) = rig("fleet-unflagged-device");
+    let key = [7; 65];
+    let id = fingerprint(&key);
+    let mut snapshot = DeviceSnapshot {
+        devices: vec![DeviceObservation {
+            device_fingerprint: "phone".into(),
+            pairing_id: "pair".into(),
+            approval_key_fingerprint: id.clone(),
+            fleet_records: false,
+            fleet_since_ms: 10,
+        }],
+        self_app: None,
+    };
+    registered(&store, &key, &snapshot.devices[0]);
+    assert!(
+        observed(&store, &snapshot, 15).is_empty(),
+        "a registered device without the fleet flag must not enter the KeyBook"
+    );
+    assert!(removals(&store).is_empty());
+
+    snapshot.devices[0].fleet_records = true;
+    snapshot.devices[0].fleet_since_ms = 20;
+    let live = &observed(&store, &snapshot, 30)[&id];
+    assert_eq!(live.registered_at_ms, 20);
+    assert_eq!(live.removed_after, None);
+    assert_eq!(count_state(&store, &key).0, "counting");
+
+    snapshot.devices[0].fleet_records = false;
+    snapshot.devices[0].fleet_since_ms = 40;
+    let retired = &observed(&store, &snapshot, 50)[&id];
+    assert_eq!(retired.public_key, key);
+    assert_eq!(retired.registered_at_ms, 20);
+    assert_eq!(retired.removed_after, Some(50));
+    assert_eq!(count_state(&store, &key).0, "not_counting");
+    assert_eq!(
+        removals(&store),
+        BTreeMap::from([(
+            id,
+            RemovedKey {
+                public_key: key.to_vec(),
+                fleet_since_ms: 20,
+                removed_at_ms: 50,
+            },
+        )])
+    );
+}
+
+#[test]
 fn a_listed_removed_key_only_counts_after_the_latest_removal_time() {
     let (_dir, _, store) = rig("fleet-requalify-device");
     let key = [6; 65];

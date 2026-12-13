@@ -39,37 +39,8 @@ pub async fn connect(connection_file_path: &Path) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
-/// Test-only: the permissive vault check the online path used before the
-/// restarting distinction. Production now reads [`catalog_vault_presence`].
-#[cfg(test)]
-async fn catalog_has_module(stream: &mut TcpStream) -> Result<bool, String> {
-    let response = read_catalog_response(stream).await?;
-    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    Ok(catalog_lists_running_module(&value))
-}
-
-/// A failed or malformed catalog read is not evidence that a module is absent.
-/// Test-only: the strict bool check recover used before the restarting
-/// distinction. Production now reads [`catalog_module_presence`].
-#[cfg(test)]
-async fn catalog_has_running_module(
-    stream: &mut TcpStream,
-    module_id: &str,
-) -> Result<bool, String> {
-    let response = read_catalog_response(stream).await?;
-    if response.header.ty != FrameType::Response {
-        return Err("catalog.list was refused".into());
-    }
-    let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    let modules = value
-        .get("modules")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "catalog.list returned no modules array".to_string())?;
-    Ok(modules_list_running_module(modules, module_id))
-}
-
 /// The strict presence of one module: the reply must be a `Response` with a
-/// `modules` array, like [`catalog_has_running_module`].
+/// `modules` array.
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub async fn catalog_module_presence(
     stream: &mut TcpStream,
@@ -89,7 +60,7 @@ pub async fn catalog_module_presence(
 
 /// The vault's presence from one permissive `catalog.list` read: an `Error`
 /// frame with a decodable body still counts, and a missing `modules` array
-/// reads as absent, like [`catalog_has_module`].
+/// reads as absent.
 pub async fn catalog_vault_presence(stream: &mut TcpStream) -> Result<ModulePresence, String> {
     let response = read_catalog_response(stream).await?;
     let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
@@ -108,19 +79,6 @@ async fn read_catalog_response(stream: &mut TcpStream) -> Result<Frame, String> 
     read_control_response(stream, 1).await
 }
 
-/// Whether the parsed `catalog.list` reply lists the vault at all — `running`
-/// (or no `state` on an older daemon), `restarting` or `starting`. The daemon
-/// also lists modules that are not serving — stopped, failed, disabled — with
-/// a `state` member. A `restarting` or `starting` vault counts as present so
-/// the caller refuses with a try-again message instead of falling back to the
-/// offline single-writer lease, which the draining vault still holds.
-#[cfg(test)]
-fn catalog_lists_running_module(catalog: &Value) -> bool {
-    catalog["modules"]
-        .as_array()
-        .is_some_and(|modules| modules_list_running_module(modules, MODULE_ID))
-}
-
 /// What a `catalog.list` entry says about one module. `Restarting` covers both
 /// `restarting` and `starting`: the daemon still holds the module's
 /// single-writer lease, but the module is not serving routes yet. Callers must
@@ -128,8 +86,8 @@ fn catalog_lists_running_module(catalog: &Value) -> bool {
 /// lease path, which the draining module still holds and would refuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModulePresence {
-    /// No entry, or a state that never serves: stopped, failed, disabled, or
-    /// an unknown state.
+    /// No entry, a state that never serves (stopped, failed, disabled), an
+    /// unknown state, or a state member that is not a string.
     Absent,
     /// `running`, or no `state` on an older daemon.
     Present,
@@ -142,18 +100,19 @@ fn module_presence(modules: &[Value], module_id: &str) -> ModulePresence {
         if module.get("module_id").and_then(Value::as_str) != Some(module_id) {
             continue;
         }
-        return match module.get("state").and_then(Value::as_str) {
-            None | Some("running") => ModulePresence::Present,
-            Some("restarting") | Some("starting") => ModulePresence::Restarting,
-            _ => ModulePresence::Absent,
+        // Match the member first: a present-but-undecodable `state` (for
+        // example a number) is not an older daemon omitting the member, and
+        // counts as absent just like an unknown string.
+        return match module.get("state") {
+            None => ModulePresence::Present,
+            Some(state) => match state.as_str() {
+                Some("running") => ModulePresence::Present,
+                Some("restarting") | Some("starting") => ModulePresence::Restarting,
+                _ => ModulePresence::Absent,
+            },
         };
     }
     ModulePresence::Absent
-}
-
-#[cfg(test)]
-fn modules_list_running_module(modules: &[Value], module_id: &str) -> bool {
-    module_presence(modules, module_id) != ModulePresence::Absent
 }
 
 pub async fn open_route(
@@ -460,17 +419,16 @@ pub(crate) mod tests {
         request
     }
 
-    async fn strict_catalog_result(
+    async fn strict_catalog_presence(
         module_id: &str,
         ty: FrameType,
         body: &[u8],
-    ) -> Result<bool, String> {
+    ) -> Result<ModulePresence, String> {
         let (mut client, mut server) = loopback_streams().await;
-        let (result, ()) =
-            tokio::join!(catalog_has_running_module(&mut client, module_id), async {
-                let request = read_catalog_request(&mut server).await;
-                reply(&mut server, &request, ty, body).await;
-            });
+        let (result, ()) = tokio::join!(catalog_module_presence(&mut client, module_id), async {
+            let request = read_catalog_request(&mut server).await;
+            reply(&mut server, &request, ty, body).await;
+        });
         result
     }
 
@@ -479,13 +437,13 @@ pub(crate) mod tests {
         let body = br#"{"modules":[{"module_id":"engram","state":"running"},
             {"module_id":"claustrum","state":"stopped"},{"module_id":"legacy"}]}"#;
         for (module_id, expected) in [
-            ("engram", true),
-            (MODULE_ID, false),
-            ("legacy", true),
-            ("missing", false),
+            ("engram", ModulePresence::Present),
+            (MODULE_ID, ModulePresence::Absent),
+            ("legacy", ModulePresence::Present),
+            ("missing", ModulePresence::Absent),
         ] {
             assert_eq!(
-                strict_catalog_result(module_id, FrameType::Response, body).await,
+                strict_catalog_presence(module_id, FrameType::Response, body).await,
                 Ok(expected)
             );
         }
@@ -504,7 +462,7 @@ pub(crate) mod tests {
             (FrameType::Response, br#"{"modules":{}}"#.as_slice()),
         ] {
             assert!(
-                strict_catalog_result("engram", ty, body).await.is_err(),
+                strict_catalog_presence("engram", ty, body).await.is_err(),
                 "accepted {ty:?} with body {body:?}"
             );
         }
@@ -516,12 +474,16 @@ pub(crate) mod tests {
             (
                 FrameType::Error,
                 br#"{"modules":[{"module_id":"claustrum"}]}"#.as_slice(),
-                true,
+                ModulePresence::Present,
             ),
-            (FrameType::Response, b"{}".as_slice(), false),
+            (
+                FrameType::Response,
+                b"{}".as_slice(),
+                ModulePresence::Absent,
+            ),
         ] {
             let (mut client, mut server) = loopback_streams().await;
-            let (result, ()) = tokio::join!(catalog_has_module(&mut client), async {
+            let (result, ()) = tokio::join!(catalog_vault_presence(&mut client), async {
                 let request = read_catalog_request(&mut server).await;
                 reply(&mut server, &request, ty, body).await;
             });
@@ -532,7 +494,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn strict_catalog_without_a_reply_is_unavailable() {
         let (mut client, mut server) = loopback_streams().await;
-        let (result, ()) = tokio::join!(catalog_has_running_module(&mut client, "engram"), async {
+        let (result, ()) = tokio::join!(catalog_module_presence(&mut client, "engram"), async {
             read_catalog_request(&mut server).await;
             tokio::time::pause();
         });
@@ -782,10 +744,6 @@ pub(crate) mod tests {
         assert_closed_without_frame(&mut server).await;
     }
 
-    fn catalog_with_entries(entries: Vec<Value>) -> Value {
-        json!({ "modules": entries })
-    }
-
     fn vault_entry(state: Option<&str>) -> Value {
         match state {
             None => json!({ "module_id": MODULE_ID }),
@@ -793,41 +751,58 @@ pub(crate) mod tests {
         }
     }
 
+    fn presence_of(entries: Vec<Value>) -> ModulePresence {
+        module_presence(&entries, MODULE_ID)
+    }
+
     #[test]
     fn vault_without_state_counts_as_present_for_older_daemons() {
-        let catalog = catalog_with_entries(vec![vault_entry(None)]);
-        assert!(catalog_lists_running_module(&catalog));
+        assert_eq!(
+            presence_of(vec![vault_entry(None)]),
+            ModulePresence::Present
+        );
     }
 
     #[test]
     fn vault_running_counts_as_present() {
-        let catalog = catalog_with_entries(vec![vault_entry(Some("running"))]);
-        assert!(catalog_lists_running_module(&catalog));
+        assert_eq!(
+            presence_of(vec![vault_entry(Some("running"))]),
+            ModulePresence::Present
+        );
     }
 
     #[test]
     fn vault_stopped_counts_as_absent() {
-        let catalog = catalog_with_entries(vec![vault_entry(Some("stopped"))]);
-        assert!(!catalog_lists_running_module(&catalog));
+        assert_eq!(
+            presence_of(vec![vault_entry(Some("stopped"))]),
+            ModulePresence::Absent
+        );
     }
 
     #[test]
-    fn vault_restarting_counts_as_present() {
-        let catalog = catalog_with_entries(vec![vault_entry(Some("restarting"))]);
-        assert!(catalog_lists_running_module(&catalog));
+    fn vault_restarting_reads_as_restarting() {
+        assert_eq!(
+            presence_of(vec![vault_entry(Some("restarting"))]),
+            ModulePresence::Restarting
+        );
     }
 
     #[test]
-    fn vault_starting_counts_as_present() {
-        let catalog = catalog_with_entries(vec![vault_entry(Some("starting"))]);
-        assert!(catalog_lists_running_module(&catalog));
+    fn vault_starting_reads_as_restarting() {
+        assert_eq!(
+            presence_of(vec![vault_entry(Some("starting"))]),
+            ModulePresence::Restarting
+        );
     }
 
     #[test]
     fn vault_stopped_failed_and_disabled_count_as_absent() {
         for state in ["stopped", "failed", "disabled"] {
-            let catalog = catalog_with_entries(vec![vault_entry(Some(state))]);
-            assert!(!catalog_lists_running_module(&catalog), "state {state}");
+            assert_eq!(
+                presence_of(vec![vault_entry(Some(state))]),
+                ModulePresence::Absent,
+                "state {state}"
+            );
         }
     }
 
@@ -866,54 +841,41 @@ pub(crate) mod tests {
     /// whether the old registration still accepts routes.
     #[test]
     fn vendored_restart_drain_reads_as_present_but_restarting() {
-        for (name, body, present, restarting) in [
+        for (name, body, expected) in [
             (
                 "running",
                 include_str!(
                     "../../../tests/fixtures/catalog-state-v1/catalog-list.running.reply.json"
                 ),
-                true,
-                false,
+                ModulePresence::Present,
             ),
             (
                 "accepting",
                 include_str!(
                     "../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json"
                 ),
-                true,
-                true,
+                ModulePresence::Restarting,
             ),
             (
                 "warming",
                 include_str!(
                     "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
                 ),
-                true,
-                true,
+                ModulePresence::Restarting,
             ),
             (
                 "replaced",
                 include_str!(
                     "../../../tests/fixtures/catalog-state-v1/catalog-list.replaced.reply.json"
                 ),
-                true,
-                false,
+                ModulePresence::Present,
             ),
         ] {
             let catalog: Value = serde_json::from_str(body).unwrap();
             let modules = catalog["modules"].as_array().unwrap();
             assert_eq!(
-                modules_list_running_module(modules, "sample-reader"),
-                present,
-                "{name}"
-            );
-            assert_eq!(
                 module_presence(modules, "sample-reader"),
-                if restarting {
-                    ModulePresence::Restarting
-                } else {
-                    ModulePresence::Present
-                },
+                expected,
                 "{name}"
             );
         }
@@ -921,15 +883,30 @@ pub(crate) mod tests {
 
     #[test]
     fn vault_unknown_state_counts_as_absent() {
-        let catalog = catalog_with_entries(vec![vault_entry(Some("draining"))]);
-        assert!(!catalog_lists_running_module(&catalog));
+        assert_eq!(
+            presence_of(vec![vault_entry(Some("draining"))]),
+            ModulePresence::Absent
+        );
+    }
+
+    #[test]
+    fn vault_non_string_state_counts_as_absent() {
+        for modules in [
+            vec![json!({ "module_id": MODULE_ID, "state": 5 })],
+            vec![json!({ "module_id": MODULE_ID, "state": true })],
+            vec![json!({ "module_id": MODULE_ID, "state": null })],
+        ] {
+            assert_eq!(module_presence(&modules, MODULE_ID), ModulePresence::Absent);
+        }
     }
 
     #[test]
     fn vault_not_listed_counts_as_absent() {
-        let catalog = catalog_with_entries(vec![
-            json!({ "module_id": "other-module", "state": "running" }),
-        ]);
-        assert!(!catalog_lists_running_module(&catalog));
+        assert_eq!(
+            presence_of(vec![
+                json!({ "module_id": "other-module", "state": "running" }),
+            ]),
+            ModulePresence::Absent
+        );
     }
 }

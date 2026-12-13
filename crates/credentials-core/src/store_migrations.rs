@@ -1196,6 +1196,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          DROP TABLE secret_phone_keys; \
          ALTER TABLE secret_phone_keys_v65 RENAME TO secret_phone_keys;",
     },
+    // Take the usual pre-migration store snapshot before deploying this schema.
+    Migration {
+        version: 66,
+        statements: include_str!("fleet_records.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

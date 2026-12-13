@@ -1849,6 +1849,8 @@ pub mod flow_entries;
 #[path = "store_module_secrets.rs"]
 pub mod module_secrets;
 
+#[path = "store_fleet_records.rs"]
+pub mod fleet_records;
 #[path = "store_fleet.rs"]
 mod fleet_store;
 

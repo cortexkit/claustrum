@@ -1,0 +1,331 @@
+//! Durable state for the fleet guard. Evaluation, verification and report dispatch
+//! belong to the caller. The store commits related changes together after checking
+//! that the writer still owns its lease.
+
+use cortexkit_fleet_records::{result::State, Kind};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use super::{
+    get_sql_optional_uint, get_sql_uint, sha256_hex_of_bytes, sql_i64, EncryptedStore, StoreOpError,
+};
+
+#[path = "store_fleet_record_grants.rs"]
+mod grants;
+#[path = "store_fleet_record_keys.rs"]
+mod keys;
+pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction};
+pub(crate) use keys::discard_for_recovery;
+pub use keys::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey, RemovedKey};
+
+#[cfg(test)]
+#[path = "store_fleet_record_tests.rs"]
+mod tests;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordKey {
+    pub id: String,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordHeader {
+    pub key: RecordKey,
+    pub kind: Kind,
+    pub fleet_id: String,
+    pub deliver_until_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecordAnswer {
+    pub state: State,
+    pub reason: Option<String>,
+    pub superseded_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportedAnswer {
+    /// Absent only for the report after dropping the current fleet.
+    pub fleet_id: Option<String>,
+    pub answer: RecordAnswer,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordPhase {
+    Held,
+    Final,
+    Accepted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldRecord {
+    pub header: RecordHeader,
+    pub phase: RecordPhase,
+    pub answer: RecordAnswer,
+    pub last_reported: Option<ReportedAnswer>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldContainer {
+    pub hash: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HoldOutcome {
+    Conflict,
+    Replay(RecordAnswer),
+    Held { container_hash: String },
+}
+
+pub struct FleetRecordTransaction<'tx, 'conn> {
+    tx: &'tx Transaction<'conn>,
+}
+
+impl EncryptedStore {
+    pub fn with_fleet_record_transaction<T>(
+        &self,
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.fenced_write(|tx| f(&FleetRecordTransaction { tx }))
+            .map_err(StoreOpError::from)
+    }
+
+    pub fn fleet_held_record(&self, key: &RecordKey) -> Result<Option<HeldRecord>, StoreOpError> {
+        self.store
+            .with_conn(|conn| held(conn, key))
+            .map_err(Into::into)
+    }
+}
+
+const HELD_SELECT: &str = "SELECT record_id, record_digest, kind, fleet_id, deliver_until_ms, \
+                           phase, answer, reported_answer, reported_fleet_id FROM fleet_held_records";
+
+fn encode<T: Serialize>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
+
+fn decode<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
+    serde_json::from_str(row.get_ref(column)?.as_str()?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+fn read_held(row: &Row<'_>) -> rusqlite::Result<HeldRecord> {
+    let phase = match row.get_ref(5)?.as_str()? {
+        "held" => RecordPhase::Held,
+        "final" => RecordPhase::Final,
+        "accepted" => RecordPhase::Accepted,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    let last_reported = if row.get_ref(7)? == rusqlite::types::ValueRef::Null {
+        None
+    } else {
+        Some(ReportedAnswer {
+            fleet_id: row.get(8)?,
+            answer: decode(row, 7)?,
+        })
+    };
+    Ok(HeldRecord {
+        header: RecordHeader {
+            key: RecordKey {
+                id: row.get(0)?,
+                digest: row.get(1)?,
+            },
+            kind: decode(row, 2)?,
+            fleet_id: row.get(3)?,
+            deliver_until_ms: get_sql_optional_uint(row, 4)?,
+        },
+        phase,
+        answer: decode(row, 6)?,
+        last_reported,
+    })
+}
+
+fn held(conn: &Connection, key: &RecordKey) -> rusqlite::Result<Option<HeldRecord>> {
+    conn.query_row(
+        &format!("{HELD_SELECT} WHERE record_id = ?1 AND record_digest = ?2"),
+        params![key.id, key.digest],
+        read_held,
+    )
+    .optional()
+}
+
+fn answer_json(answer: &RecordAnswer) -> rusqlite::Result<String> {
+    // A bad signature belongs to a container's reply, never to the held record.
+    if answer.reason.as_deref() == Some("signature_invalid") {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    encode(answer)
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Ask before reading signing keys or checking a signature. A different digest
+    /// conflicts; the reserved digest can replay its stored answer without verification.
+    pub fn reserved_digest(&self, id: &str) -> rusqlite::Result<Option<String>> {
+        self.tx
+            .query_row(
+                "SELECT record_digest FROM fleet_accepted_grants WHERE grant_id = ?1 \
+             UNION ALL SELECT record_digest FROM fleet_record_removals WHERE revoke_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn held(&self, key: &RecordKey) -> rusqlite::Result<Option<HeldRecord>> {
+        held(self.tx, key)
+    }
+
+    pub fn held_records(&self) -> rusqlite::Result<Vec<HeldRecord>> {
+        let mut stmt = self
+            .tx
+            .prepare(&format!("{HELD_SELECT} ORDER BY record_id, record_digest"))?;
+        let rows = stmt.query_map([], read_held)?;
+        rows.collect()
+    }
+
+    /// Hold a delivery after checking its record shape and scope, without overwriting
+    /// an earlier container or answer. Signature verification can follow the hold.
+    pub fn hold(
+        &self,
+        header: &RecordHeader,
+        container: &[u8],
+        first_answer: &RecordAnswer,
+    ) -> rusqlite::Result<HoldOutcome> {
+        let key = &header.key;
+        if self
+            .reserved_digest(&key.id)?
+            .is_some_and(|digest| digest != key.digest)
+        {
+            return Ok(HoldOutcome::Conflict);
+        }
+        if let Some(record) = self.held(key)? {
+            if record.phase != RecordPhase::Held {
+                return Ok(HoldOutcome::Replay(record.answer));
+            }
+        } else {
+            self.tx.execute(
+                "INSERT INTO fleet_held_records (record_id, record_digest, kind, fleet_id, \
+                                                deliver_until_ms, phase, answer) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'held', ?6)",
+                params![
+                    key.id,
+                    key.digest,
+                    encode(&header.kind)?,
+                    header.fleet_id,
+                    header.deliver_until_ms.map(sql_i64).transpose()?,
+                    answer_json(first_answer)?
+                ],
+            )?;
+        }
+        let hash = sha256_hex_of_bytes(container);
+        self.tx.execute(
+            "INSERT INTO fleet_record_containers (record_id, record_digest, container_hash, container) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (record_id, record_digest, container_hash) DO NOTHING",
+            params![key.id, key.digest, hash, container],
+        )?;
+        Ok(HoldOutcome::Held {
+            container_hash: hash,
+        })
+    }
+
+    pub fn containers(&self, key: &RecordKey) -> rusqlite::Result<Vec<HeldContainer>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT container_hash, container FROM fleet_record_containers \
+             WHERE record_id = ?1 AND record_digest = ?2 ORDER BY delivery_order",
+        )?;
+        let rows = stmt.query_map(params![key.id, key.digest], |row| {
+            Ok(HeldContainer {
+                hash: row.get(0)?,
+                bytes: row.get(1)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Delete only the failed signature's container. If none remain, the record
+    /// and its report authorization disappear together, without a new report.
+    pub fn drop_invalid_signature(&self, key: &RecordKey, hash: &str) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "DELETE FROM fleet_record_containers WHERE record_id = ?1 AND record_digest = ?2 \
+             AND container_hash = ?3 AND EXISTS (SELECT 1 FROM fleet_held_records \
+               WHERE record_id = ?1 AND record_digest = ?2 AND phase = 'held')",
+            params![key.id, key.digest, hash],
+        )?;
+        self.tx.execute(
+            "DELETE FROM fleet_held_records WHERE record_id = ?1 AND record_digest = ?2 AND phase = 'held' \
+             AND NOT EXISTS (SELECT 1 FROM fleet_record_containers WHERE record_id = ?1 AND record_digest = ?2)",
+            params![key.id, key.digest],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_answer(&self, key: &RecordKey, answer: &RecordAnswer) -> rusqlite::Result<bool> {
+        Ok(self.tx.execute(
+            "UPDATE fleet_held_records SET answer = ?3 WHERE record_id = ?1 AND record_digest = ?2 \
+             AND phase != 'final' AND answer != ?3",
+            params![key.id, key.digest, answer_json(answer)?],
+        )? != 0)
+    }
+
+    /// Record the answer at dispatch, not at completion. The caller checks
+    /// report eligibility and holds its report lock across the commit and dispatch.
+    pub fn note_reported(
+        &self,
+        key: &RecordKey,
+        report: &ReportedAnswer,
+    ) -> rusqlite::Result<bool> {
+        Ok(self.tx.execute(
+            "UPDATE fleet_held_records SET reported_answer = ?3, reported_fleet_id = ?4 \
+             WHERE record_id = ?1 AND record_digest = ?2 AND answer = ?3 AND (fleet_id = ?4 OR ?4 IS NULL)",
+            params![key.id, key.digest, answer_json(&report.answer)?, report.fleet_id],
+        )? != 0)
+    }
+
+    /// Freeze a final refusal and keep only the container selected by evaluation.
+    pub fn finalize(
+        &self,
+        key: &RecordKey,
+        hash: &str,
+        answer: &RecordAnswer,
+    ) -> rusqlite::Result<bool> {
+        self.settle(key, hash, "final", answer)
+    }
+
+    fn settle(
+        &self,
+        key: &RecordKey,
+        hash: &str,
+        phase: &str,
+        answer: &RecordAnswer,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.tx.execute(
+            "UPDATE fleet_held_records SET answer = ?4, phase = ?5 \
+             WHERE record_id = ?1 AND record_digest = ?2 AND phase = 'held' AND EXISTS ( \
+                 SELECT 1 FROM fleet_record_containers \
+                 WHERE record_id = ?1 AND record_digest = ?2 AND container_hash = ?3)",
+            params![key.id, key.digest, hash, answer_json(answer)?, phase],
+        )?;
+        if changed != 0 {
+            self.tx.execute(
+                "DELETE FROM fleet_record_containers WHERE record_id = ?1 AND record_digest = ?2 AND container_hash != ?3",
+                params![key.id, key.digest, hash],
+            )?;
+        }
+        Ok(changed != 0)
+    }
+
+    fn discard_other_digests(&self, key: &RecordKey) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "DELETE FROM fleet_held_records WHERE record_id = ?1 AND record_digest != ?2",
+            params![key.id, key.digest],
+        )?;
+        Ok(())
+    }
+}

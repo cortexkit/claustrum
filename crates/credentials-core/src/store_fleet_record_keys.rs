@@ -1,0 +1,373 @@
+use std::collections::BTreeMap;
+
+use cortexkit_fleet_records::{fingerprint, DeviceKey};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use super::{get_sql_uint, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+
+/// A row from a validated Connected Devices read. The pairing identity selects
+/// a vault registration; the stored key counts only if it hashes to `approval_key_fingerprint`.
+pub struct DeviceObservation {
+    pub device_fingerprint: String,
+    pub pairing_id: String,
+    pub approval_key_fingerprint: String,
+    pub fleet_records: bool,
+    pub fleet_since_ms: u64,
+}
+
+pub struct LocalDeviceObservation {
+    pub approval_key_fingerprint: String,
+    pub fleet_since_ms: u64,
+}
+
+/// Complete, successfully decoded snapshot; never construct one from a failed read.
+pub struct DeviceSnapshot {
+    pub devices: Vec<DeviceObservation>,
+    pub self_app: Option<LocalDeviceObservation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemovedKey {
+    pub public_key: Vec<u8>,
+    pub fleet_since_ms: u64,
+    pub removed_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PeerKey {
+    pub box_id: String,
+    pub public_key: [u8; 32],
+    pub first_seen_at_ms: u64,
+}
+
+#[derive(PartialEq, Eq)]
+enum CountingState {
+    Counting,
+    Unreconciled(u64),
+}
+
+struct CountedKey {
+    fingerprint: String,
+    public_key: Vec<u8>,
+    fleet_since_ms: u64,
+    is_local: bool,
+    state: CountingState,
+}
+
+struct Candidate {
+    public_key: Option<Vec<u8>>,
+    fleet_since_ms: u64,
+    is_local: bool,
+}
+
+impl EncryptedStore {
+    pub fn fleet_desktop_key(&self) -> Result<Option<Vec<u8>>, StoreOpError> {
+        self.store.with_conn(desktop_key).map_err(Into::into)
+    }
+
+    /// Do not even enter a write transaction on a failed or invalid read.
+    pub fn reconcile_fleet_devices(
+        &self,
+        snapshot: Option<&DeviceSnapshot>,
+        observed_at_ms: u64,
+    ) -> Result<Option<BTreeMap<String, DeviceKey>>, StoreOpError> {
+        snapshot
+            .map(|snapshot| {
+                self.with_fleet_record_transaction(|tx| {
+                    tx.reconcile_devices(snapshot, observed_at_ms)
+                })
+            })
+            .transpose()
+    }
+}
+
+pub(crate) fn discard_for_recovery(
+    tx: &Transaction<'_>,
+    restored_at_ms: i64,
+) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "DELETE FROM fleet_held_records;
+         DELETE FROM fleet_accepted_grants;
+         DELETE FROM fleet_record_removals;
+         DELETE FROM fleet_peer_key_versions;
+         DELETE FROM fleet_desktop_key;",
+    )?;
+    // A removal covers a counting period for the same fingerprint if its last-seen
+    // fleet_since_ms is at least the period's. The next read decides what counts now.
+    tx.execute(
+        "UPDATE fleet_counted_device_keys SET state = 'not_counting', restored_at_ms = NULL
+         WHERE state != 'not_counting' AND EXISTS (
+           SELECT 1 FROM fleet_approver_key_removals AS removal
+           WHERE removal.fingerprint = fleet_counted_device_keys.fingerprint
+             AND removal.fleet_since_ms >= fleet_counted_device_keys.fleet_since_ms)",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE fleet_counted_device_keys SET state = 'unreconciled', restored_at_ms = ?1
+         WHERE state != 'not_counting'",
+        [restored_at_ms],
+    )?;
+    Ok(())
+}
+
+fn desktop_key(conn: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
+    conn.query_row(
+        "SELECT public_key FROM fleet_desktop_key WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn registered_key(
+    conn: &Connection,
+    device: &DeviceObservation,
+) -> rusqlite::Result<Option<Vec<u8>>> {
+    let key: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT approval_pub FROM secret_phone_keys WHERE fingerprint = ?1 AND pairing_id = ?2",
+            params![device.device_fingerprint, device.pairing_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(key.filter(|key| fingerprint(key) == device.approval_key_fingerprint))
+}
+
+fn read_counted(conn: &Connection) -> rusqlite::Result<Vec<CountedKey>> {
+    let mut stmt = conn.prepare(
+        "SELECT fingerprint, public_key, fleet_since_ms, is_local, state, restored_at_ms \
+         FROM fleet_counted_device_keys WHERE state != 'not_counting' ORDER BY fingerprint",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let state = match row.get_ref(4)?.as_str()? {
+            "counting" => CountingState::Counting,
+            "unreconciled" => CountingState::Unreconciled(get_sql_uint(row, 5)?),
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(CountedKey {
+            fingerprint: row.get(0)?,
+            public_key: row.get(1)?,
+            fleet_since_ms: get_sql_uint(row, 2)?,
+            is_local: row.get(3)?,
+            state,
+        })
+    })?;
+    rows.collect()
+}
+
+fn retire(conn: &Connection, key: &CountedKey, removed_at_ms: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO fleet_approver_key_removals (fingerprint, public_key, fleet_since_ms, removed_at_ms) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(fingerprint) DO UPDATE SET \
+           fleet_since_ms = MAX(fleet_since_ms, excluded.fleet_since_ms), \
+           removed_at_ms = MAX(removed_at_ms, excluded.removed_at_ms)",
+        params![key.fingerprint, key.public_key, sql_i64(key.fleet_since_ms)?, sql_i64(removed_at_ms)?],
+    )?;
+    conn.execute(
+        "UPDATE fleet_counted_device_keys SET state = 'not_counting', restored_at_ms = NULL WHERE fingerprint = ?1",
+        [&key.fingerprint],
+    )?;
+    Ok(())
+}
+
+fn register_desktop(conn: &Connection, public_key: &[u8]) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO fleet_desktop_key (singleton, public_key) VALUES (1, ?1) \
+         ON CONFLICT(singleton) DO UPDATE SET public_key = excluded.public_key",
+        [public_key],
+    )?;
+    Ok(())
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Replace the set of listed peer key versions after a successful read,
+    /// retaining when each version was first seen.
+    pub fn reconcile_peer_keys(&self, versions: &[PeerKey]) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "UPDATE fleet_peer_key_versions SET listed = 0 WHERE listed = 1",
+            [],
+        )?;
+        for key in versions {
+            self.tx.execute(
+                "INSERT INTO fleet_peer_key_versions (box_id, public_key, first_seen_at_ms, listed) \
+                 VALUES (?1, ?2, ?3, 1) ON CONFLICT(box_id, public_key) DO UPDATE SET listed = 1",
+                params![key.box_id, key.public_key.as_slice(), sql_i64(key.first_seen_at_ms)?],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn listed_peer_keys(&self) -> rusqlite::Result<Vec<PeerKey>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT box_id, public_key, first_seen_at_ms FROM fleet_peer_key_versions \
+             WHERE listed = 1 ORDER BY box_id, first_seen_at_ms, public_key",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PeerKey {
+                box_id: row.get(0)?,
+                public_key: row.get(1)?,
+                first_seen_at_ms: get_sql_uint(row, 2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn removed_keys(&self) -> rusqlite::Result<BTreeMap<String, RemovedKey>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT fingerprint, public_key, fleet_since_ms, removed_at_ms FROM fleet_approver_key_removals",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                RemovedKey {
+                    public_key: row.get(1)?,
+                    fleet_since_ms: get_sql_uint(row, 2)?,
+                    removed_at_ms: get_sql_uint(row, 3)?,
+                },
+            ))
+        })?;
+        rows.collect()
+    }
+
+    /// Use only after a successful read. Only an observed absence writes a
+    /// restore-time removal, and a key counts now only after its latest removal time.
+    pub fn reconcile_devices(
+        &self,
+        snapshot: &DeviceSnapshot,
+        observed_at_ms: u64,
+    ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
+        let mut candidates = BTreeMap::new();
+        for device in snapshot
+            .devices
+            .iter()
+            .filter(|device| device.fleet_records)
+        {
+            let public_key = registered_key(self.tx, device)?;
+            let candidate = candidates
+                .entry(device.approval_key_fingerprint.clone())
+                .or_insert(Candidate {
+                    public_key: None,
+                    fleet_since_ms: device.fleet_since_ms,
+                    is_local: false,
+                });
+            // If multiple rows name a key, only a registered row can supply its counting time.
+            if public_key.is_some()
+                && (candidate.public_key.is_none()
+                    || device.fleet_since_ms > candidate.fleet_since_ms)
+            {
+                candidate.public_key = public_key;
+                candidate.fleet_since_ms = device.fleet_since_ms;
+            }
+        }
+        let previous = read_counted(self.tx)?;
+        if let Some(local) = &snapshot.self_app {
+            let mut registered = desktop_key(self.tx)?;
+            if registered.is_none() {
+                if let Some(saved) = previous.iter().find(|saved| {
+                    saved.is_local
+                        && matches!(saved.state, CountingState::Unreconciled(_))
+                        && saved.fingerprint == local.approval_key_fingerprint
+                }) {
+                    register_desktop(self.tx, &saved.public_key)?;
+                    registered = Some(saved.public_key.clone());
+                }
+            }
+            let public_key =
+                registered.filter(|key| fingerprint(key) == local.approval_key_fingerprint);
+            candidates.insert(
+                local.approval_key_fingerprint.clone(),
+                Candidate {
+                    public_key,
+                    fleet_since_ms: local.fleet_since_ms,
+                    is_local: true,
+                },
+            );
+        }
+
+        let mut removals = self.removed_keys()?;
+        let qualifies = |fingerprint: &str, candidate: &Candidate| {
+            candidate.public_key.is_some()
+                && removals
+                    .get(fingerprint)
+                    .is_none_or(|removal| candidate.fleet_since_ms > removal.removed_at_ms)
+        };
+        let mut retired = false;
+        for key in previous {
+            let listed = candidates.get(&key.fingerprint);
+            let removal_time = match key.state {
+                CountingState::Counting
+                    if !listed.is_some_and(|candidate| qualifies(&key.fingerprint, candidate)) =>
+                {
+                    observed_at_ms
+                }
+                CountingState::Unreconciled(restored_at_ms) if listed.is_none() => restored_at_ms,
+                _ => continue,
+            };
+            retire(self.tx, &key, removal_time)?;
+            retired = true;
+        }
+        if retired {
+            removals = self.removed_keys()?;
+        }
+
+        let mut book = BTreeMap::new();
+        for (fingerprint, candidate) in candidates {
+            let Some(public_key) = candidate.public_key else {
+                continue;
+            };
+            let removed_after = removals.get(&fingerprint).map(|key| key.removed_at_ms);
+            if removed_after.is_some_and(|removed| candidate.fleet_since_ms <= removed) {
+                continue;
+            }
+            self.tx.execute(
+                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state) \
+                 VALUES (?1, ?2, ?3, ?4, 'counting') ON CONFLICT(fingerprint) DO UPDATE SET \
+                   fleet_since_ms = MAX(fleet_since_ms, excluded.fleet_since_ms), is_local = excluded.is_local, \
+                   state = 'counting', restored_at_ms = NULL \
+                 WHERE state != 'counting' OR fleet_since_ms < excluded.fleet_since_ms OR is_local != excluded.is_local",
+                params![fingerprint, public_key, sql_i64(candidate.fleet_since_ms)?, candidate.is_local],
+            )?;
+            book.insert(
+                fingerprint,
+                DeviceKey {
+                    public_key,
+                    registered_at_ms: candidate.fleet_since_ms,
+                    removed_after,
+                },
+            );
+        }
+        for (fingerprint, removed) in removals {
+            book.entry(fingerprint).or_insert(DeviceKey {
+                public_key: removed.public_key,
+                registered_at_ms: removed.fleet_since_ms,
+                removed_after: Some(removed.removed_at_ms),
+            });
+        }
+        Ok(book)
+    }
+
+    #[allow(
+        dead_code,
+        reason = "the item 8 desktop-key slice calls this inside its proof and audit transaction"
+    )]
+    pub(crate) fn set_desktop_key(&self, key: Option<&[u8]>, now_ms: u64) -> rusqlite::Result<()> {
+        if let Some(previous) = desktop_key(self.tx)? {
+            if Some(previous.as_slice()) == key {
+                return Ok(());
+            }
+            let previous = fingerprint(&previous);
+            if let Some(counted) = read_counted(self.tx)?.into_iter().find(|key| {
+                key.is_local && key.state == CountingState::Counting && key.fingerprint == previous
+            }) {
+                retire(self.tx, &counted, now_ms)?;
+            }
+        }
+        match key {
+            Some(key) => register_desktop(self.tx, key),
+            None => {
+                self.tx.execute("DELETE FROM fleet_desktop_key", [])?;
+                Ok(())
+            }
+        }
+    }
+}

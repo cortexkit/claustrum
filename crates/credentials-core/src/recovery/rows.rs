@@ -299,6 +299,11 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         }
     }
 
+    pub(crate) fn reset_fleet_records(&self, restored_at_ms: i64) -> Result<(), RecoveryRowError> {
+        crate::store::fleet_records::discard_for_recovery(self.tx, restored_at_ms)?;
+        Ok(())
+    }
+
     /// Stage a create, replace or import before publishing its master-key wrap.
     pub fn stage_pending(
         &self,

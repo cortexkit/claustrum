@@ -1,4 +1,10 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 
 use super::{lifecycle::REPORT, *};
 use crate::{
@@ -10,8 +16,11 @@ use credentials_core::{
     audit::{AuditCtx, AuditOp},
     fleet_record_guard::ResultState,
     store::fleet_records::RecordKey,
-    EncryptedStore,
+    test_support::fleet_records as fixtures,
+    CredentialKind, EncryptedStore, MasterKey, RefreshEngine, VaultRecord,
 };
+use p256::ecdsa::SigningKey;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
@@ -39,6 +48,159 @@ fn revoke(index: u64, issuer: &str) -> (RecordKey, Value) {
         RecordKey { id, digest },
         json!({"container_b64url":URL_SAFE_NO_PAD.encode(bytes)}),
     )
+}
+
+fn params(bytes: &[u8]) -> Value {
+    json!({"container_b64url": URL_SAFE_NO_PAD.encode(bytes)})
+}
+
+async fn deliver(surface: &Arc<ReadSurface>, params: &Value) {
+    assert_eq!(
+        GuardOp::Deliver.run(surface, None, params).await.unwrap(),
+        Some(json!({}))
+    );
+}
+
+fn open_carrier(seed: u8, path: &Path) -> Arc<ReadSurface> {
+    use crate::limiter::{Caps, FetchLimiter};
+    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+
+    let descriptor = StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_str().unwrap().into(),
+        },
+    };
+    let db = open_sqlite(&descriptor).unwrap();
+    let store = Arc::new(EncryptedStore::open(db, MasterKey::from_bytes([seed; 32])).unwrap());
+    let engine = Arc::new(RefreshEngine::new(
+        store,
+        vec![],
+        Arc::new(crate::test_support::NoHttp),
+    ));
+    ready_surface(Arc::new(ReadSurface::new(
+        engine,
+        FetchLimiter::new(Caps::default()),
+    )))
+}
+
+const BOT_CREDENTIAL: &str = "github_app:demo";
+
+fn install_bot(store: &EncryptedStore, path: &Path) {
+    store
+        .create(
+            BOT_CREDENTIAL,
+            &VaultRecord::new_static(CredentialKind::SigningKey, "test", vec![8; 32], None),
+        )
+        .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
+            github_app_slug = 'demo', github_app_created_at_ms = 0 WHERE credential_id = ?1",
+            [BOT_CREDENTIAL],
+        )
+        .unwrap(),
+        1
+    );
+}
+
+fn phone_row(path: &Path, fingerprint_id: u8, key: &SigningKey) -> Value {
+    let device = format!("{fingerprint_id:032x}");
+    let public = key.verifying_key().to_encoded_point(false);
+    let bytes = public.as_bytes();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute(
+        "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
+         VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
+        rusqlite::params![device, bytes],
+    ).unwrap();
+    json!({"fingerprint":device,"pairing_id":"fixture-pairing","class":"phone","approval_key_source":"self",
+        "approval_key_fingerprint":fingerprint(bytes),"fleet_records":true,"fleet_since_ms":1})
+}
+
+fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
+    let hex: String = pair
+        .public_key()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    json!({"peers":[{"fingerprint":PEER,"class":"computer","machine_id":PEER,
+        "key_record":{"keys":{"fleet_record_ed25519":{"version":"1","pub":hex}}}}]})
+}
+
+struct CarrierStub {
+    devices: Arc<Mutex<Value>>,
+    peers: Arc<Mutex<Value>>,
+    reports: mpsc::UnboundedReceiver<Value>,
+}
+
+impl CarrierStub {
+    fn attach(surface: &Arc<ReadSurface>, devices: Value, peers: Value, fail_first: bool) -> Self {
+        let (send, reports) = mpsc::unbounded_channel();
+        let devices = Arc::new(Mutex::new(devices));
+        let peers = Arc::new(Mutex::new(peers));
+        let reply_devices = Arc::clone(&devices);
+        let reply_peers = Arc::clone(&peers);
+        let fail = std::sync::atomic::AtomicBool::new(fail_first);
+        assert!(surface
+            .fleet_carrier
+            .stub
+            .set(Arc::new(move |call| {
+                let reply = match call.request["method"].as_str().unwrap() {
+                    keybook::DEVICES => reply_devices.lock().unwrap().clone(),
+                    keybook::PEERS => reply_peers.lock().unwrap().clone(),
+                    REPORT => {
+                        // Report tasks can still finish as the test closes its receiver.
+                        let _ = send.send(call.request["params"].clone());
+                        if fail.swap(false, Ordering::SeqCst) {
+                            json!({"queued":false})
+                        } else {
+                            json!({"queued":true})
+                        }
+                    }
+                    _ => panic!("unexpected method"),
+                };
+                Box::pin(std::future::ready(Some(reply)))
+            }))
+            .is_ok());
+        Self {
+            devices,
+            peers,
+            reports,
+        }
+    }
+
+    async fn report(&mut self, key: &RecordKey, seq: u64, state: &str, reason: Option<&str>) {
+        let actual = tokio::time::timeout(Duration::from_secs(8), self.reports.recv())
+            .await
+            .expect("carrier did not send the expected report")
+            .unwrap();
+        let mut expected =
+            json!({"record_id":key.id,"record_digest":key.digest,"state":state,"seq":seq});
+        if let Some(reason) = reason {
+            expected["reason"] = json!(reason);
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
+fn carrier_timer(
+    surface: &Arc<ReadSurface>,
+    retry: Duration,
+) -> (tokio::sync::watch::Sender<()>, crate::AbortOnDrop) {
+    let (quiescent, writes) = tokio::sync::watch::channel(());
+    let started = now_ms();
+    let run = Carrier::run(Arc::clone(surface), None, retry, writes, started);
+    let task = if let Ok(clock) = TEST_NOW_MS.try_with(Arc::clone) {
+        tokio::spawn(TEST_NOW_MS.scope(clock, run))
+    } else {
+        tokio::spawn(run)
+    };
+    (quiescent, crate::AbortOnDrop(task))
 }
 
 fn ready_surface(surface: Arc<ReadSurface>) -> Arc<ReadSurface> {
@@ -434,6 +596,8 @@ fn fleet_guard_container_length_matches_the_carrier_bound() {
 
 #[test]
 fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
+    // paired-devices-v4 supplies the read replies; local-approval-key-v1 supplies
+    // the matching public key. Neither contains a signed fleet record.
     let (surface, _, store, db, _root) = scoped_rig_with_db(233);
     let surface = ready_surface(surface);
     let guard = surface.fleet_record_guard().unwrap();
@@ -469,7 +633,12 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
             "{name}"
         );
     }
-    assert!(read(&listed, &peers, 110).is_some());
+    let approval_fingerprint = row["approval_key_fingerprint"].as_str().unwrap();
+    let unknown = read(&listed, &peers, 110).unwrap();
+    assert_eq!(
+        fixtures::device_history(&unknown, approval_fingerprint),
+        None
+    );
     assert_eq!(
         counted(),
         0,
@@ -495,7 +664,11 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
     let not_listed = json!({"devices":[desktop["device_after_permission_removed"]]});
     assert!(read(&not_listed, &peers, 111).is_some());
     assert_eq!(counted(), 0, "a registered key still needs the fleet flag");
-    assert!(read(&listed, &peers, 112).is_some());
+    let counted_book = read(&listed, &peers, 112).unwrap();
+    assert_eq!(
+        fixtures::device_history(&counted_book, approval_fingerprint),
+        Some((100, None))
+    );
     assert_eq!(counted(), 1);
 
     let mut malformed = listed.clone();
@@ -507,7 +680,11 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
     assert_eq!(removals(&store), 0);
     assert_eq!(counted(), 1);
     assert!(read(&not_listed, &peers, 118).is_some());
-    assert!(read(&not_listed, &peers, 119).is_some());
+    let removed_book = read(&not_listed, &peers, 119).unwrap();
+    assert_eq!(
+        fixtures::device_history(&removed_book, approval_fingerprint),
+        Some((100, Some(118)))
+    );
     let removed = store
         .with_fleet_record_transaction(|tx| tx.removed_keys())
         .unwrap();
@@ -727,4 +904,282 @@ async fn fleet_guard_retries_failed_callosum_reports_with_fresh_reads_and_new_se
     .unwrap();
     assert_eq!(second_report, expected(2));
     drop(timer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
+    use std::sync::atomic::AtomicU64;
+
+    let clock = Arc::new(AtomicU64::new(100));
+    TEST_NOW_MS
+        .scope(Arc::clone(&clock), async {
+            let (surface, _, store, db, _root) = scoped_rig_with_db(237);
+            let surface = ready_surface(surface);
+            store.fleet_name_current(FLEET).unwrap();
+            install_bot(&store, &db);
+            let first = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+            let second = SigningKey::from_bytes((&[6; 32]).into()).unwrap();
+            let first_phone = phone_row(&db, 1, &first);
+            let second_phone = phone_row(&db, 2, &second);
+            let mut stub = CarrierStub::attach(
+                &surface,
+                json!({"devices":[first_phone]}),
+                json!({"peers":[]}),
+                false,
+            );
+            let mut expiring = fixtures::grant_input(format!("{:032x}", 1), MACHINE);
+            expiring.expires_at_ms = Some(110);
+            let (expiring, bytes) = fixtures::device_grant(expiring, FLEET, 90, 150, &first);
+            deliver(&surface, &params(&bytes)).await;
+            stub.report(&expiring, 1, "applied", None).await;
+            let (late, bytes) = fixtures::device_grant(
+                fixtures::grant_input(format!("{:032x}", 2), MACHINE),
+                FLEET,
+                91,
+                120,
+                &second,
+            );
+            deliver(&surface, &params(&bytes)).await;
+            stub.report(&late, 2, "waiting", Some("signer_unknown"))
+                .await;
+
+            let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(60));
+            clock.store(110, Ordering::SeqCst);
+            tokio::time::advance(Duration::from_millis(10)).await;
+            stub.report(&expiring, 3, "expired", None).await;
+            assert_eq!(
+                store
+                    .fleet_held_record(&late)
+                    .unwrap()
+                    .unwrap()
+                    .answer
+                    .reason
+                    .as_deref(),
+                Some("signer_unknown")
+            );
+
+            stub.devices.lock().unwrap()["devices"]
+                .as_array_mut()
+                .unwrap()
+                .push(second_phone);
+            clock.store(121, Ordering::SeqCst);
+            tokio::time::advance(Duration::from_millis(11)).await;
+            stub.report(&late, 4, "refused", Some("window_ended")).await;
+            assert_eq!(
+                store
+                    .fleet_held_record(&late)
+                    .unwrap()
+                    .unwrap()
+                    .answer
+                    .reason
+                    .as_deref(),
+                Some("window_ended")
+            );
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_carrier_retry_reports_the_new_answer_not_the_failed_one() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(238);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let signer = SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+    let phone = phone_row(&db, 1, &signer);
+    let mut stub = CarrierStub::attach(
+        &surface,
+        json!({"devices":[phone]}),
+        json!({"peers":[]}),
+        true,
+    );
+    let now = now_ms();
+    let (key, bytes) = fixtures::device_grant(
+        fixtures::grant_input(format!("{:032x}", 1), MACHINE),
+        FLEET,
+        now,
+        now + 60_000,
+        &signer,
+    );
+    deliver(&surface, &params(&bytes)).await;
+    stub.report(&key, 1, "applied", None).await;
+    store.invalidate(BOT_CREDENTIAL).unwrap();
+
+    let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
+    stub.report(&key, 2, "refused", Some("subject_unknown"))
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_waiting_revoke_uses_new_peer_read_on_retry_and_on_restart() {
+    use credentials_core::fleet_record_guard::Recheck;
+
+    for restart in [false, true] {
+        let seed = 239;
+        let (surface, _, store, db, _root) = scoped_rig_with_db(seed);
+        let surface = ready_surface(surface);
+        store.fleet_name_current(FLEET).unwrap();
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let mut stub =
+            CarrierStub::attach(&surface, json!({"devices":[]}), json!({"peers":[]}), false);
+        let (key, bytes) = fixtures::signed_peer_revoke(
+            format!("{:032x}", 1),
+            FLEET,
+            PEER,
+            format!("{:032x}", 2),
+            now_ms(),
+            &pair,
+        );
+        deliver(&surface, &params(&bytes)).await;
+        stub.report(&key, 1, "waiting", Some("signer_unknown"))
+            .await;
+
+        if restart {
+            drop(surface);
+            drop(store);
+            let surface = open_carrier(seed, &db);
+            let mut stub =
+                CarrierStub::attach(&surface, json!({"devices":[]}), peer_snapshot(&pair), false);
+            assert!(
+                surface
+                    .fleet_carrier
+                    .recheck(&surface, None, Recheck::Startup)
+                    .await
+            );
+            stub.report(&key, 1, "applied", None).await;
+            assert_eq!(
+                surface
+                    .store()
+                    .fleet_held_record(&key)
+                    .unwrap()
+                    .unwrap()
+                    .answer
+                    .state,
+                ResultState::Applied
+            );
+        } else {
+            *stub.peers.lock().unwrap() = peer_snapshot(&pair);
+            let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
+            stub.report(&key, 2, "applied", None).await;
+            assert_eq!(
+                store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+                ResultState::Applied
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_pages_mixed_records_and_continues_the_cursor_after_restart() {
+    let now = now_ms();
+    let deliver_until = now + 86_400_000;
+    let seed = 240;
+    let (surface, _, store, db, _root) = scoped_rig_with_db(seed);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let signer = SigningKey::from_bytes((&[8; 32]).into()).unwrap();
+    let unlisted = SigningKey::from_bytes((&[9; 32]).into()).unwrap();
+    let peer = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+    let phone = phone_row(&db, 1, &signer);
+    let mut stub = CarrierStub::attach(
+        &surface,
+        json!({"devices":[phone]}),
+        peer_snapshot(&peer),
+        false,
+    );
+    let mut expected = Vec::new();
+    let grant = |n, end, signer| {
+        fixtures::device_grant(
+            fixtures::grant_input(format!("{n:032x}"), MACHINE),
+            FLEET,
+            now - 2,
+            end,
+            signer,
+        )
+    };
+    for n in 10..72 {
+        let (_, bytes) = fixtures::signed_peer_revoke(
+            format!("{n:032x}"),
+            FLEET,
+            PEER,
+            format!("{:032x}", 9),
+            now,
+            &peer,
+        );
+        let params = params(&bytes);
+        deliver(&surface, &params).await;
+        expected.push(params["container_b64url"].clone());
+    }
+    for (n, end, signer, included, state) in [
+        (1, deliver_until, &signer, true, ResultState::Applied),
+        (2, now - 1, &signer, false, ResultState::Refused),
+        (3, deliver_until, &unlisted, true, ResultState::Waiting),
+        (4, deliver_until, &signer, true, ResultState::Applied),
+    ] {
+        let (key, bytes) = grant(n, end, signer);
+        let params = params(&bytes);
+        deliver(&surface, &params).await;
+        assert_eq!(
+            store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+            state
+        );
+        if included {
+            expected.push(params["container_b64url"].clone());
+        }
+    }
+    let (revoke_key, bytes) = fixtures::signed_peer_revoke(
+        format!("{:032x}", 5),
+        FLEET,
+        PEER,
+        format!("{:032x}", 4),
+        now,
+        &peer,
+    );
+    let revoke_params = params(&bytes);
+    deliver(&surface, &revoke_params).await;
+    expected.push(revoke_params["container_b64url"].clone());
+    let (removed_key, _) = grant(4, deliver_until, &signer);
+    assert_eq!(
+        store
+            .fleet_held_record(&removed_key)
+            .unwrap()
+            .unwrap()
+            .answer
+            .state,
+        ResultState::Removed
+    );
+    assert_eq!(
+        store
+            .fleet_held_record(&revoke_key)
+            .unwrap()
+            .unwrap()
+            .answer
+            .state,
+        ResultState::Applied
+    );
+
+    let first = GuardOp::Held
+        .run(&surface, None, &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first["containers_b64url"], json!(expected[..64]));
+    // Let every outbound report finish so it releases its reference to the store.
+    // The final revoke reports both itself and the grant it removed.
+    for _ in 0..expected.len() + 2 {
+        tokio::time::timeout(Duration::from_secs(8), stub.reports.recv())
+            .await
+            .expect("carrier did not finish its reports")
+            .unwrap();
+    }
+    drop(surface);
+    drop(store);
+    let reopened = open_carrier(seed, &db);
+    let last = GuardOp::Held
+        .run(&reopened, None, &json!({"cursor":first["next_cursor"]}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last, json!({"containers_b64url":expected[64..]}));
 }

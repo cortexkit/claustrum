@@ -1,0 +1,141 @@
+//! Signed fleet-record fixtures for tests in the vault and its carrier.
+
+use cingulate_grant::{
+    Action, Decision, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput,
+    Subject, SubjectKind,
+};
+use cortexkit_fleet_records::{self as records, Cancel, Computers, KeyBook, Record, Signer};
+use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
+use ring::signature::Ed25519KeyPair;
+use serde_json::Value;
+
+use crate::store::fleet_records::RecordKey;
+
+pub fn device_history(book: &impl KeyBook, fingerprint: &str) -> Option<(u64, Option<u64>)> {
+    book.device(fingerprint)
+        .map(|key| (key.registered_at_ms, key.removed_after))
+}
+
+pub fn action(id: &str, version: &str) -> Action {
+    let document: Value = serde_json::from_slice(if version == "v1" {
+        include_bytes!("../../../../test-vectors/github-vocabulary-v1/github-vocabulary.json")
+    } else {
+        include_bytes!("../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json")
+    })
+    .unwrap();
+    let action = document["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap();
+    Action {
+        id: id.into(),
+        definition_digest: action["definition_digest"].as_str().unwrap().into(),
+        label: action["label"].as_str().unwrap().into(),
+        effect: match action["effect"].as_str().unwrap() {
+            "read" => Effect::Read,
+            "change" => Effect::Change,
+            "send" => Effect::Send,
+            _ => panic!(),
+        },
+    }
+}
+
+pub fn grant_input(grant_id: String, machine: &str) -> GrantInput {
+    GrantInput {
+        grant_id,
+        issuer: "claustrum".into(),
+        decision: Decision::Use,
+        rows: vec![RowInput {
+            holder: Holder::Agent {
+                agent_id: "agent_example_a".into(),
+            },
+            subject: Subject {
+                kind: SubjectKind::Bot,
+                id: "github_app:20418".into(),
+            },
+            resource: Some(Resource {
+                kind: ResourceKind::Repository,
+                key: "github:example-org/demo".into(),
+                label: "example-org/demo".into(),
+            }),
+            actions: vec![action("github.actions.job_log", "v1")],
+        }],
+        computers: vec![machine.into()],
+        expires_at_ms: None,
+        replaces: Vec::new(),
+    }
+}
+
+pub fn grant(input: GrantInput, fleet_id: &str, issued: u64, until: u64) -> (Record, Vec<u8>) {
+    let payload = GrantPayload::encode(input.clone(), issued as i64).unwrap();
+    (
+        Record::Grant(records::Grant {
+            id: input.grant_id,
+            fleet_id: fleet_id.into(),
+            issuer: input.issuer,
+            computers: Computers::Listed(input.computers),
+            payload_digest: payload.payload_digest(),
+            issued_at_ms: issued,
+            deliver_until_ms: until,
+        }),
+        payload.canonical_bytes().to_vec(),
+    )
+}
+
+pub fn signed(
+    record: &Record,
+    payload: Option<&[u8]>,
+    signer: &Signer,
+    key: &SigningKey,
+) -> Vec<u8> {
+    let signature: Signature = key.sign(&records::signing_input(record, signer));
+    records::encode_container(record, signer, signature.to_der().as_bytes(), payload).unwrap()
+}
+
+pub fn device_grant(
+    input: GrantInput,
+    fleet: &str,
+    issued: u64,
+    until: u64,
+    key: &SigningKey,
+) -> (RecordKey, Vec<u8>) {
+    let id = input.grant_id.clone();
+    let (record, payload) = grant(input, fleet, issued, until);
+    let signer = Signer::Device {
+        fingerprint: records::fingerprint(key.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    let bytes = signed(&record, Some(&payload), &signer, key);
+    let digest = records::fingerprint(&record.canonical_bytes().unwrap());
+    (RecordKey { id, digest }, bytes)
+}
+
+pub fn signed_peer_revoke(
+    id: String,
+    fleet_id: &str,
+    box_id: &str,
+    grant_id: String,
+    issued_at_ms: u64,
+    pair: &Ed25519KeyPair,
+) -> (RecordKey, Vec<u8>) {
+    let record = Record::Revoke(records::Revoke {
+        id: id.clone(),
+        fleet_id: fleet_id.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        issued_at_ms,
+        cancels: vec![Cancel::Grant {
+            grant_id,
+            row_key: None,
+            action_id: None,
+        }],
+    });
+    let signer = Signer::Computer {
+        box_id: box_id.into(),
+    };
+    let signature = pair.sign(&records::signing_input(&record, &signer));
+    let bytes = records::encode_container(&record, &signer, signature.as_ref(), None).unwrap();
+    let digest = records::fingerprint(&record.canonical_bytes().unwrap());
+    (RecordKey { id, digest }, bytes)
+}

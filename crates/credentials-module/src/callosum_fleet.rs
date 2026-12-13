@@ -98,7 +98,17 @@ struct DesktopKeyParams<'a> {
 
 const CALL_BUDGET: Duration = crate::federation::CONSUMER_FACING_DEADLINE;
 
+#[cfg(test)]
+tokio::task_local! {
+    // Let paused carrier timer tests advance wall-clock deadlines without sleeping.
+    static TEST_NOW_MS: Arc<std::sync::atomic::AtomicU64>;
+}
+
 pub(crate) fn now_ms() -> u64 {
+    #[cfg(test)]
+    if let Ok(now) = TEST_NOW_MS.try_with(|now| now.load(std::sync::atomic::Ordering::Relaxed)) {
+        return now;
+    }
     crate::read_surface::now_ms().max(0) as u64
 }
 

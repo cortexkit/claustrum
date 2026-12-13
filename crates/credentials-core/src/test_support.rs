@@ -1,5 +1,7 @@
 pub use claustrum_providers::test_support::TestTempDir;
 
+pub mod fleet_records;
+
 /// Park a real Windows CLI with its database handle still open. The parent test
 /// waits for the ready line before starting a competing operation, then releases
 /// the process through stdin. No timing assumption is needed to establish overlap.

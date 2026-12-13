@@ -1051,6 +1051,35 @@ async fn d_id_login_encodes_dashboard_pair_once_for_probe_and_storage() {
 }
 
 #[tokio::test]
+async fn an_empty_key_is_refused_before_the_provider_probe() {
+    for key in ["", "   "] {
+        let rig = rig(TestHooks {
+            // Panics on any provider I/O, so reaching the terminal event below
+            // proves no request carrying the key was made.
+            transport: Some(Arc::new(NoOutbound)),
+            ..TestHooks::default()
+        });
+        bind_desktop(&rig).await;
+        // The Google API-key row keeps a real probe; an unvalidated row would reach
+        // the store instead of the network and prove nothing about the probe.
+        let started = start_key(&rig).await;
+        assert_eq!(started["mode"], "key");
+        let mut watch = watch_waiting(&rig, id(&started), 53).await;
+        assert_eq!(
+            call(
+                &rig,
+                "login.complete",
+                json!({"session": id(&started), "key": key})
+            )
+            .await,
+            json!({})
+        );
+        watch_event(&mut watch, 53, failure("key_rejected")).await;
+        watch_end(&mut watch, 53).await;
+    }
+}
+
+#[tokio::test]
 async fn key_check_failures_and_warnings_are_closed_and_never_echo_diagnostics() {
     let mut device = DeviceRig::new().await;
     let before = audit_count(&device.rig);

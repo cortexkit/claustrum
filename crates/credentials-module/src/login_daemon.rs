@@ -1720,6 +1720,12 @@ async fn prepare_record(
             let key = row
                 .key_for_storage(secret.expose())
                 .map_err(|_| "key_rejected")?;
+            // The D-ID pair rule above already refuses empty input. A pasted key that
+            // is empty or only whitespace must not reach the probe below: refuse it
+            // here, before any request carrying it is made.
+            if key.trim().is_empty() {
+                return Err("key_rejected");
+            }
             if matches!(row.validation, KeyValidation::Unvalidated { .. }) {
                 notes.push("key_unvalidated");
             } else {

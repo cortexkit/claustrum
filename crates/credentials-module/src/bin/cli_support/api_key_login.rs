@@ -5,6 +5,13 @@ use credentials_core::refresh_adapters::HttpTransport;
 
 pub use super::login_shared::{check_account_id, ValidationOutcome};
 
+/// The store's own refusal for a zero-byte non-OAuth payload (`seal_record` seals no
+/// empty payload). The pre-network empty-key refusals reuse this exact refusal so an
+/// empty key reads the same before any request as it would had the store sealed it.
+pub fn empty_payload_refusal() -> super::StoreOpError {
+    super::StoreOpError::Encode("non-OAuth credential payload must not be empty".into())
+}
+
 /// The whole login-time check for `row`: the account id first, then the key probe.
 ///
 /// The account-id check runs before the probe so that a malformed account id is
@@ -17,6 +24,12 @@ pub async fn check_login_key(
     account_id: Option<&str>,
 ) -> Result<ValidationOutcome, String> {
     check_account_id(row, account_id)?;
+    // An empty key would otherwise be sent to the provider's online check and only
+    // fail there. Refuse it first with the store's own zero-byte refusal, before any
+    // request carrying it is made.
+    if key.trim().is_empty() {
+        return Err(empty_payload_refusal().to_string());
+    }
     Ok(validate_key(transport, row, key, account_id).await)
 }
 
@@ -1025,6 +1038,31 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_whitespace_key_is_refused_before_any_request() {
+        let row = credentials_core::catalog::api_key_provider("fal").unwrap();
+        assert!(
+            matches!(row.validation, KeyValidation::GetEndpoint { .. }),
+            "the fal row must keep a probe, or this test proves nothing"
+        );
+        for key in ["", "   ", " \t\n "] {
+            // A success is queued so that, if the check ever let this key through,
+            // the probe would answer "valid" and the failure below would name the
+            // accepted key, rather than the transport panicking for want of a response.
+            let transport = FixtureTransport::ok(200, "{}");
+            let refused = check_login_key(&transport, row, key, None).await;
+            let Err(message) = refused else {
+                panic!("accepted an empty key {key:?}");
+            };
+            // The early refusal reuses the store's own zero-byte refusal.
+            assert_eq!(message, empty_payload_refusal().to_string(), "{key:?}");
+            assert!(
+                transport.requests().is_empty(),
+                "a request was sent for {key:?}"
+            );
+        }
     }
 
     #[tokio::test]

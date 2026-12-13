@@ -1036,6 +1036,13 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         let key = p
             .key_for_storage(&key)
             .map_err(|message| CliError::Usage(message.into()))?;
+        // The D-ID pair rule above already refuses empty input with its own message.
+        // A pasted key that is empty or only whitespace must not reach the online
+        // check below: refuse it first with the store's own zero-byte refusal, the
+        // same refusal (and exit code) the store would return had it sealed the key.
+        if key.trim().is_empty() {
+            return Err(CliError::Store(api_key_login::empty_payload_refusal()));
+        }
 
         if !matches!(
             p.validation,

@@ -22,6 +22,14 @@ fn basic_pair_entry_rejects_empty_parts_and_control_characters() {
     ] {
         assert!(row.key_for_storage(input).is_err());
     }
+    // An empty or whitespace-only paste is already refused here with the pair
+    // message, so the login paths must keep that message for this row.
+    for input in ["", "   ", " \t\n "] {
+        assert_eq!(
+            row.key_for_storage(input),
+            Err("Paste the API key as username:password.")
+        );
+    }
     // Surrounding whitespace, such as a pasted line's newline, is trimmed before encoding.
     assert_eq!(
         row.key_for_storage("user:password\n").unwrap(),

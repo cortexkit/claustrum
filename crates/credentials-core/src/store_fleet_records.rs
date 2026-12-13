@@ -96,6 +96,31 @@ impl EncryptedStore {
             .with_conn(|conn| held(conn, key))
             .map_err(Into::into)
     }
+
+    /// Page committed containers in insertion order. The cursor survives a
+    /// restart and never depends on which other records still occupy the page.
+    pub fn fleet_held_container_page(
+        &self,
+        after: i64,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<(i64, Vec<u8>)>, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let mut query = conn.prepare(
+                    "SELECT c.delivery_order, c.container FROM fleet_record_containers c
+                 JOIN fleet_held_records r USING (record_id, record_digest)
+                 WHERE c.delivery_order > ?1
+                   AND (r.deliver_until_ms IS NULL OR r.deliver_until_ms >= ?2)
+                 ORDER BY c.delivery_order LIMIT ?3",
+                )?;
+                let rows = query.query_map(params![after, sql_i64(now_ms)?, limit], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+                rows.collect()
+            })
+            .map_err(Into::into)
+    }
 }
 
 const HELD_SELECT: &str = "SELECT record_id, record_digest, kind, fleet_id, deliver_until_ms, \

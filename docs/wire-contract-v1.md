@@ -7571,6 +7571,124 @@ and a stale master key is `vault_locked`. A store failure is `store_error`
 the `sign` audit row with actor `reserved:callosum` and the SHA-256 of the exact
 signed bytes. A failed append returns `store_error` and produces no signature.
 
+### Fleet record guard (`fleet-guard/v1`)
+
+The vault declares `role_declarations["fleet-guard/v1"]` as
+`{"kinds":["fleet-revoke/v1"]}`. This tells Connected Devices which kinds to
+route to the guard. The vault does not advertise settings or grants. If Callosum
+explicitly delivers a grant, the guard can evaluate it, but grants in the guard's
+store do not issue credentials. Only the local `reserved:callosum` principal can
+call these methods; other callers,
+including federated members and epoch sealers, get `not_found` before parameter
+decoding. All three methods require a parameter object. Missing required fields,
+unknown fields or fields with the wrong type return `invalid_params`.
+
+| Method | Parameters | Successful reply |
+|---|---|---|
+| `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 139,720 characters. Delivery is at least once. |
+| `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
+| `fleet.records_caught_up` | `{through}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). The vault does not compare or store it. |
+
+Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to
+continue, even across a process restart. An absent `next_cursor` ends the scan;
+a malformed cursor returns `invalid_params`. A page reflects committed storage
+at the time of the request, not a snapshot of all pages taken at the first page.
+Paging continues in container insertion order, even if a previously listed
+container has gone. The list includes held grants whose delivery deadline has
+not passed and all held revokes. The vault returns the exact retained containers,
+not re-encoded records. The barrier covers deliveries the vault received earlier,
+in ingress order even across route channels; it neither checks for gaps in the
+bucket sequence nor changes any answer. Delivery
+can refuse `machine_id_unavailable` when startup supplied no local machine id.
+Delivery and listing can refuse `store_error` on a store failure (both transient).
+
+Delivery acknowledges receipt, not acceptance. It does not return a record
+verdict in the reply. Undecodable or oversized containers, and containers
+whose signatures fail verification, receive `{}` and no report. A refusal at the cheap checks,
+including a conflicting digest, neither stores a new answer nor emits a report:
+parsing a container does not authenticate it. These refusals are final for that
+delivery only and are checked again on redelivery. A display mismatch on a first
+delivery does not hold a record; a display mismatch learned for an already held
+record can change its held answer and be reported. The vault logs rejected
+deliveries without the container.
+
+The vault sends `callosum.fleet_result_report` to Connected Devices locally with
+`{record_id, record_digest, state, reason?, superseded_by?, seq}`. Connected
+Devices acknowledges a durably queued answer with `{queued:true}`. The first
+report in a vault process uses `seq:1` and every dispatch increments the same
+counter. Connected Devices treats a new vault process as a new sequence. The
+vault never stores the counter, a revision or a report outbox. The retry timer
+reads both key snapshots and retries failed calls with the current answer. At
+startup and after adoption it reports the current answers again. Signing uses
+the last answer handed off for dispatch, even if that call is still outstanding;
+completion never changes which answer can be signed. Connected Devices chooses
+`revision` and `at_ms` when requesting the result signature. The vault reports
+only for the current fleet, never for `fleet_mismatch` or while no fleet is named.
+
+Result states (from `cortexkit-fleet-records` 0.2.0): `applied`, `applied_overridden`, `waiting`, `refused`, `expired`, `removed`, `superseded`.
+The vault does not produce `applied_overridden`. The table separates the
+vault's local classification from the actual reported state and fields. In
+particular, the pinned crate accepts only its own `waiting` reasons. A
+`refused` result with a re-evaluated local code can later change.
+
+Evaluation decodes first, checks for a reserved id with a conflicting digest,
+and replays accepted or final held answers. It then checks kind, issuer, target
+computer and, for grants, signer kind, unsupported fleet scope, payload match,
+subject, resource, decision and display, in that order. Fleet eligibility and
+the KeyBook come next. The pinned verifier checks the container; a grant reaches
+`window_ended` only after it would otherwise pass verification. An accepted
+grant reports `applied` if an action takes effect. Otherwise display and fleet
+checks take precedence over replacement, cancellation, expiry, subject, holder
+and action support checks, in that order.
+
+| Local code | Class | Report state and reason |
+|---|---|---|
+| (none) | applied | `applied`, no reason |
+| `record_undecodable` | final | Not reported |
+| `record_conflict` | final | Not reported |
+| `kind_invalid` | final | Not reported |
+| `issuer_invalid` | final | Not reported |
+| `wrong_computer` | final | Not reported |
+| `signer_kind_invalid` | final | Not reported |
+| `payload_mismatch` | final | Not reported |
+| `subject_invalid` | final | Not reported |
+| `resource_invalid` | final | Not reported |
+| `grant_fleet_scope` | final | Not reported |
+| `keep_existing_not_covered` | final | Not reported |
+| `display_mismatch` | final | `refused`, `display_mismatch` for a held record only |
+| `signature_invalid` | final for the container, not the record | Not reported |
+| `signer_removed` | final for the container, not the record | `refused`, `signer_removed` |
+| `window_ended` | final | `refused`, `window_ended` |
+| `no_current_fleet` | re-evaluated | Not reported |
+| `fleet_mismatch` | re-evaluated | Not reported |
+| `keybook_unavailable` | re-evaluated | `waiting`, `guard_unavailable` |
+| `signer_unknown` | re-evaluated | `waiting`, `signer_unknown` |
+| `vocabulary_unknown` | re-evaluated | `waiting`, `guard_unavailable` |
+| `subject_unknown` | re-evaluated | `refused`, `subject_unknown` |
+| `holder_not_bound` | re-evaluated | `refused`, `holder_not_bound` |
+| `replaced` | ended | `superseded`, no reason; `superseded_by` names the replacing grant |
+| `cancelled` | ended | `removed`, no reason |
+| `expired` | ended | `expired`, no reason |
+| `issued_in_future` | final | `refused`, `issued_in_future` |
+| `window_too_long` | final | `refused`, `window_too_long` |
+
+For verification, startup, a key change and a retry, the vault calls
+`callosum.paired_devices_read {}` and `callosum.peer_keys_read {}` locally. The
+first supplies `devices` rows identified by `class`, `fingerprint` and
+`pairing_id`; approval-key rows carry `approval_key_fingerprint`,
+`approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
+`vouched_by`. The vault intersects these with its registered approval keys.
+The local desktop appears as a separate optional `self_app`, with an approval
+fingerprint, source `self`, `fleet_records: true` and a `fleet_since_ms`. The
+second supplies `peers`; computer rows with a `machine_id` can announce a
+single current `fleet_record_ed25519` entry in `key_record.keys`, with `pub`
+(32 bytes in lowercase hex) and `version` (decimal string). The vault can use
+previously observed versions only for computers still listed. A restore clears
+that history, so only versions reported again are available. Computer keys never
+authorize grants. Refusals, transport failures and malformed snapshots are not
+empty rosters. Each reply is a separate observation of its own roster; the
+vault reconciles both together only after both replies validate.
+
 ## 19. Module-owned secrets (`module_secret.*`)
 
 Each daemon-attested module has a private space, separate from credentials. Admission

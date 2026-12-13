@@ -2,6 +2,43 @@ use super::*;
 use credentials_core::fleet::{BUS_KEY_ID, RECORD_KEY_ID, WRAP_KEY_ID};
 
 #[tokio::test]
+async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
+    let (surface, admin, store) = scoped_rig(232);
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    for (channel, module) in [(121, "entorhinal"), (122, "prefrontal"), (123, "magic-context")] {
+        admin.record_bind_at(channel, 1, reserved(module), "");
+    }
+    let before = store.audit_tip().unwrap();
+    for (op, params) in [
+        (callosum_fleet::DELIVER, json!({"container_b64url":"!", "extra":true})),
+        (callosum_fleet::HELD, json!({"extra":true})),
+        (callosum_fleet::CAUGHT_UP, json!({"through":0, "extra":true})),
+    ] {
+        assert!(!fleet_ops::OPS.contains(&op) && !federation::is_federation_op(op));
+        for channel in [119, 121, 122, 123] {
+            assert_eq!(routed_json(&surface, &admin, channel, op, params.clone()).await, uniform_not_found());
+        }
+        assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
+    }
+    for invalid in [json!({}), json!({"through": -1}), json!({"through": "1"}), json!({"through": 1.5})] {
+        assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, invalid).await;
+    }
+    for invalid in [json!({"cursor": null}), json!({"cursor": 1}), json!({"cursor":"bad"})] {
+        assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::HELD, invalid).await;
+    }
+    assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, json!({"through":u64::MAX})).await, wrap_result(json!({})));
+    assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::DELIVER, json!({"container_b64url":"!"})).await, wrap_result(json!({})));
+    assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::HELD, json!({})).await, wrap_result(json!({"containers_b64url":[]})));
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
+#[test]
+fn fleet_guard_manifest_declares_only_revoke() {
+    let manifest = serde_json::to_value(manifest("claustrum", None)).unwrap();
+    assert_eq!(manifest["role_declarations"][callosum_fleet::ROLE], json!({"kinds":["fleet-revoke/v1"]}));
+}
+
+#[tokio::test]
 async fn fleet_record_sign_admits_only_local_callosum_before_decoding() {
     let (surface, admin, _) = scoped_rig(229);
     let op = "fleet.record_sign";

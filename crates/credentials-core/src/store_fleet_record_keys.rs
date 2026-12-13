@@ -183,14 +183,21 @@ impl FleetRecordTransaction<'_, '_> {
     /// Replace the set of listed peer key versions after a successful read,
     /// retaining when each version was first seen.
     pub fn reconcile_peer_keys(&self, versions: &[PeerKey]) -> rusqlite::Result<()> {
-        self.tx.execute(
-            "UPDATE fleet_peer_key_versions SET listed = 0 WHERE listed = 1",
-            [],
-        )?;
+        for key in self.listed_peer_keys()? {
+            if !versions
+                .iter()
+                .any(|new| new.box_id == key.box_id && new.public_key == key.public_key)
+            {
+                self.tx.execute(
+                    "UPDATE fleet_peer_key_versions SET listed = 0 WHERE box_id = ?1 AND public_key = ?2",
+                    params![key.box_id, key.public_key.as_slice()],
+                )?;
+            }
+        }
         for key in versions {
             self.tx.execute(
                 "INSERT INTO fleet_peer_key_versions (box_id, public_key, first_seen_at_ms, listed) \
-                 VALUES (?1, ?2, ?3, 1) ON CONFLICT(box_id, public_key) DO UPDATE SET listed = 1",
+                 VALUES (?1, ?2, ?3, 1) ON CONFLICT(box_id, public_key) DO UPDATE SET listed = 1 WHERE listed = 0",
                 params![key.box_id, key.public_key.as_slice(), sql_i64(key.first_seen_at_ms)?],
             )?;
         }
@@ -198,11 +205,19 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub fn listed_peer_keys(&self) -> rusqlite::Result<Vec<PeerKey>> {
+        self.read_peer_keys(true)
+    }
+
+    pub fn peer_key_history(&self) -> rusqlite::Result<Vec<PeerKey>> {
+        self.read_peer_keys(false)
+    }
+
+    fn read_peer_keys(&self, listed_only: bool) -> rusqlite::Result<Vec<PeerKey>> {
         let mut stmt = self.tx.prepare(
             "SELECT box_id, public_key, first_seen_at_ms FROM fleet_peer_key_versions \
-             WHERE listed = 1 ORDER BY box_id, first_seen_at_ms, public_key",
+             WHERE NOT ?1 OR listed = 1 ORDER BY box_id, first_seen_at_ms, public_key",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([listed_only], |row| {
             Ok(PeerKey {
                 box_id: row.get(0)?,
                 public_key: row.get(1)?,

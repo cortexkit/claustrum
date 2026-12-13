@@ -1830,6 +1830,9 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "fleet_ops.rs",
         "fleet_ops_tests.rs",
         "callosum_fleet.rs",
+        "callosum_fleet/keybook.rs",
+        "callosum_fleet/lifecycle.rs",
+        "callosum_fleet/tests.rs",
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",
@@ -1934,7 +1937,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/manifest_watch.rs",
     ];
     let mut on_disk = Vec::new();
-    for dir in ["", "federation"] {
+    for dir in ["", "callosum_fleet", "federation"] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

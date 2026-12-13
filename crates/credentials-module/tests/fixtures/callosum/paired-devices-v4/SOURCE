@@ -1,0 +1,5 @@
+repository=https://github.com/cortexkit/callosum
+tag=paired-devices-vectors-v4.0
+commit=fb3a345e4bb7ceee3d03026888d8a76e2aa940c1
+path=test-vectors/paired-devices-v4
+sha256=6c1f793de42b5bd51e3c9df8aeff94e187d7b13eb920445f5e09449b111d0a5f  SHA256SUMS

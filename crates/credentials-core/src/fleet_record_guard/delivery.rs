@@ -11,6 +11,10 @@ use crate::store::fleet_records::{
     RecordPhase, StoredAction,
 };
 
+// Match the envelope limit in the private decoder used by `cortexkit_fleet_records::verify`.
+// The daemon's carrier-boundary test also pins its base64url length.
+pub(super) const MAX_CONTAINER: usize = 16 * 1024 + (64_usize * 1024 * 4).div_ceil(3) + 1_024;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<'a> {
@@ -37,9 +41,6 @@ pub(super) struct Delivery {
 impl Delivery {
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         const BAD: &str = "record_undecodable";
-        // The verifier's decoder is private. Bound the preliminary parse by its
-        // envelope limit and delegate canonical record validation to Record::decode.
-        const MAX_CONTAINER: usize = 16 * 1024 + (64_usize * 1024 * 4).div_ceil(3) + 1_024;
         if bytes.len() > MAX_CONTAINER {
             return Err(BAD);
         }

@@ -95,6 +95,53 @@ fn grant(header: &RecordHeader, replaces: &[&str]) -> AcceptedGrant {
     }
 }
 
+#[test]
+fn held_container_page_resumes_after_reopening_and_filters_only_ended_windows() {
+    let (_dir, descriptor, store) = rig("fleet-held-page");
+    let first = header("first", "a", Kind::Grant);
+    let expired = RecordHeader {
+        deliver_until_ms: Some(99),
+        ..header("expired", "b", Kind::Grant)
+    };
+    let final_grant = header("final", "c", Kind::Grant);
+    let revoke = header("revoke", "d", Kind::Revoke);
+    store
+        .with_fleet_record_transaction(|tx| {
+            hold(tx, &first, b"first-container");
+            hold(tx, &expired, b"omitted-container");
+            let hash = hold(tx, &final_grant, b"final-container");
+            tx.finalize(
+                &final_grant.key,
+                &hash,
+                &answer(State::Refused, Some("display_mismatch")),
+            )?;
+            hold(tx, &revoke, b"revoke-container");
+            Ok(())
+        })
+        .unwrap();
+    let page = store.fleet_held_container_page(0, 100, 1).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].1, b"first-container");
+    drop(store);
+    let store = EncryptedStore::open(
+        open_sqlite(&descriptor).unwrap(),
+        MasterKey::from_bytes([61; 32]),
+    )
+    .unwrap();
+    let rest = store.fleet_held_container_page(page[0].0, 100, 10).unwrap();
+    let contents: Vec<_> = rest
+        .iter()
+        .map(|(_, container)| container.as_slice())
+        .collect();
+    assert_eq!(
+        contents,
+        [
+            b"final-container".as_slice(),
+            b"revoke-container".as_slice()
+        ]
+    );
+}
+
 fn signer() -> Signer {
     Signer::Device {
         fingerprint: "fingerprint".into(),

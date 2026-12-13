@@ -1,41 +1,106 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use credentials_core::fleet_record_guard::sign_record;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use credentials_core::fleet_record_guard::{sign_record, MAX_CONTAINER_B64URL};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame, Principal};
 use tokio::sync::mpsc;
 
 use crate::{
-    blocking_task, federation::RouteCaller, invalid_params, send_route_result, uniform_not_found,
-    wrap_result, ModuleError, ReadSurface,
+    blocking_task,
+    federation::{OutboundClient, RouteCaller},
+    invalid_params, send_route_result, uniform_not_found, wrap_result, ModuleError, ReadSurface,
 };
+
+mod keybook;
+mod lifecycle;
+pub(crate) use lifecycle::{Carrier, Ticket, RETRY_INTERVAL};
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) const RECORD_SIGN: &str = "fleet.record_sign";
 pub(crate) const CAPABILITY: &str = "fleet-record-sign/v1";
+pub(crate) const ROLE: &str = "fleet-guard/v1";
+pub(crate) const DELIVER: &str = "fleet.record_deliver";
+pub(crate) const HELD: &str = "fleet.records_held";
+pub(crate) const CAUGHT_UP: &str = "fleet.records_caught_up";
+
+const CALL_BUDGET: Duration = crate::federation::CONSUMER_FACING_DEADLINE;
+
+pub(crate) fn now_ms() -> u64 {
+    crate::read_surface::now_ms().max(0) as u64
+}
 
 pub(crate) enum Admission {
     Sign,
     List,
+    Guard(GuardOp),
     Refuse,
 }
 
-/// Keep Callosum's signing and query-only access separate from epoch sealers.
+#[derive(Clone, Copy)]
+pub(crate) enum GuardOp {
+    Deliver,
+    Held,
+    CaughtUp,
+}
+
+/// Admit only the local Callosum principal for record signing and guard RPCs.
+/// Callosum also gets the read-only fleet list. `None` leaves an operation to
+/// the normal dispatcher, including fleet listing by an authorized sealer.
 pub(crate) fn admission(caller: &RouteCaller, method: &str) -> Option<Admission> {
     let callosum = matches!(caller, RouteCaller::Principal(context)
         if matches!(context.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum"));
     match (method, callosum) {
         (RECORD_SIGN, true) => Some(Admission::Sign),
-        (RECORD_SIGN, false) => Some(Admission::Refuse),
+        (DELIVER, true) => Some(Admission::Guard(GuardOp::Deliver)),
+        (HELD, true) => Some(Admission::Guard(GuardOp::Held)),
+        (CAUGHT_UP, true) => Some(Admission::Guard(GuardOp::CaughtUp)),
+        (RECORD_SIGN | DELIVER | HELD | CAUGHT_UP, false) => Some(Admission::Refuse),
         ("fleet.list", true) => Some(Admission::List),
         _ => None,
     }
+}
+
+pub(crate) fn ordered(caller: &RouteCaller, method: &str) -> bool {
+    matches!(admission(caller, method), Some(Admission::Guard(_)))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignParams {
     record_b64url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliverParams {
+    container_b64url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeldParams {
+    #[serde(default, deserialize_with = "decode_cursor")]
+    cursor: Option<i64>,
+}
+
+fn decode_cursor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    let text = <&str>::deserialize(d)?;
+    text.parse::<i64>()
+        .ok()
+        .filter(|cursor| *cursor > 0 && cursor.to_string() == text)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid held cursor"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CutParams {
+    #[serde(rename = "through")]
+    _through: u64,
 }
 
 impl Admission {
@@ -45,6 +110,8 @@ impl Admission {
         header: EnvelopeHeader,
         surface: &Arc<ReadSurface>,
         params: &Value,
+        client: Option<&OutboundClient>,
+        ticket: Option<Ticket>,
     ) -> Result<(), ModuleError> {
         let surface = Arc::clone(surface);
         let reply = match self {
@@ -62,6 +129,16 @@ impl Admission {
                 let Ok(params) = SignParams::deserialize(params) else {
                     return bad_params(writer, header).await;
                 };
+                let _serial = surface.fleet_carrier.serial.lock().await;
+                if surface.fleet_carrier.adoption_pending() {
+                    return send_route_result(
+                        writer,
+                        header,
+                        wrap_result(lifecycle::transient("store_error")),
+                    )
+                    .await;
+                }
+                let surface = Arc::clone(&surface);
                 blocking_task(move || {
                     match sign_record(
                         surface.store(),
@@ -74,10 +151,97 @@ impl Admission {
                 })
                 .await?
             }
+            Self::Guard(op) if params.is_object() => {
+                let ticket = ticket.unwrap_or_else(|| surface.fleet_carrier.ticket());
+                let _ordered = ticket.enter().await;
+                let Some(reply) = op.run(&surface, client, params).await? else {
+                    return bad_params(writer, header).await;
+                };
+                wrap_result(reply)
+            }
             _ => return bad_params(writer, header).await,
         };
         send_route_result(writer, header, reply).await
     }
+}
+
+// The three guard RPCs use the carrier's shapes, not the guard's internal
+// evaluation result. See the fleet-guard/v1 section in docs/wire-contract-v1.md.
+// Source: Connected Devices as the fleet records carrier (step 5), draft 3,
+// 13 Dec 2026, §3; SHA-256 f3d57da1b4d383102ab81a6802a8d389553e1a262ac0bc60b730e7589103adb4.
+impl GuardOp {
+    async fn run(
+        self,
+        surface: &Arc<ReadSurface>,
+        client: Option<&OutboundClient>,
+        params: &Value,
+    ) -> Result<Option<Value>, ModuleError> {
+        let reply = match self {
+            Self::Deliver => {
+                let Ok(params) = DeliverParams::deserialize(params) else {
+                    return Ok(None);
+                };
+                let bytes = decode_container(&params.container_b64url);
+                if let Some(bytes) = bytes {
+                    surface.fleet_carrier.deliver(surface, client, &bytes).await
+                } else {
+                    lifecycle::warn_delivery("record_undecodable");
+                    json!({})
+                }
+            }
+            Self::Held => {
+                let Ok(params) = HeldParams::deserialize(params) else {
+                    return Ok(None);
+                };
+                let store = Arc::clone(surface.store());
+                blocking_task(move || {
+                    let after = params.cursor.unwrap_or(0);
+                    match store.fleet_held_container_page(after, now_ms(), PAGE_CONTAINERS + 1) {
+                        Ok(rows) => held_page(rows),
+                        Err(_) => lifecycle::transient("store_error"),
+                    }
+                })
+                .await?
+            }
+            Self::CaughtUp => {
+                if CutParams::deserialize(params).is_err() {
+                    return Ok(None);
+                }
+                // This is an acknowledgement of earlier requests, not a stored
+                // checkpoint of the carrier's bucket sequence.
+                json!({})
+            }
+        };
+        Ok(Some(reply))
+    }
+}
+
+const PAGE_CONTAINERS: u32 = 64;
+
+fn decode_container(encoded: &str) -> Option<Vec<u8>> {
+    (encoded.len() <= MAX_CONTAINER_B64URL)
+        .then(|| URL_SAFE_NO_PAD.decode(encoded))
+        .and_then(Result::ok)
+}
+
+fn held_page(rows: Vec<(i64, Vec<u8>)>) -> Value {
+    let mut containers = Vec::new();
+    let mut last = None;
+    // Reserve room for the result object and its short cursor; each array item
+    // adds two JSON quotes and at most one comma.
+    let mut used = 256;
+    for (order, container) in rows {
+        let container = URL_SAFE_NO_PAD.encode(container);
+        used += container.len() + 3;
+        if containers.len() == PAGE_CONTAINERS as usize
+            || used > subc_protocol::MAX_FRAME_BODY_LEN as usize
+        {
+            return json!({"containers_b64url": containers, "next_cursor": last});
+        }
+        containers.push(container);
+        last = Some(order.to_string());
+    }
+    json!({"containers_b64url": containers})
 }
 
 async fn bad_params(

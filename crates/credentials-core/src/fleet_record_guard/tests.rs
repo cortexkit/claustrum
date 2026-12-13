@@ -573,6 +573,68 @@ fn record_sign_verifies_as_a_computer_result_and_requires_its_audit_append() {
 }
 
 #[test]
+fn wire_contract_result_states_match_the_pinned_crate() {
+    let contract = include_str!("../../../../docs/wire-contract-v1.md");
+    let documented = contract
+        .lines()
+        .find(|line| line.starts_with("Result states (from "))
+        .expect("the fleet-guard result vocabulary is documented");
+    let names = documented.split('`').skip(3).step_by(2).collect::<Vec<_>>();
+    let states = [
+        State::Applied,
+        State::AppliedOverridden,
+        State::Waiting,
+        State::Refused,
+        State::Expired,
+        State::Removed,
+        State::Superseded,
+    ];
+    assert_eq!(
+        serde_json::to_value(states).unwrap(),
+        serde_json::json!(names)
+    );
+}
+
+#[test]
+fn peer_keybook_keeps_only_previously_seen_keys_of_still_listed_computers() {
+    use crate::store::fleet_records::{DeviceSnapshot, PeerKey};
+    use std::collections::BTreeSet;
+
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let devices = DeviceSnapshot {
+        devices: Vec::new(),
+        self_app: None,
+    };
+    let paired = BTreeSet::from([OTHER.to_string()]);
+    let observe = |boxes: &BTreeSet<String>, versions: &[PeerKey], now| {
+        guard
+            .reconcile_keybook(&store, &devices, boxes, versions, now)
+            .unwrap()
+    };
+    let peer = |byte, first_seen_at_ms| PeerKey {
+        box_id: OTHER.into(),
+        public_key: [byte; 32],
+        first_seen_at_ms,
+    };
+    assert_eq!(
+        observe(&paired, &[peer(1, 10)], 10).computer(OTHER),
+        vec![[1; 32]]
+    );
+    assert_eq!(
+        observe(&paired, &[peer(2, 20)], 20).computer(OTHER),
+        vec![[1; 32], [2; 32]]
+    );
+    assert!(observe(&BTreeSet::new(), &[], 25)
+        .computer(OTHER)
+        .is_empty());
+    assert_eq!(
+        observe(&paired, &[peer(2, 30)], 30).computer(OTHER),
+        vec![[1; 32], [2; 32]]
+    );
+}
+
+#[test]
 fn result_mapping_matches_pinned_validator() {
     let key = RecordKey {
         id: id(1),

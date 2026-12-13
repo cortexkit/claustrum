@@ -1081,6 +1081,28 @@ where
     admin.home().attach_outbound(outbound.clone());
     admin.attach_phone_requests(routes.phone_requests().clone());
     surface.remote().attach_outbound(outbound.clone());
+    let guard_writes = surface.subscribe_writes();
+    let guard_started_at = callosum_fleet::now_ms();
+    if !surface
+        .fleet_carrier
+        .recheck(
+            &surface,
+            Some(&outbound),
+            credentials_core::fleet_record_guard::Recheck::Startup,
+        )
+        .await
+    {
+        return Err(ModuleError::Message(
+            "fleet guard startup re-evaluation failed".into(),
+        ));
+    }
+    let _fleet_guard = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run(
+        Arc::clone(&surface),
+        Some(outbound.clone()),
+        callosum_fleet::RETRY_INTERVAL,
+        guard_writes,
+        guard_started_at,
+    )));
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
@@ -1819,7 +1841,7 @@ async fn handle_frame(
             // response egresses on the route lane, never the control lane.
             let route = egress.route.clone();
             let admin = Arc::clone(admin);
-            let request = RouteRequest::decode(frame);
+            let mut request = RouteRequest::decode(frame);
             if let Some(method) = request
                 .body
                 .as_ref()
@@ -1861,6 +1883,13 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
+            if request
+                .body
+                .as_ref()
+                .is_ok_and(|r| callosum_fleet::ordered(&caller, &r.method))
+            {
+                request.fleet_ticket = Some(surface.fleet_carrier.ticket());
+            }
             let secret_carrier = secret_carrier(&request, &admin, &caller);
             let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
                 && request
@@ -2414,6 +2443,7 @@ struct ReadRequest {
 struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
     body: Result<ReadRequest, serde_json::Error>,
+    fleet_ticket: Option<callosum_fleet::Ticket>,
 }
 
 #[cfg(test)]
@@ -2432,6 +2462,7 @@ impl RouteRequest {
         Self {
             header: frame.header,
             body: serde_json::from_slice(&frame.body),
+            fleet_ticket: None,
         }
     }
 }
@@ -2452,6 +2483,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
+                | callosum_fleet::DELIVER
                 | policy_token::OP_POLICY_TOKEN
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
@@ -2571,7 +2603,14 @@ async fn dispatch_request(
     if let Some(request) = method {
         if let Some(admission) = callosum_fleet::admission(&caller, &request.method) {
             return admission
-                .serve(writer, header, surface, &request.params)
+                .serve(
+                    writer,
+                    header,
+                    surface,
+                    &request.params,
+                    admin.home().outbound(),
+                    decoded.fleet_ticket,
+                )
                 .await;
         }
     }
@@ -3147,7 +3186,7 @@ async fn serve_read_request(
     caller: federation::ingress::ScopedCaller,
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
-    let RouteRequest { header, body } = decoded;
+    let RouteRequest { header, body, .. } = decoded;
     let principal = caller.principal.clone();
     let channel = header.channel;
     // Echo the validated ingress epoch on every frame of this route (wire v2:
@@ -3204,16 +3243,35 @@ async fn serve_read_request(
             }
         }
         method if fleet_ops::is_op(method) => {
-            match fleet_ops::serve(
+            use credentials_core::fleet_record_guard::Recheck;
+            let trigger = match method {
+                "fleet.name_current" | "fleet.adopt" => Some(Recheck::Adopted),
+                "fleet.drop" => Some(Recheck::LocalChange),
+                _ => None,
+            };
+            let _guard_change = if trigger.is_some() {
+                Some(surface.fleet_carrier.serial.lock().await)
+            } else {
+                None
+            };
+            let result = fleet_ops::serve(
                 Arc::clone(surface.store()),
                 admin.home().outbound(),
                 principal.as_ref(),
                 method,
                 &request.params,
             )
-            .await
-            {
-                fleet_ops::Answer::Reply(reply) => wrap_result(reply),
+            .await;
+            match result {
+                fleet_ops::Answer::Reply(reply) => {
+                    if let Some(trigger) = trigger.filter(|_| reply.get("error").is_none()) {
+                        surface
+                            .fleet_carrier
+                            .recheck(surface, admin.home().outbound(), trigger)
+                            .await;
+                    }
+                    wrap_result(reply)
+                }
                 fleet_ops::Answer::InvalidParams => {
                     return invalid_params(
                         writer,
@@ -4143,6 +4201,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ],
             "peer_classes": ["computer"],
         }]))]),
+    ), (
+        callosum_fleet::ROLE.to_owned(),
+        serde_json::Map::from_iter([("kinds".to_owned(), json!(["fleet-revoke/v1"]))]),
     )]))
     .operation_delivery(BTreeMap::from([
         ("connectors.watch".to_owned(), OperationDelivery::WATCH),
@@ -4479,6 +4540,21 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation {
                 name: callosum_fleet::RECORD_SIGN.into(),
                 description: Some("Sign a fleet record result with this computer's key.".into()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: callosum_fleet::DELIVER.into(),
+                description: Some("Deliver a signed fleet record to the vault guard.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: callosum_fleet::HELD.into(),
+                description: Some("List signed fleet record containers held by the vault guard.".into()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: callosum_fleet::CAUGHT_UP.into(),
+                description: Some("Acknowledge earlier fleet record deliveries.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
@@ -6140,7 +6216,7 @@ mod tests {
         (surface, admin, store)
     }
 
-    fn scoped_rig_with_db(
+    pub(super) fn scoped_rig_with_db(
         seed: u8,
     ) -> (
         Arc<ReadSurface>,

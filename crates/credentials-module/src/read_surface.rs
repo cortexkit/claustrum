@@ -2285,6 +2285,7 @@ type IncarnationHooks = HashMap<&'static str, Box<dyn FnOnce() + Send>>;
 pub struct ReadSurface {
     engine: Arc<RefreshEngine>,
     fleet_record_guard: Option<credentials_core::fleet_record_guard::FleetRecordGuard>,
+    pub(crate) fleet_carrier: crate::callosum_fleet::Carrier,
     account_tokens: account_token::AccountTokens,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
@@ -2976,6 +2977,7 @@ impl ReadSurface {
         ReadSurface {
             engine,
             fleet_record_guard: None,
+            fleet_carrier: crate::callosum_fleet::Carrier::default(),
             account_tokens: account_token::AccountTokens::new(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),

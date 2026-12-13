@@ -1,4 +1,4 @@
-//! Dormant fleet-record evaluation. The carrier supplies snapshots and queues
+//! Fleet-record evaluation. The carrier supplies snapshots and queues
 //! reports; this module does not expose a wire operation or grant permissions.
 
 use std::{
@@ -23,9 +23,15 @@ use crate::{EncryptedStore, StoreOpError};
 mod delivery;
 mod dispatch;
 mod effect;
+mod keybook;
 mod record_sign;
 
+pub use cortexkit_fleet_records::result::State as ResultState;
+pub use keybook::FleetKeyBook;
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
+
+/// Maximum unpadded base64url size of a container the guard can decode.
+pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);
 
 #[cfg(test)]
 mod tests;

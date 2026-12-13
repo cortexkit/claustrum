@@ -1,0 +1,75 @@
+{
+  "phone_deposits": [
+    {
+      "body": {
+        "result": {
+          "id": "apikey:openai:work",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    {
+      "body": {
+        "result": {
+          "id": "apikey:openai",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    }
+  ],
+  "secret.request_flow_approval": {
+    "params": {
+      "connect_ref": "install-card:01",
+      "flow": {
+        "code_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "flow_id": "weekly-fetch",
+        "install_id": "install-B",
+        "version": 8
+      },
+      "methods": [
+        "GET"
+      ],
+      "name": "key",
+      "provider": "openai",
+      "target": {
+        "host": "api.openai.com",
+        "path": "/apps",
+        "scheme": "https"
+      }
+    },
+    "result": {
+      "error": {
+        "candidates": [
+          {
+            "id": "apikey:openai",
+            "label": null
+          },
+          {
+            "id": "apikey:openai:work",
+            "label": "work"
+          }
+        ],
+        "class": "permanent",
+        "code": "entry_choice_required"
+      }
+    }
+  }
+}

@@ -162,12 +162,15 @@ impl EncryptedStore {
         }
 
         self.fenced_write(|tx| {
-            let (provider, named) = match selector {
-                EntryApprovalSelector::Provider { provider, .. } => {
+            let (provider, named, reference) = match selector {
+                EntryApprovalSelector::Provider {
+                    provider,
+                    connect_ref,
+                } => {
                     let Some(row) = FlowProvider::by_key(catalog, provider) else {
                         return Ok(Err(EntryFlowError::UnknownProvider));
                     };
-                    (row, None)
+                    (row, None, connect_ref.as_deref())
                 }
                 EntryApprovalSelector::Credential(id) => {
                     let Some((pin, kind)) = self.local_flow_entry(tx, id, true)? else {
@@ -176,7 +179,7 @@ impl EncryptedStore {
                     let Some(row) = FlowProvider::for_entry(catalog, id, kind) else {
                         return Ok(Err(EntryFlowError::NeedsConnect(None)));
                     };
-                    (row, Some(pin))
+                    (row, Some(pin), None)
                 }
             };
             let Some(location) = provider.location() else {
@@ -197,22 +200,28 @@ impl EncryptedStore {
             {
                 return Ok(Err(SecretError::InvalidParams.into()));
             }
-            let source = if let Some(pin) = named {
+            let bound = if let Some(reference) = reference {
+                match connect_binding(tx, provider.key, reference)? {
+                    Some(pin) if !pin.replaced => self
+                        .active_provider_flow_entry(tx, catalog, provider, &pin.id)?
+                        .filter(|active| active == &pin),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let source = if let Some(pin) = named.or(bound) {
                 RequestSource::Credential(pin)
             } else {
                 let mut entries = self.provider_flow_entries(tx, catalog, provider)?;
                 match entries.len() {
                     0 => {
-                        let EntryApprovalSelector::Provider {
-                            connect_ref: Some(reference),
-                            ..
-                        } = selector
-                        else {
+                        let Some(reference) = reference else {
                             return Ok(Err(EntryFlowError::NeedsConnect(Some(
                                 provider.key.to_owned(),
                             ))));
                         };
-                        RequestSource::Connect(reference.clone())
+                        RequestSource::Connect(reference.to_owned())
                     }
                     1 => RequestSource::Credential(entries.remove(0)),
                     _ => {
@@ -257,6 +266,22 @@ impl EncryptedStore {
         .map_err(|_| SecretError::StoreError)?
     }
 
+    fn active_provider_flow_entry(
+        &self,
+        conn: &Connection,
+        catalog: ProviderCatalog<'_>,
+        provider: FlowProvider,
+        id: &str,
+    ) -> rusqlite::Result<Option<EntryPin>> {
+        Ok(self
+            .local_flow_entry(conn, id, true)?
+            .filter(|(_, kind)| {
+                FlowProvider::for_entry(catalog, id, *kind)
+                    .is_some_and(|row| row.key == provider.key)
+            })
+            .map(|(pin, _)| pin))
+    }
+
     fn provider_flow_entries(
         &self,
         conn: &Connection,
@@ -270,12 +295,8 @@ impl EncryptedStore {
         let mut entries = Vec::new();
         for id in stmt.query_map([provider.default_id], |r| r.get::<_, String>(0))? {
             let id = id?;
-            if let Some((pin, kind)) = self.local_flow_entry(conn, &id, true)? {
-                if FlowProvider::for_entry(catalog, &id, kind)
-                    .is_some_and(|row| row.key == provider.key)
-                {
-                    entries.push(pin);
-                }
+            if let Some(pin) = self.active_provider_flow_entry(conn, catalog, provider, &id)? {
+                entries.push(pin);
             }
         }
         Ok(entries)

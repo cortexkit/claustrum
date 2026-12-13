@@ -27,7 +27,7 @@ mod keybook;
 mod record_sign;
 
 pub use cortexkit_fleet_records::result::State as ResultState;
-pub use keybook::FleetKeyBook;
+pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 
 /// Maximum unpadded base64url size of a container the guard can decode.

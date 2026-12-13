@@ -647,6 +647,43 @@ fn local_replacement_then_restore_recovers_only_the_new_registered_key() {
 }
 
 #[test]
+fn unproven_desktop_registration_restores_the_saved_key_not_the_submitted_key() {
+    use crate::fleet_record_guard::KeyBookSnapshot;
+
+    let (_dir, _, store) = rig("fleet-restore-desktop-proof");
+    let saved = [1; 65];
+    let submitted = [2; 65];
+    store
+        .with_fleet_record_transaction(|tx| tx.set_desktop_key(Some(&saved), 5))
+        .unwrap();
+    observed(&store, &local(&saved, 10), 12);
+    store
+        .with_fleet_record_transaction(|tx| discard_for_recovery(tx.tx, 20))
+        .unwrap();
+    assert_eq!(store.fleet_desktop_key().unwrap(), None);
+
+    let snapshot = KeyBookSnapshot {
+        devices: local(&saved, 10),
+        paired_boxes: Default::default(),
+        peer_versions: Vec::new(),
+        observed_at_ms: 30,
+    };
+    let before = store.read_audit(None).unwrap();
+    let (proved, keys) = snapshot
+        .change_desktop_key(&store, None, DesktopKeyChange::Register(&submitted), || 31)
+        .unwrap();
+    assert!(!proved);
+    assert_eq!(
+        store.fleet_desktop_key().unwrap(),
+        Some(saved.to_vec()),
+        "status is registered with the recovered key only"
+    );
+    assert_eq!(count_state(&store, &saved).0, "counting");
+    assert!(cortexkit_fleet_records::KeyBook::device(&keys, &fingerprint(&submitted)).is_none());
+    assert_eq!(store.read_audit(None).unwrap(), before);
+}
+
+#[test]
 fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key() {
     let (_dir, _, store) = rig("fleet-unflagged-device");
     let key = [7; 65];

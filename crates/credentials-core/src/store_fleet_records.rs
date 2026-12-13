@@ -16,7 +16,10 @@ mod grants;
 mod keys;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction};
 pub(crate) use keys::discard_for_recovery;
-pub use keys::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey, RemovedKey};
+pub use keys::{
+    DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
+    RemovedKey,
+};
 
 #[cfg(test)]
 #[path = "store_fleet_record_tests.rs"]
@@ -80,6 +83,7 @@ pub enum HoldOutcome {
 
 pub struct FleetRecordTransaction<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
+    audit_key: &'tx [u8; 32],
 }
 
 impl EncryptedStore {
@@ -87,8 +91,13 @@ impl EncryptedStore {
         &self,
         f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
-        self.fenced_write(|tx| f(&FleetRecordTransaction { tx }))
-            .map_err(StoreOpError::from)
+        self.fenced_write(|tx| {
+            f(&FleetRecordTransaction {
+                tx,
+                audit_key: &self.audit_key,
+            })
+        })
+        .map_err(StoreOpError::from)
     }
 
     pub fn fleet_held_record(&self, key: &RecordKey) -> Result<Option<HeldRecord>, StoreOpError> {

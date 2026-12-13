@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use cortexkit_fleet_records::{DeviceKey, KeyBook};
 
 use super::FleetRecordGuard;
-use crate::store::fleet_records::{DeviceSnapshot, PeerKey};
+use crate::store::fleet_records::{
+    DesktopKeyChange, DeviceSnapshot, FleetRecordTransaction, PeerKey,
+};
 use crate::{fleet::RECORD_KEY_ID, signing, CredentialKind, EncryptedStore, StoreOpError};
 
 pub struct FleetKeyBook {
@@ -21,34 +23,66 @@ impl KeyBook for FleetKeyBook {
     }
 }
 
-impl FleetRecordGuard {
-    /// Call only after both snapshots have validated. Reconcile them together so
-    /// an unusable peer snapshot never makes device keys appear to be removed.
-    pub fn reconcile_keybook(
+/// Both Connected Devices replies must validate before either changes the store.
+pub struct KeyBookSnapshot {
+    pub devices: DeviceSnapshot,
+    pub paired_boxes: BTreeSet<String>,
+    pub peer_versions: Vec<PeerKey>,
+    pub observed_at_ms: u64,
+}
+
+impl KeyBookSnapshot {
+    pub fn reconcile(
         &self,
         store: &EncryptedStore,
-        devices: &DeviceSnapshot,
-        paired_boxes: &BTreeSet<String>,
-        peer_versions: &[PeerKey],
-        observed_at_ms: u64,
+        guard: &FleetRecordGuard,
     ) -> Result<FleetKeyBook, StoreOpError> {
-        let own = own_public_key(store)?;
+        self.commit(store, Some(guard), |_| Ok(()))
+            .map(|(_, keys)| keys)
+    }
+
+    /// Proof, registration, counted-key history and audit use the same snapshot
+    /// and transaction. A proof mismatch still reconciles the successful read.
+    pub fn change_desktop_key(
+        &self,
+        store: &EncryptedStore,
+        guard: Option<&FleetRecordGuard>,
+        change: DesktopKeyChange<'_>,
+        clock: impl FnOnce() -> u64,
+    ) -> Result<(bool, FleetKeyBook), StoreOpError> {
+        self.commit(store, guard, |tx| {
+            tx.change_desktop_key(change, &self.devices, clock)
+        })
+    }
+
+    fn commit<T>(
+        &self,
+        store: &EncryptedStore,
+        guard: Option<&FleetRecordGuard>,
+        change: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
+    ) -> Result<(T, FleetKeyBook), StoreOpError> {
+        let own = guard
+            .map(|guard| own_public_key(store).map(|key| (guard, key)))
+            .transpose()?;
         store.with_fleet_record_transaction(|tx| {
-            let devices = tx.reconcile_devices(devices, observed_at_ms)?;
-            tx.reconcile_peer_keys(peer_versions)?;
+            let changed = change(tx)?;
+            let devices = tx.reconcile_devices(&self.devices, self.observed_at_ms)?;
+            tx.reconcile_peer_keys(&self.peer_versions)?;
             let mut computers = BTreeMap::<_, Vec<_>>::new();
             for key in tx.peer_key_history()? {
-                if key.box_id != self.machine && paired_boxes.contains(&key.box_id) {
+                if guard.is_none_or(|guard| key.box_id != guard.machine)
+                    && self.paired_boxes.contains(&key.box_id)
+                {
                     computers
                         .entry(key.box_id)
                         .or_default()
                         .push(key.public_key);
                 }
             }
-            if let Some(own) = own {
-                computers.insert(self.machine.clone(), vec![own]);
+            if let Some((guard, Some(own))) = own {
+                computers.insert(guard.machine.clone(), vec![own]);
             }
-            Ok(FleetKeyBook { devices, computers })
+            Ok((changed, FleetKeyBook { devices, computers }))
         })
     }
 }

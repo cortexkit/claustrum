@@ -4,6 +4,10 @@ use cortexkit_fleet_records::{fingerprint, DeviceKey};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{get_sql_uint, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+use crate::{
+    audit::{AuditOp, AuditRecord},
+    store::append_audit_tx,
+};
 
 /// A row from a validated Connected Devices read. The pairing identity selects
 /// a vault registration; the stored key counts only if it hashes to `approval_key_fingerprint`.
@@ -24,6 +28,11 @@ pub struct LocalDeviceObservation {
 pub struct DeviceSnapshot {
     pub devices: Vec<DeviceObservation>,
     pub self_app: Option<LocalDeviceObservation>,
+}
+
+pub enum DesktopKeyChange<'a> {
+    Register(&'a [u8]),
+    Remove,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +67,20 @@ struct Candidate {
     public_key: Option<Vec<u8>>,
     fleet_since_ms: u64,
     is_local: bool,
+}
+
+impl Candidate {
+    fn qualifies(&self, removal: Option<&RemovedKey>) -> bool {
+        self.public_key.is_some()
+            && removal.is_none_or(|key| {
+                let threshold = if self.is_local {
+                    key.fleet_since_ms
+                } else {
+                    key.removed_at_ms
+                };
+                self.fleet_since_ms > threshold
+            })
+    }
 }
 
 impl EncryptedStore {
@@ -245,7 +268,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Use only after a successful read. Only an observed absence writes a
-    /// restore-time removal, and a key counts now only after its latest removal time.
+    /// restore-time removal. A removed key counts again only in a newer period.
     pub fn reconcile_devices(
         &self,
         snapshot: &DeviceSnapshot,
@@ -300,18 +323,15 @@ impl FleetRecordTransaction<'_, '_> {
         }
 
         let mut removals = self.removed_keys()?;
-        let qualifies = |fingerprint: &str, candidate: &Candidate| {
-            candidate.public_key.is_some()
-                && removals
-                    .get(fingerprint)
-                    .is_none_or(|removal| candidate.fleet_since_ms > removal.removed_at_ms)
-        };
         let mut retired = false;
         for key in previous {
             let listed = candidates.get(&key.fingerprint);
             let removal_time = match key.state {
                 CountingState::Counting
-                    if !listed.is_some_and(|candidate| qualifies(&key.fingerprint, candidate)) =>
+                    if !listed.is_some_and(|candidate| {
+                        (!key.is_local || candidate.is_local)
+                            && candidate.qualifies(removals.get(&key.fingerprint))
+                    }) =>
                 {
                     observed_at_ms
                 }
@@ -327,13 +347,14 @@ impl FleetRecordTransaction<'_, '_> {
 
         let mut book = BTreeMap::new();
         for (fingerprint, candidate) in candidates {
+            let removal = removals.get(&fingerprint);
+            if !candidate.qualifies(removal) {
+                continue;
+            }
             let Some(public_key) = candidate.public_key else {
                 continue;
             };
-            let removed_after = removals.get(&fingerprint).map(|key| key.removed_at_ms);
-            if removed_after.is_some_and(|removed| candidate.fleet_since_ms <= removed) {
-                continue;
-            }
+            let removed_after = removal.map(|key| key.removed_at_ms);
             self.tx.execute(
                 "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state) \
                  VALUES (?1, ?2, ?3, ?4, 'counting') ON CONFLICT(fingerprint) DO UPDATE SET \
@@ -342,11 +363,18 @@ impl FleetRecordTransaction<'_, '_> {
                  WHERE state != 'counting' OR fleet_since_ms < excluded.fleet_since_ms OR is_local != excluded.is_local",
                 params![fingerprint, public_key, sql_i64(candidate.fleet_since_ms)?, candidate.is_local],
             )?;
+            // Keep the actual removal cutoff so pre-removal grants stay refused. The
+            // verifier needs a registration strictly after that cutoff to accept new grants;
+            // only its view is adjusted, not the last-seen timestamp stored above.
+            let registered_at_ms = match removed_after {
+                Some(cutoff) if candidate.is_local => candidate.fleet_since_ms.max(cutoff + 1),
+                _ => candidate.fleet_since_ms,
+            };
             book.insert(
                 fingerprint,
                 DeviceKey {
                     public_key,
-                    registered_at_ms: candidate.fleet_since_ms,
+                    registered_at_ms,
                     removed_after,
                 },
             );
@@ -361,10 +389,49 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(book)
     }
 
-    #[allow(
-        dead_code,
-        reason = "the item 8 desktop-key slice calls this inside its proof and audit transaction"
-    )]
+    pub(crate) fn change_desktop_key(
+        &self,
+        change: DesktopKeyChange<'_>,
+        snapshot: &DeviceSnapshot,
+        clock: impl FnOnce() -> u64,
+    ) -> rusqlite::Result<bool> {
+        let next = match change {
+            DesktopKeyChange::Register(public) => {
+                if !snapshot
+                    .self_app
+                    .as_ref()
+                    .is_some_and(|local| local.approval_key_fingerprint == fingerprint(public))
+                {
+                    return Ok(false);
+                }
+                Some(public)
+            }
+            DesktopKeyChange::Remove => None,
+        };
+        let previous = desktop_key(self.tx)?;
+        if previous.as_deref() == next {
+            return Ok(true);
+        }
+        let op = match (previous.is_some(), next.is_some()) {
+            (false, true) => AuditOp::FleetDesktopKeyRegister,
+            (true, true) => AuditOp::FleetDesktopKeyReplace,
+            (_, false) => AuditOp::FleetDesktopKeyRemove,
+        };
+        self.set_desktop_key(next, clock())?;
+        append_audit_tx(
+            self.tx,
+            self.audit_key,
+            &AuditRecord {
+                op,
+                credential_id: None,
+                payload_hash: next.or(previous.as_deref()).map(fingerprint),
+                actor: "operator_app:alfonso-desktop".into(),
+                alarm: None,
+            },
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn set_desktop_key(&self, key: Option<&[u8]>, now_ms: u64) -> rusqlite::Result<()> {
         if let Some(previous) = desktop_key(self.tx)? {
             if Some(previous.as_slice()) == key {

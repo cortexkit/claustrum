@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use credentials_core::fleet_record_guard::{FleetReport, Recheck, ReportSink, ResultState};
+use credentials_core::{
+    fleet_record_guard::{FleetKeyBook, FleetReport, Recheck, ReportSink, ResultState},
+    store::fleet_records::DesktopKeyChange,
+};
 use serde_json::{json, Value};
 use tokio::{
     sync::{oneshot, Notify},
@@ -155,6 +158,66 @@ impl Carrier {
         let Some(guard) = surface.fleet_record_guard() else {
             return true;
         };
+        // Even when every held record is already accepted, the read updates
+        // removal history and resolves key state brought back by a vault restore.
+        let callosum = self.callosum(client);
+        self.recheck_with_keys(
+            surface,
+            &callosum,
+            trigger,
+            keybook::read(&callosum, guard, surface.store()),
+        )
+        .await
+    }
+
+    pub(super) async fn change_desktop_key(
+        &self,
+        surface: &Arc<ReadSurface>,
+        client: Option<&OutboundClient>,
+        change: DesktopKeyChange<'_>,
+    ) -> Value {
+        let _serial = self.serial.lock().await;
+        let store = surface.store();
+        if matches!(change, DesktopKeyChange::Remove) {
+            match store.fleet_desktop_key() {
+                Ok(None) => return json!({"state":"none"}),
+                Ok(Some(_)) => {}
+                Err(_) => return transient("store_error"),
+            }
+        }
+        let callosum = self.callosum(client);
+        let Some(snapshot) = keybook::read_snapshot(&callosum).await else {
+            return transient("keybook_unavailable");
+        };
+        let registered = matches!(change, DesktopKeyChange::Register(_));
+        let Ok((proved, keys)) =
+            snapshot.change_desktop_key(store, surface.fleet_record_guard(), change, now_ms)
+        else {
+            return transient("store_error");
+        };
+        self.recheck_with_keys(
+            surface,
+            &callosum,
+            Recheck::LocalChange,
+            std::future::ready(Some(keys)),
+        )
+        .await;
+        if !proved {
+            return json!({"error":{"code":"key_not_proven","class":"permanent"}});
+        }
+        json!({"state": if registered { "registered" } else { "none" }})
+    }
+
+    async fn recheck_with_keys(
+        &self,
+        surface: &Arc<ReadSurface>,
+        callosum: &Callosum,
+        trigger: Recheck,
+        keys: impl std::future::Future<Output = Option<FleetKeyBook>>,
+    ) -> bool {
+        let Some(guard) = surface.fleet_record_guard() else {
+            return true;
+        };
         if trigger == Recheck::Adopted {
             self.adoption_pending.store(true, Ordering::Relaxed);
             self.wake.notify_one();
@@ -164,16 +227,19 @@ impl Carrier {
         } else {
             trigger
         };
-        let store = surface.store();
-        // Even when every held record is already accepted, a successful read
-        // reconciles removed keys for the next new record and after a restore.
         let sink = Sink {
-            callosum: self.callosum(client),
+            callosum: callosum.clone(),
             surface,
         };
-        let keys = keybook::read(&sink.callosum, guard, store).await;
+        let keys = keys.await;
         if guard
-            .recheck(store, now_ms, trigger, std::future::ready(keys), &sink)
+            .recheck(
+                surface.store(),
+                now_ms,
+                trigger,
+                std::future::ready(keys),
+                &sink,
+            )
             .await
             .is_err()
         {

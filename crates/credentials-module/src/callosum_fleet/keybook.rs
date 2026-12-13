@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::lifecycle::Callosum;
 use credentials_core::{
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
-    fleet_record_guard::{FleetKeyBook, FleetRecordGuard},
+    fleet_record_guard::{FleetKeyBook, FleetRecordGuard, KeyBookSnapshot},
     store::fleet_records::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey},
     EncryptedStore,
 };
@@ -18,14 +18,22 @@ pub(super) async fn read(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
 ) -> Option<FleetKeyBook> {
+    read_snapshot(callosum)
+        .await?
+        .reconcile(store, guard)
+        .inspect_err(|_| tracing::warn!("fleet KeyBook reconciliation failed"))
+        .ok()
+}
+
+pub(super) async fn read_snapshot(callosum: &Callosum) -> Option<KeyBookSnapshot> {
     let (devices, peers) = tokio::join!(
         callosum.call(DEVICES, serde_json::json!({})),
         callosum.call(PEERS, serde_json::json!({})),
     );
-    let (devices, peers) = (devices?, peers?);
-    reconcile(guard, store, &devices, &peers, super::now_ms())
+    decode_snapshot(&devices?, &peers?, super::now_ms())
 }
 
+#[cfg(test)]
 pub(super) fn reconcile(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
@@ -33,12 +41,20 @@ pub(super) fn reconcile(
     peers: &Value,
     observed_at: u64,
 ) -> Option<FleetKeyBook> {
-    let devices = decode_devices(devices)?;
-    let (boxes, versions) = decode_peers(peers, observed_at)?;
-    guard
-        .reconcile_keybook(store, &devices, &boxes, &versions, observed_at)
-        .inspect_err(|_| tracing::warn!("fleet KeyBook reconciliation failed"))
+    decode_snapshot(devices, peers, observed_at)?
+        .reconcile(store, guard)
         .ok()
+}
+
+fn decode_snapshot(devices: &Value, peers: &Value, observed_at_ms: u64) -> Option<KeyBookSnapshot> {
+    let devices = decode_devices(devices)?;
+    let (paired_boxes, peer_versions) = decode_peers(peers, observed_at_ms)?;
+    Some(KeyBookSnapshot {
+        devices,
+        paired_boxes,
+        peer_versions,
+        observed_at_ms,
+    })
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]

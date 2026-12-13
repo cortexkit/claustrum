@@ -1,8 +1,17 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{lifecycle::REPORT, *};
-use crate::{federation::RouteCall, tests::scoped_rig_with_db};
-use credentials_core::{store::fleet_records::RecordKey, EncryptedStore};
+use crate::{
+    federation::RouteCall,
+    tests::{routed_reply, scoped_rig_with_db},
+    FrameType,
+};
+use credentials_core::{
+    audit::{AuditCtx, AuditOp},
+    fleet_record_guard::ResultState,
+    store::fleet_records::RecordKey,
+    EncryptedStore,
+};
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
@@ -63,6 +72,354 @@ fn removals(store: &EncryptedStore) -> usize {
     store
         .with_fleet_record_transaction(|tx| Ok(tx.removed_keys()?.len()))
         .unwrap()
+}
+
+const DESKTOP_REGISTER: &str = "fleet.desktop_key_register";
+const DESKTOP_STATUS: &str = "fleet.desktop_key_status";
+const DESKTOP_REMOVE: &str = "fleet.desktop_key_remove";
+
+fn bind_desktop(admin: &crate::admin_surface::AdminSurface) {
+    admin.record_connector_bind(
+        90,
+        1,
+        Principal::Direct,
+        "",
+        Some(crate::operator_admission::DESKTOP_APP.into()),
+        None,
+        None,
+        None,
+    );
+}
+
+async fn desktop_reply(
+    surface: &Arc<ReadSurface>,
+    admin: &Arc<crate::admin_surface::AdminSurface>,
+    op: &str,
+    params: Value,
+) -> Value {
+    let (kind, body) = routed_reply(surface, admin, 90, op, params).await;
+    assert_eq!(kind, FrameType::Response);
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn fleet_desktop_key_admits_only_the_stamped_local_desktop_before_decoding() {
+    let (surface, admin, store, _, _root) = scoped_rig_with_db(237);
+    bind_desktop(&admin);
+    store
+        .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
+        .unwrap();
+    store
+        .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+        .unwrap();
+    admin.record_bind_at(91, 1, Principal::Direct, "alfonso-desktop");
+    admin.record_connector_bind(
+        92,
+        1,
+        Principal::Reserved {
+            module_id: "callosum".into(),
+        },
+        &format!("fed-app:{}", "ab".repeat(16)),
+        Some(crate::operator_admission::DESKTOP_APP.into()),
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(admin.route_caller(92), RouteCaller::Phone(phone)
+        if phone.class == credentials_core::federation::ApproverClass::App));
+    admin.record_bind_at(
+        93,
+        1,
+        Principal::Reserved {
+            module_id: "entorhinal".into(),
+        },
+        "",
+    );
+    for op in [DESKTOP_REGISTER, DESKTOP_STATUS, DESKTOP_REMOVE] {
+        let invalid = json!({"extra":true});
+        for channel in [91, 92, 93] {
+            let (kind, body) = routed_reply(&surface, &admin, channel, op, invalid.clone()).await;
+            assert_eq!(kind, FrameType::Response, "{channel} {op}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                uniform_not_found()
+            );
+        }
+        let (kind, body) = routed_reply(&surface, &admin, 90, op, invalid).await;
+        assert_eq!(kind, FrameType::Error, "{op}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        desktop_reply(&surface, &admin, DESKTOP_STATUS, json!({})).await,
+        wrap_result(json!({"state":"none"}))
+    );
+}
+
+fn desktop_snapshot(fingerprint: &Value, since: u64) -> Value {
+    json!({"devices":[], "self_app": {
+        "approval_key_fingerprint":fingerprint, "approval_key_source":"self",
+        "fleet_records":true, "fleet_since_ms":since,
+    }})
+}
+
+fn desktop_audits(db: &rusqlite::Connection) -> Vec<String> {
+    db.prepare(
+        "SELECT op FROM audit_log WHERE op GLOB 'fleet_desktop_key_*' \
+        AND actor = 'operator_app:alfonso-desktop' ORDER BY seq",
+    )
+    .unwrap()
+    .query_map([], |row| row.get::<_, String>(0))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn fleet_desktop_key_unproven_keeps_the_held_key_but_reconciles_successful_reads() {
+    for (seed, absent) in [(238, false), (239, true)] {
+        let (surface, admin, store, db, _root) = scoped_rig_with_db(seed);
+        let surface = ready_surface(surface);
+        bind_desktop(&admin);
+        let local = fixture("local");
+        let first = named(&local, "register");
+        let second = named(&local, "replace");
+        let first_params = first["request"]["params"].clone();
+        let second_params = second["request"]["params"].clone();
+        let first_fingerprint = first["reply"]["fingerprint"].as_str().unwrap();
+        let devices = Arc::new(std::sync::Mutex::new(Some(desktop_snapshot(
+            &first["reply"]["fingerprint"],
+            10,
+        ))));
+        let peers = Arc::new(std::sync::Mutex::new(Some(json!({"peers":[]}))));
+        assert!(surface
+            .fleet_carrier
+            .stub
+            .set(Arc::new({
+                let (devices, peers) = (devices.clone(), peers.clone());
+                move |call| {
+                    let response = match call.request["method"].as_str().unwrap() {
+                        keybook::DEVICES => devices.lock().unwrap().clone(),
+                        keybook::PEERS => peers.lock().unwrap().clone(),
+                        _ => panic!("registration must not prompt"),
+                    };
+                    Box::pin(std::future::ready(response))
+                }
+            }))
+            .is_ok());
+        let ask = |method, params| desktop_reply(&surface, &admin, method, params);
+        let state = |state| wrap_result(json!({"state": state}));
+        assert_eq!(
+            ask(DESKTOP_REGISTER, first_params.clone()).await,
+            state("registered")
+        );
+        assert_eq!(
+            ask(DESKTOP_REGISTER, first_params.clone()).await,
+            state("registered")
+        );
+        let previous = store.fleet_desktop_key().unwrap().unwrap();
+        assert_eq!(fingerprint(&previous), first_fingerprint);
+        let history = || {
+            store
+                .with_fleet_record_transaction(|tx| tx.removed_keys())
+                .unwrap()
+        };
+
+        let observing_change = if absent {
+            json!({"devices":[]})
+        } else {
+            named(&fixture("paired"), "local_approval_key_read")["reply"].clone()
+        };
+        for (device_reply, peer_reply) in [
+            (None, Some(json!({"peers":[]}))),
+            (
+                Some(json!({"devices":[], "self_app":42})),
+                Some(json!({"peers":[]})),
+            ),
+            (
+                Some(observing_change.clone()),
+                Some(json!({"code":"fed_not_ready"})),
+            ),
+        ] {
+            *devices.lock().unwrap() = device_reply;
+            *peers.lock().unwrap() = peer_reply;
+            let writes = store.subscribe_writes();
+            for (method, params) in [
+                (DESKTOP_REGISTER, second_params.clone()),
+                (DESKTOP_REMOVE, json!({})),
+            ] {
+                assert_eq!(
+                    ask(method, params).await,
+                    wrap_result(lifecycle::transient("keybook_unavailable"))
+                );
+            }
+            assert!(!writes.has_changed().unwrap());
+            assert!(history().is_empty());
+        }
+
+        *devices.lock().unwrap() = Some(observing_change);
+        *peers.lock().unwrap() = Some(json!({"peers":[]}));
+        let mut recorded = None;
+        for _ in 0..2 {
+            assert_eq!(
+                ask(DESKTOP_REGISTER, first_params.clone()).await,
+                wrap_result(json!({"error":{"code":"key_not_proven","class":"permanent"}}))
+            );
+            assert_eq!(ask(DESKTOP_STATUS, json!({})).await, state("registered"));
+            assert_eq!(
+                store.fleet_desktop_key().unwrap().as_deref(),
+                Some(previous.as_slice())
+            );
+            let removals = history();
+            assert_eq!(removals.len(), 1);
+            assert_eq!(removals[first_fingerprint].fleet_since_ms, 10);
+            if let Some(recorded) = &recorded {
+                assert_eq!(&removals, recorded);
+            }
+            recorded = Some(removals);
+        }
+        let conn = rusqlite::Connection::open(db).unwrap();
+        assert_eq!(desktop_audits(&conn), ["fleet_desktop_key_register"]);
+    }
+}
+
+#[tokio::test]
+async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    let (surface, admin, store, db, _root) = scoped_rig_with_db(240);
+    let surface = ready_surface(surface);
+    let conn = rusqlite::Connection::open(db).unwrap();
+    bind_desktop(&admin);
+    store.fleet_name_current(FLEET).unwrap();
+    let first = SigningKey::from_bytes((&[4; 32]).into()).unwrap();
+    let second = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let key_bytes = |key: &SigningKey| {
+        key.verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec()
+    };
+    let first_public = key_bytes(&first);
+    let second_public = key_bytes(&second);
+    let first_fp = fingerprint(&first_public);
+    let second_fp = fingerprint(&second_public);
+    let devices = Arc::new(std::sync::Mutex::new(desktop_snapshot(
+        &json!(first_fp),
+        10,
+    )));
+    let peers_available = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(surface
+        .fleet_carrier
+        .stub
+        .set(Arc::new({
+            let (devices, peers) = (devices.clone(), peers_available.clone());
+            move |call| {
+                let response = match call.request["method"].as_str().unwrap() {
+                    keybook::DEVICES => Some(devices.lock().unwrap().clone()),
+                    keybook::PEERS => peers.load(Ordering::Relaxed).then(|| json!({"peers":[]})),
+                    REPORT => Some(json!({"queued":true})),
+                    _ => panic!("unexpected method"),
+                };
+                Box::pin(std::future::ready(response))
+            }
+        }))
+        .is_ok());
+
+    let hold = |index, signer: &SigningKey, fingerprint: &str| {
+        let (key, params) = revoke(index, "claustrum");
+        let mut container: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(params["container_b64url"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        container["signer"] = json!({"fingerprint":fingerprint, "key":"device"});
+        let signature: Signature = signer.sign(&serde_json::to_vec(&json!({"kind":"fleet-signature/v1", "record_digest": key.digest, "signer":container["signer"]})).unwrap());
+        container["signature"] = json!(URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()));
+        (
+            key,
+            json!({"container_b64url": URL_SAFE_NO_PAD.encode(serde_json::to_vec(&container).unwrap())}),
+        )
+    };
+    let answer = |key: &RecordKey| store.fleet_held_record(key).unwrap().unwrap().answer;
+    let ask = |method, params| desktop_reply(&surface, &admin, method, params);
+    let register = |public: &[u8]| json!({"public_key_b64url":URL_SAFE_NO_PAD.encode(public)});
+    let registered = wrap_result(json!({"state":"registered"}));
+    let none = wrap_result(json!({"state":"none"}));
+
+    let (one, params) = hold(1, &first, &first_fp);
+    GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
+    assert_eq!(answer(&one).reason.as_deref(), Some("signer_unknown"));
+    assert_eq!(
+        ask(DESKTOP_REGISTER, register(&first_public)).await,
+        registered
+    );
+    assert_eq!(answer(&one).state, ResultState::Applied);
+
+    let (two, params) = hold(2, &second, &second_fp);
+    GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
+    assert_eq!(answer(&two).reason.as_deref(), Some("signer_unknown"));
+    *devices.lock().unwrap() = desktop_snapshot(&json!(second_fp), 20);
+    conn.execute_batch(
+        "CREATE TRIGGER reject_desktop_audit BEFORE INSERT ON audit_log \
+        WHEN NEW.op = 'fleet_desktop_key_replace' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        ask(DESKTOP_REGISTER, register(&second_public)).await,
+        wrap_result(lifecycle::transient("store_error"))
+    );
+    assert_eq!(
+        store.fleet_desktop_key().unwrap().as_deref(),
+        Some(first_public.as_slice())
+    );
+    assert_eq!(removals(&store), 0);
+    assert_eq!(answer(&two).reason.as_deref(), Some("signer_unknown"));
+    assert_eq!(desktop_audits(&conn), ["fleet_desktop_key_register"]);
+    conn.execute_batch("DROP TRIGGER reject_desktop_audit")
+        .unwrap();
+    assert_eq!(
+        ask(DESKTOP_REGISTER, register(&second_public)).await,
+        registered
+    );
+    assert_eq!(answer(&two).state, ResultState::Applied);
+
+    peers_available.store(false, Ordering::Relaxed);
+    let (three, params) = hold(3, &second, &second_fp);
+    GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
+    assert_eq!(
+        answer(&three).reason.as_deref(),
+        Some("keybook_unavailable")
+    );
+    peers_available.store(true, Ordering::Relaxed);
+    assert_eq!(ask(DESKTOP_REMOVE, json!({})).await, none);
+    assert_eq!(answer(&three).state, ResultState::Applied);
+    peers_available.store(false, Ordering::Relaxed);
+    assert_eq!(ask(DESKTOP_REMOVE, json!({})).await, none);
+    assert_eq!(ask(DESKTOP_STATUS, json!({})).await, none);
+    let history = store
+        .with_fleet_record_transaction(|tx| tx.removed_keys())
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[&first_fp].fleet_since_ms, 10);
+    assert_eq!(history[&second_fp].fleet_since_ms, 20);
+    assert_eq!(
+        desktop_audits(&conn),
+        [
+            "fleet_desktop_key_register",
+            "fleet_desktop_key_replace",
+            "fleet_desktop_key_remove"
+        ]
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM secret_phone_keys", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

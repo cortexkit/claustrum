@@ -27,6 +27,75 @@ pub(crate) const DELIVER: &str = "fleet.record_deliver";
 pub(crate) const HELD: &str = "fleet.records_held";
 pub(crate) const CAUGHT_UP: &str = "fleet.records_caught_up";
 
+pub(crate) enum DesktopKeyOp {
+    Register,
+    Status,
+    Remove,
+}
+
+impl DesktopKeyOp {
+    pub(crate) fn parse(method: &str) -> Option<Self> {
+        match method {
+            "fleet.desktop_key_register" => Some(Self::Register),
+            "fleet.desktop_key_status" => Some(Self::Status),
+            "fleet.desktop_key_remove" => Some(Self::Remove),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn serve(
+        self,
+        writer: &mpsc::Sender<Frame>,
+        header: EnvelopeHeader,
+        surface: &Arc<ReadSurface>,
+        client: Option<&OutboundClient>,
+        params: &Value,
+    ) -> Result<(), ModuleError> {
+        use credentials_core::{
+            agent_secret::validate_approval_key, store::fleet_records::DesktopKeyChange,
+        };
+
+        let empty = params.as_object().is_some_and(serde_json::Map::is_empty);
+        let reply = match self {
+            Self::Register if params.is_object() => {
+                let key = DesktopKeyParams::deserialize(params)
+                    .ok()
+                    .and_then(|params| URL_SAFE_NO_PAD.decode(params.public_key_b64url).ok())
+                    .filter(|key| validate_approval_key(key).is_ok());
+                let Some(key) = key else {
+                    return bad_params(writer, header).await;
+                };
+                surface
+                    .fleet_carrier
+                    .change_desktop_key(surface, client, DesktopKeyChange::Register(&key))
+                    .await
+            }
+            Self::Remove if empty => {
+                surface
+                    .fleet_carrier
+                    .change_desktop_key(surface, client, DesktopKeyChange::Remove)
+                    .await
+            }
+            Self::Status if empty => {
+                let surface = Arc::clone(surface);
+                blocking_task(move || match surface.store().fleet_desktop_key() {
+                    Ok(key) => json!({"state": if key.is_some() { "registered" } else { "none" }}),
+                    Err(_) => lifecycle::transient("store_error"),
+                })
+                .await?
+            }
+            _ => return bad_params(writer, header).await,
+        };
+        send_route_result(writer, header, wrap_result(reply)).await
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesktopKeyParams<'a> {
+    public_key_b64url: &'a str,
+}
+
 const CALL_BUDGET: Duration = crate::federation::CONSUMER_FACING_DEADLINE;
 
 pub(crate) fn now_ms() -> u64 {

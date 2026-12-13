@@ -289,6 +289,108 @@ async fn deliver(
         .unwrap()
 }
 
+#[test]
+fn desktop_key_recounts_after_last_seen_without_verifying_pre_removal_grants() {
+    use crate::store::fleet_records::{DesktopKeyChange, DeviceSnapshot, LocalDeviceObservation};
+
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let public = public(&secret, None).public_key;
+    let fingerprint = records::fingerprint(&public);
+    let mut snapshot = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: Vec::new(),
+            self_app: Some(LocalDeviceObservation {
+                approval_key_fingerprint: fingerprint.clone(),
+                fleet_since_ms: 10,
+            }),
+        },
+        paired_boxes: Default::default(),
+        peer_versions: Vec::new(),
+        observed_at_ms: 20,
+    };
+    let register = |snapshot: &KeyBookSnapshot| {
+        let (proved, keys) = snapshot
+            .change_desktop_key(
+                &store,
+                Some(&guard),
+                DesktopKeyChange::Register(&public),
+                || 102,
+            )
+            .unwrap();
+        assert!(proved);
+        keys
+    };
+    assert_eq!(
+        register(&snapshot)
+            .device(&fingerprint)
+            .unwrap()
+            .registered_at_ms,
+        10
+    );
+    snapshot.observed_at_ms = 80;
+    snapshot
+        .change_desktop_key(&store, Some(&guard), DesktopKeyChange::Remove, || 100)
+        .unwrap();
+    snapshot.observed_at_ms = 101;
+    let still_removed = register(&snapshot);
+    assert_eq!(
+        store.fleet_desktop_key().unwrap().as_deref(),
+        Some(public.as_slice())
+    );
+
+    let verify = |keys: &FleetKeyBook, n, issued| {
+        let (grant, payload) = grant(grant_input(n), issued, 200);
+        let bytes = signed(&grant, Some(&payload), &device(&secret), &secret);
+        records::verify(
+            &bytes,
+            &records::Context {
+                expected_kinds: &[records::Kind::Grant],
+                fleet_id: FLEET,
+                machine_id: MACHINE,
+                now_ms: 150,
+                keys,
+                first_apply: true,
+            },
+        )
+        .map(|_| ())
+    };
+    assert_eq!(
+        verify(&still_removed, 1, 120),
+        Err(records::Refusal::SignerUnknown)
+    );
+
+    snapshot.devices.self_app.as_mut().unwrap().fleet_since_ms = 50;
+    let counted_again = register(&snapshot);
+    assert_eq!(
+        verify(&counted_again, 2, 75),
+        Err(records::Refusal::SignerRemoved)
+    );
+    assert_eq!(verify(&counted_again, 3, 120), Ok(()));
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.removed_keys())
+            .unwrap()[&fingerprint]
+            .fleet_since_ms,
+        10
+    );
+
+    snapshot
+        .change_desktop_key(&store, Some(&guard), DesktopKeyChange::Remove, || 130)
+        .unwrap();
+    let history = store
+        .with_fleet_record_transaction(|tx| tx.removed_keys())
+        .unwrap();
+    assert_eq!(
+        (
+            history[&fingerprint].fleet_since_ms,
+            history[&fingerprint].removed_at_ms
+        ),
+        (50, 130)
+    );
+}
+
 fn result(report: &FleetReport, fleet_id: &str) -> ResultRecord {
     ResultRecord {
         fleet_id: fleet_id.into(),
@@ -602,15 +704,19 @@ fn peer_keybook_keeps_only_previously_seen_keys_of_still_listed_computers() {
 
     let (_dir, _, store) = rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
-    let devices = DeviceSnapshot {
-        devices: Vec::new(),
-        self_app: None,
-    };
     let paired = BTreeSet::from([OTHER.to_string()]);
     let observe = |boxes: &BTreeSet<String>, versions: &[PeerKey], now| {
-        guard
-            .reconcile_keybook(&store, &devices, boxes, versions, now)
-            .unwrap()
+        KeyBookSnapshot {
+            devices: DeviceSnapshot {
+                devices: Vec::new(),
+                self_app: None,
+            },
+            paired_boxes: boxes.clone(),
+            peer_versions: versions.to_vec(),
+            observed_at_ms: now,
+        }
+        .reconcile(&store, &guard)
+        .unwrap()
     };
     let peer = |byte, first_seen_at_ms| PeerKey {
         box_id: OTHER.into(),

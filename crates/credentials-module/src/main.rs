@@ -2551,18 +2551,19 @@ fn secret_carrier(
     caller: &federation::RouteCaller,
 ) -> SecretCarrier {
     if !request.body.as_ref().is_ok_and(|body| {
-        matches!(
-            body.method.as_str(),
-            secret_phone::HOME_OP
-                | secret_phone::LIST_OP
-                | secret_phone::DELETE_OP
-                | "secret.approve"
-                | desktop_confirm::BATCH_OP
-                | connect_describe::OP
-                | "manifest.approve"
-                | secret_phone::OP_APPROVE_ACTION
-                | secret_phone::OP_ACCESS_APPROVE
-        )
+        callosum_fleet::DesktopKeyOp::parse(&body.method).is_some()
+            || matches!(
+                body.method.as_str(),
+                secret_phone::HOME_OP
+                    | secret_phone::LIST_OP
+                    | secret_phone::DELETE_OP
+                    | "secret.approve"
+                    | desktop_confirm::BATCH_OP
+                    | connect_describe::OP
+                    | "manifest.approve"
+                    | secret_phone::OP_APPROVE_ACTION
+                    | secret_phone::OP_ACCESS_APPROVE
+            )
     }) {
         return SecretCarrier::NotRequired;
     }
@@ -2601,6 +2602,20 @@ async fn dispatch_request(
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
     if let Some(request) = method {
+        if let Some(op) = callosum_fleet::DesktopKeyOp::parse(&request.method) {
+            if !matches!(secret_carrier, SecretCarrier::Desktop) {
+                return send_route_result(writer, header, uniform_not_found()).await;
+            }
+            return op
+                .serve(
+                    writer,
+                    header,
+                    surface,
+                    admin.home().outbound(),
+                    &request.params,
+                )
+                .await;
+        }
         if let Some(admission) = callosum_fleet::admission(&caller, &request.method) {
             return admission
                 .serve(

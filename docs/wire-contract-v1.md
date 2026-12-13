@@ -7571,6 +7571,45 @@ and a stale master key is `vault_locked`. A store failure is `store_error`
 the `sign` audit row with actor `reserved:callosum` and the SHA-256 of the exact
 signed bytes. A failed append returns `store_error` and produces no signature.
 
+### This computer's desktop fleet key
+
+Only this computer's Alfonso Desktop can call these methods. The daemon must
+stamp the direct, unscoped route with `operator_app: "alfonso-desktop"`; a
+request parameter cannot supply the stamp. Other routes, including `fed-app:`
+from paired computers, receive `not_found` before parameter decoding.
+
+| Method | Parameters | Successful reply |
+|---|---|---|
+| `fleet.desktop_key_register` | `{public_key_b64url}` | `{state:"registered"}` |
+| `fleet.desktop_key_status` | `{}` | `{state:"none"}` or `{state:"registered"}` |
+| `fleet.desktop_key_remove` | `{}` | `{state:"none"}` |
+
+All three methods reject missing, mistyped or unknown fields with an
+`invalid_params` frame. The key is strict unpadded base64url of an uncompressed
+SEC1 P-256 or canonical RSA-2048 SPKI public key, with the same key encoding and
+validation rules as [`fed-app:` registration](#secretphone_keys_register).
+Unlike that registration, proof here comes from `self_app`, not from a paired
+device row. The key is only for fleet records and cannot approve secrets.
+
+Register proves the SHA-256 fingerprint of the decoded key against
+`self_app.approval_key_fingerprint` from a fresh Connected Devices read, without
+a second prompt. A mismatch or absent `self_app` refuses `key_not_proven`
+(`permanent`) without changing the held key, but the successful read still
+reconciles counting keys and records removals. A failed `callosum.paired_devices_read`
+or `callosum.peer_keys_read` during registration or removal of a held key refuses
+`keybook_unavailable` (`transient`) without writing anything. A store failure
+refuses `store_error` (`transient`).
+
+Status reports what the vault holds, not what counts for verification. A
+proven retry keeps the held registration; removing with no key does not read
+the snapshots or change anything. On register or replace, and when removing a
+held key, the vault reconciles both key snapshots and rechecks the locally
+retained fleet grants and revokes whose answers may still change. Registration
+changes are audited; a replaced or removed key that counted also enters removal
+history at commit. A removed key stays in history when re-registered. It counts
+again only once `self_app.fleet_since_ms` is greater than its last-seen value at
+removal; grants issued before the earlier removal still cannot be newly verified.
+
 ### Fleet record guard (`fleet-guard/v1`)
 
 The vault declares `role_declarations["fleet-guard/v1"]` as

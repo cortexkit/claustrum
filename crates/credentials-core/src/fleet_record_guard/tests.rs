@@ -2712,3 +2712,21 @@ async fn deadline_is_checked_after_the_lazy_snapshot_returns() {
     assert_eq!(reply.reason, reason("window_ended"));
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn delivery_decode_accepts_a_container_at_the_byte_cap_and_refuses_one_byte_more() {
+    let secret = key(5);
+    let signer = device(&secret);
+    let (record, payload) = grant(grant_input(1), 10, 100);
+    let mut bytes = signed(&record, Some(&payload), &signer, &secret);
+    // JSON allows trailing whitespace, so padding a real container isolates the
+    // length check from the envelope parser, which refuses with the same code.
+    assert!(bytes.len() < delivery::MAX_CONTAINER);
+    bytes.resize(delivery::MAX_CONTAINER, b' ');
+    assert!(delivery::Delivery::decode(&bytes).is_ok());
+    bytes.push(b' ');
+    assert_eq!(
+        delivery::Delivery::decode(&bytes).err(),
+        Some("record_undecodable")
+    );
+}

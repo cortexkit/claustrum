@@ -246,8 +246,6 @@ impl Admission {
 
 // The three guard RPCs use the carrier's shapes, not the guard's internal
 // evaluation result. See the fleet-guard/v1 section in docs/wire-contract-v1.md.
-// Source: Connected Devices as the fleet records carrier (step 5), draft 3,
-// 13 Dec 2026, §3; SHA-256 f3d57da1b4d383102ab81a6802a8d389553e1a262ac0bc60b730e7589103adb4.
 impl GuardOp {
     async fn run(
         self,

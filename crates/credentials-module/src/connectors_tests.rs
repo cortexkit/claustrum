@@ -1336,6 +1336,12 @@ mod connectors_contract {
                 | federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS => None,
                 // Fleet admission uses the attested caller and method, not a grant selector.
                 name if crate::fleet_ops::OPS.contains(&name) => None,
+                // The fleet record guard and signing operations admit only Connected
+                // Devices by its attested identity, never a grant selector.
+                crate::callosum_fleet::RECORD_SIGN
+                | crate::callosum_fleet::DELIVER
+                | crate::callosum_fleet::HELD
+                | crate::callosum_fleet::CAUGHT_UP => None,
                 // Owner-only: a module reaches its own space by its attested identity,
                 // and no grant selector can reach another module's.
                 name if crate::module_secret::is_op(name) => None,

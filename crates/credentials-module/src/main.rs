@@ -319,6 +319,16 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("fleet.list", "List groups of your computers"),
     ("fleet.adopt", "Use a saved group of your computers"),
     ("fleet.drop", "Remove a saved group of your computers"),
+    (
+        "fleet.record_sign",
+        "Sign this computer's permission results",
+    ),
+    ("fleet.record_deliver", "Receive a shared permission change"),
+    ("fleet.records_held", "List held permission changes"),
+    (
+        "fleet.records_caught_up",
+        "Mark permission changes as caught up",
+    ),
     ("credential.get_scoped", "Read an allowed sign-in or key"),
     ("usage.report_scoped", "Report usage limits"),
     ("credential.list_scoped", "List sign-ins and keys"),
@@ -5387,6 +5397,16 @@ mod tests {
             ("fleet.list", "List groups of your computers"),
             ("fleet.adopt", "Use a saved group of your computers"),
             ("fleet.drop", "Remove a saved group of your computers"),
+            (
+                "fleet.record_sign",
+                "Sign this computer's permission results",
+            ),
+            ("fleet.record_deliver", "Receive a shared permission change"),
+            ("fleet.records_held", "List held permission changes"),
+            (
+                "fleet.records_caught_up",
+                "Mark permission changes as caught up",
+            ),
             ("credential.get_scoped", "Read an allowed sign-in or key"),
             ("usage.report_scoped", "Report usage limits"),
             ("credential.list_scoped", "List sign-ins and keys"),

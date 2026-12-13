@@ -259,9 +259,23 @@ pub struct RoutedReply {
 /// The catalogue is built in the daemon binary (`fn manifest` in `src/main.rs`), which a
 /// test cannot link, so it is read from that source: each `ManagementOperation { .. }`
 /// between the manifest's `operations: vec![` and its `config_schema:`. A name written
-/// as a constant is resolved from `main.rs`'s own `const` lines, or, for the
+/// as a constant is resolved from `main.rs`'s own `const` lines, from
+/// `src/callosum_fleet.rs` for `callosum_fleet::` constants, or, for the
 /// `federation::ingress::` constants, from the library this test links. Anything the
 /// reader cannot resolve fails the test rather than being guessed.
+/// Resolve a `callosum_fleet::NAME` operation constant from that module's source.
+fn callosum_fleet_constant(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/callosum_fleet.rs");
+    let source = std::fs::read_to_string(&path).expect("read src/callosum_fleet.rs");
+    let marker = format!("const {name}: &str = \"");
+    let at = source
+        .find(&marker)
+        .unwrap_or_else(|| panic!("callosum_fleet.rs declares no `const {name}: &str`"))
+        + marker.len();
+    let close = source[at..].find('"').expect("closing quote");
+    source[at..at + close].to_string()
+}
+
 pub fn production_catalogue() -> &'static [(String, OpKind)] {
     static CATALOGUE: std::sync::OnceLock<Vec<(String, OpKind)>> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
@@ -339,6 +353,11 @@ fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
                     .to_string(),
                 None => main_constant(path),
             }
+        } else if let Some(constant) = name_text
+            .strip_prefix("callosum_fleet::")
+            .and_then(|rest| rest.strip_suffix(".into()"))
+        {
+            callosum_fleet_constant(constant)
         } else {
             panic!("cannot read the operation name `{name_text}`");
         };

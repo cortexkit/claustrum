@@ -2353,7 +2353,8 @@ fn apply_inner(
             let public = crate::signing::public_key_ed25519(pem).map_err(|_| corrupt())?;
             // Operator permission always requires durable history, even if a record
             // was stored without the separate bus-signature audit opt-in.
-            store.append_signature_audit(
+            // The returned seq backs the signature an operator script shows.
+            let audit_entry = store.append_signature_audit(
                 &id,
                 (record.record_version, &snapshot.incarnation),
                 &payload,
@@ -2369,6 +2370,7 @@ fn apply_inner(
                 "key_id": signature.key_id,
                 "public_key_hex": public.public_key_hex,
                 "signature_hex": signature_hex,
+                "audit_seq": audit_entry.seq,
             }))
         }
         AdminOpBody::EnrollApprove {
@@ -4724,7 +4726,15 @@ mod operator_sign_tests {
         let payload = b"server challenge\0\xff\n";
         for actor in ["route-admin", "offline-cli"] {
             let result = sign(&store, "signing:machine:1", payload, actor).unwrap();
-            assert_eq!(result.as_object().unwrap().len(), 3);
+            assert_eq!(
+                result
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["audit_seq", "key_id", "public_key_hex", "signature_hex"]
+            );
             let public = result["public_key_hex"].as_str().unwrap();
             let signature = result["signature_hex"].as_str().unwrap();
             assert_eq!(public.len(), 64);
@@ -4739,6 +4749,9 @@ mod operator_sign_tests {
             assert_eq!(row.op, "sign");
             assert_eq!(row.credential_id.as_deref(), Some("signing:machine:1"));
             assert_eq!(row.actor, actor);
+            // The reply carries the seq of the row committed in the same
+            // transaction, so an operator script can name its audit row.
+            assert_eq!(result["audit_seq"].as_i64(), Some(row.seq));
             let hash: String = crate::store::payload_hash(payload)
                 .iter()
                 .map(|b| format!("{b:02x}"))

@@ -573,13 +573,21 @@ pub(super) fn cmd_audit(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             (true, None) => " [alarm: reason not recorded]".to_string(),
             (false, _) => String::new(),
         };
+        // A row with a payload hash carries it as the final column, so an
+        // operator script can match a signature to its audit row. Rows
+        // without one print exactly as before.
+        let hash_column = match e.payload_hash.as_deref() {
+            Some(hash) => format!(" {hash}"),
+            None => String::new(),
+        };
         println!(
-            "{:>5} {} {} {}{}",
+            "{:>5} {} {} {}{}{}",
             e.seq,
             e.op,
             e.credential_id.as_deref().unwrap_or("-"),
             e.actor,
-            alarm
+            alarm,
+            hash_column
         );
     }
     Ok(())

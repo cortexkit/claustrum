@@ -1113,7 +1113,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         .unwrap();
     let before = every_table_row(&store.store);
     EncryptedStore::migrate(&store.store).unwrap();
-    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 65);
+    assert_eq!(store.with_raw_conn(read_schema_version).unwrap(), 66);
     let mut after = every_table_row(&store.store);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
@@ -1144,6 +1144,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(after.remove(table), Some(vec![]));
     }
     for row in after.get_mut("credentials").unwrap() {
+        assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
         for _ in [
             "github_app_id",
             "github_app_slug",
@@ -1291,7 +1292,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         } else {
             EncryptedStore::migrate(&copy).unwrap();
         }
-        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 65);
+        assert_eq!(copy.with_conn(read_schema_version).unwrap(), 66);
         let mut after = every_table_row(&copy);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
@@ -1312,6 +1313,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
+            assert_eq!(row.pop(), Some(Value::Integer(0)), "{label}");
             for _ in 0..3 {
                 assert_eq!(row.pop(), Some(Value::Null), "{label}");
             }
@@ -2943,6 +2945,13 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("github_app_created_at_ms", "INTEGER", false, None, false),
         column("github_app_agent", "TEXT", false, None, false),
         column("github_app_relay_slot", "TEXT", false, None, false),
+        column(
+            "github_app_install_pending",
+            "INTEGER",
+            true,
+            Some("0"),
+            false
+        ),
     ]));
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

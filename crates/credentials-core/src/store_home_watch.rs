@@ -27,7 +27,7 @@ impl EncryptedStore {
         Ok(self.store.with_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT credential_id, state, record_version, envelope, incarnation FROM credentials \
-                 WHERE state IN ('active', 'needs_reauth') ORDER BY credential_id",
+                 WHERE state IN ('active', 'needs_reauth') AND github_app_install_pending = 0 ORDER BY credential_id",
             )?;
             let mut rows = stmt.query([])?;
             let mut retained = HashMap::new();

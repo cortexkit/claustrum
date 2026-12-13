@@ -347,6 +347,7 @@ mod tests {
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
                 token_ends_at_ms: None,
+                waiting_for_install: false,
                 record_version: 1,
                 key_id_hex: "deadbeef".to_string(),
                 state,

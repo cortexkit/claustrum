@@ -253,6 +253,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | TransferResume { .. }
         | TransferReceive { .. }
         | GitHubAppManifestPrepare { .. }
+        | GitHubAppInstallCheck { .. }
         | GitHubAppRelaySlotOpen { .. }
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
@@ -508,6 +509,7 @@ impl AdminOpBody {
             | TransferResume { .. }
             | TransferReceive { .. }
             | GitHubAppManifestPrepare { .. }
+            | GitHubAppInstallCheck { .. }
             | GitHubAppRelaySlotOpen { .. }
             | RecoveryPasskeyPhoneRequest { .. }
             | RecoveryPasskeyPhoneStatus { .. }

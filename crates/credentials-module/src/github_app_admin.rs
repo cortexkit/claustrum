@@ -13,12 +13,13 @@ use credentials_core::{
     engine::RefreshEngine,
     http::ReqwestTransport,
     refresh_adapters::{
-        github_app::GithubAppAdapter, BoundedHttpResponse, HttpResponse, HttpTransport,
+        github_app::{check_github_app, GithubAppAdapter, GithubAppCheck},
+        BoundedHttpResponse, HttpResponse, HttpTransport,
     },
     secret::{SecretBytes, SecretString},
     store::{
-        GitHubAppCreation, GitHubAppRelay, GitHubAppRelayError, SecretHomeRole, StoreOpError,
-        WebhookRotation,
+        GitHubAppCreation, GitHubAppInstallMaterial, GitHubAppRelay, GitHubAppRelayError,
+        SecretHomeRole, StoreOpError, WebhookRotation,
     },
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -30,6 +31,12 @@ use super::{store_err, AdminOutcome, ROUTE_ADMIN_ACTOR};
 use crate::account_token_mint::{
     canonical_id, mint_relay_token, AccountTokenResult, RelayTokenError,
 };
+use crate::{
+    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
+    manifest_identity::{
+        decode_identity_reply, GithubIdentity, IdentityRefusal, IdentityReply, IdentitySnapshot,
+    },
+};
 
 const RELAY_OPEN_URL: &str = "https://hooks.cortexkit.io/v1/relay/github-apps/slots";
 const RELAY_WEBHOOK_BASE: &str = "https://hooks.cortexkit.io/v1/github/apps";
@@ -40,6 +47,7 @@ const MAX_MANIFEST_CODE_BYTES: usize = 128;
 const MAX_CONVERSION_REPLY_BYTES: usize = 64 * 1024;
 const GITHUB_HOOK_URL: &str = "https://api.github.com/app/hook/config";
 const MAX_HOOK_REPLY_BYTES: usize = 8 * 1024;
+const GITHUB_USERS_BASE: &str = "https://api.github.com/users";
 
 pub(crate) struct GitHubAppAdmin {
     pub(crate) budget: Duration,
@@ -278,6 +286,104 @@ impl GitHubAppAdmin {
         drop(body);
         self.commit_conversion(engine, http.as_ref(), deadline, agent, slot, app)
             .await
+    }
+
+    pub(super) async fn install_check(
+        &self,
+        engine: &RefreshEngine,
+        outbound: Option<&OutboundClient>,
+        agent: &str,
+    ) -> AdminOutcome {
+        if !valid_github_app_agent(agent) {
+            return refusal(
+                "agent_invalid/permanent: expected agent_ followed by 16 lowercase hex digits",
+            );
+        }
+        let deadline = match self.admit(engine).await {
+            Ok(deadline) => deadline,
+            Err(error) => return error,
+        };
+        let check = self.check_installation(engine, outbound, agent, deadline);
+        match timeout_at(deadline, check).await {
+            Ok(outcome) => outcome,
+            Err(_) => AdminOutcome::Ok(json!({"status": "retry"})),
+        }
+    }
+
+    async fn check_installation(
+        &self,
+        engine: &RefreshEngine,
+        outbound: Option<&OutboundClient>,
+        agent: &str,
+        deadline: Instant,
+    ) -> AdminOutcome {
+        let store = Arc::clone(engine.store());
+        let agent_id = agent.to_owned();
+        let id = match tokio::task::spawn_blocking(move || store.github_app_for_agent(&agent_id))
+            .await
+        {
+            Ok(Ok(app)) => app.id,
+            Ok(Err(error)) => return store_err(error),
+            Err(_) => return RelayFailure::Unavailable.refusal(),
+        };
+        let lock = engine.acquire_admin_lock(&id).await;
+        let agent_id = agent.to_owned();
+        let (lock, app) = match app_store_task(engine, lock, move |store| {
+            store.github_app_install_material(&id, &agent_id)
+        })
+        .await
+        {
+            Ok((lock, Ok(app))) => (lock, app),
+            Ok((_, Err(error))) => return store_err(error),
+            Err(_) => return RelayFailure::Unavailable.refusal(),
+        };
+        let Ok(http) = self.http() else {
+            return AdminOutcome::Ok(json!({"status": "retry"}));
+        };
+        let installation_id = match check_github_app(&app.id, &app.oauth, http.as_ref()).await {
+            Ok(GithubAppCheck::Ok {
+                installation_id, ..
+            }) if installation_id > 0 => Some(installation_id),
+            Ok(GithubAppCheck::NotInstalled) => {
+                return AdminOutcome::Ok(json!({"status": "pending"}))
+            }
+            Ok(GithubAppCheck::SeveralInstallations(_)) => {
+                // Installation is confirmed, but the vault cannot guess which account to bind.
+                None
+            }
+            Ok(GithubAppCheck::Mismatch { .. }) => {
+                return refusal(
+                    "github_app_install_mismatch/permanent: GitHub reported a different App slug",
+                );
+            }
+            _ => return AdminOutcome::Ok(json!({"status": "retry"})),
+        };
+        let agent_id = agent.to_owned();
+        let (_lock, app) = match app_store_task(engine, lock, move |store| {
+            store.publish_github_app_installation(&app, &agent_id, ROUTE_ADMIN_ACTOR)?;
+            Ok::<_, StoreOpError>(app)
+        })
+        .await
+        {
+            Ok((lock, Ok(app))) => (lock, app),
+            Ok((_, Err(error))) => return store_err(error),
+            Err(_) => return RelayFailure::Unavailable.refusal(),
+        };
+
+        // Publication is already committed. An identity failure must not undo it.
+        let identity_error = match installation_id {
+            Some(id) => match timeout_at(
+                deadline,
+                record_app_identity(http.as_ref(), outbound, &app, agent, id, deadline),
+            )
+            .await
+            {
+                Ok(result) => result.err(),
+                Err(_) => Some("identity_unavailable"),
+            },
+            None => Some("multiple_installations"),
+        };
+        AdminOutcome::Ok(json!({"status": "installed", "identity_error": identity_error}))
     }
 
     async fn commit_conversion(
@@ -604,6 +710,125 @@ impl GitHubAppAdmin {
 }
 
 type AppLock = tokio::sync::OwnedMutexGuard<()>;
+
+async fn record_app_identity(
+    http: &dyn HttpTransport,
+    outbound: Option<&OutboundClient>,
+    app: &GitHubAppInstallMaterial,
+    agent: &str,
+    installation_id: u64,
+    deadline: Instant,
+) -> Result<(), &'static str> {
+    let outbound = outbound.ok_or("identity_unavailable")?;
+    let bot = http
+        .get(
+            &format!("{GITHUB_USERS_BASE}/{}%5Bbot%5D", app.slug),
+            &[
+                ("Accept", "application/vnd.github+json"),
+                ("User-Agent", "cortexkit-claustrum"),
+            ],
+        )
+        .await
+        .map_err(|_| "bot_user_unavailable")?;
+    if bot.status != 200 {
+        return Err("bot_user_unavailable");
+    }
+    let user: Value = serde_json::from_slice(&bot.body).map_err(|_| "bot_user_unavailable")?;
+    let bot_id = user["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .ok_or("bot_user_unavailable")?;
+    let app_id = i64::try_from(app.app_id).map_err(|_| "identity_unavailable")?;
+    let installation_id = i64::try_from(installation_id).map_err(|_| "identity_unavailable")?;
+    let identity = GithubIdentity::App {
+        app_id,
+        app_slug: app.slug.clone(),
+        installation_id: Some(installation_id),
+        client_id: app.oauth.client_id.clone(),
+        credential_ref: app.id.clone(),
+        coauthor_line: format!(
+            "{}[bot] <{bot_id}+{}[bot]@users.noreply.github.com>",
+            app.slug, app.slug
+        ),
+    };
+    record_entorhinal_identity(outbound, agent, app_id, &identity, deadline).await
+}
+
+/// Skip an unchanged identity and never replace another GitHub identity.
+/// Entorhinal also checks for conflicts if the identity changes after our read.
+async fn record_entorhinal_identity(
+    outbound: &OutboundClient,
+    agent: &str,
+    app_id: i64,
+    identity: &GithubIdentity,
+    deadline: Instant,
+) -> Result<(), &'static str> {
+    let call = |method, params| {
+        outbound.call(
+            "entorhinal-github-identity",
+            RouteCall {
+                target: management_surface("entorhinal"),
+                prelude: None,
+                request: json!({"method": method, "params": params}),
+            },
+            deadline.saturating_duration_since(Instant::now()),
+        )
+    };
+    let current = call("agent.github_identity", json!({"agent_id": agent}))
+        .await
+        .map_err(identity_route_error)?;
+    match decode_identity_reply(current).map_err(|_| "identity_unavailable")? {
+        IdentityReply::Success(IdentitySnapshot {
+            github_identity: Some(current),
+            ..
+        }) => {
+            if &current == identity {
+                return Ok(());
+            }
+            if !matches!(current, GithubIdentity::App { app_id: current_id, .. } if current_id == app_id)
+            {
+                return Err("github_identity_conflict");
+            }
+        }
+        IdentityReply::Success(_) => {}
+        IdentityReply::Refused(
+            IdentityRefusal::Gone { .. } | IdentityRefusal::UnknownAgent { .. },
+        ) => return Err("gone"),
+        IdentityReply::Refused(_) => return Err("identity_unavailable"),
+    }
+    let request_key =
+        credentials_core::oauth_login::generate_state().map_err(|_| "identity_unavailable")?;
+    let reply = call(
+        "agent.set_github_identity",
+        json!({
+            "agent_id": agent, "github_identity": identity, "request_key": request_key,
+        }),
+    )
+    .await
+    .map_err(identity_route_error)?;
+    match reply.get("code").and_then(Value::as_str) {
+        Some(code) => Err(identity_refusal_code(code)),
+        None => Ok(()),
+    }
+}
+
+fn identity_route_error(error: OutboundError) -> &'static str {
+    match error {
+        OutboundError::Refused { code, .. } | OutboundError::ModuleRefused { code, .. } => {
+            identity_refusal_code(&code)
+        }
+        OutboundError::Unavailable(_) => "identity_unavailable",
+    }
+}
+
+fn identity_refusal_code(code: &str) -> &'static str {
+    match code {
+        "gone" | "unknown_agent" => "gone",
+        "github_identity_conflict" => "github_identity_conflict",
+        "caller_forbidden" => "caller_forbidden",
+        _ => "identity_unavailable",
+    }
+}
 
 async fn app_store_task<T: Send + 'static>(
     engine: &RefreshEngine,

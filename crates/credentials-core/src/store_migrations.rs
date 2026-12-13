@@ -1196,6 +1196,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          DROP TABLE secret_phone_keys; \
          ALTER TABLE secret_phone_keys_v65 RENAME TO secret_phone_keys;",
     },
+    Migration {
+        version: 66,
+        statements: "ALTER TABLE credentials ADD COLUMN github_app_install_pending INTEGER \
+                     NOT NULL DEFAULT 0 CHECK (github_app_install_pending IN (0, 1));",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -1257,7 +1257,7 @@ fn operator_binding_app_commits_both_signatures_or_leaves_no_rows() {
         .to_owned()
         .into();
     store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             crate::store::GitHubAppCreation {
                 slug: "attested",
                 agent: "agent_5555555555555555",

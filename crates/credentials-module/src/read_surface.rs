@@ -3380,7 +3380,7 @@ impl ReadSurface {
         let incarnation = self
             .engine
             .store()
-            .credential_incarnation(&params.credential_id);
+            .consumer_credential_incarnation(&params.credential_id);
         let resolved_principal = match self.authorize_scoped_as(
             caller,
             params.enrollment_token.as_deref(),
@@ -3957,7 +3957,10 @@ impl ReadSurface {
                 if policy_sign_fenced(credential_id) {
                     return Err(ReadError::NotFound);
                 }
-                let incarnation = self.engine.store().credential_incarnation(credential_id);
+                let incarnation = self
+                    .engine
+                    .store()
+                    .consumer_credential_incarnation(credential_id);
                 let resolved_principal = self.authorize_scoped_for(
                     caller,
                     enrollment_token,
@@ -4463,7 +4466,7 @@ impl ReadSurface {
         let incarnation = self
             .engine
             .store()
-            .credential_incarnation(&params.credential_id);
+            .consumer_credential_incarnation(&params.credential_id);
         let remote_record = self.remote.remote_record(&params.credential_id);
         let authorization = match self.authorize_scoped_as(
             caller,
@@ -4689,7 +4692,10 @@ impl ReadSurface {
                     }
                 }
                 (None, Some(credential_id)) => {
-                    let incarnation = self.engine.store().credential_incarnation(credential_id);
+                    let incarnation = self
+                        .engine
+                        .store()
+                        .consumer_credential_incarnation(credential_id);
                     // An unknown id and an ungranted id must be INDISTINGUISHABLE here, for
                     // the same reason they are on `get_scoped` and `status`: telling them
                     // apart turns this into an inventory oracle. `authorize_scoped` records
@@ -5015,7 +5021,10 @@ impl ReadSurface {
                     (credential_id, incarnation, false, None)
                 }
                 (None, Some(credential_id)) => {
-                    let incarnation = self.engine.store().credential_incarnation(credential_id);
+                    let incarnation = self
+                        .engine
+                        .store()
+                        .consumer_credential_incarnation(credential_id);
                     // `_as` rather than the token-less helper: an enrolled consumer presents a
                     // bearer token and no principal the bus can vouch for, so without this it
                     // resolves to `Direct`, fails coverage, and gets the same `unavailable`
@@ -5055,7 +5064,7 @@ impl ReadSurface {
         #[cfg(test)]
         self.run_incarnation_hook("status-admitted");
         match self.engine.store().meta(&credential_id).and_then(|meta| {
-            if meta.incarnation.as_deref() == Some(&incarnation) {
+            if !meta.waiting_for_install && meta.incarnation.as_deref() == Some(&incarnation) {
                 Ok(meta)
             } else {
                 Err(StoreOpError::NotFound)

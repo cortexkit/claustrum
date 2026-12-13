@@ -514,6 +514,8 @@ pub struct RecordMeta {
     pub plan_tier: Option<String>,
     /// End date of the current non-refreshing Anthropic OAuth token, if recorded.
     pub token_ends_at_ms: Option<i64>,
+    /// An attested GitHub App that is visible only in operator inventory.
+    pub waiting_for_install: bool,
     /// Fixed gateway settings, absent before [`GATEWAY_SETTINGS_SCHEMA_VERSION`]
     /// or on an ordinary credential, regardless of its categories.
     pub gateway: Option<StoredGatewaySettings>,
@@ -1891,7 +1893,8 @@ mod agent_policy_admin;
 mod github_app_store;
 pub use github_app_store::{
     check_github_app_companion_id, is_github_app_companion_id, GitHubAppAttestation,
-    GitHubAppCreation, GitHubAppRelay, GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
+    GitHubAppCreation, GitHubAppForAgent, GitHubAppInstallMaterial, GitHubAppRelay,
+    GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
 };
 
 #[path = "store_installation_token.rs"]

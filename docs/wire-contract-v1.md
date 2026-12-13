@@ -7124,17 +7124,20 @@ use `v: 1` and create an agent's GitHub App or manage its webhook relay:
 
 | Operation | Parameters besides `v` | Result |
 |---|---|---|
-| `admin.github_app_manifest_prepare` | `agent` | `{name, default_permissions, default_events}` |
+| `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}` or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
 | `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url}` or a result with a failure outcome (below) |
+| `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
-followed by 16 lowercase hexadecimal digits, `github_app_agent_exists` if a
-stored App already holds the agent, and `policy_unavailable` if the policy
-read fails. It uses the [current default GitHub rules](#rule-sets-kinds-and-actions)
-only when no active policy exists.
+followed by 16 lowercase hexadecimal digits, and `policy_unavailable` if it
+cannot read the governing policy. For an agent without an App, it uses the
+[current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
+policy exists. The CLI checks that the agent is live before using its display
+name or the operator's `--name` override. Prepare's `installed` state indicates
+the App is already visible to consumers, not a fresh check of GitHub.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,
@@ -7183,6 +7186,28 @@ store write even if the App lock's deadline passes. With a slot, it keeps the lo
 initial relay `PUT`. Only a `200` reply within the 8 KiB reply limit confirms
 registration. A failed `PUT` does not roll back the App. Only the cause
 `relay_unavailable` offers a same-slot retry.
+
+A newly saved App is absent from consumer `credential.list_scoped`,
+`auth.watch_scoped`, `credential.get_scoped`, `credential.status`,
+`credential.policy_token` and connector inventory until GitHub confirms its
+installation. A token request does not put an unpublished App in `needs_reauth`.
+Operator `admin.status` shows the record with `waiting_for_install: true` on its
+inventory entry; other entries omit the member.
+
+Install check requires the serving daemon and the authenticated operator route.
+It completes the already approved creation without prompting for another desktop
+approval. It uses the App JWT to read GitHub's installations once, without
+minting an installation token. `pending` means no installation was found;
+`retry` means the check could not finish. A mismatched slug refuses
+`github_app_install_mismatch`. Confirmation publishes the App and writes one
+`github_app.installed` audit entry in the same commit. Scoped watchers see it
+as a new record under their existing grants.
+
+Once installed, the daemon records the identity in Agents and Projects, unless
+the exact identity is already there. `identity_error` is null on success or one
+of `gone`, `github_identity_conflict`, `caller_forbidden`, `identity_unavailable`,
+`bot_user_unavailable`, or `multiple_installations`. An identity failure does not
+undo publication. Install check is safe to repeat and never creates another App.
 
 The webhook secret is held only by the vault, in `opaque:github-app-webhook:<slug>`.
 Scoped reads, signing, handle use and attempts to grant access to that id resolve

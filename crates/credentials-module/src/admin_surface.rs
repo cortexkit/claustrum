@@ -1314,6 +1314,11 @@ impl AdminSurface {
                 AdminOpBody::GitHubAppRelayRetry { slug, .. } => {
                     self.github_apps.relay_retry(&self.engine, &slug).await
                 }
+                AdminOpBody::GitHubAppInstallCheck { agent, .. } => {
+                    self.github_apps
+                        .install_check(&self.engine, self.home.outbound(), &agent)
+                        .await
+                }
                 AdminOpBody::GitHubAppWebhookRotate { slug, .. } => {
                     self.github_apps.webhook_rotate(&self.engine, &slug).await
                 }

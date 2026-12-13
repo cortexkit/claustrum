@@ -512,7 +512,8 @@ fn read_record(
     use PolicyTokenError as Error;
     let row = conn
         .query_row(
-            "SELECT state, incarnation, record_version, envelope, github_app_agent FROM credentials WHERE credential_id = ?1",
+            "SELECT state, incarnation, record_version, envelope, github_app_agent FROM credentials \
+             WHERE credential_id = ?1 AND github_app_install_pending = 0",
             [identity],
             |r| Ok((r.get::<_, String>(0)?, r.get(1)?, super::get_sql_uint(r, 2)?, r.get::<_, Vec<u8>>(3)?, r.get(4)?)),
         )

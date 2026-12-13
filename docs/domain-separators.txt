@@ -75,3 +75,4 @@ crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/remote-t
 crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/secret-release/v1 cortexkit/claustrum/secret-release/v1
 crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/ssh-sign-release/v1 cortexkit/claustrum/ssh-sign-release/v1
 crates/credentials-module/src/federation/transfer.rs cortexkit/claustrum/transfer/v1 cortexkit/claustrum/transfer/v1
+crates/credentials-module/src/read_surface.rs ck-fleet-record/v1\n ck-fleet-record/v1\n

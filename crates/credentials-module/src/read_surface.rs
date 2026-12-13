@@ -400,6 +400,10 @@ pub struct ListScopedResult {
     pub view: String,
 }
 
+// Agents and Projects is the only producer of this prefix (its fleet_record.rs format).
+// The raw signing route admits only its domains, not the fleet signer's record layouts.
+const ENTORHINAL_FLEET_SIGNING_PREFIXES: &[&[u8]] = &[b"ck-fleet-record/v1\n"];
+
 /// A `credential.sign` request: sign exact bytes with a signing-key credential.
 ///
 /// A capability handle and a principal-scoped credential id are deliberately
@@ -3145,6 +3149,13 @@ impl ReadSurface {
         }
         credentials_core::signing::validate_signing_input(&credential_id, &payload)
             .map_err(|_| SignError::InvalidParams)?;
+        if credential_id.starts_with("signing:fleet-record:")
+            && !ENTORHINAL_FLEET_SIGNING_PREFIXES
+                .iter()
+                .any(|prefix| payload.starts_with(prefix))
+        {
+            return Err(ReadError::ReservedPayloadPrefix.into());
+        }
         let pem = std::str::from_utf8(record.payload.expose()).map_err(|_| ReadError::Corrupt)?;
         let prepared = match credentials_core::signing::prepare_ed25519(pem, &payload) {
             Ok(prepared) => prepared,

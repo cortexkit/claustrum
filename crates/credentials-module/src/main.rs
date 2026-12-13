@@ -19461,39 +19461,57 @@ mod tests {
         assert_eq!(event.detail.as_deref(), Some("no_grant"));
     }
 
-    #[tokio::test]
-    async fn fleet_record_sign_refuses_the_vault_hub_payload_prefix() {
-        use base64::Engine as _;
-        const FLEET_ID: &str = "signing:fleet-record:1";
-        let (surface, admin, store) = scoped_rig(212);
+    const ENTO_FLEET_SIGNING_TEST_PAYLOAD: &[u8] = b"ck-fleet-record/v1\nrecord";
+
+    fn entorhinal_fleet_signing_rig(
+        seed: u8,
+    ) -> (
+        Arc<ReadSurface>,
+        Arc<admin_surface::AdminSurface>,
+        Arc<EncryptedStore>,
+    ) {
+        let (surface, admin, store) = scoped_rig(seed);
         store.ensure_fleet_keys(1).unwrap();
         store
             .create_read_grant_audited(
                 "reserved",
                 "entorhinal",
                 SelectorKind::Exact,
-                FLEET_ID,
+                credentials_core::fleet::RECORD_KEY_ID,
                 GrantOperation::Sign,
                 AuditCtx::admin(AuditOp::GrantCreate),
             )
             .unwrap();
         admin.record_bind(
-            212,
+            u16::from(seed),
             subc_protocol::Principal::Reserved {
                 module_id: "entorhinal".into(),
             },
         );
+        (surface, admin, store)
+    }
+
+    #[tokio::test]
+    async fn fleet_record_sign_refuses_the_vault_hub_payload_prefix() {
+        use base64::Engine as _;
+        use credentials_core::fleet::RECORD_KEY_ID;
+
+        let (surface, admin, store) = entorhinal_fleet_signing_rig(212);
         let sign = |payload: &[u8]| {
             let payload = base64::engine::general_purpose::STANDARD.encode(payload);
             let surface = &surface;
             let admin = &admin;
-            async move { scoped_sign_request(surface, admin, 212, FLEET_ID, &payload).await }
+            async move { scoped_sign_request(surface, admin, 212, RECORD_KEY_ID, &payload).await }
         };
         let audit = store.read_audit(None).unwrap();
         let events = store.recent_auth_events(1000).unwrap().len();
         for payload in [
             b"ck-vault-hub/".as_slice(),
             b"ck-vault-hub/manifest-active/v1\0{}",
+            b"ck-vault-hub",
+            b"record:ck-vault-hub/",
+            b"record",
+            b"ck-fleet-record/v1",
         ] {
             let answer = sign(payload).await;
             assert_eq!(
@@ -19501,15 +19519,85 @@ mod tests {
                 json!({"result":{"error":{"code":"reserved_payload_prefix","class":"permanent"}}})
             );
         }
+        let policy = sign(b"ck-agent-policy/v1\0record").await;
+        assert_eq!(policy["code"], "invalid_params");
+        assert!(policy.get("result").is_none());
         assert_eq!(store.read_audit(None).unwrap(), audit);
         assert_eq!(store.recent_auth_events(1000).unwrap().len(), events);
-        for payload in [
-            b"ck-fleet-record/v1\nrecord".as_slice(),
-            b"ck-vault-hub",
-            b"record:ck-vault-hub/",
-        ] {
-            assert!(sign(payload).await["result"]["signature_b64"].is_string());
+        // A synthetic canonical unsigned envelope in Agents and Projects' fleet_record.rs format.
+        let envelope = concat!(
+            "ck-fleet-record/v1\n",
+            r#"{"body":{"name":"Example"},"entry_id":"00000000000000000000000000000001","key":"project/example","key_version":1,"kind":"kv","v":1,"writer":"0000000000000000000000000000000a","writer_ep":1}"#,
+        );
+        let record = store.get(RECORD_KEY_ID).unwrap();
+        let public = credentials_core::signing::public_key_ed25519(
+            std::str::from_utf8(record.payload.expose()).unwrap(),
+        )
+        .unwrap();
+        for payload in [ENTO_FLEET_SIGNING_TEST_PAYLOAD, envelope.as_bytes()] {
+            assert_signature_matches_public(&sign(payload).await, &public, payload);
         }
+    }
+
+    #[tokio::test]
+    async fn fleet_record_sign_refuses_every_vendored_fleet_signature_without_writes() {
+        assert_vendored_fleet_signing_inputs_refused(false).await;
+    }
+
+    #[tokio::test]
+    async fn fleet_record_sign_refuses_every_vendored_result_without_writes() {
+        assert_vendored_fleet_signing_inputs_refused(true).await;
+    }
+
+    async fn assert_vendored_fleet_signing_inputs_refused(result_vectors: bool) {
+        use base64::Engine as _;
+        use credentials_core::fleet::RECORD_KEY_ID;
+
+        let (surface, admin, store) = entorhinal_fleet_signing_rig(212);
+        let mut record = store.get(RECORD_KEY_ID).unwrap();
+        record.audit_each_signature = true;
+        store
+            .overwrite_unconditional_audited(
+                RECORD_KEY_ID,
+                &record,
+                AuditCtx::admin(AuditOp::Overwrite),
+            )
+            .unwrap();
+        let audit = store.audit_tip().unwrap();
+        let auth_event_count = || {
+            store
+                .recent_auth_events(1000)
+                .unwrap()
+                .iter()
+                .map(|event| event.repeat_count)
+                .sum::<u64>()
+        };
+        let events = auth_event_count();
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-core/tests/fixtures/fleet-records-v1/vectors.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for vector in vectors["wire"].as_array().unwrap() {
+            let Some(input) = vector.get("signing_input") else {
+                continue;
+            };
+            if (vector["kind"] == "fleet-record-result/v1") != result_vectors {
+                continue;
+            }
+            let payload = base64::engine::general_purpose::STANDARD.encode(input.as_str().unwrap());
+            let reply = scoped_sign_request(&surface, &admin, 212, RECORD_KEY_ID, &payload).await;
+            assert_eq!(
+                reply["result"]["error"],
+                json!({"code":"reserved_payload_prefix","class":"permanent"}),
+                "{}",
+                vector["name"]
+            );
+            checked += 1;
+        }
+        assert!(checked > 0);
+        assert_eq!(store.audit_tip().unwrap(), audit);
+        assert_eq!(auth_event_count(), events);
     }
 
     #[tokio::test]

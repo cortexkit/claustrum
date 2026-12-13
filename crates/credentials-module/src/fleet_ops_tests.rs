@@ -305,6 +305,7 @@ async fn fleet_read_fence_allows_only_announce_and_entorhinal_signing_even_with_
         callosum_before
     );
     let b64 = base64::engine::general_purpose::STANDARD;
+    let fleet_payload = b64.encode(ENTO_FLEET_SIGNING_TEST_PAYLOAD);
     let recipient =
         credentials_core::kem::public_half(&credentials_core::kem::generate_key().unwrap())
             .unwrap()
@@ -320,7 +321,7 @@ async fn fleet_read_fence_allows_only_announce_and_entorhinal_signing_even_with_
                 ),
                 (
                     OP_SIGN,
-                    json!({"credential_id":id,"payload_b64":b64.encode(b"record")}),
+                    json!({"credential_id":id,"payload_b64":fleet_payload}),
                     module == "entorhinal" && id == RECORD_KEY_ID,
                 ),
                 (OP_STATUS, json!({"credential_id":id}), module == "callosum"),
@@ -353,6 +354,9 @@ async fn fleet_read_fence_allows_only_announce_and_entorhinal_signing_even_with_
                         assert_eq!(reply["result"]["ready"], true);
                         assert_eq!(reply["result"]["record_version"], 1);
                     }
+                    if method == OP_SIGN {
+                        assert!(reply["result"]["signature_b64"].is_string());
+                    }
                 } else {
                     let expected = routed_json(&surface, &admin, channel, method, unknown).await;
                     assert_eq!(reply, expected, "{module} {id} {method}");
@@ -376,7 +380,7 @@ async fn fleet_read_fence_allows_only_announce_and_entorhinal_signing_even_with_
             (OP_PUBLIC_KEY, json!({"handle":handle.raw})),
             (
                 OP_SIGN,
-                json!({"handle":handle.raw,"payload_b64":b64.encode(b"record")}),
+                json!({"handle":handle.raw,"payload_b64":fleet_payload}),
             ),
         ] {
             let mut unknown = params.clone();

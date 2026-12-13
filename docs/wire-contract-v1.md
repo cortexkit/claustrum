@@ -50,7 +50,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `not_found` | permanent | unknown handle, revoked handle, or an id no grant covers — indistinguishable by design |
 | `kind_not_gettable` | permanent | `credential.get` on a `SigningKey`; use `credential.sign` or `credential.public_key` |
 | `kind_not_signable` | permanent | `credential.sign` on a record that is not a `SigningKey`; also `credential.public_key`, `credential.seal` or `credential.open` on a token key |
-| `reserved_payload_prefix` | permanent | `credential.sign` on `signing:fleet-record:*` with decoded payload bytes beginning with ASCII `ck-vault-hub/` |
+| `reserved_payload_prefix` | permanent | Authorized `credential.sign` on `signing:fleet-record:*` with decoded bytes beginning with ASCII `ck-vault-hub/`, or other bytes that pass protocol validation but do not begin with ASCII `ck-fleet-record/v1` followed by LF (`0x0a`) |
 | `kind_not_openable` | permanent | authorized `credential.open` on a record that is neither a `KemKey` nor a token key |
 | `bus_seal_info_domain` | permanent | authorized bus-seal open with a missing, wrong or bare caller-specific `info` prefix |
 | `open_failed` | permanent | KEM payload or HPKE opening failed; all crypto faults have the same reply |
@@ -7507,8 +7507,10 @@ At startup the vault creates missing `signing:fleet-record:1`,
 audit row; existing keys are never replaced. Private halves are never returned
 by get. Fleet wrap-key public reads and held-version status/watch announcements
 are restricted to `reserved:callosum`. Fleet record-key public reads admit
-Callosum and Entorhinal; held-version announcements admit only Callosum, and
-signing admits only Entorhinal. Other accesses, including handles, are
+Callosum and Entorhinal; held-version announcements admit only Callosum.
+`credential.sign` admits only `reserved:entorhinal` and signs only decoded payloads
+starting with ASCII `ck-fleet-record/v1` followed by a single LF (`0x0a`), the
+Agents and Projects signing prefix. Other accesses, including handles, are
 `not_found`. Operator grants are required: wrap-key read to Callosum; record-key
 read to Callosum and Entorhinal and sign to Entorhinal. Other grants refuse
 `fleet_key_reserved`.

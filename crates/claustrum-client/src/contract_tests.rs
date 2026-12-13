@@ -348,6 +348,30 @@ fn provider_catalog_refuses_malformed_fusiform_ids_and_hosts_row_locally() {
 }
 
 #[test]
+fn scoped_inventory_decodes_the_recorded_mcp_resource_as_optional_metadata() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../credentials-module/tests/vectors/list-scoped-mcp-v1.json");
+    let mut reply: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+    assert_eq!(
+        listing.credentials[0].resource.as_deref(),
+        Some("https://server.example.test/other/mcp")
+    );
+    let row = &mut reply["result"]["credentials"][0];
+    row.as_object_mut().unwrap().remove("resource");
+    assert!(
+        decode_list_scoped_reply(reply.clone()).unwrap().credentials[0]
+            .resource
+            .is_none()
+    );
+    reply["result"]["credentials"][0]["resource"] = json!([]);
+    assert!(decode_list_scoped_reply(reply)
+        .unwrap()
+        .undecodable_credentials[0]
+        .contains("resource"));
+}
+
+#[test]
 fn producer_get_scoped_decodes_real_auth_hosts_and_invalid_key() {
     for case in ["catalog_with_evidence", "catalog_without_evidence"] {
         let reply = producer_vector_reply("get-scoped-v1.json", case);
@@ -583,6 +607,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("google".into()),
+                    resource: None,
                     hosts: Some(vec![
                         "cloudcode-pa.googleapis.com".into(),
                         "daily-cloudcode-pa.googleapis.com".into(),
@@ -613,6 +638,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openrouter".into()),
+                    resource: None,
                     hosts: Some(vec!["openrouter.ai".into()]),
                     id: "apikey:openrouter".into(),
                     categories: vec!["llm-provider".into()],
@@ -660,6 +686,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openai".into()),
+                    resource: None,
                     hosts: Some(vec!["chatgpt.com".into()]),
                     id: "chatgpt:openai".into(),
                     categories: vec!["llm-provider".into()],
@@ -693,6 +720,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                         agent: None,
                     }),
                     fusiform_provider_id: None,
+                    resource: None,
                     hosts: None,
                     id: "github_app:plex-alfonso".into(),
                     categories: vec!["github-app-native".into()],
@@ -720,6 +748,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("anthropic".into()),
+                    resource: None,
                     hosts: Some(vec!["api.anthropic.com".into()]),
                     id: "oauth:anthropic".into(),
                     categories: vec!["anthropic-native".into(), "llm-provider".into()],
@@ -927,6 +956,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 condition: None,
                 github_app: None,
                 fusiform_provider_id: Some("anthropic".into()),
+                resource: None,
                 hosts: Some(vec!["api.anthropic.com".into()]),
                 id: "oauth:anthropic".into(),
                 categories: vec!["llm-provider".into()],

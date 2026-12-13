@@ -420,6 +420,10 @@ pub struct VaultRecord {
     pub refresh_adapter: Option<String>,
     /// The canonical OAuth credential, present when `kind == Oauth`.
     pub oauth: Option<OAuthCredential>,
+    /// The exact audience of a generic MCP login. Refresh reads it from the
+    /// sealed record, never from the inventory projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     /// The opaque bytes returned to a consumer verbatim by a `get`. For an OAuth
     /// credential this is typically the serialized form the consumer expects (e.g.
     /// the access token / an auth header value); the vault does not interpret it.
@@ -605,6 +609,7 @@ impl VaultRecord {
             expires_at_ms,
             refresh_adapter: Some(refresh_adapter),
             oauth: Some(oauth),
+            resource: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
             detected_plan,
@@ -664,6 +669,7 @@ impl VaultRecord {
             expires_at_ms,
             refresh_adapter: None,
             oauth: None,
+            resource: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
             detected_plan: None,

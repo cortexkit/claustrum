@@ -211,6 +211,20 @@ fn connect_describe_count_accepts_32_and_refuses_33_and_empty() {
     assert!(!accepts(&["appstore:connect".into()]));
 }
 
+#[test]
+fn connect_describe_resource_count_accepts_32_and_refuses_33() {
+    let succeeds = |count| {
+        let resources: Vec<_> = (0..count).map(|i| format!("https://example.test/mcp/{i}")).collect();
+        crate::secret_phone::parse_connect_describe(&json!({"providers":["mcp"], "resources":resources})).is_ok()
+    };
+    assert!(succeeds(0));
+    assert!(succeeds(32));
+    assert!(!succeeds(33));
+    for bad in [json!(["http://example.test/mcp"]), json!([null]), json!(null)] {
+        assert!(crate::secret_phone::parse_connect_describe(&json!({"providers":["mcp"], "resources":bad})).is_err());
+    }
+}
+
 #[tokio::test]
 async fn phone_key_deposit_binds_and_replays_in_one_write() {
     let (rig, stand) = setup(true, true, confirmed()).await;
@@ -1162,6 +1176,31 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
         .await;
     assert_eq!(desktop.body, phone_reply.body);
     cases.insert("desktop_connected".into(), record_sample(&params, &desktop));
+
+    let exact = "https://example.test/team/mcp";
+    let other_path = "https://example.test/other/mcp";
+    let idp = "https://mcp.notion.com/mcp";
+    let mut mcp = oauth.clone();
+    mcp.refresh_adapter = Some("mcp".into());
+    mcp.resource = Some(exact.into());
+    rig.store.create("oauth:mcp:public", &mcp).unwrap();
+    mcp.resource = Some(other_path.into());
+    rig.store.create("oauth:mcp:inactive", &mcp).unwrap();
+    db(&rig).execute("UPDATE credentials SET state='needs_reauth' WHERE credential_id='oauth:mcp:inactive'", []).unwrap();
+    let mut notion = oauth.clone();
+    notion.refresh_adapter = Some("hosted-mcp".into());
+    rig.store.create("oauth:notion:sample", &notion).unwrap();
+    let resource_params = json!({"providers":["mcp"], "resources":[exact, other_path, idp]});
+    let resource_result = json!({
+        "providers":{"mcp":{"display_name":"MCP server", "mode":"browser"}},
+        "resources":{(exact):{"connected":true}, (other_path):{"connected":false}, (idp):{"connected":true}},
+    });
+    let resources_desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, resource_params.clone()).await;
+    let resources_phone = paired_phone(&rig, DESCRIBE, &resource_params, NOW + 1).await;
+    assert_eq!(result(&resources_desktop), resource_result);
+    assert_eq!(resources_desktop.body, resources_phone.body);
+    cases.insert("desktop_mcp_resources".into(), record_sample(&resource_params, &resources_desktop));
+    cases.insert("phone_mcp_resources".into(), record_sample(&resource_params, &resources_phone));
 
     let conn = db(&rig);
     conn.execute(

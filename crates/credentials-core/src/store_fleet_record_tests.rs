@@ -794,7 +794,7 @@ fn migration_66_adds_only_fleet_record_tables_to_schema_65() {
     }).unwrap()
     };
     let before = schema();
-    EncryptedStore::migrate(&sqlite).unwrap();
+    crate::store::migrate_through_for_test(&sqlite, 67).unwrap();
     let after = schema();
     for (name, sql) in &before {
         assert_eq!(after.get(name), Some(sql));

@@ -63,6 +63,7 @@ pub fn registered_refresh_adapters(
         Arc::new(github_copilot::GithubCopilotAdapter::new()),
         Arc::new(github_app::GithubAppAdapter::new()),
         Arc::new(mcp::HostedMcpAdapter),
+        Arc::new(mcp::GenericMcpAdapter),
         Arc::new(meta::MetaAdapter),
         Arc::new(kimi::KimiAdapter::from_device_id_file(kimi_device_id_file)),
         // Antigravity uses a different Google OAuth client from gemini-cli.
@@ -275,6 +276,29 @@ pub trait HttpTransport: Send + Sync {
             .map(|response| BoundedHttpResponse::from_response(response, max))
     }
 
+    /// Fetch OAuth discovery metadata or send the initial, unauthenticated MCP probe.
+    /// A redirect must be returned to the caller, not followed by the transport.
+    async fn oauth_discovery(
+        &self,
+        url: &str,
+        probe: bool,
+    ) -> Result<OAuthDiscoveryResponse, RefreshError> {
+        let response = if probe {
+            self.post(url, MCP_PROBE_HEADERS, "application/json", b"{}".to_vec())
+                .await?
+        } else {
+            self.get(url, &[("Accept", "application/json")]).await?
+        };
+        Ok(OAuthDiscoveryResponse {
+            response: BoundedHttpResponse::from_response(
+                response,
+                crate::http::MAX_RESPONSE_BODY_BYTES,
+            ),
+            authenticate: Vec::new(),
+            location: Vec::new(),
+        })
+    }
+
     /// GET for a status check, with optional capture of one named response header.
     async fn probe_get(
         &self,
@@ -292,6 +316,15 @@ pub trait HttpTransport: Send + Sync {
             header: None,
         })
     }
+}
+
+pub(crate) const MCP_PROBE_HEADERS: &[(&str, &str)] =
+    &[("Accept", "application/json, text/event-stream")];
+
+pub struct OAuthDiscoveryResponse {
+    pub response: BoundedHttpResponse,
+    pub authenticate: Vec<Vec<u8>>,
+    pub location: Vec<Vec<u8>>,
 }
 
 /// Status and, if requested and present, the raw value of one header. No response body.
@@ -425,11 +458,12 @@ pub trait RefreshAdapter: Send + Sync {
         self.refresh(cred, http).await
     }
 
-    /// Refresh and return any GitHub App identity observed during the exchange.
+    /// Refresh using sealed record metadata and return any GitHub App identity observed.
     async fn refresh_for_record_with_metadata(
         &self,
         record_id: &str,
         cred: &OAuthCredential,
+        _resource: Option<&str>,
         http: &dyn HttpTransport,
     ) -> Result<(RefreshedTokens, Option<github_app::GithubAppIdentity>), RefreshError> {
         let tokens = self.refresh_for_record(record_id, cred, http).await?;

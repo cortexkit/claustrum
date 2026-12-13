@@ -57,7 +57,7 @@ impl ListAuthMethod {
 /// | `ApiKey` | `None` or any string | `apikey` |
 /// | `Oauth` | `openai` | `chatgpt` |
 /// | `Oauth` | `antigravity` | `antigravity` |
-/// | `Oauth` | `anthropic`, `google`, `xai`, `kimi`, `meta`, `cursor`, `github-copilot`, `hosted-mcp` | `oauth` |
+/// | `Oauth` | `anthropic`, `google`, `xai`, `kimi`, `meta`, `cursor`, `github-copilot`, `hosted-mcp`, `mcp` | `oauth` |
 /// | `Oauth` | `github_app`, `devin`, `digitalocean`, `snowflake`, `None`, any other | omitted |
 /// | `Dsn`, `Cookie`, `Opaque`, `SigningKey`, `KemKey`, `TokenKey` | anything | omitted |
 pub fn list_auth_method(
@@ -76,6 +76,7 @@ pub fn list_auth_method(
             | crate::refresh_adapters::meta::ADAPTER_NAME
             | cursor::ADAPTER_NAME
             | mcp::ADAPTER_NAME
+            | mcp::GENERIC_ADAPTER_NAME
             | github_copilot::ADAPTER_NAME => Some(ListAuthMethod::Oauth),
             // `github_app`, `devin`, `digitalocean`, `snowflake`, and any adapter this
             // table has not been taught: no closed value describes them, so the key is
@@ -124,7 +125,7 @@ mod tests {
 
     /// Every adapter name the crate defines, with the value an OAuth record using it
     /// reports. Spelled out literally so a change to the table reddens here.
-    const OAUTH_TABLE: [(&str, Option<&str>); 14] = [
+    const OAUTH_TABLE: [(&str, Option<&str>); 15] = [
         ("meta", Some("oauth")),
         (anthropic::ADAPTER_NAME, Some("oauth")),
         (openai::ADAPTER_NAME, Some("chatgpt")),
@@ -134,6 +135,7 @@ mod tests {
         (cursor::ADAPTER_NAME, Some("oauth")),
         (github_copilot::ADAPTER_NAME, Some("oauth")),
         ("hosted-mcp", Some("oauth")),
+        ("mcp", Some("oauth")),
         (antigravity::ADAPTER_NAME, Some("antigravity")),
         (github_app::ADAPTER_NAME, None),
         (devin::ADAPTER_NAME, None),
@@ -181,16 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn the_fourteen_adapters_yield_ten_values_and_four_omissions() {
+    fn the_fifteen_adapters_yield_eleven_values_and_four_omissions() {
         let values = OAUTH_TABLE
             .iter()
             .filter(|(name, _)| wire(CredentialKind::Oauth, Some(name)).is_some())
             .count();
-        assert_eq!(values, 10);
+        assert_eq!(values, 11);
         let mut names: Vec<&str> = OAUTH_TABLE.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 14, "each adapter name is listed once");
+        assert_eq!(names.len(), 15, "each adapter name is listed once");
     }
 
     /// The wire contract's table is what consumers code against, so every adapter here

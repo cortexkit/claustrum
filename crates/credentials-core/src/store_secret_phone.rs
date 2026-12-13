@@ -171,7 +171,11 @@ pub enum PhoneOperation {
     DepositKeys,
     Deposit(PhoneDeposit),
     KeyDeposit(super::KeyDeposit),
-    ConnectedProviders(crate::catalog::ProviderCatalog<'static>, Vec<String>),
+    ConnectedProviders(
+        crate::catalog::ProviderCatalog<'static>,
+        Vec<String>,
+        Option<Vec<String>>,
+    ),
     List,
     Approve {
         envelope: Vec<u8>,
@@ -649,7 +653,7 @@ impl EncryptedStore {
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
-                PhoneOperation::ConnectedProviders(catalog, providers) => self.connected_catalog_providers_conn(tx, *catalog, providers).map(|ids| Ok(json!(ids))),
+                PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),

@@ -836,6 +836,8 @@ export interface ScopedInventoryRow {
   /** Read-time join key for Fusiform's provider card, not a stored routing id. */
   readonly fusiformProviderId?: string
   readonly hosts?: readonly string[]
+  /** Exact audience URL for a remote MCP login. */
+  readonly resource?: string
   readonly incarnation?: string
   /** First observation of the effective tier; absent when unknown. */
   readonly planTierObservedAtMs?: number
@@ -1002,6 +1004,7 @@ export function decodeScopedInventory(
     const provider = row.provider ?? undefined
     const fusiformProviderId = row.fusiform_provider_id ?? undefined
     const hosts = row.hosts ?? undefined
+    const resource = row.resource ?? undefined
     const incarnation = row.incarnation ?? undefined
     const planTierObservedAtMs = row.plan_tier_observed_at_ms ?? undefined
     const planTierSinceMs = row.plan_tier_since_ms
@@ -1033,7 +1036,7 @@ export function decodeScopedInventory(
       githubApp = { appId: rawGitHubApp.app_id, slug: rawGitHubApp.slug }
     }
     if (
-      !isOptionalString(provider) || !isOptionalString(fusiformProviderId) ||
+      !isOptionalString(provider) || !isOptionalString(fusiformProviderId) || !isOptionalString(resource) ||
       (hosts !== undefined && !isStringArray(hosts)) || !isOptionalString(incarnation) ||
       (planTierObservedAtMs !== undefined &&
         (typeof planTierObservedAtMs !== 'number' || !Number.isSafeInteger(planTierObservedAtMs)))
@@ -1068,6 +1071,7 @@ export function decodeScopedInventory(
       provider,
       fusiformProviderId,
       hosts,
+      ...(resource === undefined ? {} : { resource }),
       incarnation,
       planTierObservedAtMs,
       planTierSinceMs,

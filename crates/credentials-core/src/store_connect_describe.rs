@@ -2,34 +2,53 @@
 
 use super::*;
 use crate::catalog::{CatalogKeyKind, ProviderCatalog};
+use crate::refresh_adapters::mcp;
 use std::collections::BTreeSet;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct CatalogConnections {
+    pub providers: BTreeSet<String>,
+    pub resources: BTreeSet<String>,
+}
+
 impl EncryptedStore {
-    pub fn connected_catalog_providers(
+    pub fn connected_catalog_entries(
         &self,
         catalog: ProviderCatalog<'_>,
         providers: &[String],
-    ) -> Result<BTreeSet<String>, StoreOpError> {
+        resources: &[String],
+    ) -> Result<CatalogConnections, StoreOpError> {
         self.store
-            .with_read(|conn| self.connected_catalog_providers_conn(conn, catalog, providers))
+            .with_read(|conn| {
+                self.connected_catalog_entries_conn(conn, catalog, providers, resources)
+            })
             .map_err(StoreOpError::from)
     }
 
-    pub(super) fn connected_catalog_providers_conn(
+    pub(super) fn connected_catalog_entries_conn(
         &self,
         conn: &rusqlite::Connection,
         catalog: ProviderCatalog<'_>,
         providers: &[String],
-    ) -> rusqlite::Result<BTreeSet<String>> {
-        let mut wanted: BTreeSet<&str> = providers.iter().map(String::as_str).collect();
-        let mut connected = BTreeSet::new();
+        resources: &[String],
+    ) -> rusqlite::Result<CatalogConnections> {
+        let mut wanted: BTreeSet<&str> = providers
+            .iter()
+            .map(String::as_str)
+            .filter(|provider| *provider != mcp::GENERIC_ADAPTER_NAME)
+            .collect();
+        let mut wanted_resources: BTreeSet<&str> = resources.iter().map(String::as_str).collect();
+        let mut connected = CatalogConnections {
+            providers: BTreeSet::new(),
+            resources: BTreeSet::new(),
+        };
         let mut stmt = conn.prepare(
-            "SELECT credential_id, record_version, envelope FROM credentials AS c \
+            "SELECT credential_id, record_version, envelope, resource FROM credentials AS c \
              WHERE state='active' AND NOT EXISTS(\
                SELECT 1 FROM credential_gateway_settings WHERE credential_id=c.credential_id)",
         )?;
         let mut rows = stmt.query([])?;
-        while !wanted.is_empty() {
+        while !wanted.is_empty() || !wanted_resources.is_empty() {
             let Some(row) = rows.next()? else { break };
             let id: String = row.get(0)?;
             let token = catalog
@@ -37,11 +56,17 @@ impl EncryptedStore {
                 .token_key
                 .map(|row| row.key);
             let legacy = legacy_key(catalog, &id);
-            if !token
+            let could_match_provider = token
                 .into_iter()
                 .chain(legacy)
-                .any(|key| wanted.contains(key))
-            {
+                .any(|key| wanted.contains(key));
+            let stored: Option<String> = row.get(3)?;
+            let could_match_resource = stored
+                .as_deref()
+                .is_some_and(|url| wanted_resources.contains(url))
+                || mcp::hosted_resource(&id, mcp::ADAPTER_NAME)
+                    .is_some_and(|url| wanted_resources.contains(url));
+            if !could_match_provider && !could_match_resource {
                 continue;
             }
             let version = get_sql_uint(row, 1)?;
@@ -62,7 +87,12 @@ impl EncryptedStore {
                 _ => None,
             };
             if let Some(key) = provider.filter(|key| wanted.remove(key)) {
-                connected.insert(key.to_owned());
+                connected.providers.insert(key.to_owned());
+            }
+            if let Some(resource) =
+                mcp::record_resource(&id, &record).filter(|url| wanted_resources.remove(*url))
+            {
+                connected.resources.insert(resource.to_owned());
             }
         }
         Ok(connected)

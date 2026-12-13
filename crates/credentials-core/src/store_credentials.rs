@@ -91,6 +91,41 @@ pub(super) fn refuse_incoming_agent_ssh(record: &VaultRecord) -> Result<(), Stor
     Ok(())
 }
 
+fn write_mcp_resource(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    record: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? >= MCP_RESOURCE_SCHEMA_VERSION {
+        tx.execute(
+            "UPDATE credentials SET resource = ?2 WHERE credential_id = ?1 AND resource IS NOT ?2",
+            rusqlite::params![
+                credential_id,
+                crate::refresh_adapters::mcp::generic_record_resource(record)
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn mcp_login_id_in_use(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    record: &VaultRecord,
+    op: AuditOp,
+) -> rusqlite::Result<bool> {
+    let Some(resource) = crate::refresh_adapters::mcp::generic_record_resource(record)
+        .filter(|_| op == AuditOp::Login)
+    else {
+        return Ok(false);
+    };
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND resource IS NOT ?2)",
+        rusqlite::params![credential_id, resource],
+        |row| row.get(0),
+    )
+}
+
 fn check_overwrite_input(credential_id: &str, record: &VaultRecord) -> Result<(), StoreOpError> {
     refuse_token_key_deposit(credential_id, record.kind)?;
     check_github_app_companion_id(credential_id)?;
@@ -641,6 +676,11 @@ impl EncryptedStore {
         let identity =
             match self.insert_new_record_in_tx(tx, credential_id, record, now, Some(groups))? {
                 Ok(identity) => identity,
+                Err(StoreOpError::AlreadyExists)
+                    if mcp_login_id_in_use(tx, credential_id, record, ctx.op)? =>
+                {
+                    return Ok(Err(StoreOpError::McpIdInUse));
+                }
                 Err(error) => return Ok(Err(error)),
             };
         let payload_hash = hex32(&audit::payload_fingerprint(
@@ -718,14 +758,14 @@ impl EncryptedStore {
                 // entry when the column was added.
                 "INSERT INTO credentials \
                  (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) \
-                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?5, 'operator') \
-                 ON CONFLICT(credential_id) DO NOTHING",
+                  VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?5, 'operator') \
+                  ON CONFLICT(credential_id) DO NOTHING",
                 rusqlite::params![
                     credential_id,
                     record.record_version as i64,
                     key_id_hex,
                     blob,
-                    now
+                     now
                 ],
             )?;
             // An admin write clears any dangling refresh intent for this id in the
@@ -746,6 +786,7 @@ impl EncryptedStore {
             // under three contracts beat one helper hiding which contract it is serving.
             if n > 0 {
                 write_token_end_tx(tx, credential_id, record)?;
+                write_mcp_resource(tx, credential_id, record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -944,6 +985,9 @@ impl EncryptedStore {
             let Some((incarnation, existing)) = existing else {
                 return Ok(Err(StoreOpError::CasMismatch));
             };
+            if mcp_login_id_in_use(tx, credential_id, &record, ctx.op)? {
+                return Ok(Err(StoreOpError::McpIdInUse));
+            }
             let existing_record = match Self::check_replacement_kind(&self.key, credential_id, current.record_version as i64, &existing, record.kind) {
                 Ok(Some(record)) => record,
                 Ok(None) => return Ok(Err(StoreOpError::CasMismatch)),
@@ -953,9 +997,9 @@ impl EncryptedStore {
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
-                      envelope = ?4, updated_at_ms = ?5, \
-                      github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
-                      github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
+                       envelope = ?4, updated_at_ms = ?5, \
+                       github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
+                       github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
                  WHERE credential_id = ?1 AND record_version = ?6",
                 rusqlite::params![
                     credential_id,
@@ -963,7 +1007,7 @@ impl EncryptedStore {
                     key_id_hex,
                     blob,
                     now,
-                    current.record_version as i64
+                     current.record_version as i64
                 ],
             )?;
             let mut pins = FlowPinReplacement::default();
@@ -973,6 +1017,7 @@ impl EncryptedStore {
                     previous: Some(&existing_record), next: &record, actor: ctx.actor,
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &record)?;
+                write_mcp_resource(tx, credential_id, &record)?;
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1094,6 +1139,9 @@ impl EncryptedStore {
             let Some((current_version, incarnation, existing_envelope)) = existing else {
                 return Ok(Ok((IdentityPolicyOverwriteOutcome::NotFound, RecordIdentity::default(), FlowPinReplacement::default())));
             };
+            if mcp_login_id_in_use(tx, credential_id, &incoming, ctx.op)? {
+                return Ok(Err(StoreOpError::McpIdInUse));
+            }
             if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
                 && gateway::has_settings(tx, credential_id)?
             {
@@ -1139,9 +1187,9 @@ impl EncryptedStore {
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
-                      envelope = ?4, updated_at_ms = ?5, \
-                      github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
-                      github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
+                       envelope = ?4, updated_at_ms = ?5, \
+                       github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
+                       github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
                  WHERE credential_id = ?1 AND record_version = ?6",
                 rusqlite::params![
                     credential_id,
@@ -1149,7 +1197,7 @@ impl EncryptedStore {
                     key_id_hex,
                     blob,
                     now,
-                    current_version
+                     current_version
                 ],
             )?;
             let mut pins = FlowPinReplacement::default();
@@ -1159,6 +1207,7 @@ impl EncryptedStore {
                     previous: existing_record.as_ref(), next: &sealed, actor: ctx.actor,
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
+                write_mcp_resource(tx, credential_id, &sealed)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
                     tx,

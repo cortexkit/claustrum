@@ -450,31 +450,46 @@ pub(crate) fn plan_login_wire(
     })
 }
 
+pub(crate) enum McpTarget<'a> {
+    Hosted(mcp::Profile),
+    Generic(&'a mcp::Resource),
+}
+
 pub(crate) async fn plan_mcp_login_wire(
     wire: &LoginProvider,
-    profile: mcp::Profile,
+    target: McpTarget<'_>,
     listener_addr: Option<SocketAddr>,
     challenge: &str,
     state: &str,
     http: &dyn HttpTransport,
-) -> Result<LoginWirePlan, LoginError> {
+) -> Result<LoginWirePlan, mcp::GenericLoginError> {
     // Paste-only approval still needs a registered URI, but does not bind a socket.
     let port = listener_addr.map_or(54545, |addr| addr.port());
     let redirect = format!(
         "http://127.0.0.1:{port}{}",
         redirect_path(wire.redirect_uri)
     );
-    let registration = mcp::register(profile, redirect, http).await?;
+    let registration = match target {
+        McpTarget::Hosted(profile) => mcp::register(profile, redirect, http)
+            .await
+            .map_err(mcp::GenericLoginError::Registration)?,
+        McpTarget::Generic(resource) => mcp::register_generic(resource, redirect, http).await?,
+    };
+    let scope: Vec<_> = registration.scope().into_iter().collect();
     let authorize_url = build_authorize_url(
         &registration.authorize_url,
         &registration.client_id,
         &registration.redirect_uri,
-        wire.scopes,
+        &scope,
         challenge,
         state,
-        &[("resource", profile.resource)],
+        &[("resource", registration.resource())],
     )
-    .map_err(|_| LoginError::Decode("invalid MCP authorization endpoint".into()))?;
+    .map_err(|_| {
+        mcp::GenericLoginError::Registration(LoginError::Decode(
+            "invalid MCP authorization endpoint".into(),
+        ))
+    })?;
     Ok(LoginWirePlan {
         authorize_url,
         redirect_uri: registration.redirect_uri.clone().into(),
@@ -709,7 +724,7 @@ pub(crate) async fn exchange_code_with_pkce(
         )
         .await
         .map(|exchange| exchange.tokens),
-        ExchangeWire::HostedMcp(_) => {
+        ExchangeWire::HostedMcp(_) | ExchangeWire::GenericMcp => {
             let registration = plan
                 .registration
                 .as_ref()
@@ -1001,9 +1016,22 @@ fn wire_oauth_record(
         client_secret: registration
             .and_then(mcp::Registration::client_secret)
             .cloned(),
-        scopes: wire.scopes.iter().map(|scope| scope.to_string()).collect(),
+        scopes: if matches!(wire.exchange, ExchangeWire::GenericMcp) {
+            registration
+                .and_then(mcp::Registration::scope)
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            wire.scopes.iter().map(|scope| scope.to_string()).collect()
+        },
     };
-    oauth_record(wire.adapter_name, oauth, identity)
+    let mut record = oauth_record(wire.adapter_name, oauth, identity);
+    if matches!(wire.exchange, ExchangeWire::GenericMcp) {
+        record.resource = registration.map(|reg| reg.resource().to_owned());
+    }
+    record
 }
 
 fn oauth_record(adapter: &str, oauth: OAuthCredential, identity: RecordIdentity) -> VaultRecord {

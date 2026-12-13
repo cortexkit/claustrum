@@ -9,16 +9,16 @@ use super::{
     api_key_login, browser_login, check_deposit_provider_flags, commit_admin,
     commit_admin_with_key, commit_login_admin, google_login, has_flag, login_listener,
     login_provider, login_shared, optional, parse_credential_id, parse_gateway_header,
-    parse_inventory, preflight_login, provider_id_flags, provider_login, put_prompt,
-    request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody, CliError,
-    CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode, VaultRecord,
-    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    parse_inventory, preflight_login, preflight_login_with_resource, provider_id_flags,
+    provider_login, put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp,
+    AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity,
+    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
 use credentials_core::catalog::ExchangeWire;
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
-use credentials_core::refresh_adapters::HttpTransport;
+use credentials_core::refresh_adapters::{mcp, HttpTransport};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -853,6 +853,22 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
 pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
+    let resource = match (
+        optional(args, "--provider").as_deref(),
+        optional(args, "--resource"),
+    ) {
+        (Some(mcp::GENERIC_ADAPTER_NAME), Some(url)) => Some(
+            mcp::Resource::parse(url)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", error.code())))?,
+        ),
+        (Some(mcp::GENERIC_ADAPTER_NAME), None) => {
+            return Err(CliError::Usage(
+                "login --provider mcp needs --resource <server-url>".into(),
+            ))
+        }
+        (_, Some(_)) => return Err(CliError::Usage("--resource requires --provider mcp".into())),
+        (_, None) => None,
+    };
     check_deposit_provider_flags(explicit_id.as_deref(), &explicit_ids)?;
     use credentials_core::oauth_login::{generate_pkce, generate_state};
 
@@ -915,6 +931,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         .as_deref()
         .or(picked_id)
         .map(str::to_owned)
+        .or_else(|| resource.as_ref().map(mcp::default_id))
         .unwrap_or_else(|| default_login_id(&provider));
     let has_oauth_login =
         login_provider(&provider).is_some() || google_login::is_provider(&provider);
@@ -1164,7 +1181,10 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // sub-account of it (`<default_id>:<label>`). A free-form id here would silently
     // create a mis-keyed credential (wrong method segment ⇒ wrong adapter routing,
     // ugly inventory) — the exact footgun this validation exists to close.
-    if !login_id_is_valid(wire.default_id, &id) {
+    if !login_id_is_valid(wire.default_id, &id)
+        || (resource.is_some()
+            && credentials_core::store::validate_deposit_credential_id(&id).is_err())
+    {
         return Err(CliError::Usage(format!(
             "login --id must be '{d}' or '{d}:<label>' (a labeled account of the same \
              provider, e.g. '{d}:work') — got '{id}'",
@@ -1193,10 +1213,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     let wire = &browser_login::test_wire(wire);
     let approve_on = browser_login::approve_on(args)?;
     let replace = login_replace(args, interactive.replace);
-    let preflighted_key = preflight_login(
-        global,
-        &id,
-        replace,
+    let already_exists_message = if resource.is_some() {
+        format!("'{id}' already holds a login for this server. Pass --replace with the same --resource and id, or give a different --id.")
+    } else {
         format!(
             "'{id}' already holds a credential.\n\
              To add ANOTHER account for this provider:  login --provider {provider} --id {d}:<label>\n\
@@ -1204,7 +1223,14 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
              To REPLACE the existing credential:        login --provider {provider} --replace\n\
              (keeps the id, its handles, and bumps record_version)",
             d = wire.default_id
-        ),
+        )
+    };
+    let preflighted_key = preflight_login_with_resource(
+        global,
+        &id,
+        replace,
+        already_exists_message.clone(),
+        resource.as_ref().map(mcp::Resource::as_str),
     )?;
 
     // Generate the PKCE pair and the random state from the operating system's secure
@@ -1245,12 +1271,19 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // the browser, which is the most expensive place to fail. So the authorize URL
     // and both exchange arms below read this plan, and nothing past here works out a
     // redirect of its own.
-    let mcp_http = if matches!(wire.exchange, ExchangeWire::HostedMcp(_)) {
+    let mcp_target = match (wire.exchange, resource.as_ref()) {
+        (ExchangeWire::HostedMcp(profile), _) => Some(login_shared::McpTarget::Hosted(profile)),
+        (ExchangeWire::GenericMcp, Some(resource)) => {
+            Some(login_shared::McpTarget::Generic(resource))
+        }
+        _ => None,
+    };
+    let mcp_http = if mcp_target.is_some() {
         Some(login_transport()?)
     } else {
         None
     };
-    let plan = if let (ExchangeWire::HostedMcp(profile), Some(http)) = (wire.exchange, &mcp_http) {
+    let plan = if let (Some(mcp_target), Some(http)) = (mcp_target, &mcp_http) {
         let addr = listener
             .as_ref()
             .map(|listener| listener.local_addr())
@@ -1258,7 +1291,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             .map_err(|e| CliError::Io(format!("reading callback listener address: {e}")))?;
         tokio_block_on(login_shared::plan_mcp_login_wire(
             wire,
-            profile,
+            mcp_target,
             addr,
             &pkce.challenge,
             &state,
@@ -1344,6 +1377,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         // path surfaces the same refusal as a RouteRefused string, so match both.
         let already_exists = result.as_ref().is_err_and(CliError::is_already_exists);
         if already_exists {
+            if resource.is_some() {
+                return Err(CliError::Usage(already_exists_message));
+            }
             return Err(CliError::Usage(format!(
                 "'{id}' already holds a credential.\n\
                  To add ANOTHER account for this provider:  login --provider {p} --id {d}:<label>\n\
@@ -1910,7 +1946,10 @@ mod tests {
     fn every_device_only_login_row_routes_to_the_device_flow() {
         let mut device_only = Vec::new();
         for row in credentials_core::catalog::LOGIN_PROVIDERS {
-            if matches!(row.exchange, ExchangeWire::HostedMcp(_)) {
+            if matches!(
+                row.exchange,
+                ExchangeWire::HostedMcp(_) | ExchangeWire::GenericMcp
+            ) {
                 assert!(row.device.is_none(), "{}", row.key);
                 assert!(!uses_device_login(row, false), "{}", row.key);
             } else if row.authorize_url.is_empty() {

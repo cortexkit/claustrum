@@ -1,4 +1,4 @@
-//! OAuth for hosted MCP servers with pinned metadata and dynamic client registration.
+//! OAuth for MCP servers with pinned or discovered metadata and dynamic client registration.
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -12,7 +12,12 @@ use crate::oauth_login::{
 };
 use crate::secret::SecretString;
 
+mod discovery;
+pub use discovery::{DiscoveryError, Resource};
+
 pub const ADAPTER_NAME: &str = "hosted-mcp";
+pub const GENERIC_ADAPTER_NAME: &str = "mcp";
+pub const GENERIC_DEFAULT_ID: &str = "oauth:mcp";
 pub const LOOPBACK_REDIRECT: &str = "http://127.0.0.1:0/callback";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,13 +207,15 @@ impl Profile {
             |pinned| endpoint == pinned.token,
         )
     }
+}
 
+impl ClientAuth {
     fn token_auth(
         self,
         client_id: &str,
         client_secret: Option<&SecretString>,
     ) -> Result<TokenAuth, MissingClientSecret> {
-        match self.client_auth {
+        match self {
             ClientAuth::Public => Ok(TokenAuth::Public),
             ClientAuth::Basic => {
                 let secret = client_secret
@@ -266,19 +273,28 @@ struct RegistrationReply {
     token_endpoint_auth_method: Option<String>,
 }
 
-#[derive(Debug)]
 pub struct Registration {
     pub authorize_url: String,
     pub token_url: String,
     pub client_id: String,
     pub redirect_uri: String,
-    profile: Profile,
+    client_auth: ClientAuth,
     client_secret: Option<SecretString>,
+    resource: String,
+    scope: Option<String>,
 }
 
 impl Registration {
     pub fn client_secret(&self) -> Option<&SecretString> {
         self.client_secret.as_ref()
+    }
+
+    pub fn resource(&self) -> &str {
+        &self.resource
+    }
+
+    pub fn scope(&self) -> Option<&str> {
+        self.scope.as_deref()
     }
 
     pub async fn exchange_code(
@@ -290,7 +306,7 @@ impl Registration {
         now_ms: i64,
     ) -> Result<LoginTokens, LoginError> {
         let auth = self
-            .profile
+            .client_auth
             .token_auth(&self.client_id, self.client_secret())
             .map_err(|_| LoginError::Decode("MCP client registration missing secret".into()))?;
         exchange_authorization_code_form_with_client_auth(
@@ -301,7 +317,7 @@ impl Registration {
             callback,
             state,
             verifier,
-            &[("resource", self.profile.resource)],
+            &[("resource", self.resource())],
             now_ms,
         )
         .await
@@ -358,6 +374,66 @@ pub async fn register(
                 .into(),
         ));
     }
+    register_client(
+        discovery::Discovered {
+            authorize: metadata.authorization_endpoint,
+            token: metadata.token_endpoint,
+            register: metadata.registration_endpoint,
+            scope: (!profile.scopes.is_empty()).then(|| profile.scopes.join(" ")),
+        },
+        profile.resource.to_owned(),
+        profile.client_auth,
+        false,
+        redirect_uri,
+        http,
+    )
+    .await
+}
+
+#[derive(Debug)]
+pub enum GenericLoginError {
+    Discovery(DiscoveryError),
+    Registration(LoginError),
+}
+
+impl std::fmt::Display for GenericLoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Discovery(error) => write!(f, "{}: {error}", error.code()),
+            Self::Registration(error) => error.fmt(f),
+        }
+    }
+}
+
+pub async fn register_generic(
+    resource: &Resource,
+    redirect_uri: String,
+    http: &dyn HttpTransport,
+) -> Result<Registration, GenericLoginError> {
+    let endpoints = discovery::discover(resource, http)
+        .await
+        .map_err(GenericLoginError::Discovery)?;
+    register_client(
+        endpoints,
+        resource.as_str().into(),
+        ClientAuth::Public,
+        true,
+        redirect_uri,
+        http,
+    )
+    .await
+    .map_err(GenericLoginError::Registration)
+}
+
+async fn register_client(
+    endpoints: discovery::Discovered,
+    resource: String,
+    client_auth: ClientAuth,
+    keep_public_secret: bool,
+    redirect_uri: String,
+    http: &dyn HttpTransport,
+) -> Result<Registration, LoginError> {
+    let method = client_auth.method();
     let mut body = serde_json::json!({
         "client_name": "CortexKit",
         "redirect_uris": [redirect_uri],
@@ -365,12 +441,12 @@ pub async fn register(
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
     });
-    if !profile.scopes.is_empty() {
-        body["scope"] = profile.scopes.join(" ").into();
+    if let Some(scope) = &endpoints.scope {
+        body["scope"] = scope.as_str().into();
     }
     let response = http
         .post(
-            &metadata.registration_endpoint,
+            &endpoints.register,
             &[("Accept", "application/json")],
             "application/json",
             body.to_string().into_bytes(),
@@ -391,7 +467,7 @@ pub async fn register(
             .as_deref()
             .is_some_and(|returned| returned != method)
     {
-        let message = match profile.client_auth {
+        let message = match client_auth {
             ClientAuth::Public => "MCP server did not register a public client",
             ClientAuth::Basic => {
                 "MCP server did not register the pinned client authentication method"
@@ -399,7 +475,8 @@ pub async fn register(
         };
         return Err(LoginError::Decode(message.into()));
     }
-    let client_secret = match profile.client_auth {
+    let client_secret = match client_auth {
+        ClientAuth::Public if keep_public_secret => registration.client_secret,
         ClientAuth::Public => None,
         ClientAuth::Basic => Some(
             registration
@@ -411,12 +488,14 @@ pub async fn register(
         ),
     };
     Ok(Registration {
-        authorize_url: metadata.authorization_endpoint,
-        token_url: metadata.token_endpoint,
+        authorize_url: endpoints.authorize,
+        token_url: endpoints.token,
         client_id: registration.client_id,
         redirect_uri,
-        profile,
+        client_auth,
         client_secret,
+        resource,
+        scope: endpoints.scope,
     })
 }
 
@@ -453,70 +532,77 @@ impl HostedMcpAdapter {
                 "unapproved MCP token endpoint".into(),
             ));
         }
-        let client_id = cred
-            .client_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| RefreshError::InvalidGrant("MCP client registration missing".into()))?;
-        let auth = profile
-            .token_auth(client_id, cred.client_secret.as_ref())
-            .map_err(|_| {
-                RefreshError::InvalidGrant("MCP client registration missing secret".into())
-            })?;
-        let mut headers = vec![("Accept", "application/json")];
-        let mut fields = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", cred.refresh_token.expose()),
-        ];
-        auth.form(client_id).apply(&mut fields, &mut headers);
-        fields.push(("resource", profile.resource));
-        let body = form_urlencode(&fields);
-        let response = http
-            .post(
-                &cred.token_url,
-                &headers,
-                "application/x-www-form-urlencoded",
-                body.into_bytes(),
-            )
-            .await
-            .map_err(|_| RefreshError::Transport("MCP token endpoint request failed".into()))?;
-        if response.status != 200 {
-            if (400..500).contains(&response.status)
-                && serde_json::from_slice::<ErrorReply>(&response.body)
-                    .is_ok_and(|reply| reply.error == "invalid_grant")
-            {
-                return Err(RefreshError::InvalidGrant(
-                    "MCP refresh token rejected".into(),
-                ));
-            }
-            return Err(RefreshError::Status(
-                response.status,
-                "MCP refresh failed".into(),
+        refresh_exchange(profile.client_auth, profile.resource, cred, http).await
+    }
+}
+
+async fn refresh_exchange(
+    client_auth: ClientAuth,
+    resource: &str,
+    cred: &OAuthCredential,
+    http: &dyn HttpTransport,
+) -> Result<RefreshedTokens, RefreshError> {
+    let client_id = cred
+        .client_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| RefreshError::InvalidGrant("MCP client registration missing".into()))?;
+    let auth = client_auth
+        .token_auth(client_id, cred.client_secret.as_ref())
+        .map_err(|_| RefreshError::InvalidGrant("MCP client registration missing secret".into()))?;
+    let mut headers = vec![("Accept", "application/json")];
+    let mut fields = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", cred.refresh_token.expose()),
+    ];
+    auth.form(client_id).apply(&mut fields, &mut headers);
+    fields.push(("resource", resource));
+    let body = form_urlencode(&fields);
+    let response = http
+        .post(
+            &cred.token_url,
+            &headers,
+            "application/x-www-form-urlencoded",
+            body.into_bytes(),
+        )
+        .await
+        .map_err(|_| RefreshError::Transport("MCP token endpoint request failed".into()))?;
+    if response.status != 200 {
+        if (400..500).contains(&response.status)
+            && serde_json::from_slice::<ErrorReply>(&response.body)
+                .is_ok_and(|reply| reply.error == "invalid_grant")
+        {
+            return Err(RefreshError::InvalidGrant(
+                "MCP refresh token rejected".into(),
             ));
         }
-
-        // A malformed success may already have consumed the old token.
-        // Require sign-in rather than retrying an ambiguous exchange.
-        let unusable_reply =
-            || RefreshError::InvalidGrant("MCP refresh did not return usable tokens".into());
-        let TokenReply {
-            access_token,
-            refresh_token,
-            expires_in,
-        } = serde_json::from_slice(&response.body).map_err(|_| unusable_reply())?;
-        // RFC 6749 permits a successful refresh without a new refresh token.
-        // The engine commits this field as returned, so carry the current token forward.
-        let refresh_token = refresh_token.unwrap_or_else(|| cred.refresh_token.clone());
-        if access_token.expose().is_empty() || refresh_token.expose().is_empty() {
-            return Err(unusable_reply());
-        }
-        Ok(RefreshedTokens {
-            access_token,
-            refresh_token,
-            expires_at_ms: relative_expiry_ms(chrono::Utc::now().timestamp_millis(), expires_in),
-            github_app_permissions: None,
-        })
+        return Err(RefreshError::Status(
+            response.status,
+            "MCP refresh failed".into(),
+        ));
     }
+
+    // A malformed success may already have consumed the old token.
+    // Require sign-in rather than retrying an ambiguous exchange.
+    let unusable_reply =
+        || RefreshError::InvalidGrant("MCP refresh did not return usable tokens".into());
+    let TokenReply {
+        access_token,
+        refresh_token,
+        expires_in,
+    } = serde_json::from_slice(&response.body).map_err(|_| unusable_reply())?;
+    // RFC 6749 permits a successful refresh without a new refresh token.
+    // The engine commits this field as returned, so carry the current token forward.
+    let refresh_token = refresh_token.unwrap_or_else(|| cred.refresh_token.clone());
+    if access_token.expose().is_empty() || refresh_token.expose().is_empty() {
+        return Err(unusable_reply());
+    }
+    Ok(RefreshedTokens {
+        access_token,
+        refresh_token,
+        expires_at_ms: relative_expiry_ms(chrono::Utc::now().timestamp_millis(), expires_in),
+        github_app_permissions: None,
+    })
 }
 
 #[async_trait]
@@ -549,6 +635,88 @@ impl RefreshAdapter for HostedMcpAdapter {
             .ok_or_else(|| RefreshError::InvalidGrant("unrecognized MCP login profile".into()))?;
         Self::exchange(profile, cred, http).await
     }
+}
+
+pub struct GenericMcpAdapter;
+
+#[async_trait]
+impl RefreshAdapter for GenericMcpAdapter {
+    fn name(&self) -> &str {
+        GENERIC_ADAPTER_NAME
+    }
+
+    async fn refresh(
+        &self,
+        _cred: &OAuthCredential,
+        _http: &dyn HttpTransport,
+    ) -> Result<RefreshedTokens, RefreshError> {
+        Err(RefreshError::InvalidGrant("MCP resource missing".into()))
+    }
+
+    async fn refresh_for_record_with_metadata(
+        &self,
+        _record_id: &str,
+        cred: &OAuthCredential,
+        resource: Option<&str>,
+        http: &dyn HttpTransport,
+    ) -> Result<
+        (
+            RefreshedTokens,
+            Option<super::github_app::GithubAppIdentity>,
+        ),
+        RefreshError,
+    > {
+        let resource = resource
+            .and_then(|uri| Resource::parse(uri.to_owned()).ok())
+            .ok_or_else(|| RefreshError::InvalidGrant("MCP resource missing or invalid".into()))?;
+        resource
+            .endpoint(&cred.token_url)
+            .map_err(|_| RefreshError::InvalidGrant("unapproved MCP token endpoint".into()))?;
+        refresh_exchange(ClientAuth::Public, resource.as_str(), cred, http)
+            .await
+            .map(|tokens| (tokens, None))
+    }
+}
+
+pub fn default_id(resource: &Resource) -> String {
+    let label: String = resource
+        .host()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{GENERIC_DEFAULT_ID}:{label}")
+}
+
+pub fn hosted_resource(id: &str, adapter: &str) -> Option<&'static str> {
+    (adapter == ADAPTER_NAME)
+        .then(|| {
+            PROFILES
+                .into_iter()
+                .find(|profile| login_id_is_valid(profile.default_id, id))
+        })
+        .flatten()
+        .map(|profile| profile.resource)
+}
+
+pub fn generic_record_resource(record: &crate::record::VaultRecord) -> Option<&str> {
+    (record.kind == crate::record::CredentialKind::Oauth
+        && record.refresh_adapter.as_deref() == Some(GENERIC_ADAPTER_NAME))
+    .then_some(record.resource.as_deref())
+    .flatten()
+}
+
+pub fn record_resource<'a>(id: &str, record: &'a crate::record::VaultRecord) -> Option<&'a str> {
+    generic_record_resource(record).or_else(|| {
+        (record.kind == crate::record::CredentialKind::Oauth)
+            .then(|| hosted_resource(id, record.refresh_adapter.as_deref()?))
+            .flatten()
+    })
 }
 
 #[cfg(test)]

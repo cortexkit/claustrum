@@ -147,7 +147,7 @@ pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     detected_plans_read_only, list_meta_read_only, list_meta_read_only_with_schema,
-    restore_resurrection_read_only,
+    listed_auth_read_only, restore_resurrection_read_only, ListedAuth,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
@@ -248,6 +248,8 @@ pub const HUB_ENTRIES_SCHEMA_VERSION: u32 = 50;
 pub const AGENT_POLICY_SCHEMA_VERSION: u32 = 51;
 /// Configured signing root and GitHub App creation attestation.
 pub const POLICY_ROOT_SCHEMA_VERSION: u32 = 52;
+/// Adds the inventory copy of an MCP OAuth resource URL.
+pub const MCP_RESOURCE_SCHEMA_VERSION: u32 = 68;
 /// Broker action requests, their approvals, and ordered issuance progress.
 const BROKER_ACTION_SCHEMA_VERSION: u32 = 53;
 const CREDENTIAL_ORG_SCHEMA_VERSION: u32 = 54;
@@ -520,6 +522,8 @@ pub struct RecordMeta {
     /// Fixed gateway settings, absent before [`GATEWAY_SETTINGS_SCHEMA_VERSION`]
     /// or on an ordinary credential, regardless of its categories.
     pub gateway: Option<StoredGatewaySettings>,
+    /// The exact resource of a generic MCP login, readable without a master key.
+    pub resource: Option<String>,
 }
 
 pub type DetectedPlanListing =
@@ -757,6 +761,8 @@ pub struct ScopedCoverage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedListRow {
     pub provider: Option<String>,
+    /// MCP login audience, disclosed only where read or list covers the row.
+    pub resource: Option<String>,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
     pub incarnation: String,
@@ -907,6 +913,8 @@ pub enum StoreOpError {
     ConditionHomeOwned,
     /// A create was attempted for an id that already exists (create-only default).
     AlreadyExists,
+    /// An MCP login tried to use an id already bound to another resource.
+    McpIdInUse,
     /// A CAS overwrite's `expected_payload_hash` did not match the current record.
     CasMismatch,
     KindMismatch {
@@ -1143,6 +1151,7 @@ impl std::fmt::Display for StoreOpError {
                 stored_kind.as_str()
             ),
             StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
+            StoreOpError::McpIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => f.write_str("invalid_category_name"),
             StoreOpError::InvalidServiceName { service } => write!(f, "Provider service {service:?} is invalid; use a non-empty name without colons, whitespace, control characters, '|' or the reserved '-gw-' marker."),
@@ -1270,6 +1279,7 @@ impl StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
+            StoreOpError::McpIdInUse => Some("id_in_use"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => Some("invalid_category_name"),
             StoreOpError::InvalidServiceName { .. } => Some("invalid_service_name"),
@@ -1987,7 +1997,7 @@ pub use store_agent_secrets::{
 pub use store_agent_secrets::{
     prepare_token_key_fields, secret_basic_auth_status_read_only,
     secret_local_programs_status_read_only, secret_multi_host_status_read_only,
-    secret_phone_gate_status_read_only, DesktopApproval, DesktopApprovalBatch,
+    secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
     EntryApprovalSelector, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
     SecretDepositPublicKey, SecretUseOutcome,

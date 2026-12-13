@@ -178,6 +178,14 @@ pub(super) fn token_ends_at_column(schema_version: u32) -> &'static str {
     }
 }
 
+fn mcp_resource_column(schema_version: u32) -> &'static str {
+    if schema_version >= MCP_RESOURCE_SCHEMA_VERSION {
+        "resource"
+    } else {
+        "NULL"
+    }
+}
+
 /// Synchronize the stored deadline after a successful versioned envelope write,
 /// using the incarnation and version of the row just written in this transaction.
 pub(super) fn write_token_end_tx(
@@ -481,7 +489,25 @@ pub fn check_replacement_kind_read_only(
     Ok(())
 }
 
-/// Read one credential's `auth_method` without a lease, for `ck auth list --json`.
+/// Auth metadata derived without returning any key or token material.
+#[derive(Default)]
+pub struct ListedAuth {
+    pub auth_method: Option<crate::ListAuthMethod>,
+    pub resource: Option<String>,
+}
+
+/// Read the auth methods without a lease, without exposing other record metadata.
+pub fn auth_methods_read_only(
+    path: &std::path::Path,
+    key: &MasterKey,
+) -> Result<std::collections::BTreeMap<String, Option<crate::ListAuthMethod>>, StoreOpError> {
+    Ok(listed_auth_read_only(path, key)?
+        .into_iter()
+        .map(|(id, row)| (id, row.auth_method))
+        .collect())
+}
+
+/// Read each credential's auth metadata without a lease, for `ck auth list --json`.
 ///
 /// The value comes from the same closed table `credential.list_scoped` reports
 /// (gateway settings first, then [`crate::list_auth_method::list_auth_method`] over
@@ -493,27 +519,21 @@ pub fn check_replacement_kind_read_only(
 ///
 /// Lease-free and read-only, like the other inventory readers `ck auth list` uses:
 /// safe beside a running daemon and against a stopped one.
-#[allow(clippy::type_complexity)]
-pub fn auth_methods_read_only(
+pub fn listed_auth_read_only(
     path: &std::path::Path,
     key: &MasterKey,
-) -> Result<
-    std::collections::BTreeMap<String, Option<crate::list_auth_method::ListAuthMethod>>,
-    StoreOpError,
-> {
+) -> Result<std::collections::BTreeMap<String, ListedAuth>, StoreOpError> {
     let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(map)?;
-    auth_methods_from_conn(&conn, key).map_err(map)
+    listed_auth_from_conn(&conn, key).map_err(map)
 }
 
-fn auth_methods_from_conn(
+fn listed_auth_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
-) -> rusqlite::Result<
-    std::collections::BTreeMap<String, Option<crate::list_auth_method::ListAuthMethod>>,
-> {
+) -> rusqlite::Result<std::collections::BTreeMap<String, ListedAuth>> {
     let mut stmt =
         conn.prepare("SELECT credential_id, record_version, envelope FROM credentials")?;
     let rows = stmt.query_map([], |row| {
@@ -527,7 +547,13 @@ fn auth_methods_from_conn(
     for row in rows {
         let (id, version, envelope) = row?;
         if gateway::has_settings(conn, &id)? {
-            methods.insert(id, Some(crate::ListAuthMethod::Gateway));
+            methods.insert(
+                id,
+                ListedAuth {
+                    auth_method: Some(crate::ListAuthMethod::Gateway),
+                    resource: None,
+                },
+            );
             continue;
         }
         let method = envelope::open(
@@ -540,16 +566,17 @@ fn auth_methods_from_conn(
         )
         .ok()
         .and_then(|plain| VaultRecord::decode(&plain).ok())
-        .map(|record| {
-            crate::list_auth_method::list_auth_method(
+        .map(|record| ListedAuth {
+            auth_method: crate::list_auth_method::list_auth_method(
                 record.kind,
                 record.refresh_adapter.as_deref(),
-            )
+            ),
+            resource: crate::refresh_adapters::mcp::record_resource(&id, &record)
+                .map(str::to_owned),
         });
-        // `open`/`decode` failing yields `None` inside `Some` flattening: keep the
-        // row present with a null method rather than dropping it, so the caller
-        // renders every inventory id exactly once.
-        methods.insert(id, method.flatten());
+        // Keep unreadable envelopes in the inventory, without claiming an auth method
+        // or resource for a record the vault could not open.
+        methods.insert(id, method.unwrap_or_default());
     }
     Ok(methods)
 }
@@ -652,10 +679,11 @@ pub(super) fn list_meta_from_conn(
     let providers = provider_ids_column(schema_version);
     let token_end = token_ends_at_column(schema_version);
     let install_pending = super::github_app_store::install_pending_column(schema_version);
+    let mcp_resource = mcp_resource_column(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -687,6 +715,7 @@ pub(super) fn list_meta_from_conn(
                     token_ends_at_ms: row.get(12)?,
                     waiting_for_install: row.get(13)?,
                     gateway: None,
+                    resource: row.get(14)?,
                 },
             ))
         })?
@@ -844,13 +873,14 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                      )), ''), created_by, {}, {}, {}, {}, {} \
+                       )), ''), created_by, {}, {}, {}, {}, {}, {} \
                        FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
                       plan_tier_since_column(schema_version),
                        token_ends_at_column(schema_version),
-                       super::github_app_store::install_pending_column(schema_version)),
+                        super::github_app_store::install_pending_column(schema_version),
+                        mcp_resource_column(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -869,6 +899,7 @@ impl EncryptedStore {
                             token_ends_at_ms: row.get(9)?,
                             waiting_for_install: row.get(10)?,
                             gateway: None,
+                            resource: row.get(11)?,
                         })
                     },
                 )

@@ -106,6 +106,40 @@
         ]
       }
     },
+    "desktop_mcp_resources": {
+      "body": {
+        "result": {
+          "providers": {
+            "mcp": {
+              "display_name": "MCP server",
+              "mode": "browser"
+            }
+          },
+          "resources": {
+            "https://example.test/other/mcp": {
+              "connected": false
+            },
+            "https://example.test/team/mcp": {
+              "connected": true
+            },
+            "https://mcp.notion.com/mcp": {
+              "connected": true
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "mcp"
+        ],
+        "resources": [
+          "https://example.test/team/mcp",
+          "https://example.test/other/mcp",
+          "https://mcp.notion.com/mcp"
+        ]
+      }
+    },
     "invalid_desktop": {
       "body": {
         "code": "invalid_params",
@@ -182,6 +216,40 @@
           "openai",
           "cursor",
           "unknown-id"
+        ]
+      }
+    },
+    "phone_mcp_resources": {
+      "body": {
+        "result": {
+          "providers": {
+            "mcp": {
+              "display_name": "MCP server",
+              "mode": "browser"
+            }
+          },
+          "resources": {
+            "https://example.test/other/mcp": {
+              "connected": false
+            },
+            "https://example.test/team/mcp": {
+              "connected": true
+            },
+            "https://mcp.notion.com/mcp": {
+              "connected": true
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "mcp"
+        ],
+        "resources": [
+          "https://example.test/team/mcp",
+          "https://example.test/other/mcp",
+          "https://mcp.notion.com/mcp"
         ]
       }
     },

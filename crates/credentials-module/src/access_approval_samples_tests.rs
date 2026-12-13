@@ -1797,11 +1797,16 @@ async fn login_cases(s: &mut Samples) -> Value {
             )
         });
     let catalog_with_gateway = s.cases.last().unwrap().clone();
-    s.cases.last_mut().unwrap()["body"]["result"]
+    let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
+    historical
         .as_object_mut()
         .unwrap()
         .remove("gateway")
         .unwrap();
+    historical["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["provider"] != "mcp");
     for id in ["apikey:google", "oauth:google", "oauth:snowflake"] {
         rig.store
             .create(

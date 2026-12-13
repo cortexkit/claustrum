@@ -1055,6 +1055,13 @@ omitted, not null or `[]`. This applies equally to local and remote rows, includ
 labeled ids. Like the descriptor, it is a read-time projection, never a stored
 routing fact; no remote descriptor is trusted or sent across federation.
 
+For a local generic MCP login, `hosts` contains only the host of its sealed server
+URL. Local generic and built-in MCP login rows disclosed with read or list coverage
+also carry `resource`: the exact OAuth server resource URL, including its path.
+It is omitted on other credentials. `ck auth list --json` includes the same URL on
+local MCP rows. A resource change moves the `view` used by `auth.watch_scoped`;
+watch notices still carry only digests, so consumers re-list to read the URL.
+
 Three additive fields are present on every current row:
 
 - `provider`: the vault's **service name**, not a routing provider id (for
@@ -1162,6 +1169,7 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | `cursor` | `oauth` |
 | `Oauth` | `github-copilot` | `oauth` |
 | `Oauth` | `hosted-mcp` (Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase) | `oauth` |
+| `Oauth` | `mcp` (remote MCP at an operator-supplied URL) | `oauth` |
 | `Oauth` | `antigravity` | `antigravity` |
 | `Oauth` | `github_app` | omitted |
 | `Oauth` | `devin` | omitted |
@@ -3776,7 +3784,7 @@ group; add it in Settings.
 
 #### `connect.describe`
 
-Send the closed object `{providers}` on a registered `fed-phone:` or `fed-app:` route or the
+Send the closed object `{providers, resources?}` on a registered `fed-phone:` or `fed-app:` route or the
 trusted desktop route (the same `operator_app` admission as `apikey.create`).
 Paired routes check pairing, home role and registration; the trusted desktop
 checks its own vault without requiring paired-device keys or
@@ -3785,7 +3793,9 @@ a local secrets home. Other routes cannot use this operation. There is no
 
 `providers` is a list of 1–32 distinct provider ids, each 1–64 bytes of
 `a-z0-9._-`. Bad lists, ids or request keys yield the transport `invalid_params`
-Error (no class). The successful Result has the form:
+Error (no class). `resources`, if supplied, is a list of at most 32 exact server URL
+strings. Each must pass the MCP address rules in § 21, or the request yields
+`invalid_params`. The successful Result without `resources` has the form:
 
 ```json
 {"providers":{"openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key"},"missing":{"unknown":true}}}
@@ -3799,6 +3809,11 @@ The display name and mode (`browser`, `device` or `key`) come from
 that catalog key; remote copies, gateways, uncatalogued records and inactive
 records do not count. A non-token record at a reserved `tokenkey:` id does not
 count. The result includes no entry ids, labels, accounts, values or logo field.
+
+The `mcp` provider row never has a `connected` member. If `resources` was sent,
+the result also includes `resources`, an object keyed by the exact requested URLs.
+Each value is `{"connected":true}` only if an active local MCP OAuth login, generic
+or built-in, has that exact resource. Another path on the same host does not count.
 
 #### `secret.approve`
 
@@ -5320,7 +5335,8 @@ plugin's time. A failed last-use write does not change the call's reply.
 Returns `{"providers": [...], "gateway"?: {...}}`. `providers` has one row per
 sign-in the desktop can start, plus the token-key row, sorted by `id`. Several rows may share a
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
-when `login.start` with that `provider` and `id` would start it. The daemon
+when `login.start` with that `provider` and `id` would start it, supplying `resource`
+when required. The daemon
 does not serve Google OAuth or the Cursor, Devin, Snowflake, and DigitalOcean
 sign-in drivers, so those rows are absent; `apikey:google` is listed. App
 Store Connect is the exception to the `login.start` rule and uses
@@ -5328,7 +5344,7 @@ Store Connect is the exception to the `login.start` rule and uses
 
 | Field | Value |
 |---|---|
-| `id` | The entry's default login id. Start the sign-in with both `provider` and `id`. |
+| `id` | The entry's default login id. For `mcp`, `oauth:mcp` is the base id; omit `id` at start to derive an id from the server host. |
 | `provider` | The provider name for `login.start`. |
 | `display_name` | The API-key entry's name, or the login's connector name, falling back to `provider`. |
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
@@ -5336,6 +5352,7 @@ Store Connect is the exception to the `login.start` rule and uses
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
+| `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
 
 When `media_choice` is present, offer a voice-and-media choice defaulting to off
 and send the answer as `media` in `login.start` or `key.create`, as appropriate
@@ -5352,6 +5369,7 @@ the create.
 | `vercel` | `oauth:vercel` | Vercel | `browser` | `false` | `none` |
 | `figma` | `oauth:figma` | Figma | `browser` | `false` | `none` |
 | `supabase` | `oauth:supabase` | Supabase | `browser` | `false` | `none` |
+| `mcp` | `oauth:mcp:<host>` | MCP server | `browser` | `false` | `none` |
 | `appstoreconnect` | `tokenkey:appstoreconnect` | App Store Connect | `key` | `false` | `none` |
 
 App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
@@ -9253,7 +9271,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?}`. `provider` and `id`
+Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?, resource?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -9271,7 +9289,7 @@ stored login. Then `id` and `replace: true` are both required (otherwise
 `not_found` `Response`). The vault derives the provider from the one catalog entry,
 in either the login or the API-key table, whose default id the stored id matches,
 then starts exactly as if that `provider` had been sent with the same `id`,
-`device` and `account_id`: `device: true` on an API-key row is still
+`device`, `account_id` and `resource`: `device: true` on an API-key row is still
 `invalid_params`, and a row that prompts for an account id still needs
 `account_id`. `copilot:github` starts its device login, `apikey:google` a key
 session, and an OAuth row its browser login. An id that matches no entry or more
@@ -9328,6 +9346,50 @@ and do not use a client secret. Figma and Supabase require a client secret in
 the registration reply. The vault keeps it private and uses HTTP Basic client
 authentication for both the token exchange and refresh. The desktop receives
 neither the client secret nor the tokens.
+
+**Generic MCP sign-in.** For `provider: "mcp"`, supply an exact server URL as
+`resource`. No other provider accepts `resource`. As for other browser logins,
+`mcp` refuses `connect_ref`. Without an explicit `id`, the vault uses
+`oauth:mcp:<host>`, replacing host characters outside `A-Za-z0-9._-` with `-`.
+An explicit id must be `oauth:mcp` or `oauth:mcp:<label>`. Using an id held by a
+different resource (or by a non-MCP credential) returns `id_in_use` (`permanent`):
+choose another id. The same resource replaces only with `replace: true`. If a
+different credential acquired the id during sign-in, `login.watch` ends with
+`{"event":"failed","reason":"id_in_use"}` instead of replacing it.
+
+The server URL and every endpoint used in discovery or sign-in must be HTTPS,
+including on private networks. HTTP is allowed only at `127.0.0.1`, `[::1]`, or
+`localhost`, and only if the server URL itself is loopback. URLs cannot contain
+userinfo or a fragment. Discovery refuses a redirect to a different host and
+uses the vault HTTP client's response size and request time limits.
+
+The vault probes the server with an unauthenticated POST. It checks a 401 Bearer
+challenge's `resource_metadata` URL first, then the path-aware and root RFC 9728
+well-known URLs. If a document is found, its `resource` must equal the server URL
+and the first `authorization_servers` entry supplies the issuer. The vault checks
+path-aware then root RFC 8414 metadata and requires exact issuer equality. If no
+protected-resource document exists, it uses root RFC 8414 metadata on the
+server's origin. A challenge `scope` takes precedence over space-joined protected-
+resource `scopes_supported`; when neither is available, no scope is sent.
+
+The vault uses dynamic registration with `token_endpoint_auth_method: "none"`, an
+authorization code and PKCE S256, and the same loopback redirect for registration
+and exchange. Authorize, token exchange and every refresh carry the exact `resource`.
+The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
+and `mcp-native` groups. The sealed record keeps the resource, token endpoint and client id, plus
+any secret returned by registration. The public client does not send such a
+secret. Refresh uses that recorded endpoint and resource without rediscovery;
+its `invalid_grant` latches `needs_reauth` and transport errors are transient. The
+token's only receiving host is the server URL's host, not the authorization host.
+
+| Generic MCP start refusal | Class | Meaning |
+|---|---|---|
+| `address_refused` | permanent | A URL or discovery redirect violates the address rules. |
+| `registration_unsupported` | permanent | No dynamic `registration_endpoint` was advertised. |
+| `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
+| `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server. |
+| `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |
+| `id_in_use` | permanent | The id is already held by a different credential; give a different id. |
 
 There are at most four starting, live or committing sessions per vault. A
 refused start leaves no session or held slot. A device start waits for the

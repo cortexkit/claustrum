@@ -872,7 +872,7 @@ fn inventory_json_rows(
     let methods = if rows.is_empty() {
         std::collections::BTreeMap::new()
     } else {
-        inventory_auth_methods(global)?
+        inventory_auth(global)?
     };
     let mut out: Vec<serde_json::Value> = rows
         .iter()
@@ -894,8 +894,7 @@ fn inventory_json_rows(
                     .and_then(serde_json::Value::as_str);
                 let auth_method = methods
                     .get(id)
-                    .copied()
-                    .flatten()
+                    .and_then(|entry| entry.auth_method)
                     .map(|method| method.as_str());
                 // A row with no condition, and a condition with no link, omit the
                 // member: unmarked rows keep the bytes they had before conditions
@@ -925,6 +924,9 @@ fn inventory_json_rows(
                     "plan_tier_since_ms": entry.and_then(|row| row.get("plan_tier_since_ms")).cloned().unwrap_or(serde_json::Value::Null),
                     "creator": creator,
                 });
+                if let Some(resource) = methods.get(id).and_then(|entry| entry.resource.as_deref()) {
+                    row["resource"] = serde_json::json!(resource);
+                }
                 if let Some(condition) = condition {
                     row["condition"] = condition;
                 }
@@ -962,12 +964,9 @@ fn inventory_json_rows(
 /// fact about the credentials rather than about this shell. Only a single envelope
 /// that will not open degrades its own row to null; that row's state already says
 /// what is wrong with it.
-fn inventory_auth_methods(
+fn inventory_auth(
     global: &GlobalArgs,
-) -> Result<
-    std::collections::BTreeMap<String, Option<credentials_core::list_auth_method::ListAuthMethod>>,
-    CliError,
-> {
+) -> Result<std::collections::BTreeMap<String, credentials_core::store::ListedAuth>, CliError> {
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -976,7 +975,7 @@ fn inventory_auth_methods(
         )));
     }
     let key = resolve_store_key(global)?;
-    credentials_core::store::auth_methods_read_only(&db, &key).map_err(|error| {
+    credentials_core::store::listed_auth_read_only(&db, &key).map_err(|error| {
         CliError::Usage(format!(
             "--json could not read auth_method from the store: {error}"
         ))

@@ -1581,6 +1581,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         StartParams {
             provider: Some(provider.into()),
             id: Some(id.into()),
+            resource: (provider == "mcp").then(|| "https://example.test/mcp".into()),
             replace: Some(false),
             connect_ref: None,
             media: None,
@@ -1591,7 +1592,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
     };
     let mut expected = std::collections::BTreeSet::new();
     for entry in LOGIN_PROVIDERS {
-        if let Ok((_, Selection::Browser(wire) | Selection::Device(wire, _))) =
+        if let Ok((_, Selection::Browser(wire, _) | Selection::Device(wire, _))) =
             start(entry.key, entry.default_id, None)
         {
             if wire.default_id == entry.default_id {
@@ -1691,17 +1692,19 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "account_id",
-                "device_option",
-                "display_name",
-                "id",
-                "mode",
-                "provider"
-            ]
-        );
+        let mut expected = vec![
+            "account_id",
+            "device_option",
+            "display_name",
+            "id",
+            "mode",
+            "provider",
+        ];
+        if row["provider"] == "mcp" {
+            expected.push("resource_required");
+            assert_eq!(row["resource_required"], true);
+        }
+        assert_eq!(keys, expected);
     }
     // The prompted row is listed, and starting it still needs the account id.
     error(

@@ -715,6 +715,62 @@ mod scoped_watch {
     }
 
     #[tokio::test]
+    async fn watch_scoped_mcp_resource_moves_view_on_create_path_change_and_removal() {
+        let mut rig = Rig::new();
+        let id = "oauth:mcp:team";
+        let before = "https://server.example.test/team/mcp";
+        let after = "https://server.example.test/other/mcp";
+        rig.bind(1, reserved("mcp-reader"));
+        rig.grant("mcp-reader", id);
+        grant_for(&rig.store, "mcp-reader", id, GrantOperation::Read);
+        rig.open(1, 11, json!({})).await;
+        let empty = rig.notice(1, 11, 1).await;
+
+        let mut record = roster_oauth_record();
+        record.refresh_adapter = Some("mcp".into());
+        record.resource = Some(before.into());
+        record.expires_at_ms = Some(i64::MAX);
+        record.oauth.as_mut().unwrap().token_url = "https://authorization.example.test/token".into();
+        rig.store.create(id, &record).unwrap();
+        let created = rig.notice(1, 11, 2).await;
+
+        rig.dispatch(1, 12, FrameType::Request, OP_GET_SCOPED, json!({"credential_id":id})).await;
+        let reply: serde_json::Value = serde_json::from_slice(&rig.next().await.body).unwrap();
+        assert_eq!(reply["result"]["hosts"], json!(["server.example.test"]));
+
+        record.resource = Some(after.into());
+        rig.store.overwrite_unconditional_audited(id, &record, AuditCtx::admin(AuditOp::Overwrite)).unwrap();
+        let updated = rig.notice(1, 11, 3).await;
+
+        rig.dispatch(1, 13, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
+        let reply: serde_json::Value = serde_json::from_slice(&rig.next().await.body).unwrap();
+        assert_eq!(reply["result"]["view"], updated["view"]);
+        let row = &reply["result"]["credentials"][0];
+        assert_eq!(row["resource"], after);
+        assert_eq!(row["hosts"], json!(["server.example.test"]));
+        assert_eq!(row["auth_method"], "oauth");
+        assert_eq!(row["provider"], "mcp");
+
+        let mut sample = reply;
+        // The row incarnation and digest depend on the randomly assigned store identity.
+        sample["result"]["credentials"][0]["incarnation"] = json!("0".repeat(32));
+        sample["result"]["view"] = json!("recorded-view");
+        let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/list-scoped-mcp-v1.json");
+        if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
+
+        rig.store.remove_audited(id, AuditCtx::admin(AuditOp::Remove)).unwrap();
+        let removed = rig.notice(1, 11, 4).await;
+        assert_ne!(empty["view"], created["view"]);
+        assert_ne!(created["view"], updated["view"]);
+        assert_eq!(empty["view"], removed["view"]);
+        assert_eq!(empty["keys"], updated["keys"]);
+    }
+
+    #[tokio::test]
     async fn watch_scoped_registry_hosts_change_emits_through_committed_write() {
         let mut rig = Rig::new();
         let settings = |host: &str| credentials_core::store::RegisteredProviderSettings {

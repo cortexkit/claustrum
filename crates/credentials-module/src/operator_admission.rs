@@ -228,6 +228,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         E::Store(_) | E::CorruptVault(_) => ("store_error", "transient"),
         E::NotFound => ("not_found", "permanent"),
         E::AlreadyExists => ("exists", "permanent"),
+        E::McpIdInUse => ("id_in_use", "permanent"),
         E::CasMismatch => ("conflict", "transient"),
         E::Fenced { .. } => ("fenced", "transient"),
         E::Quarantined | E::Decrypt(_) | E::Corrupt(_) => ("corrupt", "permanent"),

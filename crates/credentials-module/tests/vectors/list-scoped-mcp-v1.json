@@ -1,0 +1,48 @@
+{
+  "result": {
+    "credentials": [
+      {
+        "account_id": "roster-account",
+        "auth_method": "oauth",
+        "categories": [
+          "connector",
+          "mcp-native"
+        ],
+        "email": "roster@example.invalid",
+        "hosts": [
+          "server.example.test"
+        ],
+        "id": "oauth:mcp:team",
+        "incarnation": "00000000000000000000000000000000",
+        "operations": [
+          "read",
+          "list"
+        ],
+        "org_name": "Roster Org",
+        "plan_tier_observed_at_ms": null,
+        "provider": "mcp",
+        "provider_ids": [],
+        "record_version": 2,
+        "refresh_adapter": "mcp",
+        "resource": "https://server.example.test/other/mcp",
+        "serves": [],
+        "state": "active",
+        "type": "oauth"
+      }
+    ],
+    "grant_tuples": [
+      {
+        "operation": "list",
+        "selector": "oauth:mcp:team",
+        "selector_kind": "exact"
+      },
+      {
+        "operation": "read",
+        "selector": "oauth:mcp:team",
+        "selector_kind": "exact"
+      }
+    ],
+    "grants": 2,
+    "view": "recorded-view"
+  }
+}

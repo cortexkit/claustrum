@@ -26,7 +26,7 @@ use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
 use credentials_core::record::{CredentialKind, VaultRecord};
-use credentials_core::refresh_adapters::HttpTransport;
+use credentials_core::refresh_adapters::{mcp, HttpTransport};
 use credentials_core::secret::SecretString;
 use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::store::{
@@ -45,7 +45,9 @@ use tokio::time::Instant;
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
 use crate::desktop_confirm::confirm_flow_pin_carry;
 use crate::login_shared::browser_page;
-use crate::login_shared::{self, CallbackInput, DepositError, LoginWirePlan, ValidationOutcome};
+use crate::login_shared::{
+    self, CallbackInput, DepositError, LoginWirePlan, McpTarget, ValidationOutcome,
+};
 use crate::operator_admission::{store_refusal, while_live, OperatorBind};
 use crate::token_key_create;
 use crate::{
@@ -108,6 +110,8 @@ impl Method {
 enum Refusal {
     InvalidParams,
     Exists,
+    IdInUse,
+    McpDiscovery(mcp::DiscoveryError),
     ProviderUnknown,
     ProviderUnsupported,
     UseKeyCreate,
@@ -136,6 +140,18 @@ impl Refusal {
                 "permanent",
                 "A credential already exists for this id.",
             ),
+            Self::IdInUse => (
+                "id_in_use",
+                "permanent",
+                "This id belongs to a different credential. Give a different id.",
+            ),
+            Self::McpDiscovery(error) => {
+                return wrap_result(json!({"error": {
+                    "code": error.code(),
+                    "class": if error == mcp::DiscoveryError::Unavailable { "transient" } else { "permanent" },
+                    "message": error.to_string(),
+                }}))
+            }
             Self::ProviderUnknown => (
                 "login_provider_unknown",
                 "permanent",
@@ -205,6 +221,8 @@ struct StartParams {
     provider: Option<String>,
     id: Option<String>,
     #[serde(default, deserialize_with = "token_key_create::present")]
+    resource: Option<String>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
     replace: Option<bool>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     connect_ref: Option<String>,
@@ -266,7 +284,7 @@ struct Target {
 enum Selection {
     Key(&'static ApiKeyProvider, Option<String>),
     Device(&'static LoginProvider, DeviceKind),
-    Browser(&'static LoginProvider),
+    Browser(&'static LoginProvider, Option<mcp::Resource>),
 }
 
 impl StartParams {
@@ -277,6 +295,13 @@ impl StartParams {
     ) -> Result<(Target, Selection), Refusal> {
         let provider = self.provider.as_deref().ok_or(Refusal::InvalidParams)?;
         let wire = login_provider(provider);
+        let resource = match (provider, self.resource) {
+            (mcp::GENERIC_ADAPTER_NAME, Some(resource)) => {
+                Some(mcp::Resource::parse(resource).map_err(Refusal::McpDiscovery)?)
+            }
+            (mcp::GENERIC_ADAPTER_NAME, None) | (_, Some(_)) => return Err(Refusal::InvalidParams),
+            (_, None) => None,
+        };
         let google_id = GoogleLoginProvider::parse(provider).map(GoogleLoginProvider::default_id);
         let key = sessions.key_row(provider);
         let proprietary = matches!(provider, "cursor" | "devin" | "snowflake" | "digitalocean");
@@ -285,7 +310,10 @@ impl StartParams {
             .or(google_id)
             .or(key.map(|p| p.default_id));
         let device = self.device.unwrap_or(false);
-        let id = self.id.or_else(|| default.map(str::to_owned));
+        let id = self
+            .id
+            .or_else(|| resource.as_ref().map(mcp::default_id))
+            .or_else(|| default.map(str::to_owned));
         if proprietary {
             return Err(Refusal::ProviderUnsupported);
         }
@@ -305,7 +333,11 @@ impl StartParams {
                 return Err(Refusal::InvalidParams);
             }
             let default = default.ok_or(Refusal::ProviderUnknown)?;
-            if !login_id_is_valid(default, &id) || self.account_id.is_some() {
+            if !login_id_is_valid(default, &id)
+                || self.account_id.is_some()
+                || (resource.is_some()
+                    && credentials_core::store::validate_deposit_credential_id(&id).is_err())
+            {
                 return Err(Refusal::InvalidParams);
             }
             // The catalog has Google-family entries for metadata, but the CLI
@@ -317,7 +349,7 @@ impl StartParams {
             if login_shared::uses_device_login(wire, device) {
                 Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
             } else {
-                Selection::Browser(wire)
+                Selection::Browser(wire, resource)
             }
         };
         Ok((
@@ -1171,6 +1203,7 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
         StartParams {
             provider: Some(provider.to_owned()),
             id: Some(id.to_owned()),
+            resource: None,
             replace: Some(false),
             connect_ref: None,
             media: None,
@@ -1186,19 +1219,25 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     // crates; an entry is its key with its default id.
     for entry in LOGIN_PROVIDERS {
         let own = (entry.key, entry.default_id);
+        let resource_required = matches!(entry.exchange, ExchangeWire::GenericMcp);
         let mode = match probe(entry.key, entry.default_id, None) {
-            Some(Selection::Browser(wire)) if (wire.key, wire.default_id) == own => "browser",
+            _ if resource_required => "browser",
+            Some(Selection::Browser(wire, None)) if (wire.key, wire.default_id) == own => "browser",
             Some(Selection::Device(wire, _)) if (wire.key, wire.default_id) == own => "device",
             _ => continue,
         };
-        rows.push(json!({
+        let mut row = json!({
             "id": entry.default_id,
             "provider": entry.key,
             "display_name": entry.connector_display_name.unwrap_or(entry.key),
             "mode": mode,
             "device_option": mode == "browser" && entry.device.is_some(),
             "account_id": "none",
-        }));
+        });
+        if resource_required {
+            row["resource_required"] = json!(true);
+        }
+        rows.push(row);
     }
     for entry in API_KEY_PROVIDERS {
         // The probe supplies an account id the prompt accepts; resolve refuses a
@@ -1242,6 +1281,14 @@ async fn start(
 ) -> Result<Value, Refusal> {
     let sessions = &routes.3;
     let mut params = decode::<StartParams>(params)?;
+    if params.resource.is_some()
+        && params
+            .provider
+            .as_deref()
+            .is_some_and(|p| p != mcp::GENERIC_ADAPTER_NAME)
+    {
+        return Err(Refusal::InvalidParams);
+    }
     if token_key_create::uses_key_create(params.provider.as_deref(), params.id.as_deref()) {
         return Err(Refusal::UseKeyCreate);
     }
@@ -1281,11 +1328,20 @@ async fn start(
 
     let store = Arc::clone(admin.login_engine().store());
     let id = target.id.clone();
+    let resource = match &selection {
+        Selection::Browser(_, Some(resource)) => Some(resource.as_str()),
+        _ => None,
+    };
     let exists = tokio::select! {
         biased;
         _ = abort.changed() => return Err(Refusal::Retired),
         result = tokio::task::spawn_blocking(move || store.meta(&id)) => match result {
-            Ok(Ok(_)) => true,
+            Ok(Ok(meta)) => {
+                if resource.is_some() && meta.resource.as_deref() != resource {
+                    return Err(Refusal::IdInUse);
+                }
+                true
+            }
             Ok(Err(StoreOpError::NotFound)) => false,
             _ => return Err(Refusal::StartFailed),
         }
@@ -1311,8 +1367,13 @@ async fn start(
             tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
             Ok(json!({"session": key.id, "mode": "key"}))
         }
-        Selection::Browser(wire) => {
-            let (reply, deadline, path) = if let ExchangeWire::HostedMcp(profile) = wire.exchange {
+        Selection::Browser(wire, resource) => {
+            let mcp_target = match (wire.exchange, resource.as_ref()) {
+                (ExchangeWire::HostedMcp(profile), _) => Some(McpTarget::Hosted(profile)),
+                (ExchangeWire::GenericMcp, Some(resource)) => Some(McpTarget::Generic(resource)),
+                _ => None,
+            };
+            let (reply, deadline, path) = if let Some(mcp_target) = mcp_target {
                 let listener = bind
                     .while_live(&routes.0, || sessions.bind(wire.redirect_uri))
                     .ok_or(Refusal::Retired)?
@@ -1327,7 +1388,10 @@ async fn start(
                     biased;
                     _ = abort.changed() => return Err(Refusal::Retired),
                     _ = clock.sleep_until(clock.now() + LOGIN_START_LIMIT) => return Err(Refusal::StartFailed),
-                    result = login_shared::plan_mcp_login_wire(wire, profile, Some(addr), &pkce.challenge, &state, http.as_ref()) => result.map_err(|_| Refusal::StartFailed)?,
+                     result = login_shared::plan_mcp_login_wire(wire, mcp_target, Some(addr), &pkce.challenge, &state, http.as_ref()) => result.map_err(|error| match error {
+                         mcp::GenericLoginError::Discovery(error) => Refusal::McpDiscovery(error),
+                         mcp::GenericLoginError::Registration(_) => Refusal::StartFailed,
+                     })?,
                 };
                 let browser = Browser {
                     wire: *wire,
@@ -1923,6 +1987,9 @@ fn commit_locked(
         })
     })();
     match result {
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::McpIdInUse))) => {
+            return failure("id_in_use")
+        }
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
         }

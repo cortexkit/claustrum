@@ -623,6 +623,84 @@ fn list_json_reports_the_exact_key_set_sorted_by_id() {
 /// against literals alone, so a `--json` implementation that re-derives the
 /// value from the id string instead of reusing the shared table fails here.
 #[test]
+fn cli_login_resource_is_required_and_only_allowed_for_mcp() {
+    let vault = JsonVault::new("login-mcp-flags");
+    for (flags, message) in [
+        (vec!["--provider", "mcp"], "needs --resource"),
+        (
+            vec![
+                "--provider",
+                "notion",
+                "--resource",
+                "https://server.example.test/mcp",
+            ],
+            "--resource requires --provider mcp",
+        ),
+        (
+            vec![
+                "--provider",
+                "mcp",
+                "--resource",
+                "http://server.example.test/mcp",
+            ],
+            "address_refused",
+        ),
+    ] {
+        let args = [vec!["login"], flags].concat();
+        let output = vault.run(&args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+    let page = vault.run(&["help", "login"]);
+    assert!(page.status.success());
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains("--resource <server-url>"));
+    assert!(page.lines().all(|line| line.chars().count() <= 80));
+    let verbs = vault.run(&["help"]);
+    assert!(String::from_utf8_lossy(&verbs.stdout).contains("OAuth incl. MCP"));
+}
+
+#[test]
+fn list_json_carries_exact_resource_only_for_mcp_logins() {
+    let vault = JsonVault::new("list-json-mcp");
+    vault.bootstrap();
+    let store = vault.store();
+    let exact = "https://server.example.test/team%20name/mcp?version=1";
+    let mut record = credentials_core::VaultRecord::new_oauth(
+        "test",
+        "mcp",
+        credentials_core::OAuthCredential {
+            access_token: "inert-token".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://authorization.example.test/token".into(),
+            client_id: Some("fixture-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"inert-token".to_vec(),
+    );
+    record.resource = Some(exact.into());
+    store.create("oauth:mcp:team", &record).unwrap();
+    record.refresh_adapter = Some("hosted-mcp".into());
+    record.resource = None;
+    store.create("oauth:notion:team", &record).unwrap();
+    record.refresh_adapter = Some("anthropic".into());
+    store.create("oauth:anthropic:team", &record).unwrap();
+    drop(store);
+
+    let rows = vault.list_json();
+    let find = |id| rows.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(find("oauth:mcp:team")["resource"], exact);
+    assert_eq!(find("oauth:mcp:team")["auth_method"], "oauth");
+    assert_eq!(
+        find("oauth:notion:team")["resource"],
+        "https://mcp.notion.com/mcp"
+    );
+    assert!(find("oauth:anthropic:team").get("resource").is_none());
+}
+
+#[test]
 fn list_json_auth_method_agrees_with_list_scoped_derivation() {
     let vault = JsonVault::new("list-json-auth-method");
     seed_three_credentials(&vault);

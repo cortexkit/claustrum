@@ -145,6 +145,16 @@ test('provider catalog rejects malformed Fusiform ids and hosts', () => {
   }
 })
 
+test('scoped inventory preserves an exact MCP resource as optional metadata', () => {
+  const reply = JSON.parse(readFileSync(new URL('../../../../crates/credentials-module/tests/vectors/list-scoped-mcp-v1.json', import.meta.url), 'utf8'))
+  const decoded = decodeScopedInventory(reply, () => {})
+  expect(decoded.rows[0]!.resource).toBe('https://server.example.test/other/mcp')
+  delete reply.result.credentials[0].resource
+  expect(decodeScopedInventory(reply, () => {}).rows[0]!.resource).toBeUndefined()
+  reply.result.credentials[0].resource = []
+  expectBadInventoryRow(reply)
+})
+
 test('get_scoped decodes real auth, hosts and invalid-key evidence', () => {
   for (const caseName of ['catalog_with_evidence', 'catalog_without_evidence']) {
     const reply = producerGetScopedReply(caseName)

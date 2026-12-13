@@ -1206,6 +1206,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: 67,
         statements: include_str!("fleet_records.sql"),
     },
+    Migration {
+        version: MCP_RESOURCE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN resource TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

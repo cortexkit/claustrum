@@ -1,0 +1,396 @@
+use super::*;
+use crate::refresh_adapters::{BoundedHttpResponse, HttpResponse, RefreshError};
+use serde_json::{json, Value};
+use std::{collections::VecDeque, sync::Mutex};
+
+const MCP: &str = "https://server.example.test/team/mcp";
+const ISSUER: &str = "https://identity.example.test/team";
+const PRM_PATH: &str = "https://server.example.test/.well-known/oauth-protected-resource/team/mcp";
+const PRM_ROOT: &str = "https://server.example.test/.well-known/oauth-protected-resource";
+const AS_PATH: &str = "https://identity.example.test/.well-known/oauth-authorization-server/team";
+const AS_ROOT: &str = "https://identity.example.test/.well-known/oauth-authorization-server";
+const AS_ORIGIN: &str = "https://server.example.test/.well-known/oauth-authorization-server";
+
+struct Replay(Mutex<VecDeque<Expected>>);
+
+type Expected = (
+    &'static str,
+    bool,
+    Result<OAuthDiscoveryResponse, RefreshError>,
+);
+
+impl Replay {
+    fn new(responses: Vec<Expected>) -> Self {
+        Self(Mutex::new(responses.into()))
+    }
+
+    async fn run(self, resource: &str) -> Result<Discovered, DiscoveryError> {
+        let result = discover(&Resource::parse(resource.into()).unwrap(), &self).await;
+        assert!(self.0.into_inner().unwrap().is_empty());
+        result
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for Replay {
+    async fn post(
+        &self,
+        _: &str,
+        _: &[(&str, &str)],
+        _: &str,
+        _: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        panic!("discovery must not register or exchange tokens")
+    }
+
+    async fn oauth_discovery(
+        &self,
+        url: &str,
+        probe: bool,
+    ) -> Result<OAuthDiscoveryResponse, RefreshError> {
+        let (expected, expected_probe, response) = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected discovery request");
+        assert_eq!((url, probe), (expected, expected_probe));
+        response
+    }
+}
+
+fn reply(status: u16, body: &[u8]) -> OAuthDiscoveryResponse {
+    OAuthDiscoveryResponse {
+        response: BoundedHttpResponse::from_response(
+            HttpResponse {
+                status,
+                body: body.to_vec(),
+            },
+            crate::http::MAX_RESPONSE_BODY_BYTES,
+        ),
+        authenticate: Vec::new(),
+        location: Vec::new(),
+    }
+}
+
+fn metadata(issuer: &str) -> Value {
+    json!({
+        "issuer": issuer,
+        "authorization_endpoint": "https://identity.example.test/authorize?tenant=example",
+        "registration_endpoint": "https://identity.example.test/register",
+        "token_endpoint": "https://identity.example.test/token",
+        "code_challenge_methods_supported": ["S256"],
+    })
+}
+
+fn protected(resource: &str) -> OAuthDiscoveryResponse {
+    reply(200, json!({"resource":resource,"authorization_servers":[ISSUER,"https://unused.example.test"],"scopes_supported":["one","two"]}).to_string().as_bytes())
+}
+
+fn json_reply(value: Value) -> OAuthDiscoveryResponse {
+    reply(200, value.to_string().as_bytes())
+}
+
+async fn discover_metadata(value: Value) -> Result<Discovered, DiscoveryError> {
+    Replay::new(vec![
+        (MCP, true, Ok(reply(401, b""))),
+        (PRM_PATH, false, Ok(protected(MCP))),
+        (AS_PATH, false, Ok(json_reply(value))),
+    ])
+    .run(MCP)
+    .await
+}
+
+#[test]
+fn mcp_address_refuses_non_web_schemes() {
+    assert!(matches!(
+        Resource::parse("ftp://localhost/mcp".into()),
+        Err(DiscoveryError::AddressRefused)
+    ));
+}
+
+#[test]
+fn mcp_address_refuses_plain_http_off_loopback() {
+    assert!(Resource::parse("https://10.0.0.1/mcp".into()).is_ok());
+    for url in [
+        "http://10.0.0.1/mcp",
+        "http://remote.example.test/mcp",
+        "http://127.0.0.2/mcp",
+    ] {
+        assert!(matches!(
+            Resource::parse(url.into()),
+            Err(DiscoveryError::AddressRefused)
+        ));
+    }
+    for url in [
+        "http://localhost/mcp",
+        "http://127.0.0.1/mcp",
+        "http://[::1]/mcp",
+    ] {
+        assert!(Resource::parse(url.into()).is_ok());
+    }
+    let loopback = Resource::parse("http://localhost/mcp".into()).unwrap();
+    assert_eq!(
+        loopback.endpoint("http://remote.example.test/token"),
+        Err(DiscoveryError::AddressRefused)
+    );
+}
+
+#[test]
+fn mcp_address_refuses_http_endpoint_for_non_loopback_resource() {
+    let remote = Resource::parse(MCP.into()).unwrap();
+    assert_eq!(
+        remote.endpoint("http://localhost/token"),
+        Err(DiscoveryError::AddressRefused)
+    );
+    assert!(Resource::parse("https://localhost/mcp".into())
+        .unwrap()
+        .endpoint("http://localhost/token")
+        .is_ok());
+}
+
+#[test]
+fn mcp_address_refuses_userinfo() {
+    for raw in [
+        "https://name:password@localhost/mcp",
+        "https://name@localhost/mcp",
+        "https://@localhost/mcp",
+    ] {
+        assert!(matches!(
+            Resource::parse(raw.into()),
+            Err(DiscoveryError::AddressRefused)
+        ));
+    }
+}
+
+#[test]
+fn mcp_address_refuses_fragments() {
+    for raw in ["https://localhost/mcp#fragment", "https://localhost/mcp#"] {
+        assert!(matches!(
+            Resource::parse(raw.into()),
+            Err(DiscoveryError::AddressRefused)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn mcp_discovery_rejects_mismatched_resource() {
+    let replay = Replay::new(vec![
+        (MCP, true, Ok(reply(401, b""))),
+        (
+            PRM_PATH,
+            false,
+            Ok(protected("https://server.example.test/elsewhere")),
+        ),
+    ]);
+    assert_eq!(
+        replay.run(MCP).await.err(),
+        Some(DiscoveryError::InvalidMetadata)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_rejects_mismatched_issuer() {
+    assert_eq!(
+        discover_metadata(metadata("https://identity.example.test"))
+            .await
+            .err(),
+        Some(DiscoveryError::InvalidMetadata)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_requires_registration() {
+    let mut doc = metadata(ISSUER);
+    doc.as_object_mut().unwrap().remove("registration_endpoint");
+    assert_eq!(
+        discover_metadata(doc).await.err(),
+        Some(DiscoveryError::RegistrationUnsupported)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_requires_s256() {
+    let mut doc = metadata(ISSUER);
+    doc["code_challenge_methods_supported"] = json!(["plain"]);
+    assert_eq!(
+        discover_metadata(doc.clone()).await.err(),
+        Some(DiscoveryError::PkceUnsupported)
+    );
+    doc.as_object_mut()
+        .unwrap()
+        .remove("code_challenge_methods_supported");
+    assert_eq!(
+        discover_metadata(doc).await.err(),
+        Some(DiscoveryError::PkceUnsupported)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_checks_every_endpoint() {
+    for name in [
+        "authorization_endpoint",
+        "token_endpoint",
+        "registration_endpoint",
+    ] {
+        let mut doc = metadata(ISSUER);
+        doc[name] = json!("http://localhost/wrong");
+        assert_eq!(
+            discover_metadata(doc).await.err(),
+            Some(DiscoveryError::AddressRefused),
+            "{name}"
+        );
+    }
+    let mut doc = metadata(ISSUER);
+    doc["authorization_endpoint"] =
+        json!("https://identity.example.test/authorize?%72esource=alternate");
+    assert_eq!(
+        discover_metadata(doc).await.err(),
+        Some(DiscoveryError::InvalidMetadata)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_refuses_a_cross_host_redirect() {
+    let mut redirect = reply(307, b"");
+    redirect.location = vec![b"//identity.example.test/redirect".to_vec()];
+    let replay = Replay::new(vec![(MCP, true, Ok(redirect))]);
+    assert_eq!(
+        replay.run(MCP).await.err(),
+        Some(DiscoveryError::AddressRefused)
+    );
+}
+
+#[tokio::test]
+async fn mcp_discovery_redirect_limit_accepts_10_and_refuses_11() {
+    for limit in [10, 11] {
+        let mut requests = Vec::new();
+        for _ in 0..limit {
+            let mut redirect = reply(307, b"");
+            redirect.location = vec![b"/team/mcp".to_vec()];
+            requests.push((MCP, true, Ok(redirect)));
+        }
+        if limit == 10 {
+            requests.extend([
+                (MCP, true, Ok(reply(401, b""))),
+                (PRM_PATH, false, Ok(protected(MCP))),
+                (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+            ]);
+            assert!(Replay::new(requests).run(MCP).await.is_ok());
+        } else {
+            assert_eq!(
+                Replay::new(requests).run(MCP).await.err(),
+                Some(DiscoveryError::InvalidMetadata)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn mcp_discovery_checks_path_then_root_and_uses_resource_scopes() {
+    let result = Replay::new(vec![
+        (MCP, true, Ok(reply(401, b""))),
+        (PRM_PATH, false, Ok(reply(404, b""))),
+        (PRM_ROOT, false, Ok(protected(MCP))),
+        (AS_PATH, false, Ok(reply(404, b""))),
+        (AS_ROOT, false, Ok(json_reply(metadata(ISSUER)))),
+    ])
+    .run(MCP)
+    .await
+    .unwrap();
+    assert_eq!(result.scope.as_deref(), Some("one two"));
+}
+
+#[tokio::test]
+async fn mcp_discovery_uses_origin_without_a_resource_document() {
+    let result = Replay::new(vec![
+        (MCP, true, Ok(reply(401, b""))),
+        (PRM_PATH, false, Ok(reply(404, b""))),
+        (PRM_ROOT, false, Ok(reply(404, b""))),
+        (
+            AS_ORIGIN,
+            false,
+            Ok(json_reply(metadata("https://server.example.test"))),
+        ),
+    ])
+    .run(MCP)
+    .await
+    .unwrap();
+    assert!(result.scope.is_none());
+}
+
+#[tokio::test]
+async fn mcp_discovery_distinguishes_network_5xx_and_malformed_documents() {
+    for (response, expected) in [
+        (
+            Err(RefreshError::Transport("test transport failure".into())),
+            DiscoveryError::Unavailable,
+        ),
+        (Ok(reply(503, b"")), DiscoveryError::Unavailable),
+        (Ok(reply(200, b"not JSON")), DiscoveryError::InvalidMetadata),
+    ] {
+        let replay = Replay::new(vec![
+            (MCP, true, Ok(reply(401, b""))),
+            (PRM_PATH, false, response),
+        ]);
+        assert_eq!(replay.run(MCP).await.err(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn mcp_discovery_replays_recorded_public_challenges_and_metadata() {
+    macro_rules! fixtures {
+        ($name:literal, $host:literal, $scope:literal) => {{
+            let mut probe = reply(401, b"");
+            probe.authenticate.push(
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/generic-mcp-discovery/",
+                    $name,
+                    "-challenge.txt"
+                ))
+                .to_vec(),
+            );
+            let result = Replay::new(vec![
+                (concat!("https://", $host, "/mcp"), true, Ok(probe)),
+                (
+                    concat!(
+                        "https://",
+                        $host,
+                        "/.well-known/oauth-protected-resource/mcp"
+                    ),
+                    false,
+                    Ok(reply(
+                        200,
+                        include_bytes!(concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/tests/fixtures/generic-mcp-discovery/",
+                            $name,
+                            "-resource.json"
+                        )),
+                    )),
+                ),
+                (
+                    concat!("https://", $host, "/.well-known/oauth-authorization-server"),
+                    false,
+                    Ok(reply(
+                        200,
+                        include_bytes!(concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/tests/fixtures/generic-mcp-discovery/",
+                            $name,
+                            "-issuer.json"
+                        )),
+                    )),
+                ),
+            ])
+            .run(concat!("https://", $host, "/mcp"))
+            .await
+            .unwrap();
+            assert_eq!(result.register, concat!("https://", $host, "/register"));
+            assert_eq!(result.scope.as_deref(), Some($scope));
+        }};
+    }
+    fixtures!("notion", "mcp.notion.com", "default");
+    fixtures!("linear", "mcp.linear.app", "read write");
+}

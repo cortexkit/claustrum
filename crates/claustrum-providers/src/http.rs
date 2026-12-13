@@ -8,7 +8,8 @@
 use async_trait::async_trait;
 
 use crate::refresh_adapters::{
-    BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport, RefreshError,
+    BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport, OAuthDiscoveryResponse,
+    RefreshError, MCP_PROBE_HEADERS,
 };
 
 // Token/profile replies are small JSON objects; GitHub installation discovery is
@@ -197,6 +198,55 @@ impl HttpTransport for ReqwestTransport {
         max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
         read_bounded_response(self.send_get(url, headers).await?, max).await
+    }
+
+    async fn oauth_discovery(
+        &self,
+        url: &str,
+        probe: bool,
+    ) -> Result<OAuthDiscoveryResponse, RefreshError> {
+        let response = if probe {
+            self.send_body(
+                reqwest::Method::POST,
+                url,
+                MCP_PROBE_HEADERS,
+                "application/json",
+                b"{}".to_vec(),
+            )
+            .await?
+        } else {
+            self.send_get(url, &[("Accept", "application/json")])
+                .await?
+        };
+        let collect = |name| {
+            response
+                .headers()
+                .get_all(name)
+                .iter()
+                .map(|value| value.as_bytes().to_vec())
+                .collect()
+        };
+        let status = response.status().as_u16();
+        let authenticate = collect(reqwest::header::WWW_AUTHENTICATE);
+        let location = collect(reqwest::header::LOCATION);
+        // The MCP probe may return an open event stream. Only metadata success
+        // needs a body; inspect challenge and redirect headers without waiting for it.
+        let response = if !probe && status == 200 {
+            read_bounded_response(response, MAX_RESPONSE_BODY_BYTES).await?
+        } else {
+            BoundedHttpResponse::from_response(
+                HttpResponse {
+                    status,
+                    body: Vec::new(),
+                },
+                MAX_RESPONSE_BODY_BYTES,
+            )
+        };
+        Ok(OAuthDiscoveryResponse {
+            authenticate,
+            location,
+            response,
+        })
     }
 
     async fn probe_get(

@@ -2850,6 +2850,8 @@ mod tests {
         let row = rows.last().unwrap();
         assert_eq!(row.op, "sign");
         assert_eq!(row.actor, "route-admin");
+        // The online reply names the same row recorded in the audit log.
+        assert_eq!(result["audit_seq"].as_i64(), Some(row.seq));
     }
 
     #[tokio::test]

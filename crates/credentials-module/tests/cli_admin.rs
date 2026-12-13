@@ -3369,6 +3369,8 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
         .unwrap();
     child.stdin.take().unwrap().write_all(payload).unwrap();
     let stdin_output = child.wait_with_output().unwrap();
+    let mut audit_seqs = Vec::new();
+    let mut signatures_hex = Vec::new();
     for output in [&file_output, &stdin_output] {
         assert!(
             output.status.success(),
@@ -3386,7 +3388,7 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["key_id", "public_key_hex", "signature_hex"]
+            ["audit_seq", "key_id", "public_key_hex", "signature_hex"]
         );
         let decode = |name: &str, len: usize| {
             let value = result[name].as_str().unwrap();
@@ -3407,10 +3409,22 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
             result["key_id"],
             credentials_core::signing::key_id_for_public(&public)
         );
+        // The reply names the audit row committed with the signature.
+        let audit_seq = result["audit_seq"]
+            .as_i64()
+            .expect("audit_seq is an integer");
+        audit_seqs.push(audit_seq);
+        signatures_hex.push(result["signature_hex"].as_str().unwrap().to_owned());
     }
+    // The payload determines the signature, so file and stdin agree on the
+    // signature while naming their own consecutive audit rows.
     assert_eq!(
-        file_output.stdout, stdin_output.stdout,
+        signatures_hex[0], signatures_hex[1],
         "stdin preserves exact bytes"
+    );
+    assert_ne!(
+        audit_seqs[0], audit_seqs[1],
+        "each signature commits its own audit row"
     );
     let store = EncryptedStore::open(
         open_sqlite(&descriptor).unwrap(),
@@ -3421,6 +3435,40 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
     let signatures: Vec<_> = rows.iter().filter(|row| row.op == "sign").collect();
     assert_eq!(signatures.len(), 2);
     assert!(signatures.iter().all(|row| row.actor == "offline-cli"));
+    // Each returned seq matches the row recorded in the audit log.
+    let mut recorded: Vec<i64> = signatures.iter().map(|row| row.seq).collect();
+    recorded.sort_unstable();
+    let mut returned = audit_seqs.clone();
+    returned.sort_unstable();
+    assert_eq!(returned, recorded, "audit_seq names the recorded row");
+    // The audit listing carries that row's payload hash as its final column.
+    let expected_hash: String = credentials_core::store::payload_hash(payload)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(expected_hash.len(), 64);
+    assert!(expected_hash
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let audit_output = vault.run(&["audit"]);
+    assert!(
+        audit_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&audit_output.stderr)
+    );
+    let audit_text = String::from_utf8_lossy(&audit_output.stdout);
+    for seq in &returned {
+        let line = audit_text
+            .lines()
+            .find(|line| {
+                line.contains(" sign signing:machine:1 ") && line.contains(&seq.to_string())
+            })
+            .unwrap_or_else(|| panic!("audit must list the sign row {seq}: {audit_text}"));
+        assert!(
+            line.ends_with(&expected_hash),
+            "the sign row must end with its payload hash: {line}"
+        );
+    }
 }
 
 #[test]
@@ -3462,6 +3510,7 @@ fn operator_sign_cli_help_and_flags_are_discoverable() {
         assert!(page.starts_with("ck auth sign --id <id> --payload-file <path>\n"));
         assert!(page.contains("- reads stdin"));
         assert!(page.contains("signature_hex"));
+        assert!(page.contains("audit_seq"));
         assert!(page.contains("plain SHA-256"));
         assert!(page.contains("Signed bytes are published with the signature"));
     }

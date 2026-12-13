@@ -820,9 +820,11 @@ not the challenge bytes. The actor is `route-admin` online and `offline-cli` off
 `sign` uses the same operator master-key authentication as other `ck auth` admin
 commands, or the offline single-writer lease when the daemon is stopped. It needs
 no capability handle or enrollment token. Success prints one JSON line with
-`key_id`, `public_key_hex` and `signature_hex`; the signature is 128 lowercase hex
-characters. Refusal exits 1 and prints no signature. The 64 KiB decoded payload cap and
-exact-byte signing apply to both files and stdin.
+`key_id`, `public_key_hex`, `signature_hex` (128 lowercase hex characters) and
+`audit_seq`, the `seq` of the `sign` audit row committed with the signature.
+Refusal exits 1 and prints no signature. The 64 KiB decoded payload cap and
+exact-byte signing apply to both files and stdin. An operator script can read
+`audit_seq` from that line and find the matching row in `ck auth audit`.
 
 Keys minted without the flag cannot use this path. **Root keys
 `signing:cortexkit-root:1` and `signing:gh-manifest-root:1` must never carry
@@ -1541,11 +1543,14 @@ detects truncation. The check is not "the sequence never decreases": a truncatio
 fresh appends returns the sequence to an old value, and only the MAC at that sequence differs.
 The MAC observed at a given sequence must be stable forever.
 
-`audit` lists entries (seq, op, credential, actor, and any alarm), lease-free. A flagged row
-prints its reason in brackets. Every admin write is flagged `[admin_write]` by design, so
-scan for the reason, not the flag: `[fetch_rate_anomaly]` and `[overwrite_without_cas]` are
-the detection signals. An alarm row is a durable record surfaced on demand, not a live
-notification.
+`audit` lists entries (seq, op, credential, actor, any alarm, and the payload
+hash when the row carries one), lease-free. A flagged row prints its reason in
+brackets. Every admin write is flagged `[admin_write]` by design, so scan for
+the reason, not the flag: `[fetch_rate_anomaly]` and `[overwrite_without_cas]`
+are the detection signals. A `sign` row carries the signed bytes' plain SHA-256
+(lowercase hex) as its final column, so an operator script can compare it with
+the challenge bytes and with the `audit_seq` from `ck auth sign`. An alarm row
+is a durable record surfaced on demand, not a live notification.
 
 ### Why a credential stopped working
 

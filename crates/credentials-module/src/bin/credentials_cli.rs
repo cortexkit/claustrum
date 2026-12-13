@@ -1872,8 +1872,9 @@ fn help_verb(verb: &str) -> String {
              Every signature commits the payload's plain SHA-256 before signing.\n\
              Signed bytes are published with the signature, so anyone can check the row.\n\
              Payloads are limited to 64 KiB. Prints exactly one JSON line with key_id,\n\
-             public_key_hex and signature_hex (lowercase hex). Root keys must never\n\
-             be enabled for this path."
+             public_key_hex, signature_hex (lowercase hex) and audit_seq, the seq\n\
+             of the sign audit row committed with the signature. Root keys must\n\
+             never be enabled for this path."
         }
         "verify-github-apps" => {
             "ck auth verify-github-apps\n\
@@ -2181,6 +2182,9 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Print the tamper-evident HMAC audit chain. Reads LEASE-FREE, so it is safe\n\
              against a running daemon -- do not stop the vault for this.\n\
+             Each row prints seq, op, credential, actor, any alarm, and the\n\
+             payload hash when the row carries one (sign rows carry the plain\n\
+             SHA-256 of the signed bytes). Rows without a hash print as before.\n\
              \n\
              This is where a SUCCESSFUL refresh appears, as refresh_commit. 'ck auth events'\n\
              records failures only, so read the chain to answer whether a credential is being\n\

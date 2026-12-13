@@ -8604,7 +8604,12 @@ impl ProviderRoutePeer {
                         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                         let (ty, response) = match (body["op"].as_str(), body["method"].as_str()) {
                             (Some("catalog.list"), _) => (FrameType::Response, serde_json::json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})),
-                            (Some("route.open"), _) => (FrameType::Response, serde_json::json!({"route_channel":7,"route_epoch":3})),
+                             (Some("route.open"), _) => (FrameType::Response, serde_json::json!({"route_channel":7,"route_epoch":3})),
+                             (_, Some(method @ ("agent.fleet_identity" | "agent.resolve"))) if drop_create_reply => {
+                                 let reply = entorhinal_name_read_fixture(method, &body["params"]);
+                                 let ty = if reply.get("result").is_some() { FrameType::Response } else { FrameType::Error };
+                                 (ty, reply)
+                             }
                             (_, Some("admin.challenge")) => (FrameType::Response, serde_json::json!({"result":{"nonce_hex":"00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),"key_id_hex":key_id,"vault_id_hex":vault_id}})),
                              (_, Some("admin.op")) => {
                                  let raw = body["params"]["op_body"].as_str().unwrap();
@@ -8625,24 +8630,14 @@ impl ProviderRoutePeer {
                                      continue;
                                  }
                                  ops.lock().unwrap().push(serde_json::from_str(raw).unwrap());
-                                 if drop_create_reply {
-                                     match &op {
-                                         AdminOpBody::GitHubAppCreateComplete { code, agent, slot, .. } => {
-                                             assert!(code == "manifest-fixture-canary" && slot.is_none());
-                                             store.create_github_app_audited(credentials_core::store::GitHubAppCreation {
-                                                 slug: "saved-app", app_id: 321, agent,
-                                                 pem: &credentials_core::secret::SecretString::new(include_str!("../../credentials-core/tests/fixtures/github_app/test_private_key_pkcs1.pem").into()),
-                                                 client_id: "fixture-client-id", relay: None,
-                                             }, "route-cli-test").unwrap();
-                                             break;
-                                         }
-                                         AdminOpBody::GitHubAppManifestPrepare { agent, .. } if store.github_app_agent_exists(agent).unwrap() => {
-                                             let response = Frame::build(FrameType::Error, Flags::new(false, Priority::Passive, false), request.header.channel, request.header.epoch, request.header.corr, serde_json::to_vec(&serde_json::json!({"code":"admin_refused", "message":"github_app_agent_exists/permanent: an App already holds this agent"})).unwrap()).unwrap();
-                                             write_frame(&mut stream, &response).await.unwrap();
-                                             continue;
-                                         }
-                                         _ => {}
-                                     }
+                                 if let (true, AdminOpBody::GitHubAppCreateComplete { code, agent, slot, .. }) = (drop_create_reply, &op) {
+                                     assert!(code == "manifest-fixture-canary" && slot.is_none());
+                                     store.create_github_app_audited(credentials_core::store::GitHubAppCreation {
+                                         slug: "saved-app", app_id: 321, agent,
+                                         pem: &credentials_core::secret::SecretString::new(include_str!("../../credentials-core/tests/fixtures/github_app/test_private_key_pkcs1.pem").into()),
+                                         client_id: "fixture-client-id", relay: None,
+                                     }, "route-cli-test").unwrap();
+                                     break;
                                  }
                                  if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
@@ -8679,6 +8674,78 @@ impl Drop for ProviderRoutePeer {
     }
 }
 
+fn entorhinal_name_read_fixture(method: &str, params: &serde_json::Value) -> serde_json::Value {
+    [
+        include_str!("fixtures/entorhinal/fleet-identity.json"),
+        include_str!("fixtures/entorhinal/agent-resolve.json"),
+        include_str!("fixtures/entorhinal/agent-resolve-merged.json"),
+    ]
+    .into_iter()
+    .flat_map(|bytes| serde_json::from_str::<Vec<serde_json::Value>>(bytes).unwrap())
+    .find(|row| row["op"] == method && &row["request"] == params)
+    .unwrap_or_else(|| panic!("no recorded reply for {method} {params}"))["reply"]
+        .clone()
+}
+
+fn github_app_cli_command(
+    vault: &GrantCliVault,
+    peer: &ProviderRoutePeer,
+    agent: &str,
+) -> std::process::Command {
+    let mut cmd = cli();
+    cmd.args([
+        "github-app",
+        "create",
+        "--agent",
+        agent,
+        "--no-relay",
+        "--no-browser",
+    ])
+    .arg("--data-dir")
+    .arg(&vault.data_dir)
+    .arg("--key-path")
+    .arg(&vault.key_path)
+    .arg("--subc")
+    .arg(&peer.connection)
+    .env("HOME", &*vault.root)
+    .env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+    cmd
+}
+
+#[test]
+fn github_app_cli_replays_entorhinal_resolution_for_agents_outside_the_live_list() {
+    if std::env::var_os(CLI_BIN_ENV).is_some() {
+        return;
+    }
+    let vault = GrantCliVault::new("github-app-name-resolution");
+    vault.bootstrap();
+    let peer = ProviderRoutePeer::start_inner(&vault, false, true);
+    let cases = [
+        ("agent_0000000000000005", "not in the live agent list yet"),
+        ("agent_0000000000000004", "The agent is retired"),
+        ("agent_0000000000000601", "The agent was merged"),
+        ("agent_ffffffffffffffff", "The agent id is unknown"),
+    ];
+    for (agent, expected) in cases {
+        let output = github_app_cli_command(&vault, &peer, agent)
+            .args(["--name", "name-override"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{agent}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{agent}: {stderr}");
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("/start"),
+            "{agent}"
+        );
+    }
+    let observed = peer.observed.lock().unwrap();
+    assert_eq!(observed.len(), cases.len());
+    assert!(observed
+        .iter()
+        .all(|op| op["op"] == "admin.github_app_manifest_prepare"));
+}
+
 #[test]
 fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
     use std::{
@@ -8694,26 +8761,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
     let vault = GrantCliVault::new("github-app-lost-reply");
     vault.bootstrap();
     let peer = ProviderRoutePeer::start_inner(&vault, false, true);
-    let command = || {
-        let mut cmd = cli();
-        cmd.args([
-            "github-app",
-            "create",
-            "--agent",
-            "agent_ab64ea0873bbee0c",
-            "--no-relay",
-            "--no-browser",
-        ])
-        .arg("--data-dir")
-        .arg(&vault.data_dir)
-        .arg("--key-path")
-        .arg(&vault.key_path)
-        .arg("--subc")
-        .arg(&peer.connection)
-        .env("HOME", &*vault.root)
-        .env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
-        cmd
-    };
+    let command = || github_app_cli_command(&vault, &peer, "agent_0000000000000001");
     let refused = command().args(["--approve-on", "other"]).output().unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(
@@ -8768,6 +8816,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         response
     };
     let form = request("/start");
+    assert!(form.contains("&quot;name&quot;:&quot;ada-alfonso&quot;"));
     let state = form
         .split_once("/settings/apps/new?state=")
         .unwrap()
@@ -8784,7 +8833,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     let stdout = stdout.join().unwrap();
     assert!(stderr.contains("Check GitHub and `ck auth list`"));
-    assert!(stderr.contains("relay-retry"));
+    assert!(stderr.contains("re-run `ck auth github-app create --agent"));
     assert!(!stderr.to_ascii_lowercase().contains("delete"));
     assert!(!format!("{stdout}{stderr}{callback}").contains("manifest-fixture-canary"));
 

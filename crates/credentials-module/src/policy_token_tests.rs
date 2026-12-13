@@ -882,6 +882,7 @@ async fn policy_token_mints_for_a_vault_created_app_before_any_ordinary_refresh(
     rig.store
         .remove_audited(APP, AuditCtx::admin(AuditOp::Remove))
         .unwrap();
+    let absent = rig.call("aft", OP_POLICY_TOKEN, params()).await;
     rig.store
         .create_github_app_audited(
             GitHubAppCreation {
@@ -894,6 +895,16 @@ async fn policy_token_mints_for_a_vault_created_app_before_any_ordinary_refresh(
             },
             "test",
         )
+        .unwrap();
+    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, absent);
+    github.counts(0, 0);
+    assert_eq!(
+        rig.store.meta(APP).unwrap().state,
+        credentials_core::record::RecordState::Active
+    );
+    let app = rig.store.github_app_install_material(APP, agent).unwrap();
+    rig.store
+        .publish_github_app_installation(&app, agent, "test")
         .unwrap();
     let before = rig.store.get(APP).unwrap();
     assert!(before.payload.expose().is_empty());
@@ -1023,7 +1034,7 @@ fn reuse_slug_for_another_agent(rig: &Rig) {
     let refreshed = app_record(None);
     let oauth = refreshed.oauth.as_ref().unwrap();
     rig.store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             GitHubAppCreation {
                 slug: APP.strip_prefix("github_app:").unwrap(),
                 app_id: 20,

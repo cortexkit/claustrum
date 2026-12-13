@@ -1,5 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
+use claustrum_module_probe::federation::{management_surface, OutboundClient, RouteCall};
 use credentials_core::{
     admin_ops::AdminOpBody,
     agent_policy::{valid_app_slug, valid_github_app_agent},
@@ -15,10 +19,13 @@ use crate::{
     CliError, GlobalArgs,
 };
 
+// GitHub Docs, "Registering a GitHub App": names may have at most 34 characters.
 const MAX_APP_NAME_CHARS: usize = 34;
 const MAX_GITHUB_ORG_CHARS: usize = 39;
 const GITHUB_ORIGIN: &str = "https://github.com";
 const MANIFEST_APP_URL: &str = "https://cortexkit.io";
+const INSTALL_WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
+const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 struct CreateArgs {
     agent: String,
@@ -30,6 +37,81 @@ struct CreateArgs {
 
 fn valid_name(name: &str) -> bool {
     (1..=MAX_APP_NAME_CHARS).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+}
+
+fn default_app_name(display_name: &str) -> Result<String, CliError> {
+    let suffix = "-alfonso";
+    let capacity = MAX_APP_NAME_CHARS - suffix.len();
+    let mut name = String::new();
+    let mut separator = false;
+    for ch in display_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !name.is_empty() {
+                name.push('-');
+            }
+            name.push(ch.to_ascii_lowercase());
+            separator = false;
+            if name.len() >= capacity {
+                name.truncate(capacity);
+                break;
+            }
+        } else {
+            separator = true;
+        }
+    }
+    if name.is_empty() {
+        return Err(usage(
+            "The agent name has no letters or digits usable in a GitHub App name. Pass --name.",
+        ));
+    }
+    Ok(format!("{}{suffix}", name.trim_end_matches('-')))
+}
+
+async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<String, CliError> {
+    let call = |method, params| RouteCall {
+        target: management_surface("entorhinal"),
+        prelude: None,
+        request: json!({"method": method, "params": params}),
+    };
+    let unavailable = || {
+        CliError::Io("Could not read agent names from Agents and Projects. Check that the module is running and re-run the command.".into())
+    };
+    let reply = outbound
+        .call(
+            "entorhinal-agent-names",
+            call("agent.fleet_identity", json!({})),
+            claustrum_module_probe::federation::ADMIN_OP_BUDGET,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    let agents = reply["agents"].as_array().ok_or_else(unavailable)?;
+    if let Some(record) = agents
+        .iter()
+        .find(|row| row["agentId"].as_str() == Some(agent))
+    {
+        return record["displayName"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(unavailable);
+    }
+    let reply = outbound
+        .call(
+            "entorhinal-agent-names",
+            call("agent.resolve", json!({"agent_id": agent})),
+            claustrum_module_probe::federation::ADMIN_OP_BUDGET,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    Err(CliError::Io(
+        match reply["status"].as_str() {
+            Some("retired") => "The agent is retired. Use the id of a live agent.",
+            Some("merged") => "The agent was merged. Use the id of the surviving agent.",
+            Some("unknown") => "The agent id is unknown. Check the id and re-run the command.",
+            Some("live") => "The agent is not in the live agent list yet. Re-run the command.",
+            _ => return Err(unavailable()),
+        }
+        .into(),
+    ))
 }
 
 fn valid_org(org: &str) -> bool {
@@ -137,11 +219,40 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
     match verb {
         "create" => {
             let args = create_args(args)?;
-            let _hidden = browser_login::HiddenPaste::begin()
-                .map_err(|error| CliError::Io(format!("hiding callback input: {error}")))?;
+            let config = crate::resolver_config(global);
+            let mut resolved_key = None;
             run_create(
                 args,
                 commit,
+                |agent| {
+                    let Some(path) = &global.subc_conn else {
+                        return Err(CliError::Io(
+                            "Agent lookup requires a running daemon.".into(),
+                        ));
+                    };
+                    let outbound = OutboundClient::new(path, None);
+                    crate::tokio_block_on(agent_display_name(&outbound, agent))
+                },
+                |op, remaining| {
+                    let Some(path) = &global.subc_conn else {
+                        return Some(RouteCommit::NoLiveModule(String::new()));
+                    };
+                    crate::tokio_block_on(async {
+                        tokio::time::timeout(
+                            remaining,
+                            admin_client::commit_async(
+                                &global.data_dir,
+                                path,
+                                &op,
+                                None,
+                                &mut resolved_key,
+                                |key_id| admin_client::resolve_signing_key(&config, key_id),
+                            ),
+                        )
+                        .await
+                        .ok()
+                    })
+                },
                 browser_login::pasted_lines,
                 |action, url| {
                     browser_login::present(
@@ -197,10 +308,18 @@ fn run_maintenance(
 }
 
 #[derive(Deserialize)]
-struct Prepared {
-    name: String,
-    default_permissions: BTreeMap<String, String>,
-    default_events: Vec<String>,
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Prepared {
+    Absent {
+        default_permissions: BTreeMap<String, String>,
+        default_events: Vec<String>,
+    },
+    Pending {
+        slug: String,
+    },
+    Installed {
+        slug: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -212,8 +331,10 @@ struct RelaySlot {
 fn run_create(
     args: CreateArgs,
     mut commit: impl FnMut(AdminOpBody) -> RouteCommit,
+    display_name: impl FnOnce(&str) -> Result<String, CliError>,
+    mut poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
     pasted: impl FnOnce() -> tokio::sync::mpsc::Receiver<std::io::Result<String>>,
-    present: impl FnOnce(BrowserAction, &str),
+    mut present: impl FnMut(BrowserAction, &str),
     mut emit: impl FnMut(&str),
 ) -> Result<(), CliError> {
     let prepare = || AdminOpBody::GitHubAppManifestPrepare {
@@ -222,10 +343,31 @@ fn run_create(
     };
     let prepared: Prepared =
         serde_json::from_value(result(commit(prepare()))?).map_err(|_| bad_reply())?;
-    let name = args.name.unwrap_or(prepared.name);
-    if !valid_name(&name) {
-        return Err(bad_reply());
-    }
+    let (default_permissions, default_events) = match prepared {
+        Prepared::Absent {
+            default_permissions,
+            default_events,
+        } => (default_permissions, default_events),
+        Prepared::Pending { ref slug } | Prepared::Installed { ref slug } => {
+            if !valid_app_slug(slug) {
+                return Err(bad_reply());
+            }
+            return wait_for_install(
+                &args,
+                slug,
+                matches!(prepared, Prepared::Pending { .. }),
+                &mut poll,
+                &mut present,
+                &mut emit,
+                INSTALL_WAIT_LIMIT,
+            );
+        }
+    };
+    let display = display_name(&args.agent)?;
+    let name = match &args.name {
+        Some(name) => name.clone(),
+        None => default_app_name(&display)?,
+    };
     let relay = if args.no_relay {
         None
     } else {
@@ -263,18 +405,22 @@ fn run_create(
         "url": MANIFEST_APP_URL,
         "redirect_url": redirect,
         "public": false,
-        "default_permissions": prepared.default_permissions,
-        "default_events": prepared.default_events,
+        "default_permissions": default_permissions,
+        "default_events": default_events,
     });
     if let Some(relay) = &relay {
         manifest["hook_attributes"] = json!({"url": relay.webhook_url, "active": true});
     }
-    if args.browser != BrowserAction::Open {
-        emit(&start);
-    }
-    present(args.browser, &start);
-    let callback = crate::tokio_block_on(listener.wait(&action, &manifest, &state, pasted()))
-        .map_err(|message| CliError::Io(message.into()))?;
+    let callback = {
+        let _hidden = browser_login::HiddenPaste::begin()
+            .map_err(|error| CliError::Io(format!("hiding callback input: {error}")))?;
+        if args.browser != BrowserAction::Open {
+            emit(&start);
+        }
+        present(args.browser, &start);
+        crate::tokio_block_on(listener.wait(&action, &manifest, &state, pasted()))
+            .map_err(|message| CliError::Io(message.into()))?
+    };
     let completion = commit(AdminOpBody::GitHubAppCreateComplete {
         v: 1,
         code: callback,
@@ -284,9 +430,9 @@ fn run_create(
     // A lost transport reply is not a refusal. The first op may have consumed the
     // code and saved the App, so only the read-only agent check is safe here.
     if matches!(completion, RouteCommit::Indeterminate(_)) {
-        let guidance = match commit(prepare()) {
-            RouteCommit::Refused(message) if code(&message) == "github_app_agent_exists" => {
-                format!("The vault could not confirm whether this request attempted a write. The App named {name:?} may be saved. Check GitHub and `ck auth list`; if listed, run `ck auth github-app relay-retry --slug <slug>`.")
+        let guidance = match result(commit(prepare())).ok().and_then(|reply| serde_json::from_value(reply).ok()) {
+            Some(Prepared::Pending { .. } | Prepared::Installed { .. }) => {
+                format!("The vault could not confirm whether this request attempted a write. An App is saved for this agent. Check GitHub and `ck auth list`, then re-run `ck auth github-app create --agent {}`.", args.agent)
             }
             _ => format!("github_app_conversion_unknown: The vault could not confirm whether it attempted a write. Check GitHub for the App named {name:?} and check `ck auth list` before starting again."),
         };
@@ -310,10 +456,24 @@ fn run_create(
         CliError::LocalFailure(reason) => CliError::LocalFailure(format!("{reason}. {no_write}")),
         error => error,
     })?;
-    report_creation(reply, &name, emit)
+    let (slug, relay_warning) = report_creation(reply, &name, &mut emit)?;
+    wait_for_install(
+        &args,
+        &slug,
+        true,
+        &mut poll,
+        &mut present,
+        &mut emit,
+        INSTALL_WAIT_LIMIT,
+    )?;
+    relay_warning.map_or(Ok(()), |warning| Err(CliError::Io(warning)))
 }
 
-fn report_creation(reply: Value, name: &str, mut emit: impl FnMut(&str)) -> Result<(), CliError> {
+fn report_creation(
+    reply: Value,
+    name: &str,
+    mut emit: impl FnMut(&str),
+) -> Result<(String, Option<String>), CliError> {
     let slug = reply["slug"].as_str().filter(|slug| valid_app_slug(slug));
     let app_id = reply["app_id"].as_str().filter(|id| {
         id.parse::<u64>()
@@ -353,18 +513,103 @@ fn report_creation(reply: Value, name: &str, mut emit: impl FnMut(&str)) -> Resu
     }
     emit(&format!("Slug: {slug}"));
     emit(&format!("App id: {app_id}"));
-    emit(&format!("Install: {install_url}"));
-    emit("Choose \"Only select repositories\" when installing the App.");
-    if outcome == Some("relay_registration_failed") {
+    let relay_warning = if outcome == Some("relay_registration_failed") {
         let mut message = format!("relay_registration_failed: The App is saved (GitHub name {name:?}), but webhook events will not arrive without relay registration.");
         if reply["cause"].as_str() == Some("relay_unavailable") {
             message.push_str(&format!(
                 " Try `ck auth github-app relay-retry --slug {slug}`."
             ));
         }
-        return Err(CliError::Io(message));
+        emit(&message);
+        Some(message)
+    } else {
+        None
+    };
+    Ok((slug.into(), relay_warning))
+}
+
+fn wait_for_install(
+    args: &CreateArgs,
+    slug: &str,
+    mut show_install: bool,
+    poll: &mut impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
+    present: &mut impl FnMut(BrowserAction, &str),
+    emit: &mut impl FnMut(&str),
+    budget: Duration,
+) -> Result<(), CliError> {
+    let deadline = Instant::now() + budget;
+    let mut showed_install = false;
+    let rerun = format!("ck auth github-app create --agent {}", args.agent);
+    loop {
+        if show_install && !showed_install {
+            let url = format!("{GITHUB_ORIGIN}/apps/{slug}/installations/new");
+            emit(&format!("Install: {url}"));
+            emit("Choose \"Only select repositories\" when installing the App.");
+            present(args.browser, &url);
+            emit("Waiting for GitHub to confirm the installation.");
+            showed_install = true;
+        }
+        let Some(remaining) = remaining_install_time(deadline, Instant::now()) else {
+            break;
+        };
+        let op = AdminOpBody::GitHubAppInstallCheck {
+            v: 1,
+            agent: args.agent.clone(),
+        };
+        let Some(reply) = poll(op, remaining) else {
+            break;
+        };
+        let reply = match reply {
+            RouteCommit::Indeterminate(_) => json!({"status": "retry"}),
+            reply => result(reply).map_err(|error| {
+                error.with_hint(format!("The App is saved. Re-run `{rerun}` to finish."))
+            })?,
+        };
+        match reply["status"].as_str() {
+            Some("installed") => {
+                emit(&format!("GitHub App {slug} is installed."));
+                return match reply.get("identity_error") {
+                    Some(Value::Null) => {
+                        emit("GitHub identity is recorded in Agents and Projects.");
+                        Ok(())
+                    }
+                    Some(Value::String(code)) => Err(identity_failure(code, &rerun)),
+                    _ => Err(bad_reply()),
+                };
+            }
+            Some("pending") if !showed_install => {
+                show_install = true;
+                continue;
+            }
+            Some("pending" | "retry") => {}
+            _ => return Err(bad_reply()),
+        }
+        std::thread::sleep(
+            INSTALL_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
-    Ok(())
+    Err(CliError::Io(format!(
+        "The App is saved and waiting for install. Re-run `{rerun}` to finish it."
+    )))
+}
+
+fn remaining_install_time(deadline: Instant, now: Instant) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(now);
+    (!remaining.is_zero()).then_some(remaining)
+}
+
+fn identity_failure(code: &str, rerun: &str) -> CliError {
+    let reason = match code {
+        "gone" => "Agents and Projects says the agent is gone (retired or merged). Check the agent's status before retrying.",
+        "github_identity_conflict" => "The agent already has a different GitHub identity. Nothing was overwritten. Resolve the conflict in Agents and Projects.",
+        "caller_forbidden" => "Agents and Projects did not allow the vault to write the identity. Check the vault's route configuration.",
+        "multiple_installations" => "GitHub reports more than one installation. Remove the extra installations before retrying.",
+        "bot_user_unavailable" => "GitHub did not confirm the App's bot user. Check the App on GitHub before retrying.",
+        _ => "Could not confirm the identity in Agents and Projects. Check that the module is reachable.",
+    };
+    CliError::Io(format!(
+        "The App remains installed. {reason} To retry the identity write, re-run `{rerun}`."
+    ))
 }
 
 fn code(reason: &str) -> &str {
@@ -393,7 +638,7 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
                 | "invalid_params" | "not_found" | "github_app_inactive" | "github_app_no_relay"
                 | "relay_slot_limit" | "relay_unavailable" | "relay_unavailable_for_account"
                 | "relay_request_refused" | "relay_reply_invalid" | "relay_slot_expired"
-                | "relay_app_mismatch" | "audit_write_failed") => known.into(),
+                | "relay_app_mismatch" | "audit_write_failed" | "github_app_install_mismatch") => known.into(),
             "github_app_rotation_pending" => "github_app_rotation_pending: Run `rotate-webhook-secret` for this App to resume rotation.".into(),
             "github_app_hook_update_failed" => "github_app_hook_update_failed: If the relay accepted the new secret, deliveries using the old secret stop about 10 minutes after acceptance. Rerun `rotate-webhook-secret` now to resume this rotation.".into(),
             _ => "the GitHub App operation was not admitted".into(),
@@ -409,16 +654,20 @@ pub(super) fn help(verb: &str) -> &'static str {
             \x20 [--no-relay] [--browser open|copy|show] [--no-browser] [--approve-on this]\n\n\
             \x20 --agent <id>        agent registry id\n\
             \x20 --org <login>       register the App in a GitHub organization\n\
-            \x20 --name <name>       override the generated App name\n\
+            \x20 --name <name>       override the default <agent-name>-alfonso\n\
             \x20 --no-relay          create without webhook relay delivery\n\
-            \x20 --browser <action>  open, copy or show the loopback start URL\n\
+            \x20 --browser <action>  open, copy or show the create and install URLs\n\
             \x20 --no-browser        show the URL without opening a browser\n\
             \x20 --approve-on this   approve on this computer (the only supported place)\n\n\
             NOTES\n\
             Create a private GitHub App for the agent. Approve the form in a browser\n\
             on this computer. You may paste the full callback URL in the terminal.\n\
             The running daemon stores the App key and registers its webhook with the\n\
-            relay unless you use --no-relay. The CLI sees neither secret."
+            relay unless you use --no-relay. The CLI sees neither secret.\n\
+            Install the App on GitHub. It stays hidden from consumers until GitHub\n\
+            confirms the install; the vault then records the agent's GitHub identity.\n\
+            Re-run for the same agent to finish installation or retry the identity\n\
+            write. No second App is created."
         }
         "github-app relay-retry" => {
             "ck auth github-app relay-retry --slug <slug>\n\n\
@@ -436,7 +685,7 @@ pub(super) fn help(verb: &str) -> &'static str {
         }
         _ => {
             "ck auth github-app <command> [flags]\n\n\
-            \x20 create                 Create a private GitHub App for an agent.\n\
+            \x20 create                 Create and install a private App for an agent.\n\
             \x20 relay-retry            Retry registration of a saved App's relay slot.\n\
             \x20 rotate-webhook-secret  Rotate or resume rotation of the webhook secret.\n\n\
             Run `ck auth help github-app <command>` for details."
@@ -544,7 +793,7 @@ mod tests {
 
     fn prepared() -> RouteCommit {
         RouteCommit::Committed(
-            json!({"name":"ck-agent_ab64ea0873bbee0c-cafeee", "default_permissions":{"issues":"read"}, "default_events":["issues"]}),
+            json!({"status":"absent", "default_permissions":{"issues":"read"}, "default_events":["issues"]}),
         )
     }
 
@@ -591,13 +840,32 @@ mod tests {
                 }
                 responses.next().expect("unexpected admin call")
             },
+            |agent| {
+                assert_eq!(agent, AGENT);
+                Ok("Live agent".into())
+            },
+            |op, _| {
+                assert!(
+                    matches!(op, AdminOpBody::GitHubAppInstallCheck { agent, .. } if agent == AGENT)
+                );
+                Some(RouteCommit::Committed(
+                    json!({"status": "installed", "identity_error": null}),
+                ))
+            },
             no_paste,
             |action, start| {
                 assert_eq!(action, BrowserAction::Open);
-                let start = start.to_owned();
-                browser = Some(thread::spawn(move || {
-                    start_form(&start, wrong_state, relay)
-                }));
+                if start.starts_with("http://127.0.0.1:") {
+                    let start = start.to_owned();
+                    browser = Some(thread::spawn(move || {
+                        start_form(&start, wrong_state, relay)
+                    }));
+                } else {
+                    assert_eq!(
+                        start,
+                        "https://github.com/apps/created-app/installations/new"
+                    );
+                }
             },
             |line| {
                 stdout.push_str(line);
@@ -639,6 +907,117 @@ mod tests {
             "--no-browser"
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn github_app_default_name_normalizes_and_reserves_space_for_alfonso() {
+        assert_eq!(default_app_name("STRIATUM").unwrap(), "striatum-alfonso");
+        assert_eq!(
+            default_app_name("--Two _ Spots 🐙 NOW---").unwrap(),
+            "two-spots-now-alfonso"
+        );
+        assert_eq!(
+            default_app_name(&"A".repeat(27)).unwrap(),
+            format!("{}-alfonso", "a".repeat(26))
+        );
+        assert_eq!(
+            default_app_name(&format!("{} - B", "A".repeat(25))).unwrap(),
+            format!("{}-alfonso", "a".repeat(25))
+        );
+        assert!(default_app_name("! 🐙")
+            .unwrap_err()
+            .to_string()
+            .contains("--name"));
+    }
+
+    #[test]
+    fn github_app_install_deadline_accepts_last_millisecond_and_refuses_at_cutoff() {
+        let start = Instant::now();
+        let deadline = start + INSTALL_WAIT_LIMIT;
+        assert_eq!(
+            remaining_install_time(deadline, start + Duration::from_millis(299_999)),
+            Some(Duration::from_millis(1))
+        );
+        assert_eq!(
+            remaining_install_time(deadline, start + Duration::from_millis(300_000)),
+            None
+        );
+
+        let args = create_args(&strings(&["--agent", AGENT, "--no-browser"])).unwrap();
+        let error = wait_for_install(
+            &args,
+            "created-app",
+            true,
+            &mut |_, _| panic!("poll after timeout"),
+            &mut |_, _| {},
+            &mut |_| {},
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
+        let message = error.to_string();
+        assert!(message.contains("App is saved") && message.contains("waiting for install"));
+        assert!(message.contains(&format!(
+            "Re-run `ck auth github-app create --agent {AGENT}`"
+        )));
+    }
+
+    #[test]
+    fn github_app_rerun_checks_pending_or_installed_app_without_creating() {
+        for status in ["pending", "installed"] {
+            let args = create_args(&strings(&["--agent", AGENT, "--no-browser"])).unwrap();
+            let mut shown = vec![];
+            let mut lines = vec![];
+            let mut polls = 0;
+            run_create(args,
+                |op| {
+                    assert!(matches!(op, AdminOpBody::GitHubAppManifestPrepare { agent, .. } if agent == AGENT));
+                    RouteCommit::Committed(json!({"status": status, "slug": "saved-app"}))
+                },
+                |_| panic!("a rerun must not read the agent's name"),
+                |op, _| {
+                    assert!(matches!(op, AdminOpBody::GitHubAppInstallCheck { agent, .. } if agent == AGENT));
+                    polls += 1;
+                    Some(RouteCommit::Committed(json!({"status": "installed", "identity_error": null})))
+                },
+                || panic!("must not open a manifest callback listener"),
+                |action, url| shown.push((action, url.to_owned())),
+                |line| lines.push(line.to_owned()),
+            ).unwrap();
+            assert_eq!(polls, 1);
+            if status == "pending" {
+                assert_eq!(
+                    shown,
+                    [(
+                        BrowserAction::Show,
+                        "https://github.com/apps/saved-app/installations/new".into()
+                    )]
+                );
+                assert!(lines
+                    .iter()
+                    .any(|line| line.starts_with("Install: https://")));
+            } else {
+                assert!(shown.is_empty());
+            }
+            assert!(lines
+                .iter()
+                .any(|line| line == "GitHub App saved-app is installed."));
+        }
+    }
+
+    #[test]
+    fn github_app_identity_refusals_explain_what_to_do_without_undoing_install() {
+        for (code, guidance) in [
+            ("gone", "retired or merged"),
+            ("github_identity_conflict", "Nothing was overwritten"),
+            ("caller_forbidden", "route configuration"),
+            ("identity_unavailable", "module is reachable"),
+        ] {
+            let error = identity_failure(code, "ck auth github-app create --agent agent_x");
+            let message = error.to_string();
+            assert!(message.contains("App remains installed") && message.contains(guidance));
+            assert!(message.contains("retry the identity write"));
+        }
     }
 
     #[test]
@@ -709,10 +1088,7 @@ mod tests {
     fn github_app_cli_reconciles_a_lost_reply_without_replaying_the_code_or_advising_deletion() {
         for saved in [true, false] {
             let reconcile = if saved {
-                RouteCommit::Refused(format!(
-                    "github_app_agent_exists/permanent: {}",
-                    MARKERS.join(" ")
-                ))
+                RouteCommit::Committed(json!({"status": "pending", "slug": "saved-app"}))
             } else {
                 prepared()
             };
@@ -736,7 +1112,10 @@ mod tests {
             let error = result.unwrap_err().to_string();
             assert!(!error.to_ascii_lowercase().contains("delete"));
             if saved {
-                assert!(error.contains("ck auth list") && error.contains("relay-retry"));
+                assert!(
+                    error.contains("ck auth list")
+                        && error.contains("ck auth github-app create --agent")
+                );
             } else {
                 assert!(error.contains("github_app_conversion_unknown"));
             }

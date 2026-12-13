@@ -10,6 +10,8 @@ const INFO: &[u8] = "ck-key-deposit/v1".as_bytes();
 const FIRST_DEPOSIT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const STATIC_KEY: &str = " \tfixture-api-key\n ";
 const CARD: &str = "install-card:01";
+const SHARED_FLOW_CHANNEL: u16 = 215;
+const SHARED_BOUND_ID: &str = "apikey:openai:work";
 
 async fn phone(rig: &Rig, method: &str, params: &Value, lookup: Option<Value>, now: i64) -> Frame {
     use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
@@ -147,7 +149,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         return;
     }
-    for folder in ["token-key-v1", "connect-flow-v1"] {
+    for folder in ["token-key-v1", "connect-flow-v1", "connect-flow-v1.1"] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(folder);
@@ -409,6 +411,237 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
             "phone_deposit":{"stored":record_sample(&params, &stored_frame),"resent":record_sample(&params, &resent),
                 "deleted":record_sample(&params, &deleted),"failed_audit":record_sample(&params, &refused)},
         }),
+    );
+}
+
+async fn bind_shared_flow_route(rig: &Rig) {
+    bind_reserved_route(
+        &rig.surface,
+        &rig.admin,
+        &rig.routes,
+        SHARED_FLOW_CHANNEL,
+        1,
+        "basal",
+        "",
+    )
+    .await;
+}
+
+fn shared_flow_requests() -> (Value, Value) {
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let mut first = secret_golden("request_flow_approval.request.api_key");
+    first["provider"] = json!(row.key);
+    first["connect_ref"] = json!(CARD);
+    first["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    let mut second = first.clone();
+    second["flow"] = json!({
+        "flow_id":"weekly-fetch", "version":8, "code_hash":"a".repeat(64), "install_id":"install-B"
+    });
+    (first, second)
+}
+
+fn request_shared_flow(rig: &Rig, ask: &Value) -> Value {
+    let basal = subc_protocol::Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    sc_use_answer(crate::secret_use::serve_flow_approval(
+        &rig.store,
+        Some(&basal),
+        ask,
+        || NOW,
+    ))
+}
+
+fn shared_flow_statement(ask: &Value, reply: &Value) -> (Vec<u8>, Value) {
+    assert_eq!(reply["status"], "approval_required", "{reply}");
+    let bytes = sc_unb64(reply["statement_b64url"].as_str().unwrap());
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement["request_id"], reply["request_id"]);
+    assert_eq!(statement["flow"], ask["flow"]);
+    (bytes, statement)
+}
+
+fn assert_connect_statement(statement: &Value, ask: &Value) {
+    assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v1");
+    assert!(statement.get("credential").is_none());
+    assert_eq!(
+        statement["connect"],
+        json!({"connect_ref":CARD,"name":ask["name"],"provider":"openai"})
+    );
+}
+
+async fn approve_shared_flow(rig: &Rig, reply: &Value, bytes: &[u8]) {
+    let item = json!({"request_id":reply["request_id"],"statement_sha256":sc_sha256_hex(bytes)});
+    let approved = route(
+        rig,
+        "secret.approve",
+        use_params(&[item], COMPUTER_FP, NOW, "version"),
+    )
+    .await;
+    assert_eq!(result(&approved)["results"][0]["outcome"], "granted");
+}
+
+fn shared_flow_release_params(ask: &Value) -> Value {
+    let mut params = secret_golden("use.request.flow.api_key");
+    params.as_object_mut().unwrap().remove("name");
+    params["provider"] = ask["provider"].clone();
+    params["target"] = ask["target"].clone();
+    for (attr, field) in [
+        ("flow_id", "flow_id"),
+        ("flow_version", "version"),
+        ("flow_code_hash", "code_hash"),
+        ("flow_install_id", "install_id"),
+    ] {
+        params["stamp"]["attributes"][attr] = ask["flow"][field].clone();
+    }
+    params
+}
+
+async fn release_shared_flow_sample(rig: &Rig, ask: &Value) -> Value {
+    let params = shared_flow_release_params(ask);
+    let frame = rig
+        .route(SHARED_FLOW_CHANNEL, "secret.use", params.clone())
+        .await;
+    let mut reply = result(&frame);
+    assert_eq!(reply["status"], "released");
+    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    reply["key_b64url"] = json!("<key_b64url>");
+    json!({"params":params,"result":reply})
+}
+
+async fn deposit_shared_flow_key(rig: &Rig, keys: &(String, Vec<u8>), bind: bool) -> (Value, Frame) {
+    let (mut params, id, key, now) = if bind {
+        let mut params = outer(FIRST_DEPOSIT, "openai");
+        params["connect_ref"] = json!(CARD);
+        params["label"] = json!("work");
+        (params, SHARED_BOUND_ID, STATIC_KEY, NOW + 1)
+    } else {
+        (
+            outer("01ARZ3NDEKTSV4RRFFQ69G5FAX", "openai"),
+            "apikey:openai",
+            "other-fixture-api-key",
+            NOW + 2,
+        )
+    };
+    let plaintext = serde_json::to_vec(&json!({"key":key})).unwrap();
+    params = sealed(keys, params, &plaintext, INFO);
+    let deposit = paired_phone(rig, KEY_OP, &params, now).await;
+    assert_eq!(result(&deposit)["id"], id);
+    (params, deposit)
+}
+
+async fn prepare_shared_flow_with_two_entries(rig: &Rig) -> (Value, [Value; 2], String) {
+    bind_shared_flow_route(rig).await;
+    let keys = register(rig).await;
+    let (first, second) = shared_flow_requests();
+    let reply = request_shared_flow(rig, &first);
+    let (bytes, statement) = shared_flow_statement(&first, &reply);
+    assert_connect_statement(&statement, &first);
+    approve_shared_flow(rig, &reply, &bytes).await;
+    let (params, bound) = deposit_shared_flow_key(rig, &keys, true).await;
+    let incarnation = result(&bound)["incarnation"].as_str().unwrap().to_owned();
+    let (other_params, other) = deposit_shared_flow_key(rig, &keys, false).await;
+    let deposits = [record_sample(&params, &bound), record_sample(&other_params, &other)];
+    (second, deposits, incarnation)
+}
+
+fn shared_approval_sample(ask: &Value, mut reply: Value, mut statement: Value) -> Value {
+    reply["request_id"] = json!("<request_id>");
+    reply["statement_b64url"] = json!("<statement_b64url>");
+    statement["request_id"] = json!("<request_id>");
+    json!({"params":ask,"result":reply,"statement":statement})
+}
+
+#[tokio::test]
+async fn connect_flow_shared_ref_requested_before_deposit_releases_both() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_shared_flow_route(&rig).await;
+    let keys = register(&rig).await;
+    let (first, second) = shared_flow_requests();
+    let mut flows = Vec::new();
+    for ask in [first, second] {
+        let reply = request_shared_flow(&rig, &ask);
+        let (bytes, statement) = shared_flow_statement(&ask, &reply);
+        assert_connect_statement(&statement, &ask);
+        approve_shared_flow(&rig, &reply, &bytes).await;
+        let params = shared_flow_release_params(&ask);
+        let unbound = result(&rig.route(SHARED_FLOW_CHANNEL, "secret.use", params).await);
+        assert_eq!(unbound, permanent("needs_connect"));
+        let approval = shared_approval_sample(&ask, reply, statement);
+        flows.push((ask, approval, unbound));
+    }
+
+    let (params, deposit) = deposit_shared_flow_key(&rig, &keys, true).await;
+    let mut samples = Vec::new();
+    for (ask, approval, unbound) in flows {
+        samples.push(json!({
+            "secret.request_flow_approval":approval,
+            "secret.use":{"unbound":unbound,"released":release_shared_flow_sample(&rig, &ask).await},
+        }));
+    }
+    pin_sample(
+        "connect-flow-v1.1",
+        "before-deposit.json",
+        json!({"flows":samples,"phone_deposit":record_sample(&params, &deposit)}),
+    );
+}
+
+#[tokio::test]
+async fn connect_flow_shared_ref_live_binding_pins_later_request() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let (ask, deposits, incarnation) = prepare_shared_flow_with_two_entries(&rig).await;
+
+    let reply = request_shared_flow(&rig, &ask);
+    let (bytes, mut statement) = shared_flow_statement(&ask, &reply);
+    assert_eq!(statement["v"], "ck-secret-flow-credential-statement/v1");
+    assert!(statement.get("connect").is_none());
+    assert_eq!(
+        statement["credential"],
+        json!({"id":SHARED_BOUND_ID,"incarnation":incarnation,"name":ask["name"]})
+    );
+    approve_shared_flow(&rig, &reply, &bytes).await;
+    let released = release_shared_flow_sample(&rig, &ask).await;
+    statement["credential"]["incarnation"] = json!("<incarnation>");
+    pin_sample(
+        "connect-flow-v1.1",
+        "live-binding.json",
+        json!({
+            "phone_deposits":deposits,
+            "secret.request_flow_approval":shared_approval_sample(&ask, reply, statement),
+            "secret.use":released,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn connect_flow_shared_ref_replaced_binding_requires_entry_choice() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let (ask, deposits, _) = prepare_shared_flow_with_two_entries(&rig).await;
+    let replacement = VaultRecord::new_static(
+        credentials_core::record::CredentialKind::ApiKey,
+        "fixture",
+        b"replacement-fixture-api-key".to_vec(),
+        None,
+    );
+    rig.store
+        .overwrite_unconditional_audited(
+            SHARED_BOUND_ID,
+            &replacement,
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+
+    let reply = request_shared_flow(&rig, &ask);
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"entry_choice_required","class":"permanent","candidates":[
+            {"id":"apikey:openai","label":null}, {"id":SHARED_BOUND_ID,"label":"work"}
+        ]}})
+    );
+    pin_sample(
+        "connect-flow-v1.1",
+        "replaced-binding.json",
+        json!({"phone_deposits":deposits,"secret.request_flow_approval":{"params":ask,"result":reply}}),
     );
 }
 

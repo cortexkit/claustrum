@@ -506,7 +506,7 @@ async fn manifest_propose_refuses_an_app_attested_for_another_agent() {
         .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
         .unwrap();
     rig.store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             credentials_core::store::GitHubAppCreation {
                 slug: "plex-alfonso",
                 agent: "agent_1111111111111111",

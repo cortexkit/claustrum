@@ -125,12 +125,8 @@ fn scoped_coverage_conn(
     declared: &DeclaredGrantSet,
 ) -> rusqlite::Result<ScopedCoverage> {
     let exact_only = exact_only_key(credential_id);
-    let mut grants = read_grants_from_conn(
-        conn,
-        Some(principal_kind),
-        Some(principal_id),
-        read_schema_version(conn)?,
-    )?;
+    let schema = read_schema_version(conn)?;
+    let mut grants = read_grants_from_conn(conn, Some(principal_kind), Some(principal_id), schema)?;
     declared.union_into(principal_kind, principal_id, &mut grants);
     let grants: Vec<_> = grants
         .into_iter()
@@ -181,18 +177,33 @@ fn scoped_coverage_conn(
     // category grants reach it unchanged, with categories from this vault's
     // own remote-record set.
     let tables = metadata_tables_for(conn, credential_id)?;
+    let pending = tables == Some(MetadataTables::Local)
+        && conn.query_row(
+            &format!(
+                "SELECT {} FROM credentials WHERE credential_id=?1",
+                github_app_store::install_pending_column(schema)
+            ),
+            [credential_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+    let tables = if pending { None } else { tables };
     let id_exists = tables.is_some();
 
     let id_category_count = if !covered && holds_category_selector {
-        let mut categories_stmt = conn.prepare(&format!(
-            "SELECT category FROM {} WHERE credential_id = ?1 ORDER BY category",
-            tables.unwrap_or(MetadataTables::Local).categories()
-        ))?;
-        let categories = categories_stmt
-            .query_map(rusqlite::params![credential_id], |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let categories = if pending {
+            Vec::new()
+        } else {
+            let mut categories_stmt = conn.prepare(&format!(
+                "SELECT category FROM {} WHERE credential_id = ?1 ORDER BY category",
+                tables.unwrap_or(MetadataTables::Local).categories()
+            ))?;
+            let categories = categories_stmt
+                .query_map(rusqlite::params![credential_id], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            categories
+        };
         covered = grants.iter().any(|(kind, selector)| {
             kind == SelectorKind::Category.as_str()
                 && categories.iter().any(|category| selector == category)
@@ -1088,7 +1099,7 @@ impl EncryptedStore {
                     "SELECT credential_id, record_version, state, envelope, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                           SELECT category FROM credential_categories WHERE credential_id = credentials.credential_id ORDER BY category\
-                        )), ''), {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1",
+                         )), ''), {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1 AND {} = 0",
                     provider_ids_column(schema_version), plan_tier_column(schema_version),
                     if schema_version >= 33 { "incarnation" } else { "''" },
                     plan_tier_observed_column(schema_version), plan_tier_since_column(schema_version),
@@ -1100,7 +1111,8 @@ impl EncryptedStore {
                          "NULL, NULL, NULL, NULL"
                     },
                     if schema_version >= CREDENTIAL_ORG_SCHEMA_VERSION { orgs::ORG_ID_COLUMN } else { "NULL" },
-                     metadata::token_ends_at_column(schema_version),
+                      metadata::token_ends_at_column(schema_version),
+                     github_app_store::install_pending_column(schema_version),
                 ))?;
 
                 for (id, operations) in covered {

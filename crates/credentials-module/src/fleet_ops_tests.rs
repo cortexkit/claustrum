@@ -341,6 +341,11 @@ async fn fleet_routes_hide_all_ops_before_parameter_parsing_from_other_identitie
     }
     for op in fleet_ops::OPS {
         for channel in [119, 120, 121, 122, 123] {
+            // Connected Devices (channel 122) may list fleets, as pinned by
+            // fleet_record_sign_admission_gives_callosum_only_the_query_list_of_epoch_ops.
+            if channel == 122 && op == "fleet.list" {
+                continue;
+            }
             let (ty, bytes) = routed_reply(&surface, &admin, channel, op, json!(null)).await;
             assert_eq!(ty, FrameType::Response, "{op} {channel}");
             assert_eq!(

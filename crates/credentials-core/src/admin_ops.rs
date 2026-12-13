@@ -227,6 +227,8 @@ pub enum AdminOpBody {
     PolicyRootShow { v: u32 },
     #[serde(rename = "admin.github_app_manifest_prepare")]
     GitHubAppManifestPrepare { v: u32, agent: String },
+    #[serde(rename = "admin.github_app_install_check")]
+    GitHubAppInstallCheck { v: u32, agent: String },
     #[serde(rename = "admin.github_app_relay_slot_open")]
     GitHubAppRelaySlotOpen { v: u32 },
     #[serde(rename = "admin.github_app_create_complete")]
@@ -810,6 +812,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .finish_non_exhaustive(),
             AdminOpBody::GitHubAppManifestPrepare { v, .. }
+            | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubBindingPreview { v, .. }
             | AdminOpBody::GitHubBindingCommit { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
@@ -1369,6 +1372,7 @@ impl AdminOpBody {
             | AdminOpBody::PolicyRootInit { v }
             | AdminOpBody::PolicyRootShow { v }
             | AdminOpBody::GitHubAppManifestPrepare { v, .. }
+            | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { v }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
@@ -1533,6 +1537,7 @@ impl AdminOpBody {
             AdminOpBody::PolicyRootInit { .. }
             | AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
+            | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -1634,6 +1639,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
+            | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubBindingPreview { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
@@ -1741,6 +1747,7 @@ impl AdminOpBody {
             AdminOpBody::PolicyRootShow { .. } => "admin.policy_root_show",
             AdminOpBody::SigningPublicKey { .. } => "admin.signing_public_key",
             AdminOpBody::GitHubAppManifestPrepare { .. } => "admin.github_app_manifest_prepare",
+            AdminOpBody::GitHubAppInstallCheck { .. } => "admin.github_app_install_check",
             AdminOpBody::GitHubAppRelaySlotOpen { .. } => "admin.github_app_relay_slot_open",
             AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => "recovery.passkey_phone_request",
             AdminOpBody::RecoveryPasskeyPhoneStatus { .. } => "recovery.passkey_phone_status",
@@ -1935,7 +1942,8 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
-            | AdminOpBody::GitHubAppWebhookRotate { .. } => true,
+            | AdminOpBody::GitHubAppWebhookRotate { .. }
+            | AdminOpBody::GitHubAppInstallCheck { .. } => true,
         }
     }
 }
@@ -2901,6 +2909,7 @@ fn apply_inner(
         | AdminOpBody::RecoveryPasswordFileCreate { .. }
         | AdminOpBody::RecoveryKeyCreateConfirm { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
+        | AdminOpBody::GitHubAppInstallCheck { .. }
         | AdminOpBody::GitHubAppRelayRetry { .. }
         | AdminOpBody::GitHubAppWebhookRotate { .. }
         | AdminOpBody::FederationSelfSet { .. }
@@ -3290,6 +3299,9 @@ pub fn status_result(
             if let Some(ends_at_ms) = m.token_ends_at_ms {
                 row["token_ends_at_ms"] = serde_json::json!(ends_at_ms);
             }
+            if m.waiting_for_install {
+                row["waiting_for_install"] = serde_json::json!(true);
+            }
             if let Some(gateway) = &m.gateway {
                 row["base_url"] = serde_json::json!(gateway.settings.base_url);
                 row["headers"] = serde_json::json!(gateway
@@ -3418,6 +3430,7 @@ mod tests {
             plan_tier_observed_at_ms: None,
             plan_tier_since_ms: None,
             token_ends_at_ms: None,
+            waiting_for_install: false,
             record_version: 1,
             key_id_hex: "00".into(),
             state: crate::record::RecordState::Active,

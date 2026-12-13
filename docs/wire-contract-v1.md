@@ -1494,10 +1494,14 @@ fixed test values; only the process-local watch boot nonce is normalized to zero
 `list-scoped-claude-org-identity-v1.json` and `get-scoped-claude-org-identity-v1.json`
 in the same directory record the list and get response bodies for that synthetic login
 with `person_id` and `org_id` present.
+Prefer `list-scoped-claude-org-identity-v2.json` and `get-scoped-claude-org-identity-v2.json`
+for reader checks: they use `list` and `read` grants on `anthropic-native` and a fixed,
+far-future access-token expiry so replays using the wall clock see a fresh token.
 Each case in the bundled suites carries decoded JSON, base64url reply bytes and a reply
-hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. Regenerate
-the set with `CK_EMIT_LIST_SCOPED_VECTORS=1` and the
-`list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` test.
+hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. With
+`CK_EMIT_LIST_SCOPED_VECTORS=1`, run
+`list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned` for the original set or
+`claude_org_identity_v2_vectors_are_emitted_by_real_handlers_and_pinned` for the reader samples.
 
 ### `admin.set_plan`
 
@@ -4184,9 +4188,10 @@ The request expiry is a 24-hour pending lifetime for flow requests. Approval gra
 Basal can also send `secret.request_flow_approval` with `provider` (a catalog key)
 or `credential` (an exact credential id), in addition to `name`, `flow`, `target`
 and `methods`. `connect_ref` is optional with `provider` only; it is 1–128 bytes
-of `A-Za-z0-9._:-`. This form is served by the local vault even if its agent
-secrets live on another member. A forwarded request may not carry any of these
-three new fields.
+of `A-Za-z0-9._:-`. A by-provider request whose `connect_ref` is already bound
+uses the bound entry if it is active, flow-usable and its key has not been
+replaced. This form is served by the local vault even if its agent secrets live
+on another member. A forwarded request may not carry any of these three new fields.
 
 The selector form does not look up an agent secret. Its checks are ordered:
 
@@ -4196,7 +4201,7 @@ The selector form does not look up an agent secret. Its checks are ordered:
 | 2 | Grammar, including at most one selector, `connect_ref` only with `provider`, a required list of 1–5 distinct methods, and an HTTP target with no `query` or trailing slash except `/` | transport `invalid_params`, or `limit_exceeded` (`context_overflow`) for an existing size limit |
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
-| 5 | For `provider`, choose among its local, active, flow-usable entries | Multiple entries: `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id). No entry and no `connect_ref`: `needs_connect`, with `provider`. No entry with `connect_ref`: a `connect` request. Exactly one: a `cred` request, ignoring `connect_ref`. A usable exact `credential` always makes a `cred` request |
+| 5 | For `provider`, use a live binding first; otherwise choose among its local, active, flow-usable entries | A live binding or a usable exact `credential` makes a `cred` request. Without a live binding: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
 | 6 | Check the current live grant for this flow identity and provider | `grant_conflict` for a different source or name, except a `cred` may replace a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
@@ -5230,7 +5235,8 @@ ends an existing phone watch with the same `phone_access_off` refusal.
 The current inventory recording and its `SHA256SUMS` are in
 `crates/credentials-module/tests/vectors/connectors-v2/`. It shows an embeddings
 key, two individually labeled and dated OpenAI keys, recognized and unlisted
-plan tiers, and a retired key with a Model Catalog name.
+plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
+shows a DeepSeek key in both the models and search groups and a media-only fal key.
 
 Earlier recordings and their `SHA256SUMS` remain in
 `crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes
@@ -7148,17 +7154,20 @@ use `v: 1` and create an agent's GitHub App or manage its webhook relay:
 
 | Operation | Parameters besides `v` | Result |
 |---|---|---|
-| `admin.github_app_manifest_prepare` | `agent` | `{name, default_permissions, default_events}` |
+| `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}` or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
 | `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url}` or a result with a failure outcome (below) |
+| `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
-followed by 16 lowercase hexadecimal digits, `github_app_agent_exists` if a
-stored App already holds the agent, and `policy_unavailable` if the policy
-read fails. It uses the [current default GitHub rules](#rule-sets-kinds-and-actions)
-only when no active policy exists.
+followed by 16 lowercase hexadecimal digits, and `policy_unavailable` if it
+cannot read the governing policy. For an agent without an App, it uses the
+[current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
+policy exists. The CLI checks that the agent is live before using its display
+name or the operator's `--name` override. Prepare's `installed` state indicates
+the App is already visible to consumers, not a fresh check of GitHub.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,
@@ -7207,6 +7216,28 @@ store write even if the App lock's deadline passes. With a slot, it keeps the lo
 initial relay `PUT`. Only a `200` reply within the 8 KiB reply limit confirms
 registration. A failed `PUT` does not roll back the App. Only the cause
 `relay_unavailable` offers a same-slot retry.
+
+A newly saved App is absent from consumer `credential.list_scoped`,
+`auth.watch_scoped`, `credential.get_scoped`, `credential.status`,
+`credential.policy_token` and connector inventory until GitHub confirms its
+installation. A token request does not put an unpublished App in `needs_reauth`.
+Operator `admin.status` shows the record with `waiting_for_install: true` on its
+inventory entry; other entries omit the member.
+
+Install check requires the serving daemon and the authenticated operator route.
+It completes the already approved creation without prompting for another desktop
+approval. It uses the App JWT to read GitHub's installations once, without
+minting an installation token. `pending` means no installation was found;
+`retry` means the check could not finish. A mismatched slug refuses
+`github_app_install_mismatch`. Confirmation publishes the App and writes one
+`github_app.installed` audit entry in the same commit. Scoped watchers see it
+as a new record under their existing grants.
+
+Once installed, the daemon records the identity in Agents and Projects, unless
+the exact identity is already there. `identity_error` is null on success or one
+of `gone`, `github_identity_conflict`, `caller_forbidden`, `identity_unavailable`,
+`bot_user_unavailable`, or `multiple_installations`. An identity failure does not
+undo publication. Install check is safe to repeat and never creates another App.
 
 The webhook secret is held only by the vault, in `opaque:github-app-webhook:<slug>`.
 Scoped reads, signing, handle use and attempts to grant access to that id resolve

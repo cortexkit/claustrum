@@ -1196,9 +1196,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          DROP TABLE secret_phone_keys; \
          ALTER TABLE secret_phone_keys_v65 RENAME TO secret_phone_keys;",
     },
-    // Take the usual pre-migration store snapshot before deploying this schema.
     Migration {
         version: 66,
+        statements: "ALTER TABLE credentials ADD COLUMN github_app_install_pending INTEGER \
+                     NOT NULL DEFAULT 0 CHECK (github_app_install_pending IN (0, 1));",
+    },
+    // Take the usual pre-migration store snapshot before deploying this schema.
+    Migration {
+        version: 67,
         statements: include_str!("fleet_records.sql"),
     },
 ];

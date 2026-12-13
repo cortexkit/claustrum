@@ -28,17 +28,19 @@ impl EncryptedStore {
                     let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
                 }
             }
-            let mut stmt = tx.prepare(
+            let schema = read_schema_version(&tx)?;
+            let install_pending = super::github_app_store::install_pending_column(schema);
+            let mut stmt = tx.prepare(&format!(
                 "SELECT CASE WHEN state <> 'active' AND length(CAST(credential_id AS BLOB)) <= ?1 \
-                  THEN credential_id END, state FROM credentials ORDER BY credential_id",
-            )?;
+                  THEN credential_id END, state FROM credentials WHERE {install_pending} = 0 ORDER BY credential_id",
+            ))?;
             let mut rows = stmt.query([super::sql_i64(MAX_LISTED_ID_BYTES)?])?;
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
                 let state: String = row.get(1)?;
                 summary.add_record(id.as_deref(), RecordState::from_str(&state));
             }
-            if read_schema_version(&tx)? >= TOKEN_END_SCHEMA_VERSION {
+            if schema >= TOKEN_END_SCHEMA_VERSION {
                 collect_ending_tokens(&tx, now, &mut summary)?;
             }
             Ok(summary.finish(self.is_fenced_out()))
@@ -406,10 +408,11 @@ pub(super) fn home_watch_candidates_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
 ) -> rusqlite::Result<Vec<HomeWatchCandidate>> {
-    let mut stmt = conn.prepare(
+    let pending = super::github_app_store::install_pending_column(read_schema_version(conn)?);
+    let mut stmt = conn.prepare(&format!(
         "SELECT credential_id, state, record_version, envelope, incarnation FROM credentials \
-         WHERE state IN ('active', 'needs_reauth') ORDER BY credential_id",
-    )?;
+         WHERE state IN ('active', 'needs_reauth') AND {pending} = 0 ORDER BY credential_id",
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -648,10 +651,11 @@ pub(super) fn list_meta_from_conn(
     // PROVIDER_ID_SCHEMA_VERSION the table is absent and every credential has none.
     let providers = provider_ids_column(schema_version);
     let token_end = token_ends_at_column(schema_version);
+    let install_pending = super::github_app_store::install_pending_column(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -681,6 +685,7 @@ pub(super) fn list_meta_from_conn(
                     plan_tier_observed_at_ms: row.get(10)?,
                     plan_tier_since_ms: row.get(11)?,
                     token_ends_at_ms: row.get(12)?,
+                    waiting_for_install: row.get(13)?,
                     gateway: None,
                 },
             ))
@@ -839,12 +844,13 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                      )), ''), created_by, {}, {}, {}, {} \
-                      FROM credentials WHERE credential_id = ?1",
+                      )), ''), created_by, {}, {}, {}, {}, {} \
+                       FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
                       plan_tier_since_column(schema_version),
-                      token_ends_at_column(schema_version)),
+                       token_ends_at_column(schema_version),
+                       super::github_app_store::install_pending_column(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -861,6 +867,7 @@ impl EncryptedStore {
                             provider_ids: Vec::new(),
                             plan_tier: None,
                             token_ends_at_ms: row.get(9)?,
+                            waiting_for_install: row.get(10)?,
                             gateway: None,
                         })
                     },

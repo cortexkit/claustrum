@@ -785,7 +785,7 @@ fn migration_66_adds_only_fleet_record_tables_to_schema_65() {
         },
     };
     let sqlite = open_sqlite(&descriptor).unwrap();
-    crate::store::migrate_through_for_test(&sqlite, 65).unwrap();
+    crate::store::migrate_through_for_test(&sqlite, 66).unwrap();
     let schema = || {
         sqlite.with_conn(|conn| {
         let mut stmt = conn.prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name")?;

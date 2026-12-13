@@ -138,12 +138,8 @@ fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
     let (_dir, store) = taxonomy_tests::rig("github-app-prepare", 77);
     let before = store.audit_tip().unwrap();
     let reply = prepare(&store, MANIFEST_AGENT).unwrap();
-    let name = reply["name"].as_str().unwrap();
-    let suffix = name.strip_prefix("ck-agent_ab64ea0873bbee0c-").unwrap();
-    assert_eq!(name.len(), 32);
-    assert!(suffix
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+    assert_eq!(reply["status"], "absent");
+    assert!(reply.get("name").is_none());
     assert_eq!(
         reply["default_events"],
         serde_json::json!([
@@ -236,7 +232,7 @@ fn github_app_manifest_prepare_uses_active_narrowed_policy_and_refuses_failed_re
 }
 
 #[test]
-fn github_app_manifest_prepare_refuses_agents_held_by_inactive_apps_and_nonserving_stores() {
+fn github_app_manifest_prepare_finds_inactive_apps_but_refuses_nonserving_stores() {
     let (_dir, store) = taxonomy_tests::rig("github-app-prepare-exists", 80);
     store
         .create("github_app:stored", &taxonomy_tests::api_record())
@@ -246,8 +242,9 @@ fn github_app_manifest_prepare_refuses_agents_held_by_inactive_apps_and_nonservi
         [MANIFEST_AGENT],
     )).unwrap();
     let before = store.audit_tip().unwrap();
-    assert!(
-        matches!(prepare(&store, MANIFEST_AGENT), Err(StoreOpError::Encode(reason)) if reason.starts_with("github_app_agent_exists:"))
+    assert_eq!(
+        prepare(&store, MANIFEST_AGENT).unwrap(),
+        serde_json::json!({"status":"installed", "slug":"stored"})
     );
     store
         .with_raw_conn(|conn| {
@@ -1042,7 +1039,7 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
         .to_owned()
         .into();
     store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             crate::store::GitHubAppCreation {
                 slug: "agent",
                 agent,

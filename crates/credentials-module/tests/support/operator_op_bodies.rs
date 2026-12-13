@@ -68,6 +68,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("policy_root_init", json!({})),
         ("policy_root_show", json!({})),
         ("github_app_manifest_prepare", json!({"agent":"fixture"})),
+        ("github_app_install_check", json!({"agent":"fixture"})),
         ("github_app_relay_slot_open", json!({})),
         (
             "github_app_create_complete",

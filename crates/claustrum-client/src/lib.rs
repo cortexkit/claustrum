@@ -227,6 +227,8 @@ pub struct ResolvedCredential {
     pub expires_at_ms: Option<i64>,
     /// Provider account identifier returned by the vault, when known.
     pub account_id: Option<String>,
+    /// Google Cloud Code project discovered for an Antigravity login, when known.
+    pub project_id: Option<String>,
     /// Provider account email returned by the vault, when captured.
     pub email: Option<String>,
     /// Provider organization name returned by the vault, when captured (OAuth logins
@@ -459,6 +461,7 @@ impl ResolvedCredential {
             record_version,
             expires_at_ms,
             account_id,
+            project_id: None,
             email,
             org_name,
             auth: None,
@@ -482,6 +485,7 @@ impl std::fmt::Debug for ResolvedCredential {
             .field("record_version", &self.record_version)
             .field("expires_at_ms", &self.expires_at_ms)
             .field("account_id", &self.account_id)
+            .field("project_id", &self.project_id)
             .field("email", &self.email)
             .field("org_name", &self.org_name)
             .field("auth", &self.auth)
@@ -2631,6 +2635,8 @@ pub fn decode_credential_reply(
         decode_optional_string(&result, "email").map_err(invalid_metadata)?,
         decode_optional_string(&result, "org_name").map_err(invalid_metadata)?,
     );
+    credential.project_id =
+        decode_optional_string(&result, "project_id").map_err(invalid_metadata)?;
     credential.auth = decode_optional_auth(&result).map_err(invalid_metadata)?;
     credential.hosts = decode_optional_hosts(&result).map_err(invalid_metadata)?;
     credential.invalid_key = decode_optional_invalid_key(&result).map_err(invalid_metadata)?;

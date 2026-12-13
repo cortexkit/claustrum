@@ -6,7 +6,7 @@ import { rejectionOf } from './settle'
 
 // These successes are produced by key_and_scoped_wire_fixture_pins_real_success_replies
 // through the vault's real dispatcher over synthetic records, not client-written replies.
-function fixtureReply(op: string): unknown {
+function fixtureReply(op: string, index?: number): unknown {
   const fixture = JSON.parse(readFileSync(join(
     import.meta.dir,
     '../../../../crates/credentials-module/tests/fixtures/enrollment_wire_contract.json',
@@ -14,8 +14,8 @@ function fixtureReply(op: string): unknown {
   const row = fixture.operations.find((row) => row.op === op)
   if (row?.reply !== undefined) return JSON.parse(row.reply)
   const successes = row?.success
-  if (!Array.isArray(successes) || successes.length !== 1) throw new Error(`no golden success for ${op}`)
-  return JSON.parse(successes[0]!)
+  if (!Array.isArray(successes) || (index === undefined && successes.length !== 1)) throw new Error(`no golden success for ${op}`)
+  return JSON.parse(successes[index ?? 0]!)
 }
 
 async function clientFor(
@@ -48,6 +48,21 @@ test('producer get_scoped success decodes through the real client method', async
       hosts: ['api.anthropic.com'],
     })
     expect(requests).toEqual([{ credential_id: 'oauth:anthropic', enrollment_token: 'fixture-token', min_ttl_ms: 300_000 }])
+  } finally {
+    client.close()
+  }
+})
+
+test('producer get results preserve project identity on scoped reads', async () => {
+  // Both get operations serialize the same GetResult type.
+  let reply = fixtureReply('credential.get', 0) as { result: Record<string, unknown> }
+  const client = await clientFor('credential.get_scoped', undefined, () => reply)
+  try {
+    expect((await client.getScoped({ credentialId: 'oauth:example' })).projectId).toBe('example-project-000000')
+    reply = fixtureReply('credential.get', 1) as { result: Record<string, unknown> }
+    expect((await client.getScoped({ credentialId: 'oauth:example' })).projectId).toBeUndefined()
+    reply.result.project_id = 42
+    expect(await rejectionOf(client.getScoped({ credentialId: 'oauth:example' }))).toMatchObject({ code: 'invalid_response' })
   } finally {
     client.close()
   }

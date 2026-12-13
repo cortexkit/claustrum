@@ -1100,6 +1100,10 @@ async fn producer_get_result_bytes_decode_through_handle_and_scoped_reads() {
                     decoded.account_id.as_deref(),
                     Some("00000000-0000-4000-8000-000000000000")
                 );
+                assert_eq!(
+                    decoded.project_id.as_deref(),
+                    Some("example-project-000000")
+                );
                 assert_eq!(decoded.email.as_deref(), Some("consumer@example.invalid"));
                 assert_eq!(decoded.org_name.as_deref(), Some("Example Org"));
                 let debug = format!("{decoded:?}");
@@ -1107,11 +1111,28 @@ async fn producer_get_result_bytes_decode_through_handle_and_scoped_reads() {
                 assert!(!debug.contains("fixture-not-a-secret"));
             } else {
                 assert_eq!(decoded.account_id, None);
+                assert_eq!(decoded.project_id, None);
                 assert_eq!(decoded.email, None);
                 assert_eq!(decoded.org_name, None);
             }
         }
     }
+}
+
+#[test]
+fn producer_get_project_id_null_and_invalid_metadata() {
+    let operation = producer_operation("credential.get");
+    let mut reply = producer_reply(&operation["success"][0]);
+    reply["result"]["project_id"] = Value::Null;
+    assert_eq!(
+        decode_credential_reply(reply.clone()).unwrap().project_id,
+        None
+    );
+    reply["result"]["project_id"] = json!(42);
+    assert_eq!(
+        decode_credential_reply(reply).unwrap_err().class,
+        CredentialErrorClass::InvalidResponse
+    );
 }
 
 #[test]

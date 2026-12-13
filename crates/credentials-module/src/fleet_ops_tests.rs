@@ -33,9 +33,9 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
 }
 
 #[test]
-fn fleet_guard_manifest_declares_only_revoke() {
+fn fleet_guard_manifest_declares_grant_and_revoke() {
     let manifest = serde_json::to_value(manifest("claustrum", None)).unwrap();
-    assert_eq!(manifest["role_declarations"][callosum_fleet::ROLE], json!({"kinds":["fleet-revoke/v1"]}));
+    assert_eq!(manifest["role_declarations"]["fleet-guard/v1"], json!({"kinds":["fleet-revoke/v1", "fleet-grant/v1"]}));
 }
 
 #[tokio::test]

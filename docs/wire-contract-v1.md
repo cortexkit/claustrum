@@ -7613,14 +7613,16 @@ removal; grants issued before the earlier removal still cannot be newly verified
 ### Fleet record guard (`fleet-guard/v1`)
 
 The vault declares `role_declarations["fleet-guard/v1"]` as
-`{"kinds":["fleet-revoke/v1"]}`. This tells Connected Devices which kinds to
-route to the guard. The vault does not advertise settings or grants. If Callosum
-explicitly delivers a grant, the guard can evaluate it, but grants in the guard's
-store do not issue credentials. Only the local `reserved:callosum` principal can
-call these methods; other callers,
-including federated members and epoch sealers, get `not_found` before parameter
-decoding. All three methods require a parameter object. Missing required fields,
-unknown fields or fields with the wrong type return `invalid_params`.
+`{"kinds":["fleet-revoke/v1","fleet-grant/v1"]}`. This list tells Connected
+Devices to route revokes and grants, not settings, to the guard. A grant result
+such as `applied` describes guard state only; it does not authorize credential
+issuance or use. No minting path or other consumer reads accepted grants.
+
+Only the local Connected Devices module (`reserved:callosum`) can call the
+guard methods below. Other callers, including federated members and epoch
+sealers, get `not_found` before parameter decoding. For admitted callers, each
+method requires a parameter object. Missing required fields, unknown fields or
+fields with the wrong type return `invalid_params`.
 
 | Method | Parameters | Successful reply |
 |---|---|---|

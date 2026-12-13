@@ -4218,7 +4218,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         }]))]),
     ), (
         callosum_fleet::ROLE.to_owned(),
-        serde_json::Map::from_iter([("kinds".to_owned(), json!(["fleet-revoke/v1"]))]),
+        serde_json::Map::from_iter([("kinds".to_owned(), json!(["fleet-revoke/v1", "fleet-grant/v1"]))]),
     )]))
     .operation_delivery(BTreeMap::from([
         ("connectors.watch".to_owned(), OperationDelivery::WATCH),

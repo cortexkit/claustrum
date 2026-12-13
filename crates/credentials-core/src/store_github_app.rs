@@ -14,6 +14,15 @@ use crate::secret::SecretString;
 
 pub(super) const AGENT_EXISTS: &str = "github_app_agent_exists: an App already holds this agent";
 const COMPANION_PREFIX: &str = "opaque:github-app-webhook:";
+const INSTALL_PENDING_SCHEMA: u32 = 66;
+
+pub(super) fn install_pending_column(schema: u32) -> &'static str {
+    if schema >= INSTALL_PENDING_SCHEMA {
+        "github_app_install_pending"
+    } else {
+        "0"
+    }
+}
 
 pub fn is_github_app_companion_id(id: &str) -> bool {
     id.starts_with(COMPANION_PREFIX)
@@ -74,6 +83,18 @@ pub(super) fn github_app_agent_exists_conn(
     )
 }
 
+pub(super) fn github_app_for_agent_conn(
+    conn: &Connection,
+    agent: &str,
+) -> rusqlite::Result<Option<GitHubAppForAgent>> {
+    conn.query_row(
+        "SELECT credential_id, github_app_install_pending FROM credentials WHERE github_app_agent = ?1",
+        [agent],
+        |row| Ok(GitHubAppForAgent { id: row.get(0)?, pending: row.get(1)? }),
+    )
+    .optional()
+}
+
 pub(super) fn github_app_attested_agent(
     conn: &Connection,
     credential_id: &str,
@@ -96,6 +117,20 @@ pub struct GitHubAppCreation<'a> {
     pub pem: &'a SecretString,
     pub client_id: &'a str,
     pub relay: Option<(&'a str, &'a SecretString)>,
+}
+
+pub struct GitHubAppForAgent {
+    pub id: String,
+    pub pending: bool,
+}
+
+pub struct GitHubAppInstallMaterial {
+    pub id: String,
+    pub slug: String,
+    pub app_id: u64,
+    pub oauth: OAuthCredential,
+    incarnation: String,
+    version: u64,
 }
 
 impl EncryptedStore {
@@ -155,12 +190,133 @@ impl EncryptedStore {
             .with_conn(|conn| github_app_agent_exists_conn(conn, agent))?)
     }
 
+    pub fn github_app_for_agent(&self, agent: &str) -> Result<GitHubAppForAgent, StoreOpError> {
+        self.store
+            .with_read(|conn| github_app_for_agent_conn(conn, agent))?
+            .ok_or(StoreOpError::NotFound)
+    }
+
+    /// The install check can open an unpublished App's key only when the stored
+    /// record identifies it as the App created for this agent.
+    pub fn github_app_install_material(
+        &self,
+        id: &str,
+        agent: &str,
+    ) -> Result<GitHubAppInstallMaterial, StoreOpError> {
+        let (slug, app_id, incarnation, version, envelope) = self
+            .store
+            .with_read(|conn| {
+                conn.query_row(
+                    "SELECT github_app_slug, github_app_id, incarnation, \
+                        record_version, envelope FROM credentials WHERE credential_id = ?1 \
+                        AND github_app_agent = ?2 AND state IN ('active', 'needs_reauth')",
+                    params![id, agent],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get(2)?,
+                            super::get_sql_uint(row, 3)?,
+                            row.get::<_, Vec<u8>>(4)?,
+                        ))
+                    },
+                )
+                .optional()
+            })?
+            .ok_or(StoreOpError::NotFound)?;
+        let app_id = app_id
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id != 0)
+            .ok_or_else(invalid_webhook_record)?;
+        if !valid_app_slug(&slug) || id.strip_prefix("github_app:") != Some(&slug) {
+            return Err(invalid_webhook_record());
+        }
+        let oauth = self
+            .open_github_app_material(id, version, &envelope)?
+            .ok_or_else(invalid_webhook_record)?;
+        Ok(GitHubAppInstallMaterial {
+            id: id.into(),
+            slug,
+            app_id,
+            oauth,
+            incarnation,
+            version,
+        })
+    }
+
+    /// Publish this exact App after GitHub has confirmed an installation. The public
+    /// view and its audit row change in the same commit, once only.
+    pub fn publish_github_app_installation(
+        &self,
+        app: &GitHubAppInstallMaterial,
+        agent: &str,
+        actor: &str,
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write_or_refuse(|tx| {
+            if !matches!(
+                secret_home_role_conn(tx),
+                super::SecretHomeRole::Single | super::SecretHomeRole::Home { .. }
+            ) {
+                return Ok(Err(StoreOpError::NotFound));
+            }
+            let pending = tx
+                .query_row(
+                    "SELECT github_app_install_pending FROM credentials WHERE credential_id=?1 \
+                 AND github_app_agent=?2 AND incarnation=?3 AND record_version=?4",
+                    params![app.id, agent, app.incarnation, app.version as i64],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?;
+            match pending {
+                None => return Ok(Err(StoreOpError::NotFound)),
+                Some(false) => return Ok(Ok(())),
+                Some(true) => {}
+            }
+            tx.execute(
+                "UPDATE credentials SET github_app_install_pending=0 WHERE credential_id=?1",
+                [&app.id],
+            )?;
+            append_audit_tx(
+                tx,
+                &self.audit_key,
+                &AuditRecord {
+                    op: AuditOp::GitHubAppInstalled,
+                    credential_id: Some(app.id.clone()),
+                    payload_hash: None,
+                    actor: actor.into(),
+                    alarm: None,
+                },
+            )?;
+            Ok(Ok(()))
+        })
+    }
+
     /// Create the OAuth record, its agent association and optional webhook companion together.
     /// The caller holds the App lock through this write and the initial relay PUT.
     pub fn create_github_app_audited(
         &self,
         app: GitHubAppCreation<'_>,
         actor: &str,
+    ) -> Result<(), StoreOpError> {
+        self.create_github_app_in_state(app, actor, true)
+    }
+
+    /// Model a vault-created App that was already visible before installation tracking.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_visible_github_app_for_test(
+        &self,
+        app: GitHubAppCreation<'_>,
+        actor: &str,
+    ) -> Result<(), StoreOpError> {
+        self.create_github_app_in_state(app, actor, false)
+    }
+
+    fn create_github_app_in_state(
+        &self,
+        app: GitHubAppCreation<'_>,
+        actor: &str,
+        pending: bool,
     ) -> Result<(), StoreOpError> {
         let GitHubAppCreation {
             slug,
@@ -257,9 +413,10 @@ impl EncryptedStore {
             }
             tx.execute(
                 "UPDATE credentials SET github_app_id = ?2, github_app_slug = ?3, \
-                 github_app_created_at_ms = ?4, github_app_agent = ?5, github_app_relay_slot = ?6 \
+                 github_app_created_at_ms = ?4, github_app_agent = ?5, github_app_relay_slot = ?6, \
+                 github_app_install_pending = ?7 \
                  WHERE credential_id = ?1",
-                params![id, app_id.to_string(), slug, now, agent, slot],
+                params![id, app_id.to_string(), slug, now, agent, slot, pending],
             )?;
             if let Some(companion) = &companion {
                 if let Err(error) =
@@ -349,13 +506,19 @@ impl EncryptedStore {
         &self,
         relay: &GitHubAppRelay,
     ) -> Result<OAuthCredential, StoreOpError> {
-        let record = self
-            .get_snapshot(&relay.app, &relay.app_incarnation)?
-            .record;
-        if record.refresh_adapter.as_deref() != Some(ADAPTER_NAME) {
-            return Err(invalid_webhook_record());
-        }
-        record.oauth.ok_or_else(invalid_webhook_record)
+        let (version, envelope) =
+            self.store
+                .with_read(|conn| {
+                    conn.query_row(
+                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 \
+                 AND incarnation = ?2 AND state = 'active' AND github_app_relay_slot = ?3",
+                params![relay.app, relay.app_incarnation, relay.slot],
+                |row| Ok((super::get_sql_uint(row, 0)?, row.get::<_, Vec<u8>>(1)?)),
+            ).optional()
+                })?
+                .ok_or(StoreOpError::NotFound)?;
+        self.open_github_app_material(&relay.app, version, &envelope)?
+            .ok_or_else(invalid_webhook_record)
     }
 
     pub fn audit_github_app_relay_retry(
@@ -515,7 +678,7 @@ mod tests {
         let agent = "agent_0123456789abcdef";
         let slot = "test-slot";
         store
-            .create_github_app_audited(
+            .create_visible_github_app_for_test(
                 GitHubAppCreation {
                     slug: "created-app",
                     app_id: 9007199254740993,

@@ -953,7 +953,7 @@ impl EncryptedStore {
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
                       envelope = ?4, updated_at_ms = ?5, \
                       github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
-                      github_app_agent = NULL, github_app_relay_slot = NULL \
+                      github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
                  WHERE credential_id = ?1 AND record_version = ?6",
                 rusqlite::params![
                     credential_id,
@@ -1135,7 +1135,7 @@ impl EncryptedStore {
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
                       envelope = ?4, updated_at_ms = ?5, \
                       github_app_id = NULL, github_app_slug = NULL, github_app_created_at_ms = NULL, \
-                      github_app_agent = NULL, github_app_relay_slot = NULL \
+                      github_app_agent = NULL, github_app_relay_slot = NULL, github_app_install_pending = 0 \
                  WHERE credential_id = ?1 AND record_version = ?6",
                 rusqlite::params![
                     credential_id,
@@ -1540,10 +1540,11 @@ impl EncryptedStore {
         let row = self
             .store
             .with_read(|c| {
+                let pending = github_app_store::install_pending_column(read_schema_version(c)?);
                 c.query_row(
-                    "SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
+                    &format!("SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
                             EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1) \
-                     FROM credentials WHERE credential_id = ?1",
+                     FROM credentials WHERE credential_id = ?1 AND {pending} = 0"),
                     rusqlite::params![credential_id],
                     |r| {
                         let version: i64 = r.get(0)?;

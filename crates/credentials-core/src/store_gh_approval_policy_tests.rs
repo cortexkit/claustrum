@@ -121,7 +121,7 @@ fn create_bound_apps(store: &EncryptedStore, policy: &AgentPolicy) -> BTreeMap<S
         .enumerate()
         .map(|(i, b)| {
             store
-                .create_github_app_audited(
+                .create_visible_github_app_for_test(
                     crate::store::GitHubAppCreation {
                         slug: b.identity.strip_prefix("github_app:").unwrap(),
                         agent: &b.agent,
@@ -221,7 +221,7 @@ fn github_app_attestation_rejects_the_same_mismatch_on_every_policy_signing_path
         .into();
     let create = |slug, agent| {
         store
-            .create_github_app_audited(
+            .create_visible_github_app_for_test(
                 GitHubAppCreation {
                     slug,
                     agent,

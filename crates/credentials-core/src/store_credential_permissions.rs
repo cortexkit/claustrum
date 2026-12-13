@@ -94,6 +94,7 @@ impl EncryptedStore {
         let schema_version = read_schema_version(conn)?;
         let token_end = metadata::token_ends_at_column(schema_version);
         let provider_ids = metadata::provider_ids_column(schema_version);
+        let install_pending = github_app_store::install_pending_column(schema_version);
         let mut stmt = conn.prepare(&format!(
             "SELECT credential_id, record_version, envelope, incarnation, state,
                 COALESCE((SELECT group_concat(category, ',') FROM (
@@ -102,7 +103,7 @@ impl EncryptedStore {
                 )), ''),
                 (SELECT plan_tier FROM credential_plan_tiers WHERE credential_id=credentials.credential_id),
                 {token_end}, created_at_ms, {provider_ids}
-             FROM credentials ORDER BY credential_id",
+              FROM credentials WHERE {install_pending} = 0 ORDER BY credential_id",
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {

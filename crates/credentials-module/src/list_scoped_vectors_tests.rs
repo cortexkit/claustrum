@@ -701,7 +701,7 @@ async fn github_app_attestation_listing_vector() -> serde_json::Value {
     tokio::time::timeout(Duration::from_secs(3), completed.wait_for(|count| *count >= initial_count + 2))
         .await.expect("both initial snapshots finish").unwrap();
 
-    rig.store.create_github_app_audited(GitHubAppCreation {
+    rig.store.create_visible_github_app_for_test(GitHubAppCreation {
         slug: "attested-vector",
         app_id: 9007199254740993,
         agent: AGENT,

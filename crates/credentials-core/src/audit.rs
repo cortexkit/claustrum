@@ -95,6 +95,7 @@ pub enum AuditOp {
     GitHubAppRelaySlotOpen,
     InstallationToken,
     GitHubAppCreateComplete,
+    GitHubAppInstalled,
     GitHubAppRelayRetry,
     GitHubAppWebhookRotate,
 
@@ -336,6 +337,7 @@ impl AuditOp {
             AuditOp::GitHubAppRelaySlotOpen => "github_app.relay_slot_open",
             AuditOp::InstallationToken => "credential.installation_token",
             AuditOp::GitHubAppCreateComplete => "github_app.create_complete",
+            AuditOp::GitHubAppInstalled => "github_app.installed",
             AuditOp::GitHubAppRelayRetry => "github_app.relay_retry",
             AuditOp::GitHubAppWebhookRotate => "github_app.webhook_rotate",
 
@@ -1133,6 +1135,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::GitHubAppRelaySlotOpen => AuditOp::GitHubAppRelaySlotOpen.as_str(),
                 AuditOp::InstallationToken => AuditOp::InstallationToken.as_str(),
                 AuditOp::GitHubAppCreateComplete => AuditOp::GitHubAppCreateComplete.as_str(),
+                AuditOp::GitHubAppInstalled => AuditOp::GitHubAppInstalled.as_str(),
                 AuditOp::GitHubAppRelayRetry => AuditOp::GitHubAppRelayRetry.as_str(),
                 AuditOp::GitHubAppWebhookRotate => AuditOp::GitHubAppWebhookRotate.as_str(),
 

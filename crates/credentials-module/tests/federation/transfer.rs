@@ -1223,7 +1223,7 @@ async fn github_app_companion_refuses_delivery_and_already_pending_accept() {
     let rig = Rig::new("transfer-github-app-companion").await;
     let store = rig.b.store();
     store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             GitHubAppCreation {
                 slug: "managed-transfer",
                 app_id: 17,

@@ -608,18 +608,32 @@ access to GitHub.
 ### Create a GitHub App for an agent
 
 Run `ck auth github-app create --agent <id>` on the computer running the vault.
-Open the loopback start page in a browser on that computer; `--no-browser`
-prints the URL without opening it. Add `--org <login>` to create the App in an
-organization, or `--name <name>` to override the generated name. The vault
-keeps the App key. Use the printed install link and choose **Only select
-repositories**. With `--no-relay` (or when the account cannot use the relay),
-the App is created without webhook delivery to this vault.
+The agent must be live in Agents and Projects to create a new App.
+Approve the creation in a browser on that computer. Add `--org <login>` to
+create the App in an organization. The default name uses the agent's display
+name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
+overrides it. If GitHub says a name is taken, edit it on GitHub's page.
+
+The vault keeps the App key. After creation, the command opens GitHub's install
+page and waits for GitHub to confirm the installation. `--no-browser` prints
+the creation link and the install link without opening them. Choose **Only select repositories** when
+installing. The App is hidden from other modules until this step finishes;
+`ck auth list` shows it as **waiting for install**. If the command times out or
+is interrupted, re-run the same command for the same agent. It won't create a
+second App. It also records (or retries recording) the installed App as the
+agent's GitHub identity in Agents and Projects. A failure there does not undo the
+installation, and a conflicting identity is not overwritten.
+
+With `--no-relay` (or when the account cannot use the relay), the App is created
+without webhook delivery to this vault.
 
 If create loses its daemon reply and reports that the App may be saved, check
-`ck auth list`. Do not resubmit the manifest code. If the App is listed with
-a relay slot, use `ck auth github-app relay-retry --slug <slug>` to finish
-registration. Retry never opens another slot. If registration fails permanently
-(for example, the slot expired or belongs to another App), recreate the App.
+`ck auth list`. Do not resubmit the manifest code. If the App is listed, re-run
+the same creation command to finish installing it. For a transient failure
+registering the relay slot, use `ck auth github-app relay-retry --slug <slug>`.
+Relay retry never opens another slot. If registration fails permanently (for
+example, the slot expired or belongs to another App), the App stays installed,
+without webhook delivery. Re-running creation does not repair the relay slot.
 
 Use `ck auth github-app rotate-webhook-secret --slug <slug>` to change the
 webhook secret on the relay and then on GitHub. If interrupted, rerun rotation
@@ -1606,6 +1620,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |
 | `github_app.create_complete` | Record a committed GitHub App creation, including its attestation and any webhook companion; the payload holds a keyed digest. The initial relay PUT adds no row. |
+| `github_app.installed` | Publish an App after GitHub confirms installation. The visibility change commits with this audit row; repeated checks don't add a row. |
 | `github_app.relay_retry` | Record a confirmed retry of the existing relay slot; the payload holds a keyed digest. |
 | `github_app.webhook_rotate` | Record a committed rotation step (stage the candidate, record relay confirmation, or promote after the GitHub update); the payload holds a keyed digest. |
 | `gh_binding_change` | Record the operator's atomic GitHub binding change after the two usual signing ceremonies. The subject is `gh-binding\|remove\|<repo>`, `gh-binding\|move\|<repo>`, or `gh-binding\|app\|<agent>`; `payload_hash` is SHA-256 of the serialized preview. |

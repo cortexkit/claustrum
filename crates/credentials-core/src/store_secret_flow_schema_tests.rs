@@ -314,7 +314,7 @@ fn migration_65_preserves_phone_keys_and_schema_objects_and_accepts_rsa_length()
     assert!(insert("fp-rsa", "pair-c", &[6; 32], &[7; 294], 12).is_err());
 
     EncryptedStore::migrate(&sqlite).unwrap();
-    assert_eq!(sqlite.with_conn(read_schema_version).unwrap(), 65);
+    assert_eq!(sqlite.with_conn(read_schema_version).unwrap(), 66);
     assert_eq!(rows(&sqlite, "secret_phone_keys"), keys_before);
     assert_eq!(schema_objects(), schema_before);
     assert_eq!(columns(), columns_before);

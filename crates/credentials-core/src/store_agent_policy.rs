@@ -300,43 +300,44 @@ impl EncryptedStore {
                 "agent_invalid: expected agent_ followed by 16 lowercase hex digits".into(),
             ));
         }
-        let (role, exists, policy) = self
+        let (role, app, policy) = self
             .store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
                 let role = secret_home_role_conn(&tx);
                 if !matches!(role, SecretHomeRole::Single | SecretHomeRole::Home { .. }) {
-                    return Ok((role, false, None));
+                    return Ok((role, None, None));
                 }
-                let exists = super::github_app_store::github_app_agent_exists_conn(&tx, agent)?;
-                let policy = if exists {
+                let app = super::github_app_store::github_app_for_agent_conn(&tx, agent)?;
+                let policy = if app.is_some() {
                     None
                 } else {
                     head_agent_policy_conn(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?
                 };
                 tx.commit()?;
-                Ok((role, exists, policy))
+                Ok((role, app, policy))
             })
             .map_err(|_| manifest_policy_unavailable())?;
         if !matches!(role, SecretHomeRole::Single | SecretHomeRole::Home { .. }) {
             return Err(manifest_policy_unavailable());
         }
-        if exists {
-            return Err(StoreOpError::Encode(
-                super::github_app_store::AGENT_EXISTS.into(),
-            ));
+        if let Some(app) = app {
+            let slug = app
+                .id
+                .strip_prefix("github_app:")
+                .ok_or_else(manifest_policy_unavailable)?;
+            return Ok(serde_json::json!({
+                "status": if app.pending { "pending" } else { "installed" },
+                "slug": slug,
+            }));
         }
         let rules = match policy {
             Some(mut policy) => policy.rule_sets.remove("github"),
             None => Some(github_default_rule_set().map_err(|_| manifest_policy_unavailable())?),
         };
 
-        let mut suffix = [0u8; 3];
-        getrandom::getrandom(&mut suffix)
-            .map_err(|_| StoreOpError::Store("could not generate a GitHub App name".into()))?;
-        let [a, b, c] = suffix;
         Ok(serde_json::json!({
-            "name": format!("ck-{agent}-{a:02x}{b:02x}{c:02x}"),
+            "status": "absent",
             "default_permissions": github_app_manifest_permissions(rules.as_ref()),
             "default_events": ["issues", "issue_comment", "pull_request", "pull_request_review",
                 "pull_request_review_comment", "release", "workflow_job", "workflow_run"],

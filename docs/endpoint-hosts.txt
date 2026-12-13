@@ -1336,12 +1336,14 @@ crates/credentials-module/src/connectors_tests.rs INLINE_002 gateway.example.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_APPS_BASE github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_HOOK_URL api.github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_MANIFEST_BASE api.github.com
+crates/credentials-module/src/github_app_admin.rs GITHUB_USERS_BASE api.github.com
 crates/credentials-module/src/github_app_admin.rs RELAY_OPEN_URL hooks.cortexkit.io
 crates/credentials-module/src/github_app_admin.rs RELAY_WEBHOOK_BASE hooks.cortexkit.io
-crates/credentials-module/src/github_app_admin_tests.rs INLINE_001 account.cortexkit.io
+crates/credentials-module/src/github_app_admin_tests.rs INLINE_001 api.github.com
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_002 account.cortexkit.io
-crates/credentials-module/src/github_app_admin_tests.rs INLINE_003 hooks.cortexkit.io
+crates/credentials-module/src/github_app_admin_tests.rs INLINE_003 account.cortexkit.io
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_004 hooks.cortexkit.io
+crates/credentials-module/src/github_app_admin_tests.rs INLINE_005 hooks.cortexkit.io
 crates/credentials-module/src/github_installations_tests.rs INLINE_001 hooks.cortexkit.io
 crates/credentials-module/src/secret_home_vectors_tests.rs INLINE_001 x.test
 crates/credentials-module/src/secret_home_vectors_tests.rs INLINE_002 login.example.test

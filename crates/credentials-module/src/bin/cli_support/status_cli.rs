@@ -356,7 +356,12 @@ pub(super) fn render_inventory_row(
             )
         })
         .unwrap_or_default();
-    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}")
+    let install_note = if entry.is_some_and(|row| row["waiting_for_install"] == true) {
+        "  waiting for install"
+    } else {
+        ""
+    };
+    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}")
 }
 
 fn inventory_condition_text(row: &serde_json::Value) -> Option<String> {
@@ -926,6 +931,9 @@ fn inventory_json_rows(
                 if let Some(ends_at_ms) = entry.and_then(|row| row["token_ends_at_ms"].as_i64()) {
                     row["token_ends_at_ms"] = serde_json::json!(ends_at_ms);
                 }
+                if entry.is_some_and(|entry| entry["waiting_for_install"] == true) {
+                    row["waiting_for_install"] = serde_json::json!(true);
+                }
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();
@@ -1339,6 +1347,21 @@ mod tests {
             None,
             "one migration behind, but categories already exist"
         );
+    }
+
+    #[test]
+    fn github_app_inventory_adds_a_waiting_for_install_note() {
+        let mut inventory = serde_json::json!({"credentials": [
+            {"id":"github_app:example", "state":"active", "record_version":1,
+             "waiting_for_install":true}
+        ]});
+        let rows = parse_inventory(&inventory).unwrap();
+        assert!(render_inventory_row(&rows[0], &inventory).ends_with("waiting for install"));
+        inventory["credentials"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("waiting_for_install");
+        assert!(!render_inventory_row(&rows[0], &inventory).contains("waiting for install"));
     }
 
     #[test]

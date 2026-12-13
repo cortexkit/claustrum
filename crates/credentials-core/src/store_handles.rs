@@ -186,15 +186,16 @@ impl EncryptedStore {
     /// when the handle is unknown or revoked (the read surface maps that to a
     /// uniform not-found so a probe cannot tell "wrong handle" from "revoked").
     pub fn resolve_handle(&self, raw_handle: &str) -> Result<String, StoreOpError> {
-        // Reads only the handles table. Callers that need the id alone, such as status,
-        // must still name the credential when its row cannot be read; reads that act on
-        // the row use `resolve_handle_with_incarnation`, which also pins the row identity.
+        // Keep resolving handles whose row cannot be read, but not handles to an
+        // unpublished GitHub App. Readers needing a pin use `resolve_handle_with_incarnation`.
         let h = handle_hash(raw_handle);
         self.store
             .with_read(|c| {
                 c.query_row(
                     "SELECT credential_id FROM handles \
-                     WHERE handle_hash = ?1 AND revoked = 0",
+                     WHERE handle_hash = ?1 AND revoked = 0 \
+                     AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.credential_id=handles.credential_id \
+                         AND c.github_app_install_pending = 1)",
                     rusqlite::params![h],
                     |r| r.get::<_, String>(0),
                 )
@@ -223,7 +224,7 @@ impl EncryptedStore {
                 c.query_row(
                     "SELECT h.credential_id, c.incarnation FROM handles h \
                      JOIN credentials c ON c.credential_id = h.credential_id \
-                     WHERE handle_hash = ?1 AND revoked = 0",
+                     WHERE handle_hash = ?1 AND revoked = 0 AND c.github_app_install_pending = 0",
                     rusqlite::params![h],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                 )
@@ -254,6 +255,20 @@ impl EncryptedStore {
             })
             .map_err(StoreOpError::from)?
             .ok_or(StoreOpError::NotFound)
+    }
+
+    /// Resolve a consumer address without disclosing an unpublished GitHub App.
+    pub fn consumer_credential_incarnation(
+        &self,
+        credential_id: &str,
+    ) -> Result<String, StoreOpError> {
+        self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM credentials WHERE credential_id = ?1 AND github_app_install_pending = 0",
+                [credential_id],
+                |row| row.get(0),
+            ).optional()
+        })?.ok_or(StoreOpError::NotFound)
     }
 
     /// Fix storage identity before serializing deterministic test vectors.

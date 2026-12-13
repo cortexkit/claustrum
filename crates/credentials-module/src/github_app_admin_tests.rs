@@ -29,6 +29,8 @@ const TOKEN_MARKER: &str = "fixture-machine-token-redaction-canary";
 const OPEN: &str = r#"{"op":"admin.github_app_relay_slot_open","v":1}"#;
 const PREPARE: &str =
     r#"{"op":"admin.github_app_manifest_prepare","v":1,"agent":"agent_ab64ea0873bbee0c"}"#;
+const CHECK_INSTALL: &str =
+    r#"{"op":"admin.github_app_install_check","v":1,"agent":"agent_ab64ea0873bbee0c"}"#;
 const RETRY: &str = r#"{"op":"admin.github_app_relay_retry","v":1,"slug":"managed-app"}"#;
 const ROTATE: &str = r#"{"op":"admin.github_app_webhook_rotate","v":1,"slug":"managed-app"}"#;
 const AGENT: &str = "agent_ab64ea0873bbee0c";
@@ -353,8 +355,26 @@ impl HttpTransport for RecordedHttp {
         self.next().await
     }
 
-    async fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
-        panic!("unexpected GET")
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        use credentials_core::refresh_adapters::github_app::INSTALLATIONS_URL;
+        if url == INSTALLATIONS_URL {
+            let jwt = headers
+                .iter()
+                .find(|(name, _)| *name == "Authorization")
+                .unwrap()
+                .1
+                .strip_prefix("Bearer ")
+                .unwrap();
+            let claims = jwt.split('.').nth(1).unwrap();
+            let claims: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+            assert_eq!(claims["iss"], "fixture-client-id");
+        } else {
+            assert_eq!(url, "https://api.github.com/users/created-app%5Bbot%5D");
+            assert!(!headers.iter().any(|(name, _)| *name == "Authorization"));
+        }
+        self.requests.lock().unwrap().push(format!("GET {url}"));
+        self.next().await
     }
 }
 
@@ -803,7 +823,7 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
     assert!(!prepare.requires_daemon());
     let (frame, reply) = rig.call(PREPARE).await;
     assert_eq!(frame, FrameType::Response);
-    assert_eq!(reply["result"]["name"].as_str().unwrap().len(), 32);
+    assert_eq!(reply["result"]["status"], "absent");
     assert_refused(
         rig.call(r#"{"op":"admin.github_app_manifest_prepare","v":1,"agent":"wrong"}"#)
             .await,
@@ -816,19 +836,19 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
     assert!(
         matches!(apply(&rig.store, create_op, "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
     );
-    for body in [RETRY, ROTATE] {
+    for body in [RETRY, ROTATE, CHECK_INSTALL] {
         let op: AdminOpBody = serde_json::from_str(body).unwrap();
         assert!(op.requires_daemon());
         assert!(
             matches!(apply(&rig.store, op, "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline), Err(StoreOpError::Encode(reason)) if reason.starts_with(FEDERATION_REQUIRES_DAEMON))
         );
     }
-    for body in [OPEN, PREPARE, &create, RETRY, ROTATE] {
+    for body in [OPEN, PREPARE, &create, RETRY, ROTATE, CHECK_INSTALL] {
         let valid_direct_tag = rig.sign(body);
         for channel in [2, 3] {
             let (_, reply) = rig.route(channel, body, &valid_direct_tag).await;
             assert!(reply["result"]["slot"].is_null());
-            assert!(reply["result"]["name"].is_null());
+            assert!(reply["result"]["status"].is_null());
             assert!(reply["result"]["outcome"].is_null());
             assert!(reply["result"]["slug"].is_null());
         }
@@ -854,7 +874,7 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
         .as_str()
         .unwrap()
         .starts_with("remote_setup_incomplete/"));
-    for body in [&*create, RETRY, ROTATE] {
+    for body in [&*create, RETRY, ROTATE, CHECK_INSTALL] {
         let (frame, reply) = rig.call(body).await;
         assert_eq!(frame, FrameType::Error);
         assert_eq!(reply["code"], "admin_refused");
@@ -960,14 +980,20 @@ async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
     assert!(row.2 > 0);
     assert_eq!(row.3, AGENT);
     assert_eq!(row.4, SLOT);
-    let record = rig.store.get("github_app:created-app").unwrap();
+    assert!(matches!(
+        rig.store.get("github_app:created-app"),
+        Err(StoreOpError::NotFound)
+    ));
+    let app = rig
+        .store
+        .github_app_install_material("github_app:created-app", AGENT)
+        .unwrap();
     let companion = rig
         .store
         .get("opaque:github-app-webhook:created-app")
         .unwrap();
-    assert_redacted(&format!("{record:?} {companion:?}"));
-    assert_eq!(record.refresh_adapter.as_deref(), Some("github_app"));
-    let oauth = record.oauth.unwrap();
+    assert_redacted(&format!("{:?} {companion:?}", app.oauth));
+    let oauth = app.oauth;
     assert!(oauth.access_token.expose().is_empty());
     assert!(oauth.client_secret.is_none());
     assert!(oauth.refresh_token.expose() == PKCS1_PEM);
@@ -984,13 +1010,442 @@ async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
     assert_redacted(&capture.0.lock().unwrap());
 
     let before = rig.counts();
-    assert_refused(rig.call(PREPARE).await, "github_app_agent_exists/permanent");
+    assert_result(
+        rig.call(PREPARE).await,
+        json!({"status":"pending", "slug":"created-app"}),
+    );
     assert_refused(
         rig.call(&create_body(CODE, AGENT, None)).await,
         "github_app_agent_exists/permanent",
     );
     assert_eq!(rig.counts(), before);
     assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn github_app_install_pending_is_absent_to_consumers_until_publish() {
+    use crate::{federation::ingress::ScopedCaller, read_surface::*};
+    use credentials_core::engine::EngineError;
+    use credentials_core::store::{GrantOperation, RecordState, SelectorKind};
+    const ID: &str = "github_app:created-app";
+    let rig = Rig::with_adapters(
+        vec![
+            reply(201, conversion("created-app")),
+            reply(200, json!([])),
+            app_installation(),
+        ],
+        false,
+        vec![Arc::new(GithubAppAdapter::new())],
+    );
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            "plexus",
+            SelectorKind::Exact,
+            ID,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let caller = ScopedCaller::hand_only(Some(Principal::Reserved {
+        module_id: "plexus".into(),
+    }));
+    let inventory = ListScopedParams {
+        enrollment_token: None,
+    };
+    let status: StatusParams = serde_json::from_value(json!({"credential_id":ID})).unwrap();
+    let get: GetScopedParams = serde_json::from_value(json!({"credential_id":ID})).unwrap();
+    let absent_watch = rig.read.watch_scoped(&caller, &inventory).unwrap();
+    let absent_list =
+        serde_json::to_value(rig.read.list_scoped(&caller, &inventory).unwrap()).unwrap();
+    let absent_status = serde_json::to_value(rig.read.status(9, &caller, &status).await).unwrap();
+    let absent_get = serde_json::to_value(rig.read.get_scoped(&caller, &get).await).unwrap();
+    assert_eq!(absent_get["error"]["code"], "not_found");
+    let absent_connectors = crate::connectors::list(&rig.store).unwrap();
+
+    assert_result(
+        rig.call(&create_body(CODE, AGENT, None)).await,
+        created("created-app"),
+    );
+    assert_eq!(
+        serde_json::to_value(rig.read.list_scoped(&caller, &inventory).unwrap()).unwrap(),
+        absent_list
+    );
+    assert_eq!(
+        rig.read.watch_scoped(&caller, &inventory).unwrap(),
+        absent_watch
+    );
+    assert_eq!(
+        serde_json::to_value(rig.read.status(9, &caller, &status).await).unwrap(),
+        absent_status
+    );
+    assert_eq!(
+        serde_json::to_value(rig.read.get_scoped(&caller, &get).await).unwrap(),
+        absent_get
+    );
+    assert_eq!(
+        crate::connectors::list(&rig.store).unwrap(),
+        absent_connectors
+    );
+    assert!(matches!(
+        rig.engine.get(ID, None, true).await,
+        Err(EngineError::Store(StoreOpError::NotFound))
+    ));
+    let meta = rig.store.meta(ID).unwrap();
+    assert_eq!(meta.state, RecordState::Active);
+    assert!(meta.waiting_for_install);
+    let (_, admin_status) = rig.call(r#"{"op":"admin.status","v":1}"#).await;
+    let operator_app = admin_status["result"]["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == ID)
+        .expect("the operator can see the unpublished App");
+    assert_eq!(operator_app["waiting_for_install"], true);
+    assert_eq!(
+        rig.http.requests.lock().unwrap().len(),
+        1,
+        "consumer get contacted GitHub"
+    );
+
+    let before = rig.counts().1;
+    let commits = rig.read.subscribe_writes();
+    assert_result(rig.call(CHECK_INSTALL).await, json!({"status":"pending"}));
+    assert!(!commits.has_changed().unwrap());
+    assert_result(
+        rig.call(CHECK_INSTALL).await,
+        json!({"status":"installed", "identity_error":"identity_unavailable"}),
+    );
+    assert!(commits.has_changed().unwrap());
+    assert_eq!(rig.counts().1, before + 1);
+    assert_eq!(
+        rig.store.read_audit(Some(1)).unwrap()[0].op,
+        "github_app.installed"
+    );
+    assert!(!rig.store.meta(ID).unwrap().waiting_for_install);
+    assert_eq!(
+        rig.read
+            .list_scoped(&caller, &inventory)
+            .unwrap()
+            .credentials[0]
+            .id,
+        ID
+    );
+    assert_ne!(
+        rig.read.watch_scoped(&caller, &inventory).unwrap(),
+        absent_watch
+    );
+    assert!(rig.read.status(9, &caller, &status).await.ready);
+}
+
+fn app_installation() -> Step {
+    reply(
+        200,
+        json!([{"id":42, "client_id":"fixture-client-id", "app_slug":"created-app", "app_id": LARGE_APP_ID}]),
+    )
+}
+
+const ENTORHINAL_IDENTITY_READS: &str =
+    include_str!("../tests/fixtures/entorhinal/github-identity.json");
+const ENTORHINAL_VAULT_WRITES: &str =
+    include_str!("../tests/fixtures/entorhinal/vault-writes.json");
+
+fn entorhinal_records(bytes: &str) -> Vec<Value> {
+    serde_json::from_str(bytes).unwrap()
+}
+
+fn entorhinal_reply(reply: &Value) -> crate::tests::federation_fixture_support::Reply {
+    use crate::tests::federation_fixture_support::Reply;
+    if let Some(result) = reply.get("result") {
+        Reply::Ok(result.clone())
+    } else {
+        assert!(reply["code"].is_string());
+        Reply::SubscriptionError {
+            channel_zero: false,
+            body: reply.clone(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn github_app_entorhinal_write_replays_the_published_responses_and_errors() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, SharedCallosumStandIn,
+    };
+    let root = support::temp_root("github-app-identity-contract");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    let vault =
+        OutboundClient::for_daemon(peer.connection_file(), "claustrum", Some("fixture-nonce"));
+    let consumer =
+        OutboundClient::for_daemon(peer.connection_file(), "plexus", Some("fixture-nonce"));
+    let records = entorhinal_records(ENTORHINAL_VAULT_WRITES);
+    let cases = [
+        ("vault-set", Ok(())),
+        ("vault-noop", Ok(())),
+        ("vault-update", Ok(())),
+        ("vault-set", Ok(())),
+        ("vault-conflict-app", Err("github_identity_conflict")),
+        ("vault-conflict-token", Err("github_identity_conflict")),
+        ("executive-set-token", Err("caller_forbidden")),
+        ("vault-clear", Err("caller_forbidden")),
+        ("vault-retired", Err("gone")),
+        ("vault-merged", Err("gone")),
+        ("vault-set", Err("identity_unavailable")),
+    ];
+    assert_eq!(records.len(), cases.len());
+    for (record, (key, expected)) in records.iter().zip(cases) {
+        assert_eq!(record["op"], "agent.set_github_identity");
+        let params = &record["request"];
+        assert_eq!(params["request_key"], key);
+        let identity: Option<GithubIdentity> =
+            serde_json::from_value(params["github_identity"].clone()).unwrap();
+        let outbound = match record["principal"]["moduleId"].as_str().unwrap() {
+            "claustrum" => &vault,
+            "plexus" => &consumer,
+            module => panic!("unexpected fixture principal {module}"),
+        };
+        peer.answer(
+            support::TARGET_MODULE,
+            "agent.set_github_identity",
+            entorhinal_reply(&record["reply"]),
+        );
+        let reply = call_entorhinal_identity(
+            outbound,
+            "agent.set_github_identity",
+            params.clone(),
+            Instant::now() + crate::federation::ADMIN_OP_BUDGET,
+        )
+        .await;
+        assert_eq!(
+            confirm_entorhinal_identity_write(reply, identity.as_ref()),
+            expected,
+            "{key}"
+        );
+    }
+    let sent: Vec<Value> = peer
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            Ledger::Request {
+                target,
+                method,
+                params,
+            } => {
+                assert_eq!(target, "entorhinal");
+                assert_eq!(method, "agent.set_github_identity");
+                Some(params)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        records
+            .iter()
+            .map(|record| record["request"].clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn github_app_entorhinal_identity_updates_the_same_app_from_a_recorded_read() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, SharedCallosumStandIn,
+    };
+    let root = support::temp_root("github-app-identity-update");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    let vault =
+        OutboundClient::for_daemon(peer.connection_file(), "claustrum", Some("fixture-nonce"));
+    let read = &entorhinal_records(ENTORHINAL_IDENTITY_READS)[1];
+    let update = &entorhinal_records(ENTORHINAL_VAULT_WRITES)[2];
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(&read["reply"]),
+    );
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.set_github_identity",
+        entorhinal_reply(&update["reply"]),
+    );
+    let agent = read["request"]["agent_id"].as_str().unwrap();
+    let identity: GithubIdentity =
+        serde_json::from_value(update["request"]["github_identity"].clone()).unwrap();
+    assert_eq!(
+        record_entorhinal_identity(
+            &vault,
+            agent,
+            314159,
+            &identity,
+            Instant::now() + crate::federation::ADMIN_OP_BUDGET
+        )
+        .await,
+        Ok(())
+    );
+    let sent: Vec<_> = peer
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            Ledger::Request { method, params, .. } => Some((method, params)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0],
+        ("agent.github_identity".into(), read["request"].clone())
+    );
+    assert_eq!(sent[1].0, "agent.set_github_identity");
+    assert_eq!(
+        sent[1].1["github_identity"],
+        update["request"]["github_identity"]
+    );
+    assert_eq!(sent[1].1["agent_id"], agent);
+}
+
+#[test]
+fn github_app_entorhinal_unconfirmed_write_replies_are_unavailable() {
+    let result = entorhinal_records(ENTORHINAL_VAULT_WRITES)[0]["reply"]["result"].clone();
+    let identity = serde_json::from_value(result["github_identity"].clone()).unwrap();
+    let mut wrong_identity = result.clone();
+    wrong_identity["github_identity"]["app_id"] = json!(17);
+    for reply in [
+        json!({"saved": true}),
+        json!({"error": {"code": "github_identity_conflict"}}),
+        json!({"code": "gone"}),
+        wrong_identity,
+    ] {
+        assert_eq!(
+            confirm_entorhinal_identity_write(Ok(reply), Some(&identity)),
+            Err("identity_unavailable")
+        );
+    }
+}
+
+#[tokio::test]
+async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create_again() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, Reply, SharedCallosumStandIn,
+    };
+    let mut requests = vec![reply(201, conversion("created-app"))];
+    for _ in 0..6 {
+        requests.extend([app_installation(), reply(200, json!({"id":99}))]);
+    }
+    let rig = Rig::new(requests, false);
+    let root = support::temp_root("github-app-identity-write");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    assert!(rig.admin.home().attach_outbound(OutboundClient::for_daemon(
+        peer.connection_file(),
+        "claustrum",
+        Some("fixture-nonce")
+    )));
+    let reads = entorhinal_records(ENTORHINAL_IDENTITY_READS);
+    let writes = entorhinal_records(ENTORHINAL_VAULT_WRITES);
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(&reads[3]["reply"]),
+    );
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.set_github_identity",
+        entorhinal_reply(&writes[7]["reply"]),
+    );
+    assert_result(
+        rig.call(&create_body(CODE, AGENT, None)).await,
+        created("created-app"),
+    );
+    assert_result(
+        rig.call(CHECK_INSTALL).await,
+        json!({"status":"installed", "identity_error":"caller_forbidden"}),
+    );
+    assert_result(
+        rig.call(PREPARE).await,
+        json!({"status":"installed", "slug":"created-app"}),
+    );
+
+    let expected = json!({"kind":"app", "app_id":LARGE_APP_ID, "app_slug":"created-app",
+        "installation_id":42, "client_id":"fixture-client-id", "credential_ref":"github_app:created-app",
+        "coauthor_line":"created-app[bot] <99+created-app[bot]@users.noreply.github.com>"});
+    let mut write_reply = writes[2]["reply"].clone();
+    write_reply["result"]["github_identity"] = expected.clone();
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.set_github_identity",
+        entorhinal_reply(&write_reply),
+    );
+    let after_install = rig.counts();
+    assert_result(
+        rig.call(CHECK_INSTALL).await,
+        json!({"status":"installed", "identity_error":null}),
+    );
+    let mut matching_read = reads[0]["reply"].clone();
+    matching_read["result"]["github_identity"] = expected.clone();
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(&matching_read),
+    );
+    assert_result(
+        rig.call(CHECK_INSTALL).await,
+        json!({"status":"installed", "identity_error":null}),
+    );
+    for (reply, refusal) in [
+        (
+            entorhinal_reply(&reads[2]["reply"]),
+            "github_identity_conflict",
+        ),
+        (entorhinal_reply(&reads[5]["reply"]), "gone"),
+        (Reply::Drop, "identity_unavailable"),
+    ] {
+        peer.answer(support::TARGET_MODULE, "agent.github_identity", reply);
+        assert_result(
+            rig.call(CHECK_INSTALL).await,
+            json!({"status":"installed", "identity_error":refusal}),
+        );
+    }
+    assert_eq!(rig.counts(), after_install);
+    let writes: Vec<_> = peer
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            Ledger::Request {
+                target,
+                method,
+                params,
+            } if method == "agent.set_github_identity" => {
+                assert_eq!(target, "entorhinal");
+                Some(params)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes.len(), 2);
+    assert_ne!(writes[0]["request_key"], writes[1]["request_key"]);
+    for mut write in writes {
+        assert!(write
+            .as_object_mut()
+            .unwrap()
+            .remove("request_key")
+            .unwrap()
+            .as_str()
+            .is_some_and(|key| !key.is_empty()));
+        assert_eq!(write, json!({"agent_id":AGENT, "github_identity":expected}));
+    }
+    assert!(peer
+        .opens("entorhinal")
+        .iter()
+        .any(|open| open["consumer_identity"]["module_id"] == "claustrum"));
+    assert_eq!(
+        rig.http
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.contains("/conversions"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1453,7 +1908,12 @@ async fn github_app_create_complete_concurrent_agent_loser_returns_its_own_slug(
         json!({"outcome":"github_app_unsaved","slug":loser_slug,
         "app_id":LARGE_APP_ID.to_string(), "cause":"github_app_agent_exists"})
     );
-    assert!(rig.store.get(&format!("github_app:{winner_slug}")).is_ok());
+    assert!(
+        rig.store
+            .meta(&format!("github_app:{winner_slug}"))
+            .unwrap()
+            .waiting_for_install
+    );
     assert!(rig.store.get(&format!("github_app:{loser_slug}")).is_err());
     assert_eq!(rig.counts(), (before.0 + 1, before.1 + 1, before.2));
     assert_refused(
@@ -1501,7 +1961,12 @@ async fn github_app_confirmed_conversion_is_saved_even_when_the_budget_just_elap
         )
         .await;
     assert!(matches!(outcome, AdminOutcome::Ok(reply) if reply == created("confirmed-app")));
-    assert!(rig.store.get("github_app:confirmed-app").is_ok());
+    assert!(
+        rig.store
+            .meta("github_app:confirmed-app")
+            .unwrap()
+            .waiting_for_install
+    );
 }
 
 #[tokio::test]
@@ -1555,7 +2020,12 @@ async fn github_app_admission_survives_route_close_or_setting_raise_during_excha
             serde_json::from_slice::<Value>(&reply).unwrap()["result"],
             created(slug)
         );
-        assert!(rig.store.get("github_app:admitted-app").is_ok());
+        assert!(
+            rig.store
+                .meta("github_app:admitted-app")
+                .unwrap()
+                .waiting_for_install
+        );
     }
 }
 
@@ -1620,7 +2090,10 @@ async fn github_app_create_complete_keeps_lock_through_put_timeout_or_interrupti
             assert_result((frame, serde_json::from_slice(&body).unwrap()), expected);
         }
         drop(lock.await);
-        assert_refused(rig.call(PREPARE).await, "github_app_agent_exists/permanent");
+        assert_result(
+            rig.call(PREPARE).await,
+            json!({"status":"pending", "slug":"locked-app"}),
+        );
         assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
         assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
     }
@@ -1634,7 +2107,7 @@ fn seed_app(rig: &Rig, with_relay: bool) {
     let key = SecretString::new(PKCS1_PEM.to_owned());
     let secret = SecretString::new(WEBHOOK_SECRET.to_owned());
     rig.store
-        .create_github_app_audited(
+        .create_visible_github_app_for_test(
             GitHubAppCreation {
                 slug: MANAGED,
                 app_id: LARGE_APP_ID,
@@ -1737,7 +2210,7 @@ async fn github_app_replace_and_remove_clear_only_the_managed_companion() {
         }
         assert!(rig.http.requests.lock().unwrap().is_empty());
         rig.store
-            .create_github_app_audited(
+            .create_visible_github_app_for_test(
                 GitHubAppCreation {
                     slug: next_slug,
                     app_id: LARGE_APP_ID,

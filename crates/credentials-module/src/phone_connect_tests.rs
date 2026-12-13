@@ -149,7 +149,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         return;
     }
-    for folder in ["token-key-v1", "connect-flow-v1", "connect-flow-v1.1"] {
+    for folder in ["token-key-v1", "connect-flow-v1", "connect-flow-v1.1", "connect-flow-v1.2"] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(folder);
@@ -643,6 +643,203 @@ async fn connect_flow_shared_ref_replaced_binding_requires_entry_choice() {
         "replaced-binding.json",
         json!({"phone_deposits":deposits,"secret.request_flow_approval":{"params":ask,"result":reply}}),
     );
+}
+
+const ROTATED_KEY: &[u8] = b"replacement-fixture-api-key";
+
+async fn carry_admin_replace(rig: &Rig) -> Frame {
+    use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
+    use credentials_core::admin_ops::{AdminAuditOp, StoreMode, ADMIN_OP_SCHEMA_V1};
+    use credentials_core::record::CredentialKind;
+
+    let challenge = result(&rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "admin.challenge", json!({})).await);
+    let op = AdminOpBody::Store {
+        v: ADMIN_OP_SCHEMA_V1,
+        id: SHARED_BOUND_ID.into(),
+        record: Box::new(VaultRecord::new_static(CredentialKind::ApiKey, "fixture", ROTATED_KEY.to_vec(), None)),
+        mode: StoreMode::ReplaceUnconditional,
+        audit_op: AdminAuditOp::Overwrite,
+    }.to_bytes().unwrap();
+    let key = MasterKey::from_bytes([FIXTURE_SEED; MASTER_KEY_LEN]);
+    let nonce = sc_unhex(challenge["nonce_hex"].as_str().unwrap()).try_into().unwrap();
+    let vault_id = sc_unhex(challenge["vault_id_hex"].as_str().unwrap()).try_into().unwrap();
+    let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+        vault_id: &vault_id, key_id: key.key_id(), nonce: &nonce, op_body: &op,
+    });
+    rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "admin.op", json!({
+        "op_body": String::from_utf8(op).unwrap(), "tag_hex": sc_hex(&tag),
+    })).await
+}
+
+fn carry_summaries(stand: &StandIn) -> Vec<String> {
+    stand.requests.lock().unwrap().iter().map(|request| {
+        serde_json::to_value(request).unwrap()["summary"].as_str().unwrap().to_owned()
+    }).collect()
+}
+
+fn carry_choice_required() -> Value {
+    json!({"error":{"code":"entry_choice_required","class":"permanent","candidates":[
+        {"id":"apikey:openai","label":null}, {"id":SHARED_BOUND_ID,"label":"work"}
+    ]}})
+}
+
+#[tokio::test]
+async fn flow_pin_carry_confirmed_replacement_resolves_to_new_key() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let (ask, deposits, incarnation) = prepare_shared_flow_with_two_entries(&rig).await;
+    stand.requests.lock().unwrap().clear();
+    let replaced = carry_admin_replace(&rig).await;
+    let replacement = result(&replaced);
+    assert_eq!(replacement, json!({"stored":true,"automations_kept":1}));
+    let summaries = carry_summaries(&stand);
+    assert_eq!(summaries, ["Replace apikey:openai:work and keep 1 automation using the new key."]);
+
+    let reply = request_shared_flow(&rig, &ask);
+    let (_, mut statement) = shared_flow_statement(&ask, &reply);
+    assert_eq!(statement["credential"], json!({"id":SHARED_BOUND_ID,"incarnation":incarnation,"name":ask["name"]}));
+    statement["credential"]["incarnation"] = json!("<incarnation>");
+    // The original automation releases the new bytes without a fresh approval.
+    let (first, _) = shared_flow_requests();
+    let release_params = shared_flow_release_params(&first);
+    let mut released = result(&rig.route(SHARED_FLOW_CHANNEL, "secret.use", release_params.clone()).await);
+    assert_eq!(released["status"], "released");
+    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == ROTATED_KEY);
+    released["key_b64url"] = json!("<key_b64url>");
+    pin_sample("connect-flow-v1.2", "confirmed-replacement.json", json!({
+        "phone_deposits":deposits, "operator.confirm":{"summary":summaries[0],"outcome":"confirmed"},
+        "admin.op":{"id":SHARED_BOUND_ID,"mode":"replace_unconditional","result":replacement},
+        "secret.request_flow_approval":shared_approval_sample(&ask, reply, statement),
+        "secret.use":{"params":release_params,"result":released},
+    }));
+}
+
+async fn flow_pin_carry_skipped(reply: Result<Value, &'static str>) -> Value {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let (ask, deposits, _) = prepare_shared_flow_with_two_entries(&rig).await;
+    stand.requests.lock().unwrap().clear();
+    stand.set_reply(reply);
+    let replacement = result(&carry_admin_replace(&rig).await);
+    assert_eq!(replacement, json!({"stored":true,"automations_waiting":1}));
+    assert!(rig.store.get(SHARED_BOUND_ID).unwrap().payload.expose() == ROTATED_KEY);
+    let summaries = carry_summaries(&stand);
+    assert_eq!(summaries, ["Replace apikey:openai:work and keep 1 automation using the new key."]);
+    let reply = request_shared_flow(&rig, &ask);
+    assert_eq!(reply, carry_choice_required());
+    json!({"phone_deposits":deposits,"operator.confirm":{"summary":summaries[0],"outcome":"unavailable"},
+        "admin.op":{"id":SHARED_BOUND_ID,"mode":"replace_unconditional","result":replacement},
+        "secret.request_flow_approval":{"params":ask,"result":reply}})
+}
+
+#[tokio::test]
+async fn flow_pin_carry_declined_replacement_still_replaces_pins() {
+    flow_pin_carry_skipped(Ok(refused(subc_protocol::error_codes::OPERATOR_DECLINED, json!({"reason":"person"})))).await;
+}
+
+#[tokio::test]
+async fn flow_pin_carry_unavailable_replacement_still_replaces_pins() {
+    let sample = flow_pin_carry_skipped(Ok(refused(subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE, json!({"reason":"no_presence"})))).await;
+    pin_sample("connect-flow-v1.2", "unavailable-replacement.json", sample);
+}
+
+#[tokio::test]
+async fn flow_pin_carry_no_prompt_without_live_pins() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let keys = register(&rig).await;
+    // The ref is bound, but no flow has approved a grant for it yet.
+    deposit_shared_flow_key(&rig, &keys, true).await;
+    assert_eq!(result(&carry_admin_replace(&rig).await), json!({"stored":true}));
+    assert!(stand.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn flow_pin_carry_uses_the_mandatory_confirmation_once() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    prepare_shared_flow_with_two_entries(&rig).await;
+    rig.store.retire_and_revoke_all_audited(SHARED_BOUND_ID, AuditCtx::admin(AuditOp::Invalidate)).unwrap();
+    use credentials_core::settings::{SafetySettings, TerminalWidening};
+    rig.store.record_safety_raises(SafetySettings { terminal_widening: TerminalWidening::Approve, ..Default::default() }).unwrap();
+    stand.requests.lock().unwrap().clear();
+    stand.set_reply(Ok(refused(subc_protocol::error_codes::OPERATOR_DECLINED, json!({"reason":"person"}))));
+    transport(&carry_admin_replace(&rig).await, "admin_refused");
+    assert_eq!(rig.store.meta(SHARED_BOUND_ID).unwrap().state.as_str(), "retired");
+    assert_eq!(carry_summaries(&stand), ["Revive apikey:openai:work; keep 1 automation using the new key"]);
+    stand.requests.lock().unwrap().clear();
+    stand.set_reply(Ok(confirmed()));
+    assert_eq!(result(&carry_admin_replace(&rig).await), json!({"stored":true,"automations_kept":1}));
+    assert_eq!(carry_summaries(&stand), ["Revive apikey:openai:work; keep 1 automation using the new key"]);
+}
+
+#[tokio::test]
+async fn flow_pin_carry_does_not_authorize_a_grant_added_during_prompt() {
+    use credentials_core::store::{DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp};
+    let pending = Arc::new(std::sync::Mutex::new(None::<(Arc<EncryptedStore>, DesktopApproval)>));
+    let during_prompt = Arc::clone(&pending);
+    let (rig, stand) = setup_with_hook(true, true, confirmed(), Some(Box::new(move || {
+        if let Some((store, plan)) = during_prompt.lock().unwrap().take() {
+            let reply = store.commit_desktop_approval(plan, || NOW).unwrap();
+            assert_eq!(reply["results"][0]["outcome"], "granted");
+        }
+    }))).await;
+    let (ask, _, _) = prepare_shared_flow_with_two_entries(&rig).await;
+    let reply = request_shared_flow(&rig, &ask);
+    let (bytes, _) = shared_flow_statement(&ask, &reply);
+    let item = json!({"request_id":reply["request_id"],"statement_sha256":sc_sha256_hex(&bytes)});
+    let params = use_params(&[item], COMPUTER_FP, NOW, "version");
+    let (envelope, reference) = crate::secret_phone::parse_desktop_confirmation("secret.approve", &params).unwrap();
+    let DesktopApprovalCheck::Confirm(plan) = rig.store.check_desktop_approval(DesktopApprovalOp::Secret, envelope, reference, NOW).unwrap() else {
+        panic!("expected a pending approval");
+    };
+    *pending.lock().unwrap() = Some((Arc::clone(&rig.store), plan));
+    stand.requests.lock().unwrap().clear();
+    let replacement = result(&carry_admin_replace(&rig).await);
+    assert_eq!(replacement, json!({"stored":true,"automations_waiting":2}));
+    assert_eq!(carry_summaries(&stand), ["Replace apikey:openai:work and keep 1 automation using the new key."]);
+    assert_eq!(request_shared_flow(&rig, &ask), carry_choice_required());
+}
+
+#[tokio::test]
+async fn flow_pin_carry_delete_then_create_does_not_move_a_binding() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let (ask, _, old_incarnation) = prepare_shared_flow_with_two_entries(&rig).await;
+    rig.store.remove_audited(SHARED_BOUND_ID, AuditCtx::admin(AuditOp::Remove)).unwrap();
+    rig.store.create_login_key_with_connect_ref(
+        PROVIDER_CATALOG, SHARED_BOUND_ID,
+        &VaultRecord::new_static(credentials_core::record::CredentialKind::ApiKey, "fixture", ROTATED_KEY.to_vec(), None),
+        CARD, "fixture", None, credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+    ).unwrap();
+    let new_incarnation = rig.store.credential_incarnation(SHARED_BOUND_ID).unwrap();
+    assert_ne!(old_incarnation, new_incarnation);
+    assert_eq!(request_shared_flow(&rig, &ask), carry_choice_required());
+}
+
+#[tokio::test]
+async fn flow_pin_carry_desktop_token_key_moves_the_incarnation() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let mut ask = shared_flow_requests().0;
+    let provider = PROVIDER_CATALOG.token_key_provider("appstoreconnect").unwrap();
+    ask["provider"] = json!(provider.key);
+    ask["target"]["host"] = json!(provider.hosts[0]);
+    let request = request_shared_flow(&rig, &ask);
+    let (bytes, _) = shared_flow_statement(&ask, &request);
+    approve_shared_flow(&rig, &request, &bytes).await;
+    let fields = |key_id| {
+        let pem = p256::SecretKey::from_slice(&[21; 32]).unwrap().to_pkcs8_pem(LineEnding::LF).unwrap();
+        json!({"issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":key_id, "private_key":pem.as_str()})
+    };
+    let initial = result(&route(&rig, "key.create", json!({"provider":provider.key,"fields":fields("FIXTURE001"),"connect_ref":CARD})).await);
+    assert_eq!(initial["id"], provider.default_id);
+    stand.requests.lock().unwrap().clear();
+    let replacement = result(&route(&rig, "key.create", json!({"provider":provider.key,"fields":fields("FIXTURE002"),"replace":true})).await);
+    assert_eq!(replacement["automations_kept"], 1);
+    let incarnation = replacement["incarnation"].as_str().unwrap();
+    assert_ne!(initial["incarnation"], incarnation);
+    let stored: (String, String) = db(&rig).query_row(
+        "SELECT b.incarnation, g.incarnation FROM flow_connect_bindings b JOIN flow_entry_grants g USING (provider, connect_ref)",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(stored, (incarnation.to_owned(), incarnation.to_owned()));
+    assert_eq!(carry_summaries(&stand), ["Replace tokenkey:appstoreconnect and keep 1 automation using the new key."]);
 }
 
 #[tokio::test]

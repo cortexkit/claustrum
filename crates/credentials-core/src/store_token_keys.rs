@@ -1,5 +1,6 @@
 //! Dedicated writes for records whose payload is used to mint a provider token.
 
+use super::flow_entries::{FlowPinCarryPlan, FlowPinChange, FlowPinReplacement};
 use super::*;
 use crate::catalog::ProviderCatalog;
 use crate::settings::MediaKeysForNewKeys;
@@ -35,9 +36,9 @@ pub(super) fn refuse_token_key_deposit_wire(
 }
 
 impl EncryptedStore {
-    /// Store the provider-validated field set and return the new incarnation and
-    /// whether media was dropped from the create defaults. A replacement keeps the
-    /// record's current categories, but never its old incarnation.
+    /// Store the provider-validated field set and report the new incarnation, any
+    /// media default that was dropped, and the pin changes. A replacement keeps
+    /// the record's current categories, but never its old incarnation.
     #[allow(clippy::too_many_arguments)]
     pub fn store_token_key_audited(
         &self,
@@ -48,7 +49,7 @@ impl EncryptedStore {
         mode: TokenKeyWriteMode<'_>,
         actor: &str,
         approval: crate::admin_approval::ApprovalGuard<'_>,
-    ) -> Result<(String, bool), StoreOpError> {
+    ) -> Result<(String, bool, FlowPinReplacement), StoreOpError> {
         if !id.starts_with("tokenkey:") {
             return Err(StoreOpError::TokenKeyWriteReserved);
         }
@@ -85,11 +86,13 @@ impl EncryptedStore {
         ));
         let created = self.fenced_write_or_refuse_approved(approval, |tx| {
             let now = now_ms();
+            let mut pins = FlowPinReplacement::default();
             let media_dropped = match mode {
                 TokenKeyWriteMode::Replace => {
-                    if let Err(error) = self.replace_token_key_in_tx(tx, id, &mut record, now)? {
-                        return Ok(Err(error));
-                    }
+                    pins = match self.replace_token_key_in_tx(tx, id, &mut record, now, actor, approval.confirmed_flow_pins())? {
+                        Ok(pins) => pins,
+                        Err(error) => return Ok(Err(error)),
+                    };
                     tx.execute("DELETE FROM credential_provider_ids WHERE credential_id = ?1", [id])?;
                     false
                 }
@@ -122,7 +125,7 @@ impl EncryptedStore {
                 [id],
                 |row| row.get(0),
             )?;
-            Ok(Ok((incarnation, media_dropped)))
+            Ok(Ok((incarnation, media_dropped, pins)))
         })?;
         if replace {
             self.prune_token_key_runtime(id);
@@ -136,23 +139,24 @@ impl EncryptedStore {
         id: &str,
         record: &mut VaultRecord,
         now: i64,
-    ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        let current: Option<(i64, Vec<u8>)> = tx
+        actor: &str,
+        confirmed: Option<&FlowPinCarryPlan>,
+    ) -> rusqlite::Result<Result<FlowPinReplacement, StoreOpError>> {
+        let current: Option<(i64, String, Vec<u8>)> = tx
             .query_row(
-                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                "SELECT record_version, incarnation, envelope FROM credentials WHERE credential_id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((version, blob)) = current else {
+        let Some((version, old_incarnation, blob)) = current else {
             return Ok(Err(StoreOpError::NotFound));
         };
-        if !matches!(
-            Self::check_replacement_kind(&self.key, id, version, &blob, CredentialKind::TokenKey),
-            Ok(Some(_))
-        ) {
+        let Ok(Some(previous)) =
+            Self::check_replacement_kind(&self.key, id, version, &blob, CredentialKind::TokenKey)
+        else {
             return Ok(Err(StoreOpError::NotFound));
-        }
+        };
         let next_version = version
             .checked_add(1)
             .ok_or_else(|| rusqlite_err("record version overflow"))?;
@@ -161,16 +165,29 @@ impl EncryptedStore {
             Ok(blob) => blob,
             Err(error) => return Ok(Err(error)),
         };
-        tx.execute(
+        let new_incarnation: String = tx.query_row(
             "UPDATE credentials SET record_version = ?2, key_id = ?3, state = 'active', \
              stale_pending = 0, envelope = ?4, updated_at_ms = ?5, incarnation = lower(hex(randomblob(16))) \
-             WHERE credential_id = ?1",
+             WHERE credential_id = ?1 RETURNING incarnation",
             rusqlite::params![id, next_version, self.key_id.to_hex(), blob, now],
+            |row| row.get(0),
+        )?;
+        let pins = self.finish_flow_pin_replacement(
+            tx,
+            FlowPinChange {
+                id,
+                old_incarnation: &old_incarnation,
+                new_incarnation: &new_incarnation,
+                previous: Some(&previous),
+                next: record,
+                actor,
+            },
+            confirmed,
         )?;
         write_token_end_tx(tx, id, record)?;
         clear_intent_tx(tx, id)?;
         delete_local_condition_tx(tx, id)?;
         bump_grants_generation_tx(tx)?;
-        Ok(Ok(()))
+        Ok(Ok(pins))
     }
 }

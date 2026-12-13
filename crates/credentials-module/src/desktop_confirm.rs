@@ -2,7 +2,10 @@
 use crate::secret_phone::{self, PhoneAnswer};
 use credentials_core::{
     agent_secret::SecretError,
-    store::{DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, EncryptedStore},
+    store::{
+        flow_entries::FlowPinCarryPlan, DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck,
+        EncryptedStore,
+    },
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -213,6 +216,18 @@ pub(crate) async fn require_confirmation(
     confirm_desktop(daemon, request, method)
         .await
         .map_err(DesktopConfirmRefusal::body)
+}
+
+pub(crate) async fn confirm_flow_pin_carry(
+    daemon: Option<&dyn OperatorConfirmation>,
+    (channel, epoch): (u16, u32),
+    method: &str,
+    plan: Option<FlowPinCarryPlan>,
+) -> Option<FlowPinCarryPlan> {
+    let plan = plan?;
+    let request = OperatorConfirmRequest::new(plan.summary(), channel, epoch);
+    confirm_desktop(daemon, request, method).await.ok()?;
+    Some(plan)
 }
 
 #[derive(Debug, PartialEq, Eq)]

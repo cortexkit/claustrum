@@ -1,5 +1,6 @@
 //! Credential reads, writes, identity updates, and lifecycle transitions.
 
+use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::github_app_store::managed_github_app_companion;
 use super::*;
 use crate::settings::MediaKeysForNewKeys;
@@ -883,6 +884,7 @@ impl EncryptedStore {
             ctx,
             crate::admin_approval::ApprovalGuard::EXEMPT,
         )
+        .map(|_| ())
     }
 
     pub(crate) fn overwrite_cas_audited_approved(
@@ -892,7 +894,7 @@ impl EncryptedStore {
         expected_payload_hash: &[u8; 32],
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
-    ) -> Result<(), StoreOpError> {
+    ) -> Result<FlowPinReplacement, StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         validate_deposit_credential_id(credential_id)?;
         // A CAS replace at the current version is still a replace: the transfer key's
@@ -964,8 +966,12 @@ impl EncryptedStore {
                     current.record_version as i64
                 ],
             )?;
+            let mut pins = FlowPinReplacement::default();
             if n > 0 {
-                super::flow_entries::mark_overwritten_pins(tx, credential_id, &incarnation, &audit_key, Some(&existing_record), &record)?;
+                pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
+                    id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
+                    previous: Some(&existing_record), next: &record, actor: ctx.actor,
+                }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 clear_plan_on_account_change_tx(
                     tx,
@@ -977,14 +983,14 @@ impl EncryptedStore {
                 )?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
             }
-            Ok(Ok(Some(n)))
+            Ok(Ok(Some((n, pins))))
         })?;
         match changed {
             None => Err(StoreOpError::GatewayFixed {
                 rule: crate::gateway::GatewayFixedRule::Kind,
             }),
-            Some(0) => Err(StoreOpError::CasMismatch),
-            Some(_) => Ok(()),
+            Some((0, _)) => Err(StoreOpError::CasMismatch),
+            Some((_, pins)) => Ok(pins),
         }
     }
 
@@ -1047,7 +1053,7 @@ impl EncryptedStore {
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
         approval: super::admin_approval::ApprovalGuard<'_>,
-    ) -> Result<RecordIdentity, StoreOpError> {
+    ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let incoming = validate_overwrite_identity(credential_id, record)?;
@@ -1074,7 +1080,7 @@ impl EncryptedStore {
         // removed. A CasMismatch here would mean the row vanished mid-txn (a
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
-        let (outcome, identity) = self.fenced_write_or_refuse_approved(approval, |tx| {
+        let (outcome, identity, pins) = self.fenced_write_or_refuse_approved(approval, |tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -1086,12 +1092,12 @@ impl EncryptedStore {
                 )
                 .optional()?;
             let Some((current_version, incarnation, existing_envelope)) = existing else {
-                return Ok(Ok((IdentityPolicyOverwriteOutcome::NotFound, RecordIdentity::default())));
+                return Ok(Ok((IdentityPolicyOverwriteOutcome::NotFound, RecordIdentity::default(), FlowPinReplacement::default())));
             };
             if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
                 && gateway::has_settings(tx, credential_id)?
             {
-                return Ok(Ok((IdentityPolicyOverwriteOutcome::GatewayFixedKind, RecordIdentity::default())));
+                return Ok(Ok((IdentityPolicyOverwriteOutcome::GatewayFixedKind, RecordIdentity::default(), FlowPinReplacement::default())));
             }
             let next_version = (current_version as u64).saturating_add(1);
 
@@ -1116,7 +1122,7 @@ impl EncryptedStore {
                             return Ok(Ok((IdentityPolicyOverwriteOutcome::AccountMismatch {
                                 retained_account_id: retained_account_id.clone(),
                                 incoming_account_id: incoming_account_id.clone(),
-                            }, RecordIdentity::default())));
+                            }, RecordIdentity::default(), FlowPinReplacement::default())));
                         }
                     }
                     sealed.identity = identity;
@@ -1146,8 +1152,12 @@ impl EncryptedStore {
                     current_version
                 ],
             )?;
+            let mut pins = FlowPinReplacement::default();
             if n > 0 {
-                super::flow_entries::mark_overwritten_pins(tx, credential_id, &incarnation, &audit_key, existing_record.as_ref(), &sealed)?;
+                pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
+                    id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
+                    previous: existing_record.as_ref(), next: &sealed, actor: ctx.actor,
+                }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
@@ -1159,7 +1169,7 @@ impl EncryptedStore {
                     ctx,
                 )?;
             }
-            Ok(Ok((IdentityPolicyOverwriteOutcome::Updated(n), sealed.identity)))
+            Ok(Ok((IdentityPolicyOverwriteOutcome::Updated(n), sealed.identity, pins)))
         })?;
         match outcome {
             IdentityPolicyOverwriteOutcome::NotFound => Err(StoreOpError::NotFound),
@@ -1175,7 +1185,7 @@ impl EncryptedStore {
                 incoming_account_id,
             }),
             IdentityPolicyOverwriteOutcome::Updated(0) => Err(StoreOpError::CasMismatch),
-            IdentityPolicyOverwriteOutcome::Updated(_) => Ok(identity),
+            IdentityPolicyOverwriteOutcome::Updated(_) => Ok((identity, pins)),
         }
     }
 

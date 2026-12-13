@@ -2635,6 +2635,7 @@ impl EncryptedStore {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
+            let mut pins = super::flow_entries::FlowPinReplacement::default();
             let version = match existing {
                 None => 1u64,
                 Some(_) if !acceptance.replace => return Ok(Err(StoreOpError::AlreadyExists)),
@@ -2658,7 +2659,10 @@ impl EncryptedStore {
                         )));
                     }
                     if record.kind == CredentialKind::ApiKey {
-                        super::flow_entries::mark_overwritten_pins(tx, id, &incarnation, &audit_key, current.as_ref(), &record)?;
+                        pins = self.finish_flow_pin_replacement(tx, super::flow_entries::FlowPinChange {
+                            id, old_incarnation: &incarnation, new_incarnation: &incarnation,
+                            previous: current.as_ref(), next: &record, actor: &acceptance.sender_member,
+                        }, approval.confirmed_flow_pins())?;
                     }
                     (current_version as u64).saturating_add(1)
                 }
@@ -2752,6 +2756,7 @@ impl EncryptedStore {
             )?;
             Ok(Ok(TransferAcceptOutcome::Accepted {
                 record_version: version,
+                pins,
             }))
         })
     }

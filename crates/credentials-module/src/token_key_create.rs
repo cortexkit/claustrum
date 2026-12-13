@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     admin_surface::AdminSurface,
+    desktop_confirm::confirm_flow_pin_carry,
     login_daemon::{advertise_media_choice, key_created_reply},
     operator_admission::{store_refusal, OperatorBind},
     secret_phone::valid_label,
@@ -137,7 +138,7 @@ impl<'a> Create<'a> {
             },
             (false, None) => TokenKeyWriteMode::Create { media },
         };
-        let (incarnation, media_dropped) = store.store_token_key_audited(
+        let (incarnation, media_dropped, pins) = store.store_token_key_audited(
             &id,
             field_set,
             &providers,
@@ -146,7 +147,9 @@ impl<'a> Create<'a> {
             actor,
             approval,
         )?;
-        Ok(key_created_reply(&id, &incarnation, media_dropped))
+        let mut reply = key_created_reply(&id, &incarnation, media_dropped);
+        pins.report(&mut reply);
+        Ok(reply)
     }
 }
 
@@ -191,7 +194,7 @@ pub(crate) async fn create(
     admin: &AdminSurface,
     routes: &RouteEpochs,
     bind: OperatorBind,
-    channel: u16,
+    route: (u16, u32),
 ) -> Value {
     let request = match tokio::task::spawn_blocking(move || {
         Create::prepare(params, PROVIDER_CATALOG)
@@ -203,6 +206,19 @@ pub(crate) async fn create(
         Err(_) => return wrap_result(store_error()),
     };
     let engine = admin.login_engine();
+    let flow_pins = if request.replace {
+        let store = Arc::clone(engine.store());
+        let id = request.id.clone();
+        let plan =
+            match tokio::task::spawn_blocking(move || store.plan_flow_pin_carry(&id, None)).await {
+                Ok(Ok(plan)) => plan,
+                Ok(Err(error)) => return wrap_result(store_refusal(&error)),
+                Err(_) => return wrap_result(store_error()),
+            };
+        confirm_flow_pin_carry(admin.desktop_confirmation(), route, "key.create", plan).await
+    } else {
+        None
+    };
     let guard = engine.acquire_admin_lock(&request.id).await;
     let store = Arc::clone(engine.store());
     let Some(worker) = bind.while_live(&routes.0, || {
@@ -211,8 +227,8 @@ pub(crate) async fn create(
             request.write(
                 &store,
                 PROVIDER_CATALOG,
-                &format!("conn-{channel}"),
-                ApprovalGuard::EXEMPT,
+                &format!("conn-{}", route.0),
+                ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins.as_ref()),
             )
         })
     }) else {

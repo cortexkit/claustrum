@@ -96,11 +96,11 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 
 | Command | What it does | Example |
 |---|---|---|
-| `login` | Sign in to a provider, or replace a broken login | `ck auth login --provider openai` |
+| `login` | Sign in to a provider, or replace a login or API key | `ck auth login --provider openai` |
 | `logout` | Stop serving a credential, reversibly | `ck auth logout --id oauth:xai` |
 | `status` | Vault health and every credential, without secrets | `ck auth status` |
 | `list` | Every credential with its state and version | `ck auth list --json` |
-| `put` | Store an API key, connection string, cookie or secret | `ck auth put` |
+| `put` | Store a key, connection string, cookie or secret; replace a key in place with `--replace` | `ck auth put` |
 | `grants` | List the access you granted | `ck auth grants` |
 | `grant` | Let a module or plugin use a credential or category | `ck auth grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
 | `revoke-grant` | Remove one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |

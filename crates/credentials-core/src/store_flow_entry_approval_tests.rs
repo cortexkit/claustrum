@@ -1104,7 +1104,7 @@ fn flow_entry_binding_failure_rolls_back_the_token_key_creation_and_grant() {
     store
         .fenced_write(|tx| tx.execute_batch("DROP TRIGGER reject_bind"))
         .unwrap();
-    let (incarnation, _) = create().unwrap();
+    let (incarnation, _, _) = create().unwrap();
     assert_eq!(
         binding(&store, key, "card").unwrap().incarnation,
         incarnation
@@ -1315,6 +1315,108 @@ fn flow_entry_approval_overwrites_mark_pins_in_all_three_tables_without_reviving
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
+    use crate::admin_approval::ApprovalGuard;
+    let (_root, store) = setup("flow-pin-carry-rollback");
+    let key = "openai";
+    let id = row(key).default_id;
+    let mut call = call(key, "/apps");
+    let selector = provider(key, Some("card"));
+    let original = record(CredentialKind::ApiKey, b"fixture-original");
+    let replacement = record(CredentialKind::ApiKey, b"fixture-replacement");
+    approve(&store, &request(&store, &call, &selector));
+    store
+        .create_login_key_with_connect_ref(
+            PROVIDER_CATALOG,
+            id,
+            &original,
+            "card",
+            "operator",
+            None,
+            ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    if let UseTarget::ApiKey { path, .. } = &mut call.target {
+        *path = "/new".into();
+    }
+    let pending = request(&store, &call, &selector);
+    let before = binding(&store, key, "card").unwrap();
+    let confirmed = store
+        .plan_flow_pin_carry(id, Some(&replacement))
+        .unwrap()
+        .unwrap();
+    let audit_before = store.read_audit(None).unwrap();
+    let pins = || {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT fingerprint, replaced FROM flow_entry_grants",
+                    [],
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)),
+                )
+            })
+            .unwrap()
+    };
+
+    store
+        .fenced_write(|tx| {
+            tx.execute_batch(
+        "CREATE TRIGGER reject_carry BEFORE INSERT ON audit_log WHEN NEW.op='flow_pins_carried' \
+         BEGIN SELECT RAISE(FAIL,'injected carry audit failure'); END;"
+    )
+        })
+        .unwrap();
+    let replace = || {
+        store.overwrite_cas_audited_approved(
+            id,
+            &replacement,
+            &payload_hash(original.payload.expose()),
+            AuditCtx::admin(AuditOp::Overwrite),
+            ApprovalGuard::EXEMPT.with_confirmed_flow_pins(Some(&confirmed)),
+        )
+    };
+    assert!(replace()
+        .unwrap_err()
+        .to_string()
+        .contains("injected carry audit failure"));
+    assert_eq!(store.get(id).unwrap().record_version, 1);
+    assert!(store.get(id).unwrap().payload.expose() == original.payload.expose());
+    assert_eq!(binding(&store, key, "card").as_ref(), Some(&before));
+    assert_eq!(pins(), (before.fingerprint.clone(), false));
+    assert_eq!(store.read_audit(None).unwrap(), audit_before);
+
+    store
+        .fenced_write(|tx| tx.execute_batch("DROP TRIGGER reject_carry"))
+        .unwrap();
+    let mut reply = json!({});
+    replace().unwrap().report(&mut reply);
+    assert_eq!(reply, json!({"automations_kept":1}));
+    let after = binding(&store, key, "card").unwrap();
+    assert_ne!(before.fingerprint, after.fingerprint);
+    assert_eq!(pins(), (after.fingerprint.clone(), false));
+    assert_eq!(
+        refusal(&store, &pending),
+        EntryFlowError::CredentialReplaced.body()
+    );
+    let rows = store.read_audit(None).unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.op == "flow_pins_carried")
+        .unwrap();
+    let fields = format!(
+        "{}\n{}\n1",
+        phone::hex(&before.fingerprint),
+        phone::hex(&after.fingerprint)
+    );
+    let fingerprint = hex32(&audit::payload_fingerprint(
+        &store.audit_key,
+        fields.as_bytes(),
+    ));
+    assert_eq!(row.credential_id.as_deref(), Some(id));
+    assert_eq!(row.payload_hash.as_deref(), Some(fingerprint.as_str()));
 }
 
 #[test]

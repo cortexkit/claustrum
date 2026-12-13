@@ -1673,8 +1673,10 @@ switch is off:
 {"result":{"confirm":true,"summary":"Turn on multi-host secrets"}}
 ```
 
-`confirm` is true only when the vault would ask for approval; `summary` is
-omitted when `confirm` is false. The answer is advisory: the real operation is
+`confirm` is true when the preview predicts a computer check; `summary` is
+omitted when `confirm` is false. A replace preview can include the count of live
+pinned automations. It does not have the new key bytes to tell whether the
+pin will actually change. The answer is advisory: the real operation is
 checked again against the effects it would add at commit. A refused preview
 does not bypass that check. Before sending a preview, `ck auth` uses `[]` for
 a record's byte `payload` and `""` for OAuth token and client-secret strings,
@@ -4230,9 +4232,40 @@ the pin and conflicts again in the write transaction. It refuses
 `credential_replaced` (permanent) if the pinned material changed or disappeared,
 and `provider_not_flow_usable` (permanent) if the signed host or location no
 longer matches the catalog. An identical-byte overwrite does not replace a pin;
-overwriting with different bytes marks existing pins replaced even if the old
-bytes are later restored. Agent-secret approvals and entry approvals do not
-replace or conflict with one another.
+this does not apply to a token-key replacement that changes its incarnation.
+Without a confirmed carry, a replacement marks existing pins replaced even if
+the old bytes are later restored. Agent-secret approvals and entry approvals do
+not replace or conflict with one another.
+
+#### Keeping automations on a replaced key
+
+For an in-place replacement that changes a key used by live pinned automations,
+the vault asks `operator.confirm` on the replacing route. The summary gives the
+number of installed automations using the key. If the operation already needs a
+computer check, the same prompt covers both decisions; that operation's existing
+confirmation requirements still apply.
+
+On confirmation, the replacement, the `connect_ref` binding updates, the flow
+grant updates, and one `flow_pins_carried` audit row commit together. Existing flow
+grants and by-provider requests use the new key without changing the client or
+renewing the grants. Outstanding approval requests for the old key do not carry.
+Deleting a key and creating one at the same id never carries pins.
+
+If the check was only for the carry and is declined or unavailable, the vault
+still replaces the key and marks the pins replaced. Offline CLI writes never carry
+pins. If the pins change while the prompt is open, the vault does not carry them
+on the strength of the earlier confirmation. These automations need fresh approval.
+
+Successful replacement results (including `admin.op`, desktop `key.create`, and
+the key-mode `login.watch` done event) may add exactly one of these members:
+
+| Member | Meaning |
+|---|---|
+| `automations_kept: N` | N automations now use the new key after a confirmed carry. |
+| `automations_waiting: N` | N automations lost their pin and wait for a fresh approval. |
+
+Both members are absent when no live automation was affected. The CLI reports a
+nonzero count in plain language. See the [replacement samples](../crates/credentials-module/tests/fixtures/connect-flow-v1.2/README.md).
 
 #### `secret.use` from a flow run
 
@@ -9333,7 +9366,9 @@ P-256 PEM-encoded private key, not a local file path; the vault signs a test
 input without making a token. The result never echoes input values or decoder
 diagnostics.
 
-The result is `{id, incarnation, media_dropped?}`. The optional boolean `media`
+The result is `{id, incarnation, media_dropped?, automations_kept?, automations_waiting?}`.
+The automation counts are described under [keeping automations on a replaced key](#keeping-automations-on-a-replaced-key).
+The optional boolean `media`
 follows the same create rule as for `login.start`: at `"ask"` only `true` keeps
 a default `media-provider` group, and at `"automatic"` the default groups are
 unchanged. The result includes `media_dropped: true` only when the group was
@@ -9349,7 +9384,8 @@ tokens. The operation audits `Put` on create and `Overwrite` on replace, with
 in the same transaction. Each newly bound grant adds one `FlowGrantBind` row
 with the same actor. A later creation with the same pair does not change the
 pin, even if the first entry has been removed. Creation without a reference
-and replacement do not bind. The operation does not mint a token or write a
+and replacement do not create a binding; a confirmed replacement can move an
+existing pin to the new incarnation. The operation does not mint a token or write a
 `TokenKeyMint` audit row.
 
 | Permanent refusal (`result.error.code`) | Meaning |

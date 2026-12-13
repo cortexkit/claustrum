@@ -1,0 +1,139 @@
+{
+  "admin.op": {
+    "id": "apikey:openai:work",
+    "mode": "replace_unconditional",
+    "result": {
+      "automations_kept": 1,
+      "stored": true
+    }
+  },
+  "operator.confirm": {
+    "outcome": "confirmed",
+    "summary": "Replace apikey:openai:work and keep 1 automation using the new key."
+  },
+  "phone_deposits": [
+    {
+      "body": {
+        "result": {
+          "id": "apikey:openai:work",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "connect_ref": "install-card:01",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enc_b64url": "<enc_b64url>",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    },
+    {
+      "body": {
+        "result": {
+          "id": "apikey:openai",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "ciphertext_b64url": "<ciphertext_b64url>",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "enc_b64url": "<enc_b64url>",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      }
+    }
+  ],
+  "secret.request_flow_approval": {
+    "params": {
+      "connect_ref": "install-card:01",
+      "flow": {
+        "code_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "flow_id": "weekly-fetch",
+        "install_id": "install-B",
+        "version": 8
+      },
+      "methods": [
+        "GET"
+      ],
+      "name": "key",
+      "provider": "openai",
+      "target": {
+        "host": "api.openai.com",
+        "path": "/apps",
+        "scheme": "https"
+      }
+    },
+    "result": {
+      "expires_at_ms": 1700086400000,
+      "request_id": "<request_id>",
+      "statement_b64url": "<statement_b64url>",
+      "status": "approval_required"
+    },
+    "statement": {
+      "credential": {
+        "id": "apikey:openai:work",
+        "incarnation": "<incarnation>",
+        "name": "key"
+      },
+      "durations": [
+        "version"
+      ],
+      "flow": {
+        "code_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "flow_id": "weekly-fetch",
+        "install_id": "install-B",
+        "version": 8
+      },
+      "member_id": "fed-computer:00000000000000000000000000000011",
+      "request_expires_at_ms": 1700086400000,
+      "request_id": "<request_id>",
+      "use": {
+        "host": "api.openai.com",
+        "location": "authorization_bearer",
+        "methods": [
+          "GET"
+        ],
+        "path_prefix": "/apps"
+      },
+      "v": "ck-secret-flow-credential-statement/v1"
+    }
+  },
+  "secret.use": {
+    "params": {
+      "method": "GET",
+      "provider": "openai",
+      "stamp": {
+        "attributes": {
+          "agent_id": "agent-A",
+          "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "flow_install_id": "install-A",
+          "flow_version": 7
+        },
+        "kind": "head",
+        "owner": {
+          "kind": "reserved",
+          "module_id": "prefrontal-core"
+        },
+        "owner_authorized": true,
+        "ref": "H",
+        "scope_epoch": 7
+      },
+      "target": {
+        "host": "api.openai.com",
+        "path": "/apps",
+        "scheme": "https"
+      }
+    },
+    "result": {
+      "key_b64url": "<key_b64url>",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "status": "released"
+    }
+  }
+}

@@ -525,7 +525,8 @@ async fn an_api_key_sent_a_to_b_exists_on_b_only_after_accept() {
         accepted,
         AcceptReport::Accepted {
             credential_id: API_ID.to_string(),
-            record_version: 1
+            record_version: 1,
+            pins: Default::default(),
         }
     );
     let record = rig.b.store().get(API_ID).unwrap();

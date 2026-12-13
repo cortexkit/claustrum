@@ -971,17 +971,17 @@ fn summary_strips_display_names_and_cuts_49_but_keeps_48_scalars() {
     }]);
     let names = BTreeMap::from([(principal.clone(), "Model\u{2028} Runner\u{fe0f}".into())]);
     assert_eq!(
-        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        summary::render(WideningClass::Reach, &effects, &names, 0).unwrap(),
         format!("Let Model Runner (enrolled:other-agent) read {KEY}")
     );
     let names = BTreeMap::from([(principal.clone(), "é".repeat(48))]);
     assert_eq!(
-        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        summary::render(WideningClass::Reach, &effects, &names, 0).unwrap(),
         format!("Let {} (enrolled:other-agent) read {KEY}", "é".repeat(48))
     );
     let names = BTreeMap::from([(principal, "é".repeat(49))]);
     assert_eq!(
-        summary::render(WideningClass::Reach, &effects, &names).unwrap(),
+        summary::render(WideningClass::Reach, &effects, &names, 0).unwrap(),
         format!("Let {}… (enrolled:other-agent) read {KEY}", "é".repeat(47))
     );
 }
@@ -992,14 +992,14 @@ fn summary_counts_omitted_keys_and_falls_back_when_ids_are_unsafe_or_unfittable(
     let effects = (0..50)
         .map(|i| reader("model-runner", &format!("apikey:example:key-{i:02}")))
         .collect();
-    let text = summary::render(WideningClass::Reach, &effects, &names).unwrap();
+    let text = summary::render(WideningClass::Reach, &effects, &names, 0).unwrap();
     assert!(text.chars().count() <= 200);
     assert!(text.contains("Let reserved:model-runner read apikey:example:key-00"));
     assert!(text.ends_with("and 44 more"), "{text}");
     for id in ["key\u{2028}unsafe".into(), "x".repeat(201)] {
         let mut effects = BTreeSet::from([reader("model-runner", &id)]);
         assert_eq!(
-            summary::render(WideningClass::Reach, &effects, &names).as_deref(),
+            summary::render(WideningClass::Reach, &effects, &names, 0).as_deref(),
             Some("Give 1 program access to 1 key")
         );
         effects.insert(WideningEffect::Incomplete {
@@ -1007,7 +1007,7 @@ fn summary_counts_omitted_keys_and_falls_back_when_ids_are_unsafe_or_unfittable(
             ids: BTreeSet::from([id]),
         });
         assert_eq!(
-            summary::render(WideningClass::Reach, &effects, &names).as_deref(),
+            summary::render(WideningClass::Reach, &effects, &names, 0).as_deref(),
             Some("Change key access (access list incomplete)")
         );
     }

@@ -564,12 +564,22 @@ impl EncryptedStore {
     /// Offline, pass an empty slice. The stored declaration and settings-reference
     /// inventories are compared separately from each other and from live grants.
     pub fn plan_admin_widening(&self, op: &AdminOpBody, live: &[DeclaredGrantSet]) -> WideningPlan {
+        self.plan_admin_widening_with_flow_pins(op, live, 0)
+    }
+
+    pub fn plan_admin_widening_with_flow_pins(
+        &self,
+        op: &AdminOpBody,
+        live: &[DeclaredGrantSet],
+        automations: usize,
+    ) -> WideningPlan {
         let result = self.store.with_read(|conn| {
             let plan = lookup::effects(self, conn, op, live);
             let display_names = lookup::display_names(conn, &plan);
-            Ok(plan.finish(&display_names))
+            Ok(plan.finish(&display_names, automations))
         });
-        result.unwrap_or_else(|_| lookup::unread_effects(op).finish(&Default::default()))
+        result
+            .unwrap_or_else(|_| lookup::unread_effects(op).finish(&Default::default(), automations))
     }
 
     /// Recompute effects on the connection that will make the guarded write.

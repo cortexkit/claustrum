@@ -1195,7 +1195,11 @@
       "doc": "https://fal.ai/docs/documentation/quickstart",
       "source": "hand_kept",
       "env": [],
-      "output_modalities": []
+      "output_modalities": [
+        "audio",
+        "image",
+        "video"
+      ]
     },
     {
       "id": "fastrouter",
@@ -3274,7 +3278,9 @@
       "doc": "https://replicate.com/docs",
       "source": "hand_kept",
       "env": [],
-      "output_modalities": []
+      "output_modalities": [
+        "video"
+      ]
     },
     {
       "id": "requesty",

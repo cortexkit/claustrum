@@ -1,0 +1,1518 @@
+use super::*;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{cell::Cell, future::ready};
+
+use cingulate_grant::{
+    Action, Decision, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput,
+    Subject, SubjectKind,
+};
+use cortexkit_fleet_records::{
+    self as records, Cancel, Computers, DeviceKey, Record, Revoke, Signer,
+};
+use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
+use serde_json::Value;
+
+use crate::{
+    agent_policy::github_vocabulary::{V1, V1_1},
+    contract::STORAGE_NAMESPACE,
+    test_support::TestTempDir,
+    CredentialKind, MasterKey, VaultRecord,
+};
+
+const MACHINE: &str = "deadbeef100000000000000000000000";
+const OTHER: &str = "deadbeef200000000000000000000000";
+const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const AGENT: &str = "agent_example_a";
+
+fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!(
+        "apply-core-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = TestTempDir::new(&name);
+    let storage = StorageDescriptor {
+        module_id: name,
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir
+                .canonicalize()
+                .unwrap()
+                .join("store.db")
+                .to_str()
+                .unwrap()
+                .into(),
+        },
+    };
+    let sqlite = open_sqlite(&storage).unwrap();
+    let master = MasterKey::from_bytes([61; 32]);
+    EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+    let store = EncryptedStore::open(sqlite, master).unwrap();
+    (dir, storage, store)
+}
+
+fn reopen(descriptor: &StorageDescriptor) -> EncryptedStore {
+    EncryptedStore::open(
+        open_sqlite(descriptor).unwrap(),
+        MasterKey::from_bytes([61; 32]),
+    )
+    .unwrap()
+}
+
+fn fleet(store: &EncryptedStore, current: &str) {
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+        "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0) \
+         ON CONFLICT(name) DO UPDATE SET value = excluded.value", [current],
+    )
+        })
+        .unwrap();
+}
+
+fn app(store: &EncryptedStore, slug: &str, id: &str, agent: Option<&str>) {
+    let credential_id = format!("github_app:{slug}");
+    if store.meta(&credential_id).is_err() {
+        let record = VaultRecord::new_static(CredentialKind::SigningKey, "test", vec![8; 32], None);
+        store.create(&credential_id, &record).unwrap();
+    }
+    // Only the non-secret attestation columns are relevant to apply.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+        "UPDATE credentials SET github_app_id = ?2, github_app_agent = ?3, github_app_slug = ?4, \
+             github_app_created_at_ms = CASE WHEN ?3 IS NOT NULL THEN 0 END WHERE credential_id = ?1",
+        rusqlite::params![credential_id, id, agent, slug],
+    )
+        })
+        .map(|count| assert_eq!(count, 1))
+        .unwrap();
+}
+
+struct Book<'a> {
+    keys: Vec<DeviceKey>,
+    calls: &'a Cell<usize>,
+}
+
+impl KeyBook for Book<'_> {
+    fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+        self.calls.set(self.calls.get() + 1);
+        self.keys
+            .iter()
+            .find(|k| records::fingerprint(&k.public_key) == fingerprint)
+            .cloned()
+    }
+    fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+        self.calls.set(self.calls.get() + 1);
+        Vec::new()
+    }
+}
+
+fn key(seed: u8) -> SigningKey {
+    SigningKey::from_bytes((&[seed; 32]).into()).unwrap()
+}
+
+fn public(key: &SigningKey, removed_after: Option<u64>) -> DeviceKey {
+    DeviceKey {
+        public_key: key
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec(),
+        registered_at_ms: 0,
+        removed_after,
+    }
+}
+
+fn device(key: &SigningKey) -> Signer {
+    Signer::Device {
+        fingerprint: records::fingerprint(&public(key, None).public_key),
+    }
+}
+
+#[derive(Default)]
+struct Reports(Mutex<Vec<FleetReport>>);
+
+impl Reports {
+    fn sent(&self) -> MutexGuard<'_, Vec<FleetReport>> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl ReportSink for Reports {
+    fn enqueue(&self, report: FleetReport) {
+        self.sent().push(report);
+    }
+}
+
+fn action(id: &str, version: &str) -> Action {
+    let document: Value = serde_json::from_slice(if version == "v1" {
+        include_bytes!("../../../../test-vectors/github-vocabulary-v1/github-vocabulary.json")
+    } else {
+        include_bytes!("../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json")
+    })
+    .unwrap();
+    let action = document["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap();
+    Action {
+        id: id.into(),
+        definition_digest: action["definition_digest"].as_str().unwrap().into(),
+        label: action["label"].as_str().unwrap().into(),
+        effect: match action["effect"].as_str().unwrap() {
+            "read" => Effect::Read,
+            "change" => Effect::Change,
+            "send" => Effect::Send,
+            _ => panic!(),
+        },
+    }
+}
+
+fn grant_input(n: u8) -> GrantInput {
+    GrantInput {
+        grant_id: id(n),
+        issuer: "claustrum".into(),
+        decision: Decision::Use,
+        rows: vec![RowInput {
+            holder: Holder::Agent {
+                agent_id: AGENT.into(),
+            },
+            subject: Subject {
+                kind: SubjectKind::Bot,
+                id: "github_app:20418".into(),
+            },
+            resource: Some(Resource {
+                kind: ResourceKind::Repository,
+                key: "github:example-org/demo".into(),
+                label: "example-org/demo".into(),
+            }),
+            actions: vec![action("github.actions.job_log", "v1")],
+        }],
+        computers: vec![MACHINE.into()],
+        expires_at_ms: None,
+        replaces: Vec::new(),
+    }
+}
+
+fn id(n: u8) -> String {
+    format!("{n:02x}").repeat(16)
+}
+
+fn grant(input: GrantInput, issued: u64, until: u64) -> (Record, Vec<u8>) {
+    let payload = GrantPayload::encode(input.clone(), issued as i64).unwrap();
+    (
+        Record::Grant(records::Grant {
+            id: input.grant_id,
+            fleet_id: FLEET.into(),
+            issuer: input.issuer,
+            computers: Computers::Listed(input.computers),
+            payload_digest: payload.payload_digest(),
+            issued_at_ms: issued,
+            deliver_until_ms: until,
+        }),
+        payload.canonical_bytes().to_vec(),
+    )
+}
+
+fn signed(record: &Record, payload: Option<&[u8]>, signer: &Signer, key: &SigningKey) -> Vec<u8> {
+    let signature: Signature = key.sign(&records::signing_input(record, signer));
+    records::encode_container(record, signer, signature.to_der().as_bytes(), payload).unwrap()
+}
+
+fn revoke(n: u8, issued: u64, cancels: Vec<Cancel>) -> Record {
+    Record::Revoke(Revoke {
+        id: id(n),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        issued_at_ms: issued,
+        cancels,
+    })
+}
+
+fn cancel(n: u8) -> Cancel {
+    Cancel::Grant {
+        grant_id: id(n),
+        row_key: None,
+        action_id: None,
+    }
+}
+
+fn record_key(record: &Record) -> RecordKey {
+    RecordKey {
+        id: match record {
+            Record::Grant(g) => g.id.clone(),
+            Record::Revoke(r) => r.id.clone(),
+            _ => panic!(),
+        },
+        digest: records::fingerprint(&record.canonical_bytes().unwrap()),
+    }
+}
+
+fn reason(code: &'static str) -> Option<String> {
+    Some(code.into())
+}
+
+async fn unexpected_keybook() -> Option<Book<'static>> {
+    panic!("a reply-only refusal or replay must not load a KeyBook")
+}
+
+async fn deliver(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    bytes: &[u8],
+    now: u64,
+    book: &Book<'_>,
+    reports: &dyn ReportSink,
+) -> RecordAnswer {
+    guard
+        .deliver(
+            store,
+            bytes,
+            || now,
+            ready(Some(Book {
+                keys: book.keys.clone(),
+                calls: book.calls,
+            })),
+            reports,
+        )
+        .await
+        .unwrap()
+}
+
+fn result(report: &FleetReport, fleet_id: &str) -> ResultRecord {
+    ResultRecord {
+        fleet_id: fleet_id.into(),
+        record_id: report.key.id.clone(),
+        record_digest: report.key.digest.clone(),
+        machine_id: MACHINE.into(),
+        guard: "claustrum".into(),
+        state: report.answer.state,
+        reason: report.answer.reason.clone(),
+        superseded_by: report.answer.superseded_by.clone(),
+        revision: 1,
+        at_ms: 10,
+    }
+}
+
+#[test]
+fn result_mapping_matches_pinned_validator() {
+    let key = RecordKey {
+        id: id(1),
+        digest: "22".repeat(32),
+    };
+    for (code, state, report_reason) in [
+        (None, State::Applied, None),
+        (
+            Some("vocabulary_unknown"),
+            State::Waiting,
+            Some("guard_unavailable"),
+        ),
+        (
+            Some("keybook_unavailable"),
+            State::Waiting,
+            Some("guard_unavailable"),
+        ),
+        (
+            Some("signer_unknown"),
+            State::Waiting,
+            Some("signer_unknown"),
+        ),
+        (
+            Some("signer_removed"),
+            State::Refused,
+            Some("signer_removed"),
+        ),
+        (
+            Some("subject_unknown"),
+            State::Refused,
+            Some("subject_unknown"),
+        ),
+        (
+            Some("holder_not_bound"),
+            State::Refused,
+            Some("holder_not_bound"),
+        ),
+        (
+            Some("no_current_fleet"),
+            State::Refused,
+            Some("no_current_fleet"),
+        ),
+        (
+            Some("fleet_mismatch"),
+            State::Refused,
+            Some("fleet_mismatch"),
+        ),
+        (
+            Some("display_mismatch"),
+            State::Refused,
+            Some("display_mismatch"),
+        ),
+        (Some("window_ended"), State::Refused, Some("window_ended")),
+        (Some("cancelled"), State::Removed, None),
+        (Some("expired"), State::Expired, None),
+        (Some("replaced"), State::Superseded, None),
+    ] {
+        let mut local = code.map_or_else(applied, answer);
+        local.superseded_by = (state == State::Superseded).then(|| id(2));
+        let answer = dispatch::result_answer(&local);
+        assert_eq!(
+            (answer.state, answer.reason.as_deref()),
+            (state, report_reason),
+            "{code:?}"
+        );
+        let record = Record::Result(result(
+            &FleetReport {
+                key: key.clone(),
+                answer,
+                seq: 1,
+            },
+            FLEET,
+        ));
+        assert_eq!(
+            Record::decode(&record.canonical_bytes().unwrap()).unwrap(),
+            record
+        );
+    }
+}
+
+#[tokio::test]
+async fn cheap_checks_precede_failed_reads_and_no_fleet() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let (valid, payload) = grant(grant_input(1), 10, 100);
+    let Record::Grant(shape) = valid else {
+        panic!()
+    };
+    let mut issuer = shape.clone();
+    issuer.issuer = "other".into();
+    issuer.computers = Computers::Listed(vec![OTHER.into()]);
+    let mut wrong_box = shape.clone();
+    wrong_box.computers = Computers::Listed(vec![OTHER.into()]);
+    let mut fleet_scope = shape.clone();
+    fleet_scope.computers = Computers::Fleet;
+    let mut wrong_label = grant_input(2);
+    wrong_label.rows[0].actions[0].label = "wrong label".into();
+    let (wrong_label, bad_label_payload) = grant(wrong_label, 10, 100);
+    let mut bad_subject = grant_input(3);
+    bad_subject.rows[0].subject.kind = SubjectKind::Connection;
+    let (bad_subject, bad_subject_payload) = grant(bad_subject, 10, 100);
+    let mut bad_resource = grant_input(4);
+    bad_resource.rows[0].resource.as_mut().unwrap().kind = ResourceKind::Account;
+    let (bad_resource, bad_resource_payload) = grant(bad_resource, 10, 100);
+    let mut migration = grant_input(5);
+    migration.decision = Decision::KeepExisting;
+    let (migration, migration_payload) = grant(migration, 10, 100);
+    app(&store, "demo", "20418", None);
+    let cases = [
+        (b"not json".to_vec(), "record_undecodable"),
+        (
+            signed(&Record::Grant(issuer), None, &signer, &secret),
+            "issuer_invalid",
+        ),
+        (
+            signed(&Record::Grant(wrong_box), None, &signer, &secret),
+            "wrong_computer",
+        ),
+        (
+            signed(&Record::Grant(fleet_scope), None, &signer, &secret),
+            "grant_fleet_scope",
+        ),
+        (
+            signed(
+                &Record::Grant(shape.clone()),
+                Some(&payload),
+                &Signer::Computer {
+                    box_id: MACHINE.into(),
+                },
+                &secret,
+            ),
+            "signer_kind_invalid",
+        ),
+        (
+            signed(&Record::Grant(shape), Some(b"{}"), &signer, &secret),
+            "payload_mismatch",
+        ),
+        (
+            signed(&bad_subject, Some(&bad_subject_payload), &signer, &secret),
+            "subject_invalid",
+        ),
+        (
+            signed(&bad_resource, Some(&bad_resource_payload), &signer, &secret),
+            "resource_invalid",
+        ),
+        (
+            signed(&migration, Some(&migration_payload), &signer, &secret),
+            "keep_existing_not_covered",
+        ),
+        (
+            signed(&wrong_label, Some(&bad_label_payload), &signer, &secret),
+            "display_mismatch",
+        ),
+    ];
+    for current in ["", FLEET] {
+        fleet(&store, current);
+        for (bytes, code) in &cases {
+            let reply = guard
+                .deliver(&store, bytes, || 20, unexpected_keybook(), &reports)
+                .await
+                .unwrap();
+            assert_eq!(reply.reason.as_deref(), Some(*code));
+        }
+    }
+    assert!(reports.sent().is_empty());
+    assert!(guard.records_held(&store, 20).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_signer_cannot_freeze_an_unverified_digest() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let (record, payload) = grant(grant_input(1), 10, 100);
+    let genuine = key(7);
+    let removed = key(8);
+    let forged = signed(&record, Some(&payload), &device(&removed), &genuine);
+    let valid = signed(&record, Some(&payload), &device(&genuine), &genuine);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&removed, Some(12)), public(&genuine, None)],
+        calls: &calls,
+    };
+    assert_eq!(
+        deliver(&guard, &store, &forged, 20, &book, &reports)
+            .await
+            .reason,
+        reason("signer_removed")
+    );
+    let retryable = guard.recheck_work(&store, 20).unwrap().retry;
+    app(&store, "demo", "20418", Some(AGENT));
+    assert_eq!(
+        deliver(&guard, &store, &valid, 20, &book, &reports).await,
+        applied()
+    );
+    assert!(retryable);
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Accepted
+    );
+}
+
+#[tokio::test]
+async fn invalid_signature_is_reply_only_and_does_not_displace_a_valid_container() {
+    for (bad_first, learn_after_restart) in
+        [(true, false), (false, false), (true, true), (false, true)]
+    {
+        let (_dir, storage, store) = rig();
+        fleet(&store, FLEET);
+        app(&store, "demo", "20418", Some(AGENT));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let secret = key(3);
+        let signer = device(&secret);
+        let (record, payload) = grant(grant_input(1), 10, 100);
+        let valid = signed(&record, Some(&payload), &signer, &secret);
+        let bad = signed(&record, Some(&payload), &signer, &key(4));
+        let calls = Cell::new(0);
+        let book = Book {
+            keys: vec![public(&secret, None)],
+            calls: &calls,
+        };
+        let empty = Book {
+            keys: vec![],
+            calls: &calls,
+        };
+        let order = if bad_first {
+            [(&bad, true), (&valid, false)]
+        } else {
+            [(&valid, false), (&bad, true)]
+        };
+        for (bytes, is_bad) in order {
+            let reply = deliver(
+                &guard,
+                &store,
+                bytes,
+                20,
+                if learn_after_restart { &empty } else { &book },
+                &reports,
+            )
+            .await;
+            if learn_after_restart {
+                assert_eq!(reply.reason, reason("signer_unknown"));
+            } else if bad_first && is_bad {
+                assert_eq!(reply.reason, reason("signature_invalid"));
+                assert!(guard.records_held(&store, 20).unwrap().is_empty());
+                assert!(reports.sent().is_empty());
+                let forbidden = result(
+                    &FleetReport {
+                        key: record_key(&record),
+                        seq: 1,
+                        answer: reply,
+                    },
+                    FLEET,
+                );
+                assert_eq!(
+                    guard
+                        .with_reported_result(&store, &forbidden, || ())
+                        .unwrap(),
+                    Err("result_not_reported")
+                );
+                assert!(!guard.recheck_work(&store, 20).unwrap().retry);
+            } else {
+                assert_eq!(reply, applied());
+            }
+        }
+        if learn_after_restart {
+            assert_eq!(
+                store
+                    .with_fleet_record_transaction(|tx| tx.containers(&record_key(&record)))
+                    .unwrap()
+                    .len(),
+                2
+            );
+            drop(store);
+            let store = reopen(&storage);
+            let restarted = FleetRecordGuard::new(MACHINE.into());
+            let reports = Reports::default();
+            restarted
+                .recheck(&store, || 30, Recheck::Startup, ready(Some(book)), &reports)
+                .await
+                .unwrap();
+            assert_eq!(
+                reports
+                    .sent()
+                    .iter()
+                    .map(|r| r.answer.clone())
+                    .collect::<Vec<_>>(),
+                [applied()]
+            );
+            assert_eq!(
+                store
+                    .with_fleet_record_transaction(|tx| tx.containers(&record_key(&record)))
+                    .unwrap()[0]
+                    .bytes,
+                valid
+            );
+            assert_eq!(
+                restarted
+                    .deliver(&store, &bad, || 30, ready(None::<Book<'_>>), &reports)
+                    .await
+                    .unwrap(),
+                applied()
+            );
+        } else {
+            assert_eq!(reports.sent().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn held_label_mismatch_replays_after_version_withdrawal_and_restart() {
+    let (_dir, storage, store) = rig();
+    fleet(&store, FLEET);
+    let mut guard = FleetRecordGuard::new(MACHINE.into());
+    guard.vocabulary = Box::leak(Box::new(Vocabulary::new(&[V1_1])));
+    let reports = Reports::default();
+    let mut input = grant_input(1);
+    input.rows[0].actions[0].label = "wrong label".into();
+    let (record, payload) = grant(input, 10, 100);
+    let secret = key(3);
+    let bytes = signed(&record, Some(&payload), &device(&secret), &secret);
+    let calls = Cell::new(0);
+    let empty = Book {
+        keys: vec![],
+        calls: &calls,
+    };
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &empty, &reports)
+            .await
+            .reason,
+        reason("signer_unknown")
+    );
+    guard.vocabulary = &DEFAULT_GITHUB_VOCABULARY;
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 21, ready(None::<Book<'_>>), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("display_mismatch")
+    );
+    drop(store);
+    let store = reopen(&storage);
+    let mut guard = FleetRecordGuard::new(MACHINE.into());
+    guard.vocabulary = Box::leak(Box::new(Vocabulary::new(&[V1_1])));
+    let reports = Reports::default();
+    guard
+        .recheck(
+            &store,
+            || 22,
+            Recheck::Startup,
+            ready(None::<Book<'_>>),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reports.sent()[0].answer.reason, reason("display_mismatch"));
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 23, ready(None::<Book<'_>>), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("display_mismatch")
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test]
+async fn late_window_follows_verification_and_reserves_only_if_it_removes() {
+    let (_dir, storage, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let reports = Reports::default();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let signer = device(&secret);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &calls,
+    };
+    let empty = Book {
+        keys: vec![],
+        calls: &calls,
+    };
+    let (x, xp) = grant(grant_input(1), 22, 100);
+    let mut y = grant_input(2);
+    y.replaces = vec![id(1)];
+    let (y, yp) = grant(y, 10, 15);
+    let x_bytes = signed(&x, Some(&xp), &signer, &secret);
+    let y_bytes = signed(&y, Some(&yp), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &x_bytes, 22, &book, &reports).await,
+        applied()
+    );
+    let invalid = signed(&y, Some(&yp), &signer, &key(4));
+    assert_eq!(
+        deliver(&guard, &store, &invalid, 22, &book, &reports)
+            .await
+            .reason,
+        reason("signature_invalid")
+    );
+    assert_eq!(
+        deliver(&guard, &store, &y_bytes, 22, &empty, &reports)
+            .await
+            .reason,
+        reason("signer_unknown")
+    );
+    fleet(&store, FLEET_B);
+    assert_eq!(
+        guard
+            .deliver(&store, &y_bytes, || 23, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("fleet_mismatch")
+    );
+    fleet(&store, FLEET);
+    assert_eq!(
+        deliver(&guard, &store, &y_bytes, 24, &book, &reports)
+            .await
+            .reason,
+        reason("window_ended")
+    );
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&x))
+            .unwrap()
+            .unwrap()
+            .answer
+            .reason,
+        reason("cancelled")
+    );
+    assert!(reports
+        .sent()
+        .iter()
+        .any(|r| r.key == record_key(&x) && r.answer.state == State::Removed));
+    let (other, other_payload) = grant(grant_input(2), 25, 30);
+    let other = signed(&other, Some(&other_payload), &signer, &secret);
+    assert_eq!(
+        guard
+            .deliver(&store, &other, || 26, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("record_conflict")
+    );
+    drop(store);
+    let store = reopen(&storage);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    assert_eq!(
+        guard
+            .deliver(&store, &y_bytes, || 26, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("window_ended")
+    );
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.removals(FLEET))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut descendant = grant_input(3);
+    descendant.replaces = vec![id(1)];
+    let (descendant, payload) = grant(descendant, 26, 100);
+    let descendant = signed(&descendant, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &descendant, 26, &book, &reports).await,
+        applied()
+    );
+    let (late_empty, payload) = grant(grant_input(4), 10, 15);
+    let late_empty = signed(&late_empty, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &late_empty, 26, &book, &reports)
+            .await
+            .reason,
+        reason("window_ended")
+    );
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.reserved_digest(&id(4)))
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn reservation_deletes_other_held_digest_and_its_signing_authority() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let unregistered = key(4);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &calls,
+    };
+    let phantom = revoke(1, 21, vec![cancel(4)]);
+    let real = revoke(1, 20, vec![cancel(2)]);
+    let phantom_bytes = signed(&phantom, None, &device(&unregistered), &secret);
+    let genuine = signed(&real, None, &device(&secret), &secret);
+    assert_eq!(
+        deliver(&guard, &store, &phantom_bytes, 21, &book, &reports)
+            .await
+            .reason,
+        reason("signer_unknown")
+    );
+    let old_report = result(&reports.sent()[0], FLEET);
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &old_report, || ())
+            .unwrap(),
+        Ok(())
+    );
+    assert_eq!(
+        deliver(&guard, &store, &genuine, 21, &book, &reports).await,
+        applied()
+    );
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &old_report, || ())
+            .unwrap(),
+        Err("result_not_reported")
+    );
+    assert_eq!(
+        guard
+            .deliver(
+                &store,
+                &phantom_bytes,
+                || 21,
+                unexpected_keybook(),
+                &reports
+            )
+            .await
+            .unwrap()
+            .reason,
+        reason("record_conflict")
+    );
+    assert!(store
+        .fleet_held_record(&record_key(&phantom))
+        .unwrap()
+        .is_none());
+    assert_eq!(reports.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn subject_cancel_only_removes_grants_issued_before_it_in_both_delivery_orders() {
+    for grant_first in [false, true] {
+        let (_dir, _, store) = rig();
+        fleet(&store, FLEET);
+        app(&store, "demo", "20418", Some(AGENT));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let secret = key(3);
+        let signer = device(&secret);
+        let book = Book {
+            keys: vec![public(&secret, None)],
+            calls: &Cell::new(0),
+        };
+        let (old, payload) = grant(grant_input(1), 10, 100);
+        let grant_bytes = signed(&old, Some(&payload), &signer, &secret);
+        let revoke = revoke(
+            2,
+            20,
+            vec![Cancel::Subject {
+                subject: "bot:github_app:20418".into(),
+                row_key: None,
+                action_id: None,
+            }],
+        );
+        let revoke = signed(&revoke, None, &signer, &secret);
+        if grant_first {
+            assert_eq!(
+                deliver(&guard, &store, &grant_bytes, 30, &book, &reports).await,
+                applied()
+            );
+            assert_eq!(
+                deliver(&guard, &store, &revoke, 30, &book, &reports).await,
+                applied()
+            );
+        } else {
+            assert_eq!(
+                deliver(&guard, &store, &revoke, 30, &book, &reports).await,
+                applied()
+            );
+            assert_eq!(
+                deliver(&guard, &store, &grant_bytes, 30, &book, &reports)
+                    .await
+                    .reason,
+                reason("cancelled")
+            );
+        }
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&old))
+                .unwrap()
+                .unwrap()
+                .answer
+                .reason,
+            reason("cancelled")
+        );
+        assert!(reports
+            .sent()
+            .iter()
+            .any(|r| r.key == record_key(&old) && r.answer.state == State::Removed));
+        for issued in [20, 21] {
+            let (new, payload) = grant(grant_input(issued), issued.into(), 100);
+            let new = signed(&new, Some(&payload), &signer, &secret);
+            assert_eq!(
+                deliver(&guard, &store, &new, 30, &book, &reports).await,
+                applied()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn accepted_not_in_effect_still_replaces_and_replacement_order_is_stable() {
+    for order in [[2, 3], [3, 2]] {
+        let (_dir, storage, store) = rig();
+        fleet(&store, FLEET);
+        app(&store, "demo", "20418", Some(AGENT));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let secret = key(3);
+        let signer = device(&secret);
+        let calls = Cell::new(0);
+        let book = Book {
+            keys: vec![public(&secret, None)],
+            calls: &calls,
+        };
+        let (x, payload) = grant(grant_input(1), 10, 100);
+        let x_bytes = signed(&x, Some(&payload), &signer, &secret);
+        assert_eq!(
+            deliver(&guard, &store, &x_bytes, 20, &book, &reports).await,
+            applied()
+        );
+        for n in order {
+            let mut input = grant_input(n);
+            input.replaces = vec![id(1)];
+            input.rows[0].subject.id = "github_app:999".into();
+            let (r, payload) = grant(input, 15, 100);
+            let bytes = signed(&r, Some(&payload), &signer, &secret);
+            assert_eq!(
+                deliver(&guard, &store, &bytes, 20, &book, &reports)
+                    .await
+                    .reason,
+                reason("subject_unknown")
+            );
+            assert_eq!(
+                store
+                    .fleet_held_record(&record_key(&r))
+                    .unwrap()
+                    .unwrap()
+                    .phase,
+                RecordPhase::Accepted
+            );
+        }
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&x))
+                .unwrap()
+                .unwrap()
+                .answer
+                .superseded_by,
+            Some(id(2))
+        );
+        drop(store);
+        let store = reopen(&storage);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let restarted_reports = Reports::default();
+        let usable = guard
+            .recheck(
+                &store,
+                || 30,
+                Recheck::Startup,
+                unexpected_keybook(),
+                &restarted_reports,
+            )
+            .await
+            .unwrap();
+        assert!(usable.0.is_empty());
+        assert_eq!(
+            restarted_reports
+                .sent()
+                .iter()
+                .find(|r| r.key == record_key(&x))
+                .unwrap()
+                .answer
+                .superseded_by,
+            Some(id(2))
+        );
+        assert_eq!(calls.get(), 3);
+    }
+}
+
+#[tokio::test]
+async fn accepted_revoke_replays_off_fleet_and_reports_unconditionally_on_startup_or_adoption() {
+    let (_dir, storage, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, Some(15))],
+        calls: &calls,
+    };
+    let reports = Reports::default();
+    let record = revoke(1, 10, vec![cancel(2)]);
+    let bytes = signed(&record, None, &device(&secret), &secret);
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 20, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("no_current_fleet")
+    );
+    assert!(reports.sent().is_empty());
+    assert_eq!(guard.records_held(&store, 20).unwrap().len(), 1);
+    fleet(&store, FLEET);
+    guard
+        .recheck(&store, || 21, Recheck::Adopted, ready(Some(book)), &reports)
+        .await
+        .unwrap();
+    let signed_result = result(&reports.sent()[0], FLEET);
+    assert_eq!(signed_result.state, State::Applied);
+    assert_eq!(reports.sent()[0].seq, 1);
+    fleet(&store, FLEET_B);
+    guard
+        .recheck(
+            &store,
+            || 22,
+            Recheck::Adopted,
+            unexpected_keybook(),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 22, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("fleet_mismatch")
+    );
+    assert_eq!(reports.sent().len(), 1);
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &signed_result, || ())
+            .unwrap(),
+        Err("fleet_mismatch")
+    );
+    assert_eq!(
+        guard
+            .with_reported_result(
+                &store,
+                &ResultRecord {
+                    fleet_id: FLEET_B.into(),
+                    ..signed_result.clone()
+                },
+                || ()
+            )
+            .unwrap(),
+        Err("result_not_reported")
+    );
+    fleet(&store, "");
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 23, unexpected_keybook(), &reports)
+            .await
+            .unwrap()
+            .reason,
+        reason("no_current_fleet")
+    );
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &signed_result, || ())
+            .unwrap(),
+        Err("no_current_fleet")
+    );
+    fleet(&store, FLEET_B);
+    drop(store);
+    let store = reopen(&storage);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    guard
+        .recheck(
+            &store,
+            || 24,
+            Recheck::Startup,
+            unexpected_keybook(),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert!(reports.sent().is_empty());
+    fleet(&store, FLEET);
+    for now in [25, 26] {
+        guard
+            .recheck(
+                &store,
+                || now,
+                Recheck::Adopted,
+                unexpected_keybook(),
+                &reports,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reports.sent().iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &signed_result, || ())
+            .unwrap(),
+        Ok(())
+    );
+    let restarted = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    restarted
+        .recheck(
+            &store,
+            || 27,
+            Recheck::Startup,
+            unexpected_keybook(),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reports.sent().iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test]
+async fn report_commit_and_enqueue_share_sign_lock_and_ignore_old_completions() {
+    struct InspectEnqueue<'a> {
+        guard: &'a FleetRecordGuard,
+        store: &'a EncryptedStore,
+        reports: &'a Reports,
+    }
+
+    impl ReportSink for InspectEnqueue<'_> {
+        fn enqueue(&self, report: FleetReport) {
+            let held = self.store.fleet_held_record(&report.key).unwrap().unwrap();
+            assert_eq!(held.last_reported.unwrap().answer, report.answer);
+            assert!(matches!(
+                self.guard.dispatch.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            self.reports.enqueue(report);
+        }
+    }
+
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let sink = InspectEnqueue {
+        guard: &guard,
+        store: &store,
+        reports: &reports,
+    };
+    let secret = key(3);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &calls,
+    };
+    let mut input = grant_input(1);
+    input.expires_at_ms = Some(30);
+    let (record, payload) = grant(input, 10, 25);
+    let bytes = signed(&record, Some(&payload), &device(&secret), &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &book, &sink).await,
+        applied()
+    );
+    let first = reports.sent()[0].clone();
+    assert_eq!(
+        guard.recheck_work(&store, 20).unwrap().next_deadline_ms,
+        Some(30)
+    );
+    guard
+        .recheck(
+            &store,
+            || 30,
+            Recheck::LocalChange,
+            unexpected_keybook(),
+            &sink,
+        )
+        .await
+        .unwrap();
+    let second = reports.sent()[1].clone();
+    assert_eq!(second.answer.state, State::Expired);
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &result(&second, FLEET), || ())
+            .unwrap(),
+        Ok(())
+    );
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &result(&first, FLEET), || ())
+            .unwrap(),
+        Err("result_not_reported")
+    );
+    guard
+        .report_completed(&first.key, first.seq, false)
+        .unwrap();
+    guard
+        .recheck(&store, || 31, Recheck::Retry, unexpected_keybook(), &sink)
+        .await
+        .unwrap();
+    assert_eq!(reports.sent().len(), 2);
+    guard
+        .report_completed(&second.key, second.seq, false)
+        .unwrap();
+    assert!(guard.recheck_work(&store, 31).unwrap().retry);
+    guard
+        .recheck(&store, || 31, Recheck::Retry, unexpected_keybook(), &sink)
+        .await
+        .unwrap();
+    let retried = reports.sent()[2].clone();
+    assert_eq!(retried.answer, second.answer);
+    assert!(retried.seq > second.seq);
+    guard
+        .report_completed(&second.key, second.seq, true)
+        .unwrap();
+    assert_eq!(
+        guard
+            .with_reported_result(&store, &result(&second, FLEET), || ())
+            .unwrap(),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn supported_actions_enter_effect_per_action_and_new_mismatch_is_permanent() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let mut guard = FleetRecordGuard::new(MACHINE.into());
+    let v1_only = Box::leak(Box::new(Vocabulary::new(&[V1])));
+    guard.vocabulary = v1_only;
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &calls,
+    };
+    let mut original = grant_input(1);
+    let mut extra = action("github.actions.job_log", "v1.1");
+    extra.label = "wrong label".into();
+    original.rows[0].actions = vec![action("github.actions.job.get", "v1"), extra];
+    let (record, payload) = grant(original, 10, 100);
+    let bytes = signed(&record, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &book, &reports).await,
+        applied()
+    );
+    let usable = guard
+        .recheck(
+            &store,
+            || 21,
+            Recheck::LocalChange,
+            unexpected_keybook(),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        usable
+            .0
+            .values()
+            .next()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["github.actions.job.get"]
+    );
+    guard.vocabulary = &DEFAULT_GITHUB_VOCABULARY;
+    assert!(guard
+        .recheck(
+            &store,
+            || 22,
+            Recheck::LocalChange,
+            unexpected_keybook(),
+            &reports
+        )
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .answer
+            .reason,
+        reason("display_mismatch")
+    );
+    guard.vocabulary = v1_only;
+    assert!(guard
+        .recheck(
+            &store,
+            || 23,
+            Recheck::LocalChange,
+            unexpected_keybook(),
+            &reports
+        )
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Accepted
+    );
+}
+
+#[tokio::test]
+async fn cancellation_narrows_by_row_and_action_and_prioritizes_suspended_survivor() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let mut input = grant_input(1);
+    input.rows[0]
+        .actions
+        .push(action("github.actions.job.get", "v1"));
+    let mut suspended = input.rows[0].clone();
+    suspended.subject.id = "github_app:999".into();
+    input.rows.push(suspended);
+    let row_key = "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";
+    let (record, payload) = grant(input, 10, 100);
+    let bytes = signed(&record, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &book, &reports).await,
+        applied()
+    );
+    let removal = |n, action_id: Option<&str>, row_key: &str| {
+        signed(
+            &revoke(
+                n,
+                21,
+                vec![Cancel::Grant {
+                    grant_id: id(1),
+                    row_key: Some(row_key.into()),
+                    action_id: action_id.map(str::to_owned),
+                }],
+            ),
+            None,
+            &signer,
+            &secret,
+        )
+    };
+    for (n, action_id, expected) in [
+        (2, "github.actions.job.get", None),
+        (3, "github.actions.job_log", reason("subject_unknown")),
+    ] {
+        assert_eq!(
+            deliver(
+                &guard,
+                &store,
+                &removal(n, Some(action_id), row_key),
+                22,
+                &book,
+                &reports
+            )
+            .await,
+            applied()
+        );
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&record))
+                .unwrap()
+                .unwrap()
+                .answer
+                .reason,
+            expected
+        );
+    }
+    let last = removal(
+        4,
+        None,
+        "agent:agent_example_a|bot:github_app:999|repository:github:example-org/demo",
+    );
+    assert_eq!(
+        deliver(&guard, &store, &last, 22, &book, &reports).await,
+        applied()
+    );
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .answer
+            .reason,
+        reason("cancelled")
+    );
+}
+
+#[tokio::test]
+async fn app_resolution_uses_active_numeric_id_not_slug_and_rechecks_attestation() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "20418", "9", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let (record, payload) = grant(grant_input(1), 10, 100);
+    let bytes = signed(&record, Some(&payload), &device(&secret), &secret);
+    let calls = Cell::new(0);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &calls,
+    };
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &book, &reports)
+            .await
+            .reason,
+        reason("subject_unknown")
+    );
+    app(&store, "demo", "20418", None);
+    let replay = || guard.deliver(&store, &bytes, || 23, unexpected_keybook(), &reports);
+    assert_eq!(replay().await.unwrap().reason, reason("holder_not_bound"));
+    app(&store, "20418", "9", None);
+    app(&store, "demo", "20418", Some(AGENT));
+    assert_eq!(replay().await.unwrap(), applied());
+    app(&store, "duplicate", "20418", None);
+    assert_eq!(replay().await.unwrap().reason, reason("subject_unknown"));
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+        "UPDATE credentials SET state = 'retired' WHERE credential_id = 'github_app:duplicate'", [],
+    )
+        })
+        .unwrap();
+    assert_eq!(replay().await.unwrap(), applied());
+    app(&store, "demo", "20418", Some("agent_other"));
+    assert_eq!(replay().await.unwrap().reason, reason("holder_not_bound"));
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test]
+async fn deadline_is_checked_after_the_lazy_snapshot_returns() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let (record, payload) = grant(grant_input(1), 10, 20);
+    let bytes = signed(&record, Some(&payload), &device(&secret), &secret);
+    let now = Cell::new(20);
+    let calls = Cell::new(0);
+    let reply = guard
+        .deliver(
+            &store,
+            &bytes,
+            || now.get(),
+            async {
+                assert!(guard.dispatch.try_lock().is_ok());
+                now.set(21);
+                Some(Book {
+                    keys: vec![public(&secret, None)],
+                    calls: &calls,
+                })
+            },
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.reason, reason("window_ended"));
+    assert_eq!(calls.get(), 1);
+}

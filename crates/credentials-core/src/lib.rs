@@ -39,6 +39,7 @@ pub mod enrollment;
 pub use claustrum_model::envelope;
 pub mod federation;
 pub mod fleet;
+pub mod fleet_record_guard;
 pub use claustrum_model::fusiform_providers;
 pub mod gateway;
 pub mod gh_manifest;

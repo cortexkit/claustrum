@@ -1,0 +1,359 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
+use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal, Signer};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use super::{answer, applied, vocabulary_support, Vocabulary};
+use crate::agent_policy::github_vocabulary::GithubActionSupport;
+use crate::store::fleet_records::{
+    AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
+    RecordPhase, StoredAction,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    record: &'a RawValue,
+    #[serde(borrow, default, deserialize_with = "present")]
+    signer: Option<&'a RawValue>,
+    signature: String,
+    #[serde(borrow, default, deserialize_with = "present")]
+    payload: Option<&'a RawValue>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(d).map(Some)
+}
+
+pub(super) struct Delivery {
+    pub header: RecordHeader,
+    record: Record,
+    signer: Option<Signer>,
+    payload: Option<Vec<u8>>,
+}
+
+impl Delivery {
+    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+        const BAD: &str = "record_undecodable";
+        // The verifier's decoder is private. Bound the preliminary parse by its
+        // envelope limit and delegate canonical record validation to Record::decode.
+        const MAX_CONTAINER: usize = 16 * 1024 + (64_usize * 1024 * 4).div_ceil(3) + 1_024;
+        if bytes.len() > MAX_CONTAINER {
+            return Err(BAD);
+        }
+        let envelope: Envelope<'_> = serde_json::from_slice(bytes).map_err(|_| BAD)?;
+        let raw = envelope.record.get().as_bytes();
+        let record = Record::decode(raw).map_err(|error| match error {
+            Refusal::KindUnexpected => "kind_invalid",
+            _ => BAD,
+        })?;
+        let signer: Option<Signer> = envelope
+            .signer
+            .map(|value| serde_json::from_str(value.get()))
+            .transpose()
+            .map_err(|_| BAD)?;
+        let signature = URL_SAFE_NO_PAD
+            .decode(&envelope.signature)
+            .map_err(|_| BAD)?;
+        let payload = envelope
+            .payload
+            .map(|value| {
+                let text: String = serde_json::from_str(value.get()).map_err(|_| BAD)?;
+                URL_SAFE_NO_PAD.decode(text).map_err(|_| BAD)
+            })
+            .transpose()?;
+        let (id, fleet_id, deliver_until_ms) = match &record {
+            Record::Grant(g) => (&g.id, &g.fleet_id, Some(g.deliver_until_ms)),
+            Record::Revoke(r) => (&r.id, &r.fleet_id, None),
+            Record::Setting(s) => (&s.id, &s.fleet_id, None),
+            Record::Result(r)
+                if signer.is_none() && payload.is_none() && envelope.signature.len() <= 512 =>
+            {
+                (&r.record_id, &r.fleet_id, None)
+            }
+            _ => return Err(BAD),
+        };
+        if !matches!(record, Record::Result(_)) {
+            // This checks the pinned crate's signer form, signature length and payload
+            // slot bounds without reading a KeyBook or authenticating the container.
+            records::encode_container(
+                &record,
+                signer.as_ref().ok_or(BAD)?,
+                &signature,
+                payload.as_deref(),
+            )
+            .map_err(|_| BAD)?;
+        }
+        Ok(Self {
+            header: RecordHeader {
+                key: RecordKey {
+                    id: id.clone(),
+                    digest: records::fingerprint(raw),
+                },
+                kind: record.kind(),
+                fleet_id: fleet_id.clone(),
+                deliver_until_ms,
+            },
+            record,
+            signer,
+            payload,
+        })
+    }
+
+    pub fn stage_one(
+        &self,
+        machine: &str,
+        vocabulary: &Vocabulary,
+    ) -> Result<Option<GrantPayload>, &'static str> {
+        let (issuer, computers) = match &self.record {
+            Record::Grant(g) => (&g.issuer, &g.computers),
+            Record::Revoke(r) => (&r.issuer, &r.computers),
+            _ => return Err("kind_invalid"),
+        };
+        if issuer != "claustrum" {
+            return Err("issuer_invalid");
+        }
+        if let Computers::Listed(ids) = computers {
+            if !ids.iter().any(|id| id == machine) {
+                return Err("wrong_computer");
+            }
+        }
+        let Record::Grant(grant) = &self.record else {
+            return Ok(None);
+        };
+        if !matches!(self.signer, Some(Signer::Device { .. })) {
+            return Err("signer_kind_invalid");
+        }
+        // A fleet-scoped grant is never accepted. GrantPayload requires a listed scope.
+        let Computers::Listed(computers) = computers else {
+            return Err("grant_fleet_scope");
+        };
+        let payload = GrantPayload::decode(
+            self.payload.as_deref().ok_or("payload_mismatch")?,
+            RecordFacts {
+                id: &grant.id,
+                computers,
+                payload_digest: &grant.payload_digest,
+                issued_at_ms: grant.issued_at_ms as i64,
+            },
+        )
+        .map_err(|_| "payload_mismatch")?;
+        if payload.issuer() != grant.issuer {
+            return Err("payload_mismatch");
+        }
+        if payload.rows().iter().any(|row| {
+            row.subject().kind != SubjectKind::Bot || app_id(&row.subject().id).is_none()
+        }) {
+            return Err("subject_invalid");
+        }
+        if payload.rows().iter().any(|row| {
+            row.resource()
+                .is_none_or(|resource| resource.kind != ResourceKind::Repository)
+        }) {
+            return Err("resource_invalid");
+        }
+        if payload.decision() == Decision::KeepExisting {
+            return Err("keep_existing_not_covered");
+        }
+        if payload
+            .rows()
+            .iter()
+            .flat_map(|row| row.actions())
+            .any(|a| {
+                vocabulary.check_display(&a.id, &a.definition_digest, &a.label, a.effect.as_str())
+                    == GithubActionSupport::DisplayMismatch
+            })
+        {
+            return Err("display_mismatch");
+        }
+        Ok(Some(payload))
+    }
+}
+
+pub(super) fn app_id(subject: &str) -> Option<&str> {
+    let id = subject.strip_prefix("github_app:")?;
+    (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|c| c.is_ascii_digit())).then_some(id)
+}
+
+pub(super) fn settle_held(
+    tx: &FleetRecordTransaction<'_, '_>,
+    key: &RecordKey,
+    env: &super::Evaluation<'_>,
+    delivered: Option<&str>,
+) -> rusqlite::Result<Option<RecordAnswer>> {
+    let mut earliest = None;
+    let mut bad_delivery = false;
+    let mut verified_candidate = None;
+    let mut final_candidate = None;
+    for container in tx.containers(key)? {
+        let record =
+            Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let payload = match record.stage_one(env.machine, env.vocabulary) {
+            Ok(payload) => payload,
+            Err("display_mismatch") => {
+                let refusal = answer("display_mismatch");
+                tx.finalize(key, &container.hash, &refusal)?;
+                return Ok(Some(refusal));
+            }
+            Err(_) => return Err(rusqlite::Error::InvalidQuery),
+        };
+        let waiting = if env.fleet.is_empty() {
+            "no_current_fleet"
+        } else if record.header.fleet_id != env.fleet {
+            "fleet_mismatch"
+        } else if let Some(keys) = env.keys {
+            let late = record
+                .header
+                .deliver_until_ms
+                .is_some_and(|end| env.now > end);
+            let result = records::verify(
+                &container.bytes,
+                &records::Context {
+                    expected_kinds: &[Kind::Grant, Kind::Revoke],
+                    fleet_id: env.fleet,
+                    machine_id: env.machine,
+                    now_ms: env.now,
+                    keys,
+                    first_apply: record.header.kind == Kind::Grant && !late,
+                },
+            );
+            match result {
+                Ok(verified) => {
+                    verified_candidate.get_or_insert((
+                        container.hash,
+                        record.header,
+                        verified,
+                        payload,
+                        late,
+                    ));
+                    continue;
+                }
+                Err(Refusal::SignatureInvalid) => {
+                    tx.drop_invalid_signature(key, &container.hash)?;
+                    bad_delivery |= delivered == Some(container.hash.as_str());
+                    continue;
+                }
+                Err(Refusal::SignerRemoved) => "signer_removed",
+                Err(Refusal::SignerUnknown) => "signer_unknown",
+                Err(error @ (Refusal::IssuedInFuture | Refusal::WindowTooLong)) => {
+                    // These checks occur only after a successful signature check.
+                    final_candidate.get_or_insert((container.hash, answer(error.code())));
+                    continue;
+                }
+                Err(_) => return Err(rusqlite::Error::InvalidQuery),
+            }
+        } else {
+            "keybook_unavailable"
+        };
+        earliest.get_or_insert_with(|| answer(waiting));
+    }
+    let current = if let Some((hash, header, verified, payload, late)) = verified_candidate {
+        // For a late grant the verifier ran without its early window check,
+        // so signature, time sanity and detached payload all passed first.
+        let settled = if late {
+            answer("window_ended")
+        } else {
+            applied()
+        };
+        let changed = match (verified.record, payload) {
+            (Record::Grant(g), Some(payload)) => {
+                let grant = accepted_grant(&header, g, payload, env)?;
+                if late {
+                    tx.end_grant_window(&grant, &hash, &verified.signer)?
+                } else {
+                    tx.accept_grant(&grant, &hash, &settled)?
+                }
+            }
+            (Record::Revoke(revoke), None) => {
+                tx.accept_revoke(&revoke, &key.digest, &hash, &verified.signer, &settled)?
+            }
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        if !changed {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Some(settled)
+    } else if let Some((hash, refusal)) = final_candidate {
+        tx.finalize(key, &hash, &refusal)?;
+        Some(refusal)
+    } else if let Some(current) = earliest {
+        tx.update_answer(key, &current)?;
+        Some(current)
+    } else {
+        None
+    };
+    Ok(if bad_delivery {
+        Some(answer("signature_invalid"))
+    } else {
+        current
+    })
+}
+
+fn accepted_grant(
+    header: &RecordHeader,
+    grant: records::Grant,
+    payload: GrantPayload,
+    env: &super::Evaluation<'_>,
+) -> rusqlite::Result<AcceptedGrant> {
+    let rows = payload
+        .rows()
+        .iter()
+        .map(|row| {
+            let actions = row
+                .actions()
+                .iter()
+                .map(|a| {
+                    let mut action = StoredAction {
+                        id: a.id.clone(),
+                        definition_digest: a.definition_digest.clone(),
+                        label: a.label.clone(),
+                        effect: a.effect.as_str().into(),
+                        checked: false,
+                    };
+                    action.checked =
+                        vocabulary_support(env.vocabulary, &action) == GithubActionSupport::Matched;
+                    action
+                })
+                .collect();
+            let encode_error = |e| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+            Ok(GrantRow {
+                row_key: row.row_key().into(),
+                actions,
+                holder: serde_json::to_value(row.holder()).map_err(encode_error)?,
+                subject: serde_json::to_value(row.subject()).map_err(encode_error)?,
+                resource: serde_json::to_value(row.resource()).map_err(encode_error)?,
+            })
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(AcceptedGrant {
+        key: header.key.clone(),
+        issuer: grant.issuer,
+        fleet_id: grant.fleet_id,
+        computers: grant.computers,
+        issued_at_ms: grant.issued_at_ms,
+        deliver_until_ms: grant.deliver_until_ms,
+        expires_at_ms: payload.expires_at_ms().map(|ms| ms as u64),
+        replaces: payload.replaces().to_vec(),
+        accepted_at_ms: env.now,
+        display_mismatch: false,
+        rows,
+    })
+}
+
+pub(super) fn replay(
+    tx: &FleetRecordTransaction<'_, '_>,
+    key: &RecordKey,
+) -> rusqlite::Result<Option<RecordAnswer>> {
+    if tx
+        .reserved_digest(&key.id)?
+        .is_some_and(|digest| digest != key.digest)
+    {
+        return Ok(Some(answer("record_conflict")));
+    }
+    Ok(tx
+        .held(key)?
+        .filter(|held| held.phase != RecordPhase::Held)
+        .map(|held| held.answer))
+}

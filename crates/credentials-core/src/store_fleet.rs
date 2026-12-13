@@ -17,7 +17,7 @@ struct EpochRow {
 }
 redacted_debug!(EpochRow);
 
-const CURRENT_FLEET_SETTING: &str = "fleet.current";
+pub(super) const CURRENT_FLEET_SETTING: &str = "fleet.current";
 const UNNAMED_NAMED_SETTING: &str = "fleet.unnamed_named";
 
 fn read_fleet_setting(

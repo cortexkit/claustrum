@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::LazyLock;
 
-use cingulate_grant::{Action, Effect};
+#[cfg(test)]
+use cingulate_grant::Action;
+use cingulate_grant::Effect;
 use serde::Serialize;
 
 use super::{
@@ -49,7 +51,6 @@ pub(crate) struct CarriedGithubVocabulary {
 pub(crate) static DEFAULT_GITHUB_VOCABULARY: LazyLock<CarriedGithubVocabulary> =
     LazyLock::new(CarriedGithubVocabulary::default);
 
-#[allow(dead_code, reason = "used by the fleet grant guard once wired")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GithubActionSupport {
     Unknown,
@@ -116,13 +117,26 @@ impl CarriedGithubVocabulary {
             .is_some_and(|action| action.definition.contains(kind))
     }
 
-    #[allow(dead_code, reason = "used by the fleet grant guard once wired")]
+    #[cfg(test)]
     pub(crate) fn check_action(&self, action: &Action) -> GithubActionSupport {
-        match self.find(&action.id, &action.definition_digest) {
+        self.check_display(
+            &action.id,
+            &action.definition_digest,
+            &action.label,
+            action.effect.as_str(),
+        )
+    }
+
+    pub(crate) fn check_display(
+        &self,
+        id: &str,
+        digest: &str,
+        label: &str,
+        effect: &str,
+    ) -> GithubActionSupport {
+        match self.find(id, digest) {
             None => GithubActionSupport::Unknown,
-            Some(entry) if entry.matches_display(&action.label, action.effect.as_str()) => {
-                GithubActionSupport::Matched
-            }
+            Some(entry) if entry.matches_display(label, effect) => GithubActionSupport::Matched,
             Some(_) => GithubActionSupport::DisplayMismatch,
         }
     }

@@ -1,0 +1,400 @@
+//! Dormant fleet-record evaluation. The carrier supplies snapshots and queues
+//! reports; this module does not expose a wire operation or grant permissions.
+
+use std::{
+    future::Future,
+    sync::{Mutex, MutexGuard},
+};
+
+use cortexkit_fleet_records::{
+    result::{ResultRecord, State},
+    EffectiveSet, KeyBook,
+};
+
+use crate::agent_policy::github_vocabulary::{
+    CarriedGithubVocabulary as Vocabulary, GithubActionSupport, DEFAULT_GITHUB_VOCABULARY,
+};
+use crate::store::fleet_records::{
+    FleetRecordTransaction, HeldRecord, HoldOutcome, RecordAnswer, RecordKey, RecordPhase,
+    StoredAction,
+};
+use crate::{EncryptedStore, StoreOpError};
+
+mod delivery;
+mod dispatch;
+mod effect;
+
+#[cfg(test)]
+mod tests;
+
+pub struct FleetRecordGuard {
+    machine: String,
+    dispatch: Mutex<dispatch::Dispatch>,
+    vocabulary: &'static Vocabulary,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FleetReport {
+    pub key: RecordKey,
+    pub answer: RecordAnswer,
+    pub seq: u64,
+}
+
+pub trait ReportSink: Sync {
+    /// Take ownership of the report before returning. The handoff cannot fail or
+    /// wait for transport. The carrier calls `report_completed` later, outside
+    /// the handoff, with the outcome of the transport call.
+    fn enqueue(&self, report: FleetReport);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recheck {
+    LocalChange,
+    Startup,
+    Adopted,
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecheckWork {
+    pub retry: bool,
+    pub next_deadline_ms: Option<u64>,
+}
+
+struct Evaluation<'a> {
+    machine: &'a str,
+    fleet: &'a str,
+    now: u64,
+    keys: Option<&'a dyn KeyBook>,
+    vocabulary: &'a Vocabulary,
+}
+
+enum Step<T> {
+    NeedKeys,
+    Done(T, Option<dispatch::Batch>),
+}
+
+impl FleetRecordGuard {
+    pub fn new(machine: String) -> Self {
+        Self {
+            machine,
+            dispatch: Mutex::default(),
+            vocabulary: &DEFAULT_GITHUB_VOCABULARY,
+        }
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, dispatch::Dispatch>, StoreOpError> {
+        self.dispatch
+            .lock()
+            .map_err(|_| StoreOpError::Store("fleet record report lock poisoned".into()))
+    }
+
+    /// The `read_keys` future is polled only if a container passes the cheap checks.
+    /// `None` means the required read failed. No guard lock is held during the read.
+    pub async fn deliver<K: KeyBook>(
+        &self,
+        store: &EncryptedStore,
+        bytes: &[u8],
+        now_ms: impl Fn() -> u64,
+        read_keys: impl Future<Output = Option<K>>,
+        sink: &dyn ReportSink,
+    ) -> Result<RecordAnswer, StoreOpError> {
+        let incoming = match delivery::Delivery::decode(bytes) {
+            Ok(delivery) => delivery,
+            Err(code) => return Ok(answer(code)),
+        };
+        let run = |keys| {
+            self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
+                let key = &incoming.header.key;
+                if let Some(reply) = delivery::replay(tx, key)? {
+                    if tx
+                        .held(key)?
+                        .is_some_and(|row| row.phase == RecordPhase::Accepted)
+                    {
+                        effect::accepted_answers(tx, env)?;
+                        let reply = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer;
+                        return Ok(Step::Done(
+                            reply,
+                            Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                        ));
+                    }
+                    return Ok(Step::Done(reply, None));
+                }
+                if let Err(code) = incoming.stage_one(env.machine, env.vocabulary) {
+                    let reply = answer(code);
+                    if code == "display_mismatch" {
+                        if let Some(held) = tx.containers(key)?.first() {
+                            tx.finalize(key, &held.hash, &reply)?;
+                            return Ok(Step::Done(
+                                reply,
+                                Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                            ));
+                        }
+                    }
+                    return Ok(Step::Done(reply, None));
+                }
+                let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
+                if gate.is_none() && !loaded {
+                    return Ok(Step::NeedKeys);
+                }
+                let HoldOutcome::Held { container_hash } = tx.hold(
+                    &incoming.header,
+                    bytes,
+                    &answer(gate.unwrap_or("keybook_unavailable")),
+                )?
+                else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                let reply = delivery::settle_held(tx, key, env, Some(&container_hash))?
+                    .ok_or(rusqlite::Error::InvalidQuery)?;
+                effect::accepted_answers(tx, env)?;
+                let reply = if reply.reason.as_deref() == Some("signature_invalid") {
+                    reply
+                } else {
+                    tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer
+                };
+                Ok(Step::Done(
+                    reply,
+                    Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                ))
+            })
+        };
+        if let Some(answer) = run(None)? {
+            return Ok(answer);
+        }
+        let keys = read_keys.await;
+        run(Some(keys.as_ref().map(|keys| keys as &dyn KeyBook)))?.ok_or_else(missing_key_attempt)
+    }
+
+    /// Re-evaluate persisted answers after a local change, a timer, startup,
+    /// or adoption of a fleet. The action set is diagnostic; it is not used to issue credentials.
+    pub async fn recheck<K: KeyBook>(
+        &self,
+        store: &EncryptedStore,
+        now_ms: impl Fn() -> u64,
+        trigger: Recheck,
+        read_keys: impl Future<Output = Option<K>>,
+        sink: &dyn ReportSink,
+    ) -> Result<EffectiveSet, StoreOpError> {
+        let run = |keys| {
+            self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
+                let held = tx.held_records()?;
+                if !loaded && !env.fleet.is_empty() {
+                    for row in held.iter().filter(|row| {
+                        row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet
+                    }) {
+                        if let Some(container) = tx.containers(&row.header.key)?.first() {
+                            let record = delivery::Delivery::decode(&container.bytes)
+                                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                            if record.stage_one(env.machine, env.vocabulary).is_ok() {
+                                return Ok(Step::NeedKeys);
+                            }
+                        }
+                    }
+                }
+                for row in held
+                    .into_iter()
+                    .filter(|row| row.phase == RecordPhase::Held)
+                {
+                    if delivery::replay(tx, &row.header.key)?.is_none() {
+                        delivery::settle_held(tx, &row.header.key, env, None)?;
+                    }
+                }
+                let effective = effect::accepted_answers(tx, env)?;
+                Ok(Step::Done(
+                    effective,
+                    Some(dispatch.plan(tx, env.fleet, trigger)?),
+                ))
+            })
+        };
+        if let Some(effective) = run(None)? {
+            return Ok(effective);
+        }
+        let keys = read_keys.await;
+        run(Some(keys.as_ref().map(|keys| keys as &dyn KeyBook)))?.ok_or_else(missing_key_attempt)
+    }
+
+    fn transact<T>(
+        &self,
+        store: &EncryptedStore,
+        sink: &dyn ReportSink,
+        now_ms: impl FnOnce() -> u64,
+        keys: Option<Option<&dyn KeyBook>>,
+        evaluate: impl FnOnce(
+            &FleetRecordTransaction<'_, '_>,
+            &Evaluation<'_>,
+            bool,
+            &dispatch::Dispatch,
+        ) -> rusqlite::Result<Step<T>>,
+    ) -> Result<Option<T>, StoreOpError> {
+        let mut dispatch = self.lock()?;
+        let step = store.with_fleet_record_transaction(|tx| {
+            evaluate(
+                tx,
+                &Evaluation {
+                    machine: &self.machine,
+                    fleet: &tx.current_fleet()?,
+                    now: now_ms(),
+                    keys: keys.flatten(),
+                    vocabulary: self.vocabulary,
+                },
+                keys.is_some(),
+                &dispatch,
+            )
+        })?;
+        match step {
+            Step::NeedKeys => Ok(None),
+            Step::Done(value, batch) => {
+                if let Some(batch) = batch {
+                    dispatch.send(batch, sink);
+                }
+                Ok(Some(value))
+            }
+        }
+    }
+
+    /// A carrier completion can schedule a retry, but can never alter the last
+    /// answer authorized for signing. Stale completions are ignored.
+    pub fn report_completed(
+        &self,
+        key: &RecordKey,
+        seq: u64,
+        delivered: bool,
+    ) -> Result<(), StoreOpError> {
+        self.lock()?.complete(key, seq, delivered);
+        Ok(())
+    }
+
+    /// Run the result authorization and the caller's signing action under the
+    /// same lock as report handoff. The signing action must not call the carrier.
+    pub fn with_reported_result<T>(
+        &self,
+        store: &EncryptedStore,
+        result: &ResultRecord,
+        sign: impl FnOnce() -> T,
+    ) -> Result<Result<T, &'static str>, StoreOpError> {
+        let _lock = self.lock()?;
+        let refusal = store.with_fleet_record_transaction(|tx| {
+            let fleet = tx.current_fleet()?;
+            if let Some(code) = effect::fleet_gate(&fleet, &result.fleet_id) {
+                return Ok(Some(code));
+            }
+            if self.machine != result.machine_id {
+                return Ok(Some("machine_mismatch"));
+            }
+            let key = RecordKey {
+                id: result.record_id.clone(),
+                digest: result.record_digest.clone(),
+            };
+            let matches = result.guard == "claustrum"
+                && tx.held(&key)?.is_some_and(|row| {
+                    row.header.fleet_id == fleet
+                        && row.last_reported.is_some_and(|report| {
+                            report.fleet_id.as_deref() == Some(fleet.as_str())
+                                && report.answer.state == result.state
+                                && report.answer.reason == result.reason
+                                && report.answer.superseded_by == result.superseded_by
+                        })
+                });
+            Ok((!matches).then_some("result_not_reported"))
+        })?;
+        Ok(refusal.map_or_else(|| Ok(sign()), Err))
+    }
+
+    pub fn records_held(
+        &self,
+        store: &EncryptedStore,
+        now_ms: u64,
+    ) -> Result<Vec<HeldRecord>, StoreOpError> {
+        let _lock = self.lock()?;
+        store.with_fleet_record_transaction(|tx| {
+            Ok(tx
+                .held_records()?
+                .into_iter()
+                .filter(|row| row.header.deliver_until_ms.is_none_or(|end| now_ms <= end))
+                .collect())
+        })
+    }
+
+    pub fn recheck_work(
+        &self,
+        store: &EncryptedStore,
+        now_ms: u64,
+    ) -> Result<RecheckWork, StoreOpError> {
+        let lock = self.lock()?;
+        store.with_fleet_record_transaction(|tx| {
+            let mut work = RecheckWork {
+                retry: lock.has_failed(),
+                next_deadline_ms: None,
+            };
+            let fleet = tx.current_fleet()?;
+            let mut deadline = |time| {
+                if time > now_ms {
+                    work.next_deadline_ms =
+                        Some(work.next_deadline_ms.map_or(time, |old| old.min(time)));
+                }
+            };
+            for row in tx
+                .held_records()?
+                .into_iter()
+                .filter(|row| row.phase == RecordPhase::Held)
+            {
+                work.retry |= matches!(
+                    row.answer.reason.as_deref(),
+                    Some("signer_unknown" | "signer_removed" | "keybook_unavailable")
+                );
+                if let Some(end) = row.header.deliver_until_ms {
+                    deadline(end.saturating_add(1));
+                }
+            }
+            for grant in tx.accepted_grants(&fleet)? {
+                if let Some(expiry) = grant.expires_at_ms {
+                    deadline(expiry);
+                }
+            }
+            Ok(work)
+        })
+    }
+}
+
+fn vocabulary_support(vocabulary: &Vocabulary, action: &StoredAction) -> GithubActionSupport {
+    vocabulary.check_display(
+        &action.id,
+        &action.definition_digest,
+        &action.label,
+        &action.effect,
+    )
+}
+
+fn missing_key_attempt() -> StoreOpError {
+    StoreOpError::Store("fleet record evaluation requested an already loaded KeyBook".into())
+}
+
+fn applied() -> RecordAnswer {
+    RecordAnswer {
+        state: State::Applied,
+        reason: None,
+        superseded_by: None,
+    }
+}
+
+fn answer(code: &str) -> RecordAnswer {
+    let state = match code {
+        "no_current_fleet"
+        | "fleet_mismatch"
+        | "keybook_unavailable"
+        | "signer_unknown"
+        | "vocabulary_unknown"
+        | "subject_unknown"
+        | "holder_not_bound" => State::Waiting,
+        "replaced" => State::Superseded,
+        "cancelled" => State::Removed,
+        "expired" => State::Expired,
+        _ => State::Refused,
+    };
+    RecordAnswer {
+        state,
+        reason: Some(code.into()),
+        superseded_by: None,
+    }
+}

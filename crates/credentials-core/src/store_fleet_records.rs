@@ -22,7 +22,7 @@ pub use keys::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKe
 #[path = "store_fleet_record_tests.rs"]
 mod tests;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct RecordKey {
     pub id: String,
     pub digest: String,
@@ -165,6 +165,42 @@ fn answer_json(answer: &RecordAnswer) -> rusqlite::Result<String> {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    #[cfg(test)]
+    pub(crate) fn test_execute(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> rusqlite::Result<usize> {
+        self.tx.execute(sql, params)
+    }
+
+    pub(crate) fn current_fleet(&self) -> rusqlite::Result<String> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [super::fleet_store::CURRENT_FLEET_SETTING],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn active_app_agent(
+        &self,
+        app_id: &str,
+    ) -> rusqlite::Result<Option<Option<String>>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT github_app_agent FROM credentials WHERE state = 'active' AND github_app_id = ?1",
+        )?;
+        let mut rows = stmt.query([app_id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let agent = row.get(0)?;
+        Ok(rows.next()?.is_none().then_some(agent))
+    }
+
     /// Ask before reading signing keys or checking a signature. A different digest
     /// conflicts; the reserved digest can replay its stored answer without verification.
     pub fn reserved_digest(&self, id: &str) -> rusqlite::Result<Option<String>> {
@@ -281,10 +317,19 @@ impl FleetRecordTransaction<'_, '_> {
         key: &RecordKey,
         report: &ReportedAnswer,
     ) -> rusqlite::Result<bool> {
+        self.note_projected_report(key, &report.answer, report)
+    }
+
+    pub(crate) fn note_projected_report(
+        &self,
+        key: &RecordKey,
+        current: &RecordAnswer,
+        report: &ReportedAnswer,
+    ) -> rusqlite::Result<bool> {
         Ok(self.tx.execute(
             "UPDATE fleet_held_records SET reported_answer = ?3, reported_fleet_id = ?4 \
-             WHERE record_id = ?1 AND record_digest = ?2 AND answer = ?3 AND (fleet_id = ?4 OR ?4 IS NULL)",
-            params![key.id, key.digest, answer_json(&report.answer)?, report.fleet_id],
+             WHERE record_id = ?1 AND record_digest = ?2 AND answer = ?5 AND (fleet_id = ?4 OR ?4 IS NULL)",
+            params![key.id, key.digest, answer_json(&report.answer)?, report.fleet_id, answer_json(current)?],
         )? != 0)
     }
 

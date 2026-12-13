@@ -137,6 +137,8 @@ impl FleetRecordTransaction<'_, '_> {
             return Ok(false);
         }
         if !grant.replaces.is_empty() {
+            // A direct target is removed even if its clock made it look newer.
+            // effective() applies the issued-before rule to its descendants.
             self.insert_removal(&RecordRemoval {
                 key: key.clone(),
                 fleet_id: grant.fleet_id.clone(),

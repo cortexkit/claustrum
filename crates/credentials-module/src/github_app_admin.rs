@@ -763,20 +763,14 @@ async fn record_entorhinal_identity(
     identity: &GithubIdentity,
     deadline: Instant,
 ) -> Result<(), &'static str> {
-    let call = |method, params| {
-        outbound.call(
-            "entorhinal-github-identity",
-            RouteCall {
-                target: management_surface("entorhinal"),
-                prelude: None,
-                request: json!({"method": method, "params": params}),
-            },
-            deadline.saturating_duration_since(Instant::now()),
-        )
-    };
-    let current = call("agent.github_identity", json!({"agent_id": agent}))
-        .await
-        .map_err(identity_route_error)?;
+    let current = call_entorhinal_identity(
+        outbound,
+        "agent.github_identity",
+        json!({"agent_id": agent}),
+        deadline,
+    )
+    .await
+    .map_err(identity_route_error)?;
     match decode_identity_reply(current).map_err(|_| "identity_unavailable")? {
         IdentityReply::Success(IdentitySnapshot {
             github_identity: Some(current),
@@ -798,18 +792,65 @@ async fn record_entorhinal_identity(
     }
     let request_key =
         credentials_core::oauth_login::generate_state().map_err(|_| "identity_unavailable")?;
-    let reply = call(
+    let reply = call_entorhinal_identity(
+        outbound,
         "agent.set_github_identity",
         json!({
             "agent_id": agent, "github_identity": identity, "request_key": request_key,
         }),
+        deadline,
     )
-    .await
-    .map_err(identity_route_error)?;
-    match reply.get("code").and_then(Value::as_str) {
-        Some(code) => Err(identity_refusal_code(code)),
-        None => Ok(()),
-    }
+    .await;
+    confirm_entorhinal_identity_write(reply, Some(identity))
+}
+
+async fn call_entorhinal_identity(
+    outbound: &OutboundClient,
+    method: &str,
+    params: Value,
+    deadline: Instant,
+) -> Result<Value, OutboundError> {
+    outbound
+        .call(
+            "entorhinal-github-identity",
+            RouteCall {
+                target: management_surface("entorhinal"),
+                prelude: None,
+                request: json!({"method": method, "params": params}),
+            },
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdentityWriteReply {
+    #[serde(rename = "changed")]
+    _changed: bool,
+    #[serde(rename = "generation")]
+    _generation: i64,
+    github_identity: GithubIdentity,
+    #[serde(rename = "incarnation")]
+    _incarnation: String,
+}
+
+fn confirm_entorhinal_identity_write(
+    reply: Result<Value, OutboundError>,
+    expected: Option<&GithubIdentity>,
+) -> Result<(), &'static str> {
+    // OutboundClient unwraps a Response's result. Only an Error on Entorhinal's
+    // route is a ModuleRefused; an Error on the control channel does not say
+    // whether Entorhinal processed the write.
+    let result = reply.map_err(|error| match error {
+        OutboundError::ModuleRefused { code, .. } => identity_refusal_code(&code),
+        _ => "identity_unavailable",
+    })?;
+    let result: IdentityWriteReply =
+        serde_json::from_value(result).map_err(|_| "identity_unavailable")?;
+    (Some(&result.github_identity) == expected)
+        .then_some(())
+        .ok_or("identity_unavailable")
 }
 
 fn identity_route_error(error: OutboundError) -> &'static str {

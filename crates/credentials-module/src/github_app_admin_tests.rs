@@ -1145,6 +1145,183 @@ fn app_installation() -> Step {
     )
 }
 
+const ENTORHINAL_IDENTITY_READS: &str =
+    include_str!("../tests/fixtures/entorhinal/github-identity.json");
+const ENTORHINAL_VAULT_WRITES: &str =
+    include_str!("../tests/fixtures/entorhinal/vault-writes.json");
+
+fn entorhinal_records(bytes: &str) -> Vec<Value> {
+    serde_json::from_str(bytes).unwrap()
+}
+
+fn entorhinal_reply(reply: &Value) -> crate::tests::federation_fixture_support::Reply {
+    use crate::tests::federation_fixture_support::Reply;
+    if let Some(result) = reply.get("result") {
+        Reply::Ok(result.clone())
+    } else {
+        assert!(reply["code"].is_string());
+        Reply::SubscriptionError {
+            channel_zero: false,
+            body: reply.clone(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn github_app_entorhinal_write_replays_the_published_responses_and_errors() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, SharedCallosumStandIn,
+    };
+    let root = support::temp_root("github-app-identity-contract");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    let vault =
+        OutboundClient::for_daemon(peer.connection_file(), "claustrum", Some("fixture-nonce"));
+    let consumer =
+        OutboundClient::for_daemon(peer.connection_file(), "plexus", Some("fixture-nonce"));
+    let records = entorhinal_records(ENTORHINAL_VAULT_WRITES);
+    let cases = [
+        ("vault-set", Ok(())),
+        ("vault-noop", Ok(())),
+        ("vault-update", Ok(())),
+        ("vault-set", Ok(())),
+        ("vault-conflict-app", Err("github_identity_conflict")),
+        ("vault-conflict-token", Err("github_identity_conflict")),
+        ("executive-set-token", Err("caller_forbidden")),
+        ("vault-clear", Err("caller_forbidden")),
+        ("vault-retired", Err("gone")),
+        ("vault-merged", Err("gone")),
+        ("vault-set", Err("identity_unavailable")),
+    ];
+    assert_eq!(records.len(), cases.len());
+    for (record, (key, expected)) in records.iter().zip(cases) {
+        assert_eq!(record["op"], "agent.set_github_identity");
+        let params = &record["request"];
+        assert_eq!(params["request_key"], key);
+        let identity: Option<GithubIdentity> =
+            serde_json::from_value(params["github_identity"].clone()).unwrap();
+        let outbound = match record["principal"]["moduleId"].as_str().unwrap() {
+            "claustrum" => &vault,
+            "plexus" => &consumer,
+            module => panic!("unexpected fixture principal {module}"),
+        };
+        peer.answer(
+            support::TARGET_MODULE,
+            "agent.set_github_identity",
+            entorhinal_reply(&record["reply"]),
+        );
+        let reply = call_entorhinal_identity(
+            outbound,
+            "agent.set_github_identity",
+            params.clone(),
+            Instant::now() + crate::federation::ADMIN_OP_BUDGET,
+        )
+        .await;
+        assert_eq!(
+            confirm_entorhinal_identity_write(reply, identity.as_ref()),
+            expected,
+            "{key}"
+        );
+    }
+    let sent: Vec<Value> = peer
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            Ledger::Request {
+                target,
+                method,
+                params,
+            } => {
+                assert_eq!(target, "entorhinal");
+                assert_eq!(method, "agent.set_github_identity");
+                Some(params)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        records
+            .iter()
+            .map(|record| record["request"].clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn github_app_entorhinal_identity_updates_the_same_app_from_a_recorded_read() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, SharedCallosumStandIn,
+    };
+    let root = support::temp_root("github-app-identity-update");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    let vault =
+        OutboundClient::for_daemon(peer.connection_file(), "claustrum", Some("fixture-nonce"));
+    let read = &entorhinal_records(ENTORHINAL_IDENTITY_READS)[1];
+    let update = &entorhinal_records(ENTORHINAL_VAULT_WRITES)[2];
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(&read["reply"]),
+    );
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.set_github_identity",
+        entorhinal_reply(&update["reply"]),
+    );
+    let agent = read["request"]["agent_id"].as_str().unwrap();
+    let identity: GithubIdentity =
+        serde_json::from_value(update["request"]["github_identity"].clone()).unwrap();
+    assert_eq!(
+        record_entorhinal_identity(
+            &vault,
+            agent,
+            314159,
+            &identity,
+            Instant::now() + crate::federation::ADMIN_OP_BUDGET
+        )
+        .await,
+        Ok(())
+    );
+    let sent: Vec<_> = peer
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            Ledger::Request { method, params, .. } => Some((method, params)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0],
+        ("agent.github_identity".into(), read["request"].clone())
+    );
+    assert_eq!(sent[1].0, "agent.set_github_identity");
+    assert_eq!(
+        sent[1].1["github_identity"],
+        update["request"]["github_identity"]
+    );
+    assert_eq!(sent[1].1["agent_id"], agent);
+}
+
+#[test]
+fn github_app_entorhinal_unconfirmed_write_replies_are_unavailable() {
+    let result = entorhinal_records(ENTORHINAL_VAULT_WRITES)[0]["reply"]["result"].clone();
+    let identity = serde_json::from_value(result["github_identity"].clone()).unwrap();
+    let mut wrong_identity = result.clone();
+    wrong_identity["github_identity"]["app_id"] = json!(17);
+    for reply in [
+        json!({"saved": true}),
+        json!({"error": {"code": "github_identity_conflict"}}),
+        json!({"code": "gone"}),
+        wrong_identity,
+    ] {
+        assert_eq!(
+            confirm_entorhinal_identity_write(Ok(reply), Some(&identity)),
+            Err("identity_unavailable")
+        );
+    }
+}
+
 #[tokio::test]
 async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create_again() {
     use crate::tests::federation_fixture_support::{
@@ -1162,16 +1339,17 @@ async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create
         "claustrum",
         Some("fixture-nonce")
     )));
-    let state = |identity: Value| json!({"github_identity": identity, "agent_generation":1, "generation":1, "incarnation":"fixture"});
+    let reads = entorhinal_records(ENTORHINAL_IDENTITY_READS);
+    let writes = entorhinal_records(ENTORHINAL_VAULT_WRITES);
     peer.answer(
         support::TARGET_MODULE,
         "agent.github_identity",
-        Reply::Ok(state(Value::Null)),
+        entorhinal_reply(&reads[3]["reply"]),
     );
     peer.answer(
         support::TARGET_MODULE,
         "agent.set_github_identity",
-        Reply::RouteRefusal("caller_forbidden".into()),
+        entorhinal_reply(&writes[7]["reply"]),
     );
     assert_result(
         rig.call(&create_body(CODE, AGENT, None)).await,
@@ -1186,23 +1364,27 @@ async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create
         json!({"status":"installed", "slug":"created-app"}),
     );
 
+    let expected = json!({"kind":"app", "app_id":LARGE_APP_ID, "app_slug":"created-app",
+        "installation_id":42, "client_id":"fixture-client-id", "credential_ref":"github_app:created-app",
+        "coauthor_line":"created-app[bot] <99+created-app[bot]@users.noreply.github.com>"});
+    let mut write_reply = writes[2]["reply"].clone();
+    write_reply["result"]["github_identity"] = expected.clone();
     peer.answer(
         support::TARGET_MODULE,
         "agent.set_github_identity",
-        Reply::Ok(json!({"saved":true})),
+        entorhinal_reply(&write_reply),
     );
     let after_install = rig.counts();
     assert_result(
         rig.call(CHECK_INSTALL).await,
         json!({"status":"installed", "identity_error":null}),
     );
-    let expected = json!({"kind":"app", "app_id":LARGE_APP_ID, "app_slug":"created-app",
-        "installation_id":42, "client_id":"fixture-client-id", "credential_ref":"github_app:created-app",
-        "coauthor_line":"created-app[bot] <99+created-app[bot]@users.noreply.github.com>"});
+    let mut matching_read = reads[0]["reply"].clone();
+    matching_read["result"]["github_identity"] = expected.clone();
     peer.answer(
         support::TARGET_MODULE,
         "agent.github_identity",
-        Reply::Ok(state(expected.clone())),
+        entorhinal_reply(&matching_read),
     );
     assert_result(
         rig.call(CHECK_INSTALL).await,
@@ -1210,12 +1392,10 @@ async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create
     );
     for (reply, refusal) in [
         (
-            Reply::Ok(state(
-                json!({"kind":"user_token", "login":"existing", "credential_ref":"oauth:existing", "coauthor_line":null}),
-            )),
+            entorhinal_reply(&reads[2]["reply"]),
             "github_identity_conflict",
         ),
-        (Reply::RouteRefusal("gone".into()), "gone"),
+        (entorhinal_reply(&reads[5]["reply"]), "gone"),
         (Reply::Drop, "identity_unavailable"),
     ] {
         peer.answer(support::TARGET_MODULE, "agent.github_identity", reply);

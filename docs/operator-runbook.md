@@ -614,7 +614,7 @@ overrides it. If GitHub says a name is taken, edit it on GitHub's page.
 
 The vault keeps the App key. After creation, the command opens GitHub's install
 page and waits for GitHub to confirm the installation. `--no-browser` prints
-both links without opening them. Choose **Only select repositories** when
+the creation link and the install link without opening them. Choose **Only select repositories** when
 installing. The App is hidden from other modules until this step finishes;
 `ck auth list` shows it as **waiting for install**. If the command times out or
 is interrupted, re-run the same command for the same agent. It won't create a

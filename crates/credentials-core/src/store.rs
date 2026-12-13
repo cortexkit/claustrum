@@ -514,7 +514,8 @@ pub struct RecordMeta {
     pub plan_tier: Option<String>,
     /// End date of the current non-refreshing Anthropic OAuth token, if recorded.
     pub token_ends_at_ms: Option<i64>,
-    /// An attested GitHub App that is visible only in operator inventory.
+    /// A GitHub App created by `ck auth github-app create` whose installation GitHub
+    /// has not confirmed yet; only operator inventory shows it.
     pub waiting_for_install: bool,
     /// Fixed gateway settings, absent before [`GATEWAY_SETTINGS_SCHEMA_VERSION`]
     /// or on an ordinary credential, regardless of its categories.

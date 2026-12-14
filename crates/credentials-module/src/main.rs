@@ -1117,6 +1117,11 @@ where
         guard_writes,
         guard_started_at,
     )));
+    let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
+        Arc::clone(&surface),
+        Some(outbound.clone()),
+        callosum_fleet::RETRY_INTERVAL,
+    )));
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
@@ -1539,22 +1544,22 @@ async fn build_surface(
     // The admin surface shares the engine (same store + per-credential single-flight
     // locks), so a route-driven admin write and a refresh for one credential are
     // serialized by the same lock.
+    let surface = ReadSurface::new(Arc::clone(&engine), FetchLimiter::new(Caps::default()))
+        .with_fleet_record_machine(ack.machine_id.as_deref())
+        .with_refresh_adapter_names(adapter_names)
+        .with_recovery_health_details(recovery_health_details);
     let admin = admin_surface::AdminSurface::new(
         Arc::clone(&engine),
         admin_mac_key,
         vault_id,
         admin_key_id,
     )
-    .with_login_data_dir(resolver_config.data_dir);
-    Ok((
-        ReadSurface::new(engine, FetchLimiter::new(Caps::default()))
-            .with_fleet_record_machine(ack.machine_id.as_deref())
-            .with_refresh_adapter_names(adapter_names)
-            .with_recovery_health_details(recovery_health_details),
-        admin,
-        login_sharing,
-        (org_learner, plan_reader),
-    ))
+    .with_login_data_dir(resolver_config.data_dir)
+    .with_fleet_revokes(
+        surface.fleet_record_guard().map(|guard| guard.machine_id()),
+        &surface.fleet_carrier.revoke_wake,
+    );
+    Ok((surface, admin, login_sharing, (org_learner, plan_reader)))
 }
 
 /// Record WHY boot reconciliation forced any credential to `needs_reauth`.
@@ -2020,6 +2025,7 @@ async fn handle_control_request(
             .await;
         }
     };
+    let mut callosum_route_up = false;
     let response_body = match request {
         ModuleControlRequest::RouteBind {
             route_channel,
@@ -2069,6 +2075,8 @@ async fn handle_control_request(
             // `fed-` harness marks a call forwarded from another computer, which the bind
             // registry then serves with no principal (see `AdminSurface::principal`).
             let principal = principal.unwrap_or(subc_protocol::Principal::Unverified);
+            callosum_route_up = matches!(&principal, subc_protocol::Principal::Reserved { module_id }
+                if module_id == "callosum" && !identity.harness.starts_with("fed-"));
             let peer = serde_json::from_slice::<serde_json::Value>(&frame.body).and_then(|mut body| {
                 // An invalid build mark grants no authority, but does not refuse the bind.
                 if let Some(build) = body.get("peer_build") {
@@ -2136,7 +2144,11 @@ async fn handle_control_request(
         body,
     )
     .map_err(|e| ModuleError::Message(e.to_string()))?;
-    send(writer, response).await
+    send(writer, response).await?;
+    if callosum_route_up {
+        surface.fleet_carrier.revoke_wake.notify_one();
+    }
+    Ok(())
 }
 
 const MAX_DOCTOR_HEALTH_IDS: usize = 3;

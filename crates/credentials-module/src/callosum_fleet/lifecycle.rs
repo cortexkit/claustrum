@@ -9,7 +9,8 @@ use std::{
 
 use credentials_core::{
     fleet_record_guard::{FleetKeyBook, FleetReport, Recheck, ReportSink, ResultState},
-    store::fleet_records::DesktopKeyChange,
+    store::fleet_records::{DesktopKeyChange, LocalRevokeSubmission, PendingLocalRevoke},
+    EncryptedStore, StoreOpError,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -18,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-    federation::{management_surface, OutboundClient, RouteCall},
+    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     ReadSurface,
 };
 
@@ -26,23 +27,24 @@ use super::{keybook, now_ms, CALL_BUDGET};
 
 pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
+pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
 
 #[derive(Default)]
 pub(crate) struct Carrier {
     tail: Mutex<Option<oneshot::Receiver<()>>>,
     pub(crate) serial: tokio::sync::Mutex<()>,
     wake: Notify,
+    pub(crate) revoke_wake: Arc<Notify>,
     adoption_pending: AtomicBool,
     #[cfg(test)]
     pub(super) stub: std::sync::OnceLock<Stub>,
 }
 
 #[cfg(test)]
-type Stub = Arc<
-    dyn Fn(RouteCall) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Value>> + Send>>
-        + Send
-        + Sync,
->;
+type StubReply =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, OutboundError>> + Send>>;
+#[cfg(test)]
+type Stub = Arc<dyn Fn(RouteCall) -> StubReply + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) struct Callosum {
@@ -53,6 +55,10 @@ pub(super) struct Callosum {
 
 impl Callosum {
     pub(super) async fn call(&self, method: &str, params: Value) -> Option<Value> {
+        self.request(method, params).await.ok()
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
         let call = RouteCall {
             target: management_surface("callosum"),
             prelude: None,
@@ -63,11 +69,47 @@ impl Callosum {
             return stub(call).await;
         }
         self.client
-            .as_ref()?
+            .as_ref()
+            .ok_or_else(|| OutboundError::Unavailable("no outbound client".into()))?
             .call("callosum", call, CALL_BUDGET)
             .await
-            .ok()
     }
+
+    async fn submit_revoke(
+        &self,
+        intent: &PendingLocalRevoke,
+    ) -> Result<Option<LocalRevokeSubmission>, StoreOpError> {
+        let record: Value = serde_json::from_slice(&intent.record)
+            .map_err(|_| StoreOpError::Store("stored fleet revoke is unreadable".into()))?;
+        let reply = self.request(REVOKE_SIGN, json!({"record": record})).await;
+        Ok(revoke_submission(&intent.record_id, reply))
+    }
+}
+
+fn revoke_submission(
+    id: &str,
+    reply: Result<Value, OutboundError>,
+) -> Option<LocalRevokeSubmission> {
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(OutboundError::ModuleRefused { code, .. } | OutboundError::Refused { code, .. })
+            if code == "fed_bad_request" =>
+        {
+            tracing::warn!(record_id = id, code, "fleet revoke submission refused");
+            return Some(LocalRevokeSubmission::Refused);
+        }
+        Err(_) => return None,
+    };
+    if report_accepted(&reply) {
+        if reply.get("record_id").and_then(Value::as_str) == Some(id) {
+            return Some(LocalRevokeSubmission::Accepted);
+        }
+        tracing::warn!(
+            record_id = id,
+            "fleet revoke queue reply did not name the submitted record"
+        );
+    }
+    None
 }
 
 pub(crate) struct Ticket {
@@ -252,6 +294,59 @@ impl Carrier {
 
     pub(crate) fn adoption_pending(&self) -> bool {
         self.adoption_pending.load(Ordering::Relaxed)
+    }
+
+    pub(crate) async fn run_revokes(
+        surface: Arc<ReadSurface>,
+        client: Option<OutboundClient>,
+        retry_interval: Duration,
+    ) {
+        let Some(guard) = surface.fleet_record_guard() else {
+            return;
+        };
+        let carrier = &surface.fleet_carrier;
+        let callosum = carrier.callosum(client.as_ref());
+        loop {
+            let retry = match carrier
+                .send_revokes(surface.store(), guard.machine_id(), &callosum)
+                .await
+            {
+                Ok(retry) => retry,
+                Err(_) => {
+                    tracing::warn!("fleet revoke queue could not be processed");
+                    true
+                }
+            };
+            tokio::select! {
+                _ = carrier.revoke_wake.notified() => {},
+                _ = tokio::time::sleep(retry_interval), if retry => {},
+            }
+        }
+    }
+
+    async fn send_revokes(
+        &self,
+        store: &EncryptedStore,
+        machine: &str,
+        callosum: &Callosum,
+    ) -> Result<bool, StoreOpError> {
+        store.prepare_local_fleet_revokes(machine)?;
+        let mut after = String::new();
+        let mut retry = false;
+        loop {
+            // Check the current fleet under the same lock as its route-driven changes.
+            // Callosum acknowledges the queue write without waiting for a signature.
+            let _serial = self.serial.lock().await;
+            let Some(intent) = store.next_local_fleet_revoke(machine, &after)? else {
+                return Ok(retry);
+            };
+            if let Some(result) = callosum.submit_revoke(&intent).await? {
+                store.finish_local_fleet_revoke(&intent.record_id, result)?;
+            } else {
+                retry = true;
+            }
+            after = intent.record_id;
+        }
     }
 
     pub(crate) async fn run(

@@ -61,8 +61,14 @@ pub fn fleet_inventory(
     Ok(pairs)
 }
 
+const FLEET_PERMISSION_PREFIX: &str = "fleet:";
+
 pub fn fleet_permission_id(row_key: &str) -> String {
-    format!("fleet:{row_key}")
+    format!("{FLEET_PERMISSION_PREFIX}{row_key}")
+}
+
+pub fn is_fleet_permission_id(id: &str) -> bool {
+    id.starts_with(FLEET_PERMISSION_PREFIX)
 }
 
 pub(crate) fn fleet_permission_rows(

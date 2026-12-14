@@ -394,6 +394,7 @@ pub struct AdminSurface {
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
+    fleet_revokes: Option<(String, Arc<tokio::sync::Notify>)>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -432,7 +433,13 @@ impl AdminSurface {
         params: &serde_json::Value,
         actor: &str,
     ) -> Result<serde_json::Value, credentials_core::agent_secret::SecretError> {
-        Self::permissions_on(self.engine.store(), method, params, actor)
+        Self::permissions_on(
+            self.engine.store(),
+            method,
+            params,
+            actor,
+            self.fleet_revokes.as_ref(),
+        )
     }
 
     fn permissions_on(
@@ -440,6 +447,7 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
         actor: &str,
+        fleet_revokes: Option<&(String, Arc<tokio::sync::Notify>)>,
     ) -> Result<serde_json::Value, credentials_core::agent_secret::SecretError> {
         let object = params
             .as_object()
@@ -465,7 +473,18 @@ impl AdminSurface {
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .ok_or(credentials_core::agent_secret::SecretError::InvalidParams)?;
-                store.secret_permissions_revoke(id, actor, now)
+                let machine = fleet_revokes.map(|(machine, _)| machine.as_str());
+                let result = store.secret_permissions_revoke_on_machine(id, actor, now, machine);
+                if let Some((_, wake)) = fleet_revokes {
+                    if credentials_core::fleet_record_guard::is_fleet_permission_id(id)
+                        && result
+                            .as_ref()
+                            .is_ok_and(|reply| reply["outcome"] == "revoked")
+                    {
+                        wake.notify_one();
+                    }
+                }
+                result
             }
             _ => return Err(credentials_core::agent_secret::SecretError::InvalidParams),
         };
@@ -552,6 +571,7 @@ impl AdminSurface {
             phone_requests: OnceLock::new(),
             login_data_dir: None,
             fleet_recovery: Arc::default(),
+            fleet_revokes: None,
             engine,
             mac_key,
             vault_id,
@@ -932,6 +952,16 @@ impl AdminSurface {
         self
     }
 
+    #[allow(dead_code)] // Only the daemon starts the revoke sender.
+    pub(crate) fn with_fleet_revokes(
+        mut self,
+        machine: Option<&str>,
+        wake: &Arc<tokio::sync::Notify>,
+    ) -> Self {
+        self.fleet_revokes = machine.map(|machine| (machine.to_owned(), Arc::clone(wake)));
+        self
+    }
+
     #[allow(dead_code)] // Only the daemon starts login sessions; the library tests federation.
     pub(crate) fn login_data_dir(&self) -> Option<&std::path::Path> {
         self.login_data_dir.as_deref()
@@ -1132,9 +1162,16 @@ impl AdminSurface {
                 object.remove("op");
                 object.remove("v");
                 let store = Arc::clone(self.engine.store());
+                let fleet_revokes = self.fleet_revokes.clone();
                 let Some(worker) = self.while_direct(channel, epoch, || {
                     tokio::task::spawn_blocking(move || {
-                        Self::permissions_on(&store, &method, &body, ROUTE_ADMIN_ACTOR)
+                        Self::permissions_on(
+                            &store,
+                            &method,
+                            &body,
+                            ROUTE_ADMIN_ACTOR,
+                            fleet_revokes.as_ref(),
+                        )
                     })
                 }) else {
                     return approval_unavailable("route_closed");

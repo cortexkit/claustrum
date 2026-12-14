@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::fleet_records::LocalRevokeSubmission;
 use serde_json::json;
 
 const ROW_KEY: &str =
@@ -72,6 +73,16 @@ impl Fixture {
             )
             .await
             .unwrap()
+    }
+
+    fn revoke_here(&self, id: &str, machine: Option<&str>, now: i64) -> Value {
+        self.store
+            .secret_permissions_revoke_on_machine(id, "reserved:cingulate", now, machine)
+            .unwrap()
+    }
+
+    fn intent_db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self._dir.join("store.db")).unwrap()
     }
 }
 
@@ -268,4 +279,180 @@ async fn reading_permissions_rows_does_not_update_answers_marks_or_reports() {
     assert!(f.list(None, 21).is_empty());
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
     assert_eq!(*f.reports.sent(), reports);
+}
+
+#[tokio::test]
+async fn this_computer_revoke_removes_every_pair_and_keeps_record_answers() {
+    let f = Fixture::new();
+    let mut input = grant_input(1);
+    sibling_of(&mut input);
+    let one = f.accept(input, 20).await;
+    let two = f.accept(grant_input(2), 21).await;
+    let held = |key| f.store.fleet_held_record(key).unwrap();
+    let before = (held(&one), held(&two), f.reports.sent().clone());
+    assert_eq!(
+        f.revoke_here("fleet:unknown", Some(MACHINE), 22),
+        json!({"outcome":"not_found"})
+    );
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+
+    let db = f.intent_db();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_second_intent BEFORE INSERT ON fleet_local_revoke_intents
+         WHEN EXISTS (SELECT 1 FROM fleet_local_revoke_intents)
+         BEGIN SELECT RAISE(FAIL, 'second intent unavailable'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        f.store.secret_permissions_revoke_on_machine(
+            ROW_ID,
+            "reserved:cingulate",
+            22,
+            Some(MACHINE)
+        ),
+        Err(crate::agent_secret::SecretError::StoreError)
+    ));
+    assert_eq!(
+        f.list(None, 22),
+        [applied_row(&two, 21, None), sibling_row(&one, 20)]
+    );
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+    db.execute_batch("DROP TRIGGER refuse_second_intent")
+        .unwrap();
+
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 22),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 23),
+        json!({"outcome":"not_found"})
+    );
+    assert_eq!(f.list(None, 23), [sibling_row(&one, 20)]);
+    let actions = f.effective(23).await;
+    assert_eq!(actions.0.keys().collect::<Vec<_>>(), [SIBLING_KEY]);
+    assert_eq!((held(&one), held(&two), f.reports.sent().clone()), before);
+
+    let mut rows = db.prepare("SELECT record_id, grant_id, record, record_digest FROM fleet_local_revoke_intents ORDER BY grant_id").unwrap();
+    let mut rows = rows.query([]).unwrap();
+    for grant in [&one.id, &two.id] {
+        let row = rows.next().unwrap().unwrap();
+        let record_id: String = row.get(0).unwrap();
+        assert_eq!(row.get::<_, String>(1).unwrap(), *grant);
+        let bytes: Vec<u8> = row.get(2).unwrap();
+        let record = Record::decode(&bytes).unwrap();
+        assert_eq!(bytes, record.canonical_bytes().unwrap());
+        assert_eq!(
+            row.get::<_, String>(3).unwrap(),
+            records::fingerprint(&bytes)
+        );
+        assert_eq!(
+            record,
+            Record::Revoke(Revoke {
+                id: record_id,
+                fleet_id: FLEET.into(),
+                issuer: "claustrum".into(),
+                computers: Computers::Listed(vec![MACHINE.into()]),
+                issued_at_ms: 22,
+                cancels: vec![Cancel::Grant {
+                    grant_id: grant.clone(),
+                    row_key: Some(ROW_KEY.into()),
+                    action_id: None
+                }],
+            })
+        );
+    }
+    assert!(rows.next().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn this_computer_revoke_refuses_mismatched_machine_and_releases_only_its_removal() {
+    let f = Fixture::new();
+    let grant = f.accept(grant_input(1), 20).await;
+    assert_eq!(
+        f.revoke_here(ROW_ID, None, 21),
+        json!({"outcome":"revoked"})
+    );
+    let db = f.intent_db();
+    let id: String = db
+        .query_row(
+            "SELECT record_id FROM fleet_local_revoke_intents WHERE state = 'unbuilt'
+         AND machine_id IS NULL AND record IS NULL AND record_digest IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(f.list(None, 22).is_empty());
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+
+    f.store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let built = f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(built.record_id, id);
+    let Record::Revoke(record) = Record::decode(&built.record).unwrap() else {
+        panic!("expected a revoke")
+    };
+    assert_eq!(record.issued_at_ms, 21);
+    assert_eq!(record.computers, Computers::Listed(vec![MACHINE.into()]));
+    f.store
+        .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    assert!(f
+        .store
+        .next_local_fleet_revoke(OTHER, "")
+        .unwrap()
+        .is_none());
+    let state: String = db
+        .query_row(
+            "SELECT state FROM fleet_local_revoke_intents WHERE record_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        state, "refused",
+        "an intent bound to another machine must be refused"
+    );
+    assert_eq!(f.list(None, 24), [applied_row(&grant, 20, None)]);
+
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(OTHER), 25),
+        json!({"outcome":"revoked"})
+    );
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    assert!(
+        f.list(None, 26).is_empty(),
+        "the older refusal must not undo the new removal"
+    );
+    let new = f.store.next_local_fleet_revoke(OTHER, "").unwrap().unwrap();
+    assert_ne!(new.record_id, id);
+    f.store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+    assert!(f
+        .store
+        .next_local_fleet_revoke(OTHER, "")
+        .unwrap()
+        .is_none());
+    assert_eq!(f.list(None, 27), [applied_row(&grant, 20, None)]);
 }

@@ -14,12 +14,15 @@ use super::{
 mod grants;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
+#[path = "store_fleet_local_revokes.rs"]
+mod local_revokes;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
     RemovedKey,
 };
+pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 
 #[cfg(test)]
 #[path = "store_fleet_record_tests.rs"]

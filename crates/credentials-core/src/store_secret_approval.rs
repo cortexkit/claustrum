@@ -148,6 +148,25 @@ impl EncryptedStore {
         actor: &str,
         now: i64,
     ) -> Result<Value, SecretError> {
+        self.secret_permissions_revoke_on_machine(id, actor, now, None)
+    }
+
+    /// Fleet rows bind their revoke intent to the daemon's authenticated machine ID.
+    pub fn secret_permissions_revoke_on_machine(
+        &self,
+        id: &str,
+        actor: &str,
+        now: i64,
+        machine: Option<&str>,
+    ) -> Result<Value, SecretError> {
+        if crate::fleet_record_guard::is_fleet_permission_id(id) {
+            let removed = self
+                .with_fleet_record_transaction(|tx| {
+                    tx.revoke_local_fleet_row(id, machine, u64::try_from(now).unwrap_or_default())
+                })
+                .map_err(|_| SecretError::StoreError)?;
+            return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
+        }
         self.fenced_write(|tx| revoke(tx, &self.audit_key, id, actor, now))
             .map_err(|_| SecretError::StoreError)
     }

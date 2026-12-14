@@ -29,7 +29,9 @@ mod record_sign;
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub(crate) use inventory::fleet_permission_rows;
-pub use inventory::{fleet_inventory, fleet_permission_id, FleetInventoryPair};
+pub use inventory::{
+    fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
+};
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 
@@ -93,6 +95,10 @@ impl FleetRecordGuard {
             dispatch: Mutex::default(),
             vocabulary: &DEFAULT_GITHUB_VOCABULARY,
         }
+    }
+
+    pub fn machine_id(&self) -> &str {
+        &self.machine
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, dispatch::Dispatch>, StoreOpError> {

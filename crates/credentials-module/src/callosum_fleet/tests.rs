@@ -26,6 +26,314 @@ const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+fn callosum_unavailable() -> crate::federation::OutboundError {
+    crate::federation::OutboundError::Unavailable("no reply".into())
+}
+
+fn revoke_refusal(code: &str) -> crate::federation::OutboundError {
+    crate::federation::OutboundError::ModuleRefused {
+        code: code.into(),
+        message: String::new(),
+        refusal: Some(json!({"code":code})),
+    }
+}
+
+struct RevokeRig {
+    surface: Arc<ReadSurface>,
+    admin: Arc<crate::admin_surface::AdminSurface>,
+    db: std::path::PathBuf,
+    _root: credentials_core::test_support::TestTempDir,
+    grant: RecordKey,
+    calls: mpsc::UnboundedReceiver<RouteCall>,
+}
+
+impl RevokeRig {
+    async fn new(
+        grant_id: &str,
+        respond: impl Fn(usize, &Value) -> Result<Value, crate::federation::OutboundError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        let (surface, admin, store, db, _root) = scoped_rig_with_db(237);
+        let surface = ready_surface(surface);
+        let admin = Arc::new(
+            Arc::try_unwrap(admin)
+                .ok()
+                .unwrap()
+                .with_fleet_revokes(Some(MACHINE), &surface.fleet_carrier.revoke_wake),
+        );
+        admin.record_bind_at(
+            82,
+            1,
+            Principal::Reserved {
+                module_id: "cingulate".into(),
+            },
+            "",
+        );
+        store.fleet_name_current(FLEET).unwrap();
+        install_bot(&store, &db);
+        let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+        let devices = json!({"devices":[phone_row(&db, 1, &phone)]});
+        let (out, calls) = mpsc::unbounded_channel();
+        let attempts = AtomicUsize::new(0);
+        assert!(surface
+            .fleet_carrier
+            .stub
+            .set(Arc::new(move |call| {
+                let reply = match call.request["method"].as_str().unwrap() {
+                    keybook::DEVICES => Ok(devices.clone()),
+                    keybook::PEERS => Ok(json!({"peers":[]})),
+                    REPORT => Ok(json!({"queued":true})),
+                    lifecycle::REVOKE_SIGN => {
+                        let reply = respond(
+                            attempts.fetch_add(1, Ordering::SeqCst),
+                            &call.request["params"]["record"],
+                        );
+                        out.send(call).unwrap();
+                        reply
+                    }
+                    _ => panic!("unexpected method"),
+                };
+                Box::pin(std::future::ready(reply))
+            }))
+            .is_ok());
+        let now = now_ms();
+        let (grant, bytes) = fixtures::device_grant(
+            fixtures::grant_input(grant_id.into(), MACHINE),
+            FLEET,
+            now,
+            now + 60_000,
+            &phone,
+        );
+        deliver(&surface, &params(&bytes)).await;
+        assert_eq!(
+            store
+                .fleet_held_record(&grant)
+                .unwrap()
+                .unwrap()
+                .answer
+                .state,
+            ResultState::Applied
+        );
+        Self {
+            surface,
+            admin,
+            db,
+            _root,
+            grant,
+            calls,
+        }
+    }
+
+    async fn permissions(&self, method: &str, params: Value) -> Value {
+        let (ty, body) = routed_reply(&self.surface, &self.admin, 82, method, params).await;
+        assert_eq!(ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&body).unwrap()["result"].clone()
+    }
+
+    async fn bind_callosum(&self, harness: &str) {
+        let bind = crate::ModuleControlRequest::RouteBind {
+            route_channel: 83,
+            epoch: 1,
+            target: crate::federation::management_surface("claustrum"),
+            identity: subc_protocol::BindIdentity::new(harness, "s"),
+            principal: Some(Principal::Reserved {
+                module_id: "callosum".into(),
+            }),
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+            call_mode: None,
+        };
+        let frame = Frame::build_with_version(
+            subc_protocol::PROTOCOL_VERSION,
+            FrameType::Request,
+            crate::control_flags(),
+            0,
+            0,
+            83,
+            serde_json::to_vec(&bind).unwrap(),
+        )
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        crate::handle_control_request(frame, &tx, &self.surface, &self.admin, &Arc::default())
+            .await
+            .unwrap();
+        assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::Response);
+    }
+
+    fn intent(&self) -> (String, Vec<u8>) {
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .query_row(
+                "SELECT state, record FROM fleet_local_revoke_intents",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+}
+
+async fn poll_revoke_sender(mut run: std::pin::Pin<&mut impl std::future::Future<Output = ()>>) {
+    std::future::poll_fn(|cx| {
+        assert!(run.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
+    // Cingulate serves a cross-module envelope. Its this-computer path
+    // calls the provider with just {id}; the provider returns just the outcome.
+    let served: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/cingulate/served-revoke-this-computer.json"
+    ))
+    .unwrap();
+    assert_eq!(served["request"]["scope"], "this_computer");
+    let target = &served["request"]["targets"][0];
+    let method = served["method"].as_str().unwrap();
+    let mut rig =
+        RevokeRig::new(
+            target["grant_id"].as_str().unwrap(),
+            |attempt, record| match attempt {
+                0 => Err(revoke_refusal("fed_not_ready")),
+                1 => Ok(json!({"queued":true,"record_id":"wrong-record"})),
+                2 => Err(revoke_refusal("fed_not_authorized")),
+                3 => Err(callosum_unavailable()),
+                4 => Ok(json!({"queued":true,"record_id":record["id"]})),
+                _ => panic!("the accepted intent must not be sent again"),
+            },
+        )
+        .await;
+    let retry = Duration::from_secs(60);
+    let mut run = std::pin::pin!(Carrier::run_revokes(Arc::clone(&rig.surface), None, retry));
+    poll_revoke_sender(run.as_mut()).await;
+    assert!(rig.calls.try_recv().is_err());
+
+    let listed = rig.permissions("permissions.list", json!({})).await;
+    let row = &listed["grants"][0];
+    let id = row["id"].as_str().unwrap();
+    let row_key = &row["fleet"]["row_key"];
+    let provider_params = json!({"id":id});
+    let provider_reply = rig.permissions(method, provider_params.clone()).await;
+    assert_eq!(provider_reply, json!({"outcome":"revoked"}));
+    assert_eq!(
+        json!({"results":[{"id":target["id"],"module":target["module"],"row_key":target["row_key"],"outcome":provider_reply["outcome"]}]}),
+        served["reply"]
+    );
+    assert_eq!(
+        rig.permissions(method, provider_params).await,
+        json!({"outcome":"not_found"})
+    );
+    assert_eq!(
+        rig.permissions("permissions.list", json!({})).await,
+        json!({"grants":[]})
+    );
+
+    poll_revoke_sender(run.as_mut()).await;
+    let first = rig.calls.try_recv().unwrap();
+    assert_eq!(
+        first.target,
+        crate::federation::management_surface("callosum")
+    );
+    let record = &first.request["params"]["record"];
+    assert_eq!(record["fleet_id"], FLEET);
+    assert_eq!(record["issuer"], "claustrum");
+    assert_eq!(record["kind"], "fleet-revoke/v1");
+    assert_eq!(record["computers"], json!([MACHINE]));
+    assert_eq!(
+        record["cancels"],
+        json!([{"grant_id":rig.grant.id,"row_key":row_key}])
+    );
+    let (state, canonical) = rig.intent();
+    assert_eq!(state, "unsent");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&canonical).unwrap(),
+        *record
+    );
+
+    rig.bind_callosum("fed-remote").await;
+    poll_revoke_sender(run.as_mut()).await;
+    assert!(rig.calls.try_recv().is_err());
+    rig.bind_callosum("local-carrier").await;
+    poll_revoke_sender(run.as_mut()).await;
+    let exact = serde_json::to_vec(&first.request).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&rig.calls.try_recv().unwrap().request).unwrap(),
+        exact
+    );
+    assert_eq!(rig.intent(), ("unsent".into(), canonical.clone()));
+
+    for (i, state) in ["unsent", "unsent", "accepted"].into_iter().enumerate() {
+        tokio::time::advance(retry - Duration::from_secs(1)).await;
+        poll_revoke_sender(run.as_mut()).await;
+        assert!(
+            rig.calls.try_recv().is_err(),
+            "attempt {i} did not back off"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        poll_revoke_sender(run.as_mut()).await;
+        assert_eq!(
+            serde_json::to_vec(&rig.calls.try_recv().unwrap().request).unwrap(),
+            exact
+        );
+        assert_eq!(rig.intent(), (state.into(), canonical.clone()));
+        assert_eq!(
+            rig.surface
+                .store()
+                .secret_permissions_list(None, now_ms() as i64)
+                .unwrap(),
+            json!({"grants":[]})
+        );
+    }
+    rig.bind_callosum("local-carrier").await;
+    poll_revoke_sender(run.as_mut()).await;
+    assert!(rig.calls.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn this_computer_revoke_startup_marks_bad_request_refused_without_restoring_row() {
+    let mut rig = RevokeRig::new("00000000000000000000000000000001", |_, _| {
+        Err(revoke_refusal("fed_bad_request"))
+    })
+    .await;
+    let listed = rig.permissions("permissions.list", json!({})).await;
+    let id = listed["grants"][0]["id"].as_str().unwrap();
+    let store = rig.surface.store();
+    assert_eq!(
+        store
+            .secret_permissions_revoke_on_machine(
+                id,
+                "reserved:cingulate",
+                now_ms() as i64,
+                Some(MACHINE)
+            )
+            .unwrap(),
+        json!({"outcome":"revoked"})
+    );
+    let mut run = std::pin::pin!(Carrier::run_revokes(
+        Arc::clone(&rig.surface),
+        None,
+        Duration::from_secs(60)
+    ));
+    poll_revoke_sender(run.as_mut()).await;
+    assert_eq!(
+        rig.calls.try_recv().unwrap().request["method"],
+        lifecycle::REVOKE_SIGN
+    );
+    assert_eq!(rig.intent().0, "refused");
+    rig.bind_callosum("local-carrier").await;
+    poll_revoke_sender(run.as_mut()).await;
+    assert!(rig.calls.try_recv().is_err());
+    assert_eq!(
+        rig.permissions("permissions.list", json!({})).await,
+        json!({"grants":[]})
+    );
+}
+
 fn fingerprint(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
@@ -164,7 +472,7 @@ impl CarrierStub {
                     }
                     _ => panic!("unexpected method"),
                 };
-                Box::pin(std::future::ready(Some(reply)))
+                Box::pin(std::future::ready(Ok(reply)))
             }))
             .is_ok());
         Self {
@@ -367,7 +675,9 @@ async fn fleet_desktop_key_unproven_keeps_the_held_key_but_reconciles_successful
                         keybook::PEERS => peers.lock().unwrap().clone(),
                         _ => panic!("registration must not prompt"),
                     };
-                    Box::pin(std::future::ready(response))
+                    Box::pin(std::future::ready(
+                        response.ok_or_else(callosum_unavailable),
+                    ))
                 }
             }))
             .is_ok());
@@ -485,7 +795,9 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
                     REPORT => Some(json!({"queued":true})),
                     _ => panic!("unexpected method"),
                 };
-                Box::pin(std::future::ready(response))
+                Box::pin(std::future::ready(
+                    response.ok_or_else(callosum_unavailable),
+                ))
             }
         }))
         .is_ok());
@@ -764,11 +1076,11 @@ async fn fleet_guard_caught_up_waits_for_an_earlier_delivery_commit_without_writ
                     Box::pin(async move {
                         started.send(()).unwrap();
                         stalled.await.unwrap();
-                        Some(json!({"devices":[]}))
+                        Ok(json!({"devices":[]}))
                     })
                 }
-                keybook::PEERS => Box::pin(std::future::ready(Some(json!({"peers":[]})))),
-                REPORT => Box::pin(std::future::ready(Some(json!({"queued":true})))),
+                keybook::PEERS => Box::pin(std::future::ready(Ok(json!({"peers":[]})))),
+                REPORT => Box::pin(std::future::ready(Ok(json!({"queued":true})))),
                 _ => panic!("unexpected method"),
             }
         }))
@@ -858,7 +1170,7 @@ async fn fleet_guard_retries_failed_callosum_reports_with_fresh_reads_and_new_se
                 _ => panic!("unexpected method"),
             };
             calls.send(call).unwrap();
-            Box::pin(std::future::ready(reply))
+            Box::pin(std::future::ready(reply.ok_or_else(callosum_unavailable)))
         }))
         .is_ok());
     let (key, params) = revoke(1, "claustrum");

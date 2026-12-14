@@ -1,0 +1,38 @@
+{
+  "durable_event": {
+    "grant_id": "provider-row",
+    "granted_at_ms": 1000000,
+    "module": "plexus",
+    "requested_at_ms": 1060000,
+    "revoke_id": "rvk_1"
+  },
+  "method": "permissions.revoke",
+  "now_ms": 1060000,
+  "reply": {
+    "results": [
+      {
+        "id": "provider-row",
+        "module": "plexus",
+        "outcome": "revoked",
+        "row_key": "computer|connection:example|*"
+      }
+    ]
+  },
+  "request": {
+    "scope": "this_computer",
+    "targets": [
+      {
+        "grant_id": "00000000000000000000000000000002",
+        "id": "provider-row",
+        "module": "plexus",
+        "row_key": "computer|connection:example|*"
+      }
+    ]
+  },
+  "route": {
+    "operator_surface": true,
+    "principal": "reserved:callosum",
+    "sim_surface": false
+  },
+  "tag": "permissions-fleet-v1"
+}

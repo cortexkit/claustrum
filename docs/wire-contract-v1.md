@@ -6773,7 +6773,7 @@ and credential as a scoped auth event, without appending an audit row per call.
 | Class | Code | Meaning |
 |---|---|---|
 | `permanent` | `too_many` | The first page reports more than 1,000 repositories; no further pages are fetched |
-| `transient` | `listing_changed` | Page counts or selection disagree, a page exceeds 100 entries, or the collected count does not match the reported count |
+| `transient` | `listing_changed` | Page counts or selection disagree, a repository name repeats (ignoring case), a page exceeds 100 entries, or the collected count does not match the reported count |
 
 The other application refusals use the class and shape in
 [Policy-narrowed GitHub token](#policy-narrowed-github-token): `not_found`

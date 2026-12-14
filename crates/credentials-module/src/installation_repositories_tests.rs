@@ -384,6 +384,25 @@ async fn installation_repositories_rejects_changed_total_even_when_final_count_m
 }
 
 #[tokio::test]
+async fn installation_repositories_rejects_repeated_name_with_unchanged_total() {
+    let mut rig = listing_rig(true);
+    let repeated = json!({"full_name":"Example-Org/Repo-0000","private":true});
+    let github = GithubListing::new(
+        "all",
+        [page(101, numbered_repos(0..100)), page(101, vec![repeated])],
+    )
+    .install(&rig);
+    let result = rig.call("plexus", OP, listing_params(SAMPLE_APP)).await;
+    assert_eq!(
+        result.get("error"),
+        Some(&json!({"code":"listing_changed","class":"transient"}))
+    );
+    assert!(result.get("repositories").is_none());
+    assert_eq!(github.listing_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(sample_first_uses(&rig), 0);
+}
+
+#[tokio::test]
 async fn installation_repositories_accepts_only_the_closed_request_shape() {
     let mut rig = listing_rig(true);
     let github = GithubListing::new("selected", []).install(&rig);

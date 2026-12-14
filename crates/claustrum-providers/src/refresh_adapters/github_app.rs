@@ -835,6 +835,7 @@ pub async fn list_installation_repositories(
     let headers = GithubAppAdapter::auth_headers(authorization.expose());
     let mut total_count = None;
     let mut repositories = Vec::new();
+    let mut seen = HashSet::new();
     for page_number in 1..=MAX_REPOSITORY_PAGES {
         let response = http
             .get(&installation_repository_page_url(page_number), &headers)
@@ -858,6 +859,14 @@ pub async fn list_installation_repositories(
             || page.repositories.len() > MAX_INSTALLATION_REPOSITORIES_PER_PAGE
             || repositories.len() + page.repositories.len() > page.total_count
             || (page.repositories.is_empty() && repositories.len() < page.total_count)
+        {
+            return Err(ListingChanged);
+        }
+        // A page boundary can shift without changing GitHub's total_count.
+        if page
+            .repositories
+            .iter()
+            .any(|entry| !seen.insert(entry.full_name.to_ascii_lowercase()))
         {
             return Err(ListingChanged);
         }

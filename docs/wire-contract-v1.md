@@ -5293,6 +5293,10 @@ key, two individually labeled and dated OpenAI keys, recognized and unlisted
 plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
 shows a DeepSeek key in both the models and search groups and a media-only fal key.
 
+Remote MCP servers that use static header keys instead of OAuth store
+`apikey:mcp-remote:<label>` in the `connector` group by default, with no default
+routing provider ids. See [`apikey.create`](#apikeycreate) for the required label.
+
 Earlier recordings and their `SHA256SUMS` remain in
 `crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes
 an Anthropic login with identity and plan, a refused OpenAI key with its reason,
@@ -5386,6 +5390,9 @@ App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
 All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
 category `connector`. Each uses its provider name as the default routing provider
 id, including for labeled ids.
+
+`mcp-remote` static keys appear in connector inventory, but are not a
+`login.providers` offering.
 
 `gateway`, when present, supplies the desktop's company AI gateway form choices:
 
@@ -9610,6 +9617,14 @@ the `ck auth` API-key naming prompt. The provider and optional label are nonempt
 and do not contain whitespace or control characters; the provider cannot contain
 `|`, and a label cannot contain another `:`. The vault derives `apikey:<name>`.
 
+The reserved service `mcp-remote` requires a label of the form
+`<host part>-<8 lowercase hex>`. The host part is 1–55 ASCII bytes drawn from
+`A–Z`, `a–z`, `0–9`, `.`, `_` and `-`. For example,
+`mcp-remote:example.com-0123abcd` is a valid name. The desktop builds the label
+from the sanitized server host and the first eight hex digits of the SHA-256
+digest of the exact server address. The vault checks only the label shape;
+Service Connections checks the hash against the address.
+
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|
 | `invalid_params` | Malformed request, including `media` present but not a boolean. |
@@ -9617,11 +9632,15 @@ and do not contain whitespace or control characters; the provider cannot contain
 | `gateway_name` | The provider segment contains `-gw-`; use `gateway.create`. |
 | `catalog_provider` | The provider is a catalog API-key offering, with or without a label. `login_id` names the catalog offering to open instead. |
 | `empty_key` | The key is empty after trimming. The vault replies before any store work with `message: "Enter the API key."`. |
+| `exists` | The derived id is already taken. A create never replaces the existing key. |
 
 The normal static-key `put` create applies any saved categories and provider ids
 for that service in the same transaction, including the `set_providers` audit row
-when ids are applied. An unregistered service has no groups or provider ids.
-Neither case changes the provider's registration.
+when ids are applied. The vault gives `mcp-remote` keys the `connector` group by
+default, with no provider ids and no operator setup. It is not a catalog API-key
+offering, and `ck auth provider set --service mcp-remote` refuses the built-in
+name. Other unregistered services have no groups or provider ids. Creating a key
+does not change provider registration.
 
 The result is `{id, incarnation, media_dropped?}`. For a registered service
 whose defaults include `media-provider`, `"ask"` keeps that group only for
@@ -9633,6 +9652,9 @@ actually dropped the group, and otherwise omits it.
 `desktop-key-create.json` in `crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/`
 records both handlers, including the unstamped refusals and a named key's inventory
 row without groups. Regenerate it with the desktop samples command above.
+`crates/credentials-module/tests/fixtures/mcp-remote-key-v1/` records the remote
+MCP key create, its connector inventory and scoped replies, and refusals for
+invalid names and a duplicate create.
 
 ### `key.create`
 

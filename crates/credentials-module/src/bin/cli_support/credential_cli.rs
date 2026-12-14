@@ -224,6 +224,8 @@ pub(super) fn cmd_put(
     let generate_hex = put_generate_hex(&options)?;
     let categories = put_categories(args, &options)?;
     if let Some(id) = options.optional("--id") {
+        credentials_core::catalog::validate_mcp_remote_key_id(&id)
+            .map_err(|message| CliError::Usage(message.into()))?;
         credentials_core::store::check_github_app_companion_id(&id).map_err(CliError::Store)?;
     }
     let gateway = put_gateway_settings(args, &options)?;

@@ -114,6 +114,9 @@ impl RegisteredProvider {
     /// Find a registered key after the caller has already checked the catalog.
     pub fn for_uncatalogued_id<'a>(rows: &'a [Self], id: &str) -> Option<&'a Self> {
         let service = api_key_service(id)?;
+        if service == crate::catalog::MCP_REMOTE_SERVICE {
+            return None;
+        }
         rows.iter().find(|row| row.service == service)
     }
 }
@@ -133,7 +136,9 @@ pub fn validate_registered_provider_service(service: &str) -> Result<(), StoreOp
             service: service.to_owned(),
         });
     }
-    if crate::catalog::api_key_provider(service).is_some() {
+    if service == crate::catalog::MCP_REMOTE_SERVICE
+        || crate::catalog::api_key_provider(service).is_some()
+    {
         return Err(StoreOpError::ServiceInProviderCatalog {
             service: service.to_owned(),
         });
@@ -196,7 +201,7 @@ pub(super) fn category_defaults(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> rusqlite::Result<Vec<String>> {
-    if crate::catalog::provider(id).is_some() {
+    if crate::catalog::is_mcp_remote_key(id) || crate::catalog::provider(id).is_some() {
         return Ok(crate::catalog::category_defaults(id));
     }
     if let Some(service) = api_key_service(id) {
@@ -1002,14 +1007,18 @@ mod tests {
             assert!(error.to_string().contains(&format!("{service:?}")));
             assert!(!error.to_string().contains("storage error"));
         }
-        for row in crate::catalog::API_KEY_PROVIDERS {
-            let error = set(row.key, &[], &[]).unwrap_err();
+        for key in crate::catalog::API_KEY_PROVIDERS
+            .iter()
+            .map(|row| row.key)
+            .chain([crate::catalog::MCP_REMOTE_SERVICE])
+        {
+            let error = set(key, &[], &[]).unwrap_err();
             assert!(
-                matches!(&error, StoreOpError::ServiceInProviderCatalog { service } if service == row.key)
+                matches!(&error, StoreOpError::ServiceInProviderCatalog { service } if service == key)
             );
             assert_eq!(error.wire_code(), Some("service_in_provider_catalog"));
             assert_eq!(error.wire_class(), Some("permanent"));
-            assert!(error.to_string().contains(row.key));
+            assert!(error.to_string().contains(key));
             assert!(!error.to_string().contains("storage error"));
         }
         assert!(set("custom", &["unknown-group".into()], &[]).is_err());

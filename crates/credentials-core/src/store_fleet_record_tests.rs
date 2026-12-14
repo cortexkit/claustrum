@@ -827,3 +827,212 @@ fn migration_66_adds_only_fleet_record_tables_to_schema_65() {
         ("fleet_desktop_key", "singleton public_key".into()),
     ]));
 }
+
+#[test]
+fn migration_69_adds_local_revoke_state_without_pausing_existing_fleets() {
+    let dir = TestTempDir::new("fleet-local-revoke-schema");
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir.join("store.db").to_str().unwrap().into(),
+        },
+    };
+    let sqlite = open_sqlite(&descriptor).unwrap();
+    crate::store::migrate_through_for_test(&sqlite, 68).unwrap();
+    sqlite
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) \
+                 VALUES ('fleet.current', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1)",
+                [],
+            )
+        })
+        .unwrap();
+    let schema = || {
+        sqlite
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name, sql FROM sqlite_schema \
+                     WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()
+            })
+            .unwrap()
+    };
+    let before = schema();
+    crate::store::migrate_through_for_test(&sqlite, 69).unwrap();
+    let after = schema();
+    for (name, sql) in &before {
+        assert_eq!(after.get(name), Some(sql));
+    }
+
+    let mut tables = BTreeMap::new();
+    for (name, _) in after
+        .iter()
+        .filter(|(name, sql)| !before.contains_key(*name) && sql.starts_with("CREATE TABLE"))
+    {
+        let columns = sqlite
+            .with_conn(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+                let rows = stmt.query_map([name], |row| row.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        tables.insert(name.as_str(), columns.join(" "));
+    }
+    assert_eq!(
+        tables,
+        BTreeMap::from([
+            (
+                "fleet_local_revoke_intents",
+                "record_id grant_id row_key fleet_id machine_id issued_at_ms state record record_digest".into(),
+            ),
+            ("fleet_local_removals", "grant_id row_key".into()),
+            (
+                "fleet_paused_fleets",
+                "fleet_id paused last_through".into(),
+            ),
+            (
+                "fleet_own_key_history",
+                "machine_id public_key".into(),
+            ),
+        ])
+    );
+    let paused = sqlite
+        .with_conn(|conn| {
+            conn.query_row("SELECT count(*) FROM fleet_paused_fleets", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        paused, 0,
+        "upgrading a named current fleet must not pause it"
+    );
+
+    sqlite
+        .with_conn(|conn| {
+            let unbuilt = "INSERT INTO fleet_local_revoke_intents \
+                 (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
+                 VALUES (?1, 'grant', 'row', 'fleet', NULL, 1, ?2, NULL, NULL)";
+            conn.execute(unbuilt, ["first", "unbuilt"])?;
+            assert!(
+                conn.execute(unbuilt, ["second", "unbuilt"]).is_err(),
+                "two open intents may not cover the same grant row"
+            );
+            conn.execute(unbuilt, ["refused", "refused"])?;
+            assert!(
+                conn.execute(unbuilt, ["refused", "refused"]).is_err(),
+                "record id remains the primary key for refused intents"
+            );
+            conn.execute("UPDATE fleet_local_revoke_intents SET state = 'refused' WHERE record_id = 'first'", [])?;
+            conn.execute(
+                "INSERT INTO fleet_local_revoke_intents \
+                 (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
+                 VALUES ('built', 'grant', 'row', 'fleet', 'machine', 2, 'unsent', X'01', 'digest')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn recovery_discards_local_revoke_state_keeps_own_keys_and_pauses_only_named_current() {
+    for (label, current) in [
+        ("fleet-recovery-local-unnamed", None),
+        (
+            "fleet-recovery-local-named",
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ),
+    ] {
+        let (dir, descriptor, store) = rig(label);
+        if let Some(current) = current {
+            store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO settings (name, value, updated_at_ms) \
+                         VALUES ('fleet.current', ?1, 1)",
+                        [current],
+                    )
+                })
+                .unwrap();
+        }
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.tx.execute(
+                    "INSERT INTO fleet_local_revoke_intents \
+                     (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
+                     VALUES ('intent', 'grant', 'row', 'fleet', NULL, 1, 'unbuilt', NULL, NULL)",
+                    [],
+                )?;
+                tx.tx.execute(
+                    "INSERT INTO fleet_local_removals (grant_id, row_key) VALUES ('grant', 'row')",
+                    [],
+                )?;
+                tx.tx.execute(
+                    "INSERT INTO fleet_own_key_history (machine_id, public_key) VALUES ('machine', ?1)",
+                    [[9_u8; 32]],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let recovery_key = RecoveryKey::new([67; 32]);
+        store
+            .publish_recovery_wrap(&dir.canonicalize().unwrap(), &recovery_key)
+            .unwrap();
+        drop(store);
+        let (store, _, _) = RecoveryPreflight::open(&descriptor)
+            .unwrap()
+            .authenticate(recovery_key)
+            .unwrap()
+            .commit()
+            .unwrap();
+
+        let (intents, removals, keys, paused) = store
+            .with_raw_conn(|conn| {
+                let intents = conn.query_row(
+                    "SELECT count(*) FROM fleet_local_revoke_intents",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?;
+                let removals = conn.query_row(
+                    "SELECT count(*) FROM fleet_local_removals",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?;
+                let keys = conn.query_row(
+                    "SELECT machine_id, public_key FROM fleet_own_key_history",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?;
+                let mut stmt = conn.prepare(
+                    "SELECT fleet_id, paused, last_through FROM fleet_paused_fleets ORDER BY fleet_id",
+                )?;
+                let paused = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok((intents, removals, keys, paused))
+            })
+            .unwrap();
+        assert_eq!((intents, removals), (0, 0));
+        assert_eq!(keys, ("machine".into(), vec![9; 32]));
+        let expected = current
+            .map(|fleet| vec![(fleet.into(), 1, None)])
+            .unwrap_or_default();
+        assert_eq!(paused, expected);
+    }
+}

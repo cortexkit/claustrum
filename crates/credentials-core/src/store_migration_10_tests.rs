@@ -1558,6 +1558,10 @@ fn remove_fleet_record_additions(tables: &mut TableRows) {
         "fleet_peer_key_versions",
         "fleet_record_containers",
         "fleet_record_removals",
+        "fleet_local_revoke_intents",
+        "fleet_local_removals",
+        "fleet_paused_fleets",
+        "fleet_own_key_history",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "new table {table}");
     }

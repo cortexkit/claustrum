@@ -86,6 +86,30 @@ pub struct FleetRecordTransaction<'tx, 'conn> {
     audit_key: &'tx [u8; 32],
 }
 
+fn pause_fleet(tx: &Transaction<'_>, fleet_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) \
+         VALUES (?1, 1, NULL) \
+         ON CONFLICT(fleet_id) DO UPDATE SET paused = 1",
+        [fleet_id],
+    )?;
+    Ok(())
+}
+
+/// Apply the store-side effects of a current-fleet change in its caller's transaction.
+pub(super) fn pause_adopted_fleet(
+    tx: &Transaction<'_>,
+    previous_fleet: &str,
+    new_fleet: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE fleet_local_revoke_intents SET state = 'refused' \
+         WHERE fleet_id = ?1 AND state IN ('unbuilt', 'unsent', 'accepted')",
+        [previous_fleet],
+    )?;
+    pause_fleet(tx, new_fleet)
+}
+
 impl EncryptedStore {
     pub fn with_fleet_record_transaction<T>(
         &self,

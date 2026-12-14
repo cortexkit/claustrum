@@ -5791,7 +5791,7 @@ fn mcp_login_create_and_replace_refuse_an_id_bound_to_another_url() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        68,
+        69,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

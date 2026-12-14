@@ -471,6 +471,7 @@ impl EncryptedStore {
                 return Err(FleetError::MembersMismatch);
             }
 
+            fleet_records::pause_adopted_fleet(tx, &current, fleet)?;
             federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetAdopt)?;
             Ok(true)
@@ -2029,6 +2030,119 @@ mod tests {
         assert_no_fleet_write(&store, Err(FleetError::MembersMismatch), || {
             store.fleet_adopt(FLEET_A)
         });
+    }
+
+    #[test]
+    fn fleet_adoption_pauses_new_fleet_and_refuses_only_previous_open_intents() {
+        let (_root, store) = rig("fleet-adopt-local-revokes", 1);
+        assert!(store.fleet_name_current(FLEET_B).unwrap().named);
+        seed(&store, 1, &[id(1)]);
+        seed_held(&store, FLEET_A, 1, &[id(1)]);
+        for (record_id, fleet, grant_id, state) in [
+            ("unbuilt", FLEET_B, "grant-unbuilt", "unbuilt"),
+            ("unsent", FLEET_B, "grant-unsent", "unsent"),
+            ("accepted", FLEET_B, "grant-accepted", "accepted"),
+            ("signed", FLEET_B, "grant-signed", "signed"),
+            ("refused", FLEET_B, "grant-refused", "refused"),
+            ("new-fleet", FLEET_A, "grant-new", "unsent"),
+        ] {
+            let built = matches!(state, "unsent" | "accepted" | "signed");
+            store
+                .fenced_write(|tx| {
+                    tx.execute(
+                        "INSERT INTO fleet_local_revoke_intents \
+                         (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
+                         VALUES (?1, ?2, 'row', ?3, ?4, 1, ?5, ?6, ?7)",
+                        rusqlite::params![
+                            record_id,
+                            grant_id,
+                            fleet,
+                            built.then_some("machine"),
+                            state,
+                            built.then_some(vec![1_u8]),
+                            built.then_some("digest")
+                        ],
+                    )
+                })
+                .unwrap();
+        }
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO fleet_local_removals (grant_id, row_key) \
+                     VALUES ('grant-unbuilt', 'row')",
+                    [],
+                )
+            })
+            .unwrap();
+        let state = |record_id: &str| {
+            store
+                .with_raw_conn(|conn| {
+                    conn.query_row(
+                        "SELECT state FROM fleet_local_revoke_intents WHERE record_id = ?1",
+                        [record_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                })
+                .unwrap()
+        };
+        let paused = || {
+            store
+                .with_raw_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT fleet_id FROM fleet_paused_fleets \
+                         WHERE paused = 1 ORDER BY fleet_id",
+                    )?;
+                    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+        };
+
+        assert_no_fleet_write(
+            &store,
+            Ok(FleetAdopt {
+                fleet: FLEET_B.into(),
+                adopted: false,
+            }),
+            || store.fleet_adopt(FLEET_B),
+        );
+        assert_eq!(state("unbuilt"), "unbuilt");
+        assert!(paused().is_empty());
+
+        assert!(store.fleet_adopt(FLEET_A).unwrap().adopted);
+        for record_id in ["unbuilt", "unsent", "accepted"] {
+            assert_eq!(state(record_id), "refused");
+        }
+        assert_eq!(state("signed"), "signed");
+        assert_eq!(state("refused"), "refused");
+        assert_eq!(state("new-fleet"), "unsent");
+        assert_eq!(paused(), [FLEET_A]);
+
+        assert!(store.fleet_drop(FLEET_B).unwrap().dropped);
+        seed_held(&store, FLEET_B, 1, &[id(1)]);
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO fleet_local_revoke_intents \
+                     (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
+                     VALUES ('re-adopt', 'grant-re-adopt', 'row', ?1, 'machine', 2, 'unsent', X'01', 'digest')",
+                    [FLEET_A],
+                )
+            })
+            .unwrap();
+        assert!(store.fleet_adopt(FLEET_B).unwrap().adopted);
+        assert_eq!(state("new-fleet"), "refused");
+        assert_eq!(state("re-adopt"), "refused");
+        assert_eq!(paused(), [FLEET_A, FLEET_B]);
+        let removals = store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT count(*) FROM fleet_local_removals", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(removals, 1, "adoption must keep every local removal");
     }
 
     #[test]

@@ -1210,6 +1210,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: MCP_RESOURCE_SCHEMA_VERSION,
         statements: "ALTER TABLE credentials ADD COLUMN resource TEXT;",
     },
+    Migration {
+        version: FLEET_LOCAL_REVOKE_SCHEMA_VERSION,
+        statements: include_str!("fleet_local_revokes.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

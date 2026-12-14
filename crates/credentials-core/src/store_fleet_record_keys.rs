@@ -112,9 +112,21 @@ pub(crate) fn discard_for_recovery(
         "DELETE FROM fleet_held_records;
          DELETE FROM fleet_accepted_grants;
          DELETE FROM fleet_record_removals;
+         DELETE FROM fleet_local_revoke_intents;
+         DELETE FROM fleet_local_removals;
          DELETE FROM fleet_peer_key_versions;
          DELETE FROM fleet_desktop_key;",
     )?;
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [super::super::fleet_store::CURRENT_FLEET_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(current) = current.filter(|current| !current.is_empty()) {
+        super::pause_fleet(tx, &current)?;
+    }
     // A removal covers a counting period for the same fingerprint if its last-seen
     // fleet_since_ms is at least the period's. The next read decides what counts now.
     tx.execute(

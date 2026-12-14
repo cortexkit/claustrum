@@ -250,6 +250,8 @@ pub const AGENT_POLICY_SCHEMA_VERSION: u32 = 51;
 pub const POLICY_ROOT_SCHEMA_VERSION: u32 = 52;
 /// Adds the inventory copy of an MCP OAuth resource URL.
 pub const MCP_RESOURCE_SCHEMA_VERSION: u32 = 68;
+/// Local fleet revokes, recovery pauses, and this computer's signing-key history.
+const FLEET_LOCAL_REVOKE_SCHEMA_VERSION: u32 = 69;
 /// Broker action requests, their approvals, and ordered issuance progress.
 const BROKER_ACTION_SCHEMA_VERSION: u32 = 53;
 const CREDENTIAL_ORG_SCHEMA_VERSION: u32 = 54;

@@ -1,9 +1,11 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_fleet_records::{Record, Signer};
+use cortexkit_fleet_records::{signing_input, Computers, Record, Revoke, Signer};
 use serde::Serialize;
 
 use super::{effect::fleet_gate, FleetRecordGuard};
 use crate::{fleet::RECORD_KEY_ID, signing, CredentialKind, EncryptedStore, StoreOpError};
+
+const MAX_REVOKE_FUTURE_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Debug, Serialize)]
 pub struct SignedRecord {
@@ -55,18 +57,33 @@ pub fn sign_record(
     store: &EncryptedStore,
     guard: Option<&FleetRecordGuard>,
     record_b64url: &str,
+    now_ms: u64,
+) -> Result<SignedRecord, RecordSignRefusal> {
+    sign_record_with(store, guard, record_b64url, now_ms, |prepared| {
+        prepared.sign_b64url()
+    })
+}
+
+pub(super) fn sign_record_with(
+    store: &EncryptedStore,
+    guard: Option<&FleetRecordGuard>,
+    record_b64url: &str,
+    now_ms: u64,
+    sign: impl FnOnce(signing::PreparedEd25519Signature<'_>) -> String,
 ) -> Result<SignedRecord, RecordSignRefusal> {
     let invalid = RecordSignRefusal::permanent("record_invalid");
     let canonical = URL_SAFE_NO_PAD.decode(record_b64url).map_err(|_| invalid)?;
-    match (Record::decode(&canonical).map_err(|_| invalid)?, guard) {
+    let record = Record::decode(&canonical).map_err(|_| invalid)?;
+    match (&record, guard) {
         (Record::Result(result), Some(guard)) => guard
-            .with_signable_result(store, &result, || {
+            .with_signable_result(store, result, || {
                 let signer = Signer::Computer {
                     box_id: guard.machine.clone(),
                 };
                 // The pinned verifier checks result signatures over canonical record
                 // bytes, not the signing envelope used by permission records.
-                let signature_b64url = sign_with_current_key(store, &canonical)?;
+                let signature_b64url =
+                    sign_with_current_key(store, &guard.machine, &canonical, sign)?;
                 Ok(SignedRecord {
                     signer,
                     signature_b64url,
@@ -78,13 +95,53 @@ pub fn sign_record(
             check_fleet(store, &result.fleet_id)?;
             Err(RecordSignRefusal::transient("machine_id_unavailable"))
         }
-        (Record::Revoke(revoke), _) => {
-            check_fleet(store, &revoke.fleet_id)?;
-            // Revoke records have no box_id. No local revoke intents are stored.
-            Err(RecordSignRefusal::permanent("revoke_not_requested"))
+        (Record::Revoke(revoke), guard) => {
+            let guard =
+                guard.ok_or_else(|| RecordSignRefusal::transient("machine_id_unavailable"))?;
+            check_revoke(store, &guard.machine, revoke, &canonical, now_ms)?;
+            let signer = Signer::Computer {
+                box_id: guard.machine.clone(),
+            };
+            let input = signing_input(&record, &signer);
+            let signature_b64url = sign_with_current_key(store, &guard.machine, &input, sign)?;
+            Ok(SignedRecord {
+                signer,
+                signature_b64url,
+            })
         }
         _ => Err(RecordSignRefusal::permanent("record_kind_not_signable")),
     }
+}
+
+fn check_revoke(
+    store: &EncryptedStore,
+    machine: &str,
+    revoke: &Revoke,
+    canonical: &[u8],
+    now_ms: u64,
+) -> Result<(), RecordSignRefusal> {
+    if let Computers::Listed(boxes) = &revoke.computers {
+        if !matches!(boxes.as_slice(), [box_id] if box_id == machine) {
+            return Err(RecordSignRefusal::permanent("revoke_not_addressed"));
+        }
+    }
+    let refusal = store
+        .with_fleet_record_transaction(|tx| {
+            if let Some(code) = fleet_gate(&tx.current_fleet()?, &revoke.fleet_id) {
+                return Ok(Some(code));
+            }
+            if revoke.issued_at_ms > now_ms.saturating_add(MAX_REVOKE_FUTURE_MS) {
+                return Ok(Some("issued_in_future"));
+            }
+            if revoke.issuer == "claustrum"
+                && !tx.matches_signable_local_revoke(&revoke.id, canonical)?
+            {
+                return Ok(Some("revoke_not_requested"));
+            }
+            Ok(None)
+        })
+        .map_err(|_| RecordSignRefusal::STORE_ERROR)?;
+    refusal.map_or(Ok(()), |code| Err(RecordSignRefusal::permanent(code)))
 }
 
 fn check_fleet(store: &EncryptedStore, record_fleet: &str) -> Result<(), RecordSignRefusal> {
@@ -99,7 +156,9 @@ fn check_fleet(store: &EncryptedStore, record_fleet: &str) -> Result<(), RecordS
 
 fn sign_with_current_key(
     store: &EncryptedStore,
-    canonical: &[u8],
+    machine: &str,
+    input: &[u8],
+    sign: impl FnOnce(signing::PreparedEd25519Signature<'_>) -> String,
 ) -> Result<String, RecordSignRefusal> {
     let meta = store
         .meta(RECORD_KEY_ID)
@@ -114,17 +173,20 @@ fn sign_with_current_key(
     }
     let pem =
         std::str::from_utf8(record.payload.expose()).map_err(|_| RecordSignRefusal::CORRUPT)?;
-    let prepared =
-        signing::prepare_ed25519(pem, canonical).map_err(|_| RecordSignRefusal::CORRUPT)?;
+    let prepared = signing::prepare_ed25519(pem, input).map_err(|_| RecordSignRefusal::CORRUPT)?;
+    // Keep the key needed to verify a signature even if the vault rotates it later.
+    store
+        .append_own_fleet_record_key(machine, prepared.public_key())
+        .map_err(|_| RecordSignRefusal::STORE_ERROR)?;
     if record.audit_each_signature {
         store
             .append_signature_audit(
                 RECORD_KEY_ID,
                 (record.record_version, &key.incarnation),
-                canonical,
+                input,
                 "reserved:callosum",
             )
             .map_err(|_| RecordSignRefusal::STORE_ERROR)?;
     }
-    Ok(prepared.sign_b64url())
+    Ok(sign(prepared))
 }

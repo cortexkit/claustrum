@@ -152,6 +152,8 @@ use fixtures::{action, signed};
 
 #[path = "inventory_tests.rs"]
 mod inventory_tests;
+#[path = "record_sign_tests.rs"]
+mod record_sign_tests;
 #[path = "vectors.rs"]
 mod vectors;
 
@@ -365,10 +367,10 @@ fn unreported_result() -> ResultRecord {
 }
 
 #[test]
-fn record_sign_checks_decode_kind_fleet_machine_report_and_revoke_intent_in_order() {
+fn record_sign_checks_decode_kind_and_result_fleet_machine_report_in_order() {
     let (_dir, _, store) = rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
-    let refuse = |input: &str| sign_record(&store, Some(&guard), input).unwrap_err();
+    let refuse = |input: &str| sign_record(&store, Some(&guard), input, 20).unwrap_err();
     let check = |record, code| {
         assert_eq!(
             refuse(&record_sign_input(&record)),
@@ -396,20 +398,33 @@ fn record_sign_checks_decode_kind_fleet_machine_report_and_revoke_intent_in_orde
     let mut result = unreported_result();
     result.machine_id = OTHER.into();
     check(Record::Result(result.clone()), "no_current_fleet");
-    let revoke = revoke(2, 20, vec![cancel(1)]);
-    check(revoke.clone(), "no_current_fleet");
+    assert_eq!(
+        sign_record(
+            &store,
+            None,
+            &record_sign_input(&Record::Result(result.clone())),
+            20
+        )
+        .unwrap_err()
+        .code,
+        "no_current_fleet",
+    );
 
     fleet(&store, FLEET_B);
     check(Record::Result(result.clone()), "fleet_mismatch");
-    check(revoke.clone(), "fleet_mismatch");
 
     fleet(&store, FLEET);
     check(Record::Result(result.clone()), "machine_mismatch");
     result.machine_id = MACHINE.into();
     check(Record::Result(result.clone()), "result_not_reported");
-    check(revoke, "revoke_not_requested");
     assert_eq!(
-        sign_record(&store, None, &record_sign_input(&Record::Result(result))).unwrap_err(),
+        sign_record(
+            &store,
+            None,
+            &record_sign_input(&Record::Result(result)),
+            20
+        )
+        .unwrap_err(),
         RecordSignRefusal {
             code: "machine_id_unavailable",
             class: "transient"
@@ -444,6 +459,7 @@ async fn record_sign_binds_the_last_claustrum_report_under_the_current_fleet() {
             &store,
             Some(&guard),
             &record_sign_input(&Record::Result(result)),
+            20,
         )
     };
     assert!(sign(first.clone()).is_ok());
@@ -547,7 +563,7 @@ fn record_sign_verifies_as_a_computer_result_and_requires_its_audit_append() {
     let record = Record::Result(result.clone());
     let canonical = record.canonical_bytes().unwrap();
     let input = record_sign_input(&record);
-    let sign = || sign_record(&store, Some(&guard), &input);
+    let sign = || sign_record(&store, Some(&guard), &input, 20);
     let mut key = store.get(RECORD_KEY_ID).unwrap();
     let public = ed25519_public_bytes(std::str::from_utf8(key.payload.expose()).unwrap()).unwrap();
     let before = store.read_audit(None).unwrap().len();

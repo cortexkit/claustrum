@@ -277,6 +277,10 @@ pub struct PreparedEd25519Signature<'a> {
 }
 
 impl PreparedEd25519Signature<'_> {
+    pub(crate) fn public_key(&self) -> &[u8] {
+        self.key.public_key().as_ref()
+    }
+
     pub(crate) fn key_id(&self) -> &str {
         &self.key_id
     }

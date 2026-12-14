@@ -223,6 +223,7 @@ impl Admission {
                         surface.store(),
                         surface.fleet_record_guard(),
                         &params.record_b64url,
+                        now_ms(),
                     ) {
                         Ok(signed) => wrap_result(signed),
                         Err(error) => wrap_result(json!({"error":error})),

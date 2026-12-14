@@ -1,0 +1,347 @@
+use super::*;
+use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
+use ring::signature::{UnparsedPublicKey, ED25519};
+use rusqlite::params;
+
+const NOW: u64 = 1_700_000_000_000;
+
+fn as_revoke(record: Record) -> Revoke {
+    let Record::Revoke(revoke) = record else {
+        panic!("expected a revoke record");
+    };
+    revoke
+}
+
+fn other_issuer_revoke() -> Revoke {
+    Revoke {
+        issuer: "plexus".into(),
+        ..as_revoke(revoke(2, NOW, vec![cancel(1)]))
+    }
+}
+
+fn public_key(store: &EncryptedStore) -> [u8; 32] {
+    let key = store.get(RECORD_KEY_ID).unwrap();
+    ed25519_public_bytes(std::str::from_utf8(key.payload.expose()).unwrap()).unwrap()
+}
+
+fn verify_revoke_signature(
+    store: &EncryptedStore,
+    record: &Record,
+    machine: &str,
+    signed: &SignedRecord,
+) {
+    assert_eq!(
+        signed.signer,
+        Signer::Computer {
+            box_id: machine.into()
+        }
+    );
+    let input = records::signing_input(record, &signed.signer);
+    let signature = URL_SAFE_NO_PAD.decode(&signed.signature_b64url).unwrap();
+    let verifying_key = UnparsedPublicKey::new(&ED25519, public_key(store));
+    assert!(verifying_key.verify(&input, &signature).is_ok());
+    assert!(verifying_key
+        .verify(&record.canonical_bytes().unwrap(), &signature)
+        .is_err());
+}
+
+#[test]
+fn revoke_sign_checks_machine_address_fleet_time_and_intent_in_order() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let check = |guard, revoke, code, class| {
+        assert_eq!(
+            sign_record(
+                &store,
+                guard,
+                &record_sign_input(&Record::Revoke(revoke)),
+                NOW
+            )
+            .unwrap_err(),
+            RecordSignRefusal { code, class },
+        );
+    };
+
+    let mut revoke = as_revoke(revoke(2, NOW + 300_001, vec![cancel(1)]));
+    revoke.computers = Computers::Listed(vec![OTHER.into()]);
+    check(None, revoke.clone(), "machine_id_unavailable", "transient");
+    check(
+        Some(&guard),
+        revoke.clone(),
+        "revoke_not_addressed",
+        "permanent",
+    );
+    revoke.computers = Computers::Listed(vec![MACHINE.into(), OTHER.into()]);
+    check(
+        Some(&guard),
+        revoke.clone(),
+        "revoke_not_addressed",
+        "permanent",
+    );
+    revoke.computers = Computers::Listed(vec![MACHINE.into()]);
+    check(
+        Some(&guard),
+        revoke.clone(),
+        "no_current_fleet",
+        "permanent",
+    );
+    fleet(&store, FLEET_B);
+    check(Some(&guard), revoke.clone(), "fleet_mismatch", "permanent");
+    fleet(&store, FLEET);
+    check(
+        Some(&guard),
+        revoke.clone(),
+        "issued_in_future",
+        "permanent",
+    );
+    revoke.issued_at_ms = NOW;
+    check(Some(&guard), revoke, "revoke_not_requested", "permanent");
+}
+
+#[test]
+fn revoke_sign_accepts_five_minutes_ahead_and_refuses_one_ms_more() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let sign = |issued_at_ms| {
+        let revoke = Revoke {
+            issued_at_ms,
+            ..other_issuer_revoke()
+        };
+        sign_record(
+            &store,
+            Some(&guard),
+            &record_sign_input(&Record::Revoke(revoke)),
+            NOW,
+        )
+    };
+    assert!(sign(NOW + 300_000).is_ok());
+    assert_eq!(
+        sign(NOW + 300_001).unwrap_err(),
+        RecordSignRefusal {
+            code: "issued_in_future",
+            class: "permanent",
+        }
+    );
+}
+
+#[test]
+fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let row_key = "ab".repeat(32);
+    let revoke = Revoke {
+        computers: Computers::Listed(vec![MACHINE.into()]),
+        cancels: vec![Cancel::Grant {
+            grant_id: id(1),
+            row_key: Some(row_key.clone()),
+            action_id: None,
+        }],
+        ..as_revoke(revoke(2, NOW, vec![cancel(1)]))
+    };
+    let sign = |record| sign_record(&store, Some(&guard), &record_sign_input(record), NOW);
+    let record = Record::Revoke(revoke.clone());
+    let not_requested = RecordSignRefusal {
+        code: "revoke_not_requested",
+        class: "permanent",
+    };
+    assert_eq!(sign(&record).unwrap_err(), not_requested);
+
+    store.with_fleet_record_transaction(|tx| tx.test_execute(
+        "INSERT INTO fleet_local_revoke_intents (record_id, grant_id, row_key, fleet_id, issued_at_ms, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'unbuilt')",
+        params![revoke.id, id(1), row_key, FLEET, NOW as i64],
+    )).unwrap();
+    assert_eq!(sign(&record).unwrap_err(), not_requested);
+
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let different_bytes = Record::Revoke(Revoke {
+        issued_at_ms: NOW - 1,
+        ..revoke.clone()
+    });
+    assert_eq!(sign(&different_bytes).unwrap_err(), not_requested);
+    verify_revoke_signature(&store, &record, MACHINE, &sign(&record).unwrap());
+
+    for state in ["accepted", "refused", "signed"] {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "UPDATE fleet_local_revoke_intents SET state = ?2 WHERE record_id = ?1",
+                    params![revoke.id, state],
+                )
+            })
+            .unwrap();
+        if state == "signed" {
+            assert_eq!(sign(&record).unwrap_err(), not_requested);
+        } else {
+            verify_revoke_signature(&store, &record, MACHINE, &sign(&record).unwrap());
+        }
+    }
+}
+
+#[test]
+fn record_sign_commits_history_before_signing_and_never_signs_if_it_fails() {
+    use super::super::record_sign::sign_record_with;
+
+    let records = [
+        Record::Revoke(other_issuer_revoke()),
+        Record::Result(ResultRecord {
+            guard: "subc".into(),
+            ..unreported_result()
+        }),
+    ];
+    for record in records {
+        let (dir, _, store) = rig();
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        fleet(&store, FLEET);
+        store.ensure_fleet_keys(1).unwrap();
+        let public = public_key(&store);
+        let db = rusqlite::Connection::open_with_flags(
+            dir.join("store.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let history = || {
+            db.query_row(
+                "SELECT machine_id, public_key FROM fleet_own_key_history",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+        };
+        assert!(matches!(
+            history(),
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+        let input = record_sign_input(&record);
+        let signed = sign_record_with(&store, Some(&guard), &input, NOW, |prepared| {
+            assert_eq!(
+                history().expect("history must be committed before signing"),
+                (MACHINE.into(), public.to_vec())
+            );
+            prepared.sign_b64url()
+        })
+        .unwrap();
+        assert_eq!(
+            sign_record(&store, Some(&guard), &input, NOW)
+                .unwrap()
+                .signature_b64url,
+            signed.signature_b64url
+        );
+
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "CREATE TRIGGER reject_own_key_history BEFORE INSERT ON fleet_own_key_history
+             BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;",
+                    [],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            sign_record_with(&store, Some(&guard), &input, NOW, |_| panic!(
+                "must not sign without the history write"
+            ))
+            .unwrap_err(),
+            RecordSignRefusal {
+                code: "store_error",
+                class: "transient"
+            },
+        );
+    }
+}
+
+#[test]
+fn revoke_sign_replays_connected_devices_fleet_revoke_sign_v1() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json"
+    ))
+    .unwrap();
+    assert_eq!(vectors["version"], "fleet-revoke-sign-v1");
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 10);
+    let machine = "0000000000000000000000000000000a";
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(machine.into());
+    fleet(&store, "fixture-fleet");
+    store.ensure_fleet_keys(1).unwrap();
+    let mut first_signature = None;
+    let mut first_key = None;
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let request = &case["request"];
+        if name == "status_queued" {
+            // Status is served by Connected Devices; the fixture links it to the first record.
+            assert_eq!(request["method"], "callosum.fleet_record_status");
+            let key: RecordKey = first_key.take().unwrap();
+            let target = &case["reply"]["records"][0];
+            assert_eq!(
+                request["params"]["records"][0],
+                serde_json::json!({"id":key.id,"digest":key.digest})
+            );
+            assert_eq!(
+                target["targets"][0],
+                serde_json::json!({"machine_id":machine,"state":"queued"})
+            );
+            continue;
+        }
+        assert_eq!(request["method"], "callosum.fleet_revoke_sign");
+        let bytes = serde_json::to_vec(&request["params"]["record"]).unwrap();
+        let record = Record::decode(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+
+        let refusal = match name {
+            "fleet_accepted" | "self_accepted" | "replay_same" | "old_time_accepted" => None,
+            "wrong_scope" => Some("revoke_not_addressed"),
+            "future_time" => Some("issued_in_future"),
+            "wrong_kind" => Some("record_kind_not_signable"),
+            // Connected Devices checks the originating guard before forwarding a record.
+            "wrong_issuer" => {
+                assert_eq!(case["error"]["message"], "issuer_mismatch");
+                assert_ne!(
+                    case["caller"],
+                    format!(
+                        "reserved:{}",
+                        request["params"]["record"]["issuer"].as_str().unwrap()
+                    )
+                );
+                continue;
+            }
+            "unknown_caller" => {
+                assert_eq!(case["error"]["code"], "fed_not_authorized");
+                assert_eq!(case["caller"], "reserved:unknown-module");
+                continue;
+            }
+            _ => panic!("unexpected case: {name}"),
+        };
+
+        let result = sign_record(&store, Some(&guard), &URL_SAFE_NO_PAD.encode(bytes), NOW);
+        if let Some(code) = refusal {
+            assert_eq!(
+                result.unwrap_err(),
+                RecordSignRefusal {
+                    code,
+                    class: "permanent"
+                },
+                "{name}"
+            );
+        } else {
+            let signed = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            let key = record_key(&record);
+            assert_eq!(
+                case["reply"],
+                serde_json::json!({"queued":true,"record_id":key.id})
+            );
+            verify_revoke_signature(&store, &record, machine, &signed);
+            if name == "fleet_accepted" {
+                first_signature = Some(signed.signature_b64url);
+                first_key = Some(key);
+            } else if name == "replay_same" {
+                assert_eq!(Some(signed.signature_b64url), first_signature);
+                assert_eq!(Some(key), first_key);
+            }
+        }
+    }
+}

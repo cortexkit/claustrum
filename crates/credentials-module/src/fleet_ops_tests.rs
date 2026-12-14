@@ -44,10 +44,10 @@ async fn fleet_record_sign_admits_only_local_callosum_before_decoding() {
     let op = "fleet.record_sign";
     assert!(!fleet_ops::OPS.contains(&op));
     admin.record_bind_at(120, 1, reserved("callosum"), "");
-    for (channel, module) in [(121, "entorhinal"), (122, "prefrontal"), (123, "magic-context"), (124, "cingulate")] {
+    for (channel, module) in [(121, "entorhinal"), (122, "prefrontal"), (123, "magic-context"), (124, "cingulate"), (125, "plexus"), (126, "unknown-module")] {
         admin.record_bind_at(channel, 1, reserved(module), "");
     }
-    for channel in [119, 121, 122, 123, 124] {
+    for channel in [119, 121, 122, 123, 124, 125, 126] {
         assert_eq!(routed_json(&surface, &admin, channel, op, json!(null)).await, uniform_not_found());
     }
     for caller in [
@@ -64,6 +64,30 @@ async fn fleet_record_sign_admits_only_local_callosum_before_decoding() {
         routed_json(&surface, &admin, 120, op, json!({"record_b64url":"!"})).await,
         wrap_result(json!({"error":{"code":"record_invalid","class":"permanent"}}))
     );
+}
+
+#[tokio::test]
+async fn fleet_record_sign_forwards_callosums_foreign_revoke_without_a_local_intent() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let machine = "0123456789abcdef0123456789abcdef";
+    let fleet = "a".repeat(32);
+    let (surface, admin, store) = scoped_rig(230);
+    let surface = Arc::new(Arc::try_unwrap(surface).ok().unwrap().with_fleet_record_machine(Some(machine)));
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    store.fleet_name_current(&fleet).unwrap();
+    store.ensure_fleet_keys(1).unwrap();
+    let record = json!({
+        "cancels":[{"grant_id":"11".repeat(16)}], "computers":"fleet", "fleet_id":fleet,
+        "id":"22".repeat(16), "issued_at_ms":1, "issuer":"plexus", "kind":"fleet-revoke/v1"
+    });
+    let bytes = serde_json::to_vec(&record).unwrap();
+    let reply = routed_json(&surface, &admin, 120, "fleet.record_sign",
+        json!({"record_b64url":URL_SAFE_NO_PAD.encode(bytes)})).await;
+    let signed = reply["result"].as_object().unwrap();
+    assert_eq!(signed.len(), 2);
+    assert_eq!(signed["signer"], json!({"key":"computer","box_id":machine}));
+    assert_eq!(URL_SAFE_NO_PAD.decode(signed["signature_b64url"].as_str().unwrap()).unwrap().len(), 64);
 }
 
 #[tokio::test]

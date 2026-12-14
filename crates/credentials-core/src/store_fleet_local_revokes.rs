@@ -132,6 +132,19 @@ impl Intent {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn matches_signable_local_revoke(
+        &self,
+        record_id: &str,
+        canonical: &[u8],
+    ) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleet_local_revoke_intents
+             WHERE record_id = ?1 AND state IN ('unsent', 'accepted', 'refused') AND record = ?2)",
+            params![record_id, canonical],
+            |row| row.get(0),
+        )
+    }
+
     pub(crate) fn revoke_local_fleet_row(
         &self,
         id: &str,

@@ -84,6 +84,22 @@ impl Candidate {
 }
 
 impl EncryptedStore {
+    pub(crate) fn append_own_fleet_record_key(
+        &self,
+        machine: &str,
+        public_key: &[u8],
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO fleet_own_key_history (machine_id, public_key) VALUES (?1, ?2) \
+                 ON CONFLICT(machine_id, public_key) DO NOTHING",
+                params![machine, public_key],
+            )?;
+            Ok(())
+        })
+        .map_err(Into::into)
+    }
+
     pub fn fleet_desktop_key(&self) -> Result<Option<Vec<u8>>, StoreOpError> {
         self.store.with_conn(desktop_key).map_err(Into::into)
     }

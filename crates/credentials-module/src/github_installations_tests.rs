@@ -723,3 +723,152 @@ async fn repository_page_accepts_100_rows_and_refuses_101() {
         json!({"code":"github_unavailable","class":"transient"})
     );
 }
+
+#[tokio::test]
+async fn github_picker_samples_are_producer_generated_and_pinned() {
+    fn frame_sample(ty: FrameType, body: Value) -> Value {
+        let kind = match ty {
+            FrameType::Response => "Response",
+            FrameType::Error => "Error",
+            other => panic!("unexpected picker frame: {other:?}"),
+        };
+        json!({"frame": kind, "body": body})
+    }
+
+    let mut samples = Vec::new();
+
+    let two_installations = json!({"installations": [
+        {"installation_id": 1101, "account_login": "example-user", "account_type": "User", "contents_read": true},
+        {"installation_id": 1102, "account_login": "example-org", "account_type": "Organization", "contents_read": false},
+    ]});
+    let rig = Rig::new(script([reply(200, two_installations.clone())]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({});
+    let (ty, body) = request(&rig, &routes, INSTALLATIONS, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(body, json!({"result": two_installations}));
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    assert!(!rig.http.requests.lock().unwrap().is_empty());
+    samples.push(json!({"case": "installations-two", "request": {"method": INSTALLATIONS, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let empty_installations = json!({"installations": []});
+    let rig = Rig::new(script([reply(200, empty_installations.clone())]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({});
+    let (ty, body) = request(&rig, &routes, INSTALLATIONS, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(body, json!({"result": empty_installations}));
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "installations-empty", "request": {"method": INSTALLATIONS, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let first_page = json!({"repositories": [
+        {"full_name": "example-org/alpha", "private": true, "default_branch": "main"},
+        {"full_name": "example-org/beta", "private": false, "default_branch": "main"},
+    ], "cursor": "synthetic-cursor-0001"});
+    let rig = Rig::new(script([reply(200, first_page.clone())]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({"installation_id": 1102});
+    let (ty, body) = request(&rig, &routes, REPOSITORIES, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(body, json!({"result": first_page}));
+    assert_eq!(body["result"]["cursor"], json!("synthetic-cursor-0001"));
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "repositories-page-one", "request": {"method": REPOSITORIES, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let last_page = json!({"repositories": [
+        {"full_name": "example-org/gamma", "private": false, "default_branch": "trunk"},
+    ]});
+    let rig = Rig::new(script([reply(200, last_page.clone())]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({"installation_id": 1102, "cursor": "synthetic-cursor-0001"});
+    let (ty, body) = request(&rig, &routes, REPOSITORIES, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(body, json!({"result": last_page}));
+    assert!(body["result"].get("cursor").is_none());
+    assert!(rig
+        .http
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .ends_with("?cursor=synthetic-cursor-0001"));
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "repositories-page-two", "request": {"method": REPOSITORIES, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let rig = Rig::new(script([reply(404, json!({"error": "not_found"}))]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({});
+    let (ty, body) = request(&rig, &routes, INSTALLATIONS, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(
+        body["result"]["error"],
+        json!({"code": "github_unavailable", "class": "transient", "message": "GitHub repository access isn't turned on yet"})
+    );
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "installations-disabled", "request": {"method": INSTALLATIONS, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let rig = Rig::new(script([reply(401, json!({"error": "unauthorized"}))]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({});
+    let (ty, body) = request(&rig, &routes, INSTALLATIONS, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(
+        body["result"]["error"],
+        json!({"code": "account_sign_in_required", "class": "auth_required"})
+    );
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "installations-sign-in-required", "request": {"method": INSTALLATIONS, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let limited = Step::RelayReply(BoundedHttpResponse {
+        status: 429,
+        body: Some(serde_json::to_vec(&json!({"error": "rate_limited"})).unwrap()),
+        forbidden_rate_limited: false,
+        retry_after_ms: Some(60_000),
+    });
+    let rig = Rig::new(script([limited]), true);
+    let routes = bind(&rig, Principal::Direct, true);
+    let params = json!({"installation_id": 1102});
+    let (ty, body) = request(&rig, &routes, REPOSITORIES, params.clone()).await;
+    assert_eq!(ty, FrameType::Response);
+    assert_eq!(
+        body["result"]["error"],
+        json!({"code": "rate_limited", "class": "transient", "retry_after_ms": 60_000})
+    );
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+    samples.push(json!({"case": "repositories-rate-limited", "request": {"method": REPOSITORIES, "params": params}, "reply": frame_sample(ty, body)}));
+
+    let rig = Rig::new(vec![], true);
+    let routes = bind(&rig, Principal::Direct, false);
+    let params = json!({});
+    let (ty, body) = request(&rig, &routes, INSTALLATIONS, params.clone()).await;
+    assert_eq!(ty, FrameType::Error);
+    assert_eq!(
+        body,
+        json!({"code": "operator_carrier_required", "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."})
+    );
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+    samples.push(json!({"case": "installations-unstamped", "request": {"method": INSTALLATIONS, "params": params}, "reply": frame_sample(ty, body)}));
+
+    pin_picker_samples(&samples);
+}
+
+fn pin_picker_samples(samples: &[Value]) {
+    use std::{fs, path::Path};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/github-picker-v1");
+    let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
+    let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let sums = format!("{digest}  samples.json\n");
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("samples.json"), bytes).unwrap();
+        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(fs::read_to_string(dir.join("samples.json")).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
+    }
+}

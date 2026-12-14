@@ -5471,6 +5471,7 @@ refusals appear under `result.error`. No refusal includes a token or a relay err
 When the relay's routes are off, `github_unavailable` also carries the message
 `GitHub repository access isn't turned on yet`. Vault tests replay the CortexKit
 relay's recorded responses from `crates/credentials-module/tests/fixtures/relay-github-installations-v1/`.
+Producer-generated vault replies for these picker reads are pinned in `crates/credentials-module/tests/fixtures/github-picker-v1/`.
 The adjacent `SOURCE` records the upstream commit and SHA-256. Synthetic cases cover
 local admission and scope checks as well as relay refusals not in the recording.
 

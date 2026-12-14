@@ -1354,7 +1354,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 17);
+        assert_eq!(scoped.len(), 18);
     }
 
     #[tokio::test(flavor = "current_thread")]

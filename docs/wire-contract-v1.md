@@ -618,11 +618,14 @@ get no declared grants. `origin` is recorded but does not gate admission.
 |---|---|
 | `{"category":"<category>","operation":"<operation>"}` | `read`, `list`, `deposit` |
 | `{"audience":"<audience>","operation":"account_token"}` | `account_token` |
+| `{"exact":"opaque:cortexkit-github","operation":"installation_token"}` | `installation_token`, only for `reserved:entorhinal` |
 
 The operation string is checked against this closed set before other entry validation.
 Other strings are skipped with reason `operation`, even when they are valid hand-grant
-operations: `sign`, `open`, `seal`, `policy_token` and `installation_token` are not declarable, and
-`account_token` is declarable only with an audience selector.
+operations: `sign`, `open`, `seal` and `policy_token` are not declarable, and
+`account_token` is declarable only with an audience selector. `installation_token` is
+declarable only in entorhinal's declaration and only with that exact selector; another
+principal, selector kind or exact id is skipped with reason `operation`.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
 for the reserved module, selector kind, selector and operation. Category names must satisfy
 the vault's category-name grammar; `deposit` is valid only for `browser-session`.
@@ -632,12 +635,13 @@ For example, `{"category":"llm-provider","operation":"deposit"}` grants nothing.
 Unknown top-level keys are ignored. A version other than `v:1`, a missing or non-array
 `grants`, or more than **32 raw entries** rejects the whole declaration; the cap is
 checked before deduplication. Unknown entry fields, non-string entry values, refused
-tuples, `exact` selectors and all other entry shapes are skipped whole, because an
+tuples, other `exact` selectors and all other entry shapes are skipped whole, because an
 unknown field could have been intended to narrow the authority. Duplicates collapse.
 A valid empty array grants nothing and does not warn. Rejection or skipped entries never
 fail the bind; they produce one WARN per (module, declaration digest) per process,
 identifying skipped indices and reasons, or the whole-declaration reason. Apart from
-validated category or audience names, entry values are never logged.
+validated category or audience names and the fixed installation-token id, entry values
+are never logged.
 
 **Route lifetime and effective authority.** The admitted set belongs to the route's
 bind state: re-bind replaces it and Goodbye drops it. A declaration can change within
@@ -653,13 +657,16 @@ set to an already accepted frame. Enrollment tokens resolve first: a request car
 `enrollment_token` never sees the declared set, whether the token is valid or invalid.
 This also applies to `auth.watch_scoped`.
 
-Under that predicate, declared `read`, `list`, `deposit` and `account_token` grants cover
-the same scoped operations as equivalent hand-made grants, including individual
+Under that predicate, declared `read`, `list`, `deposit`, `account_token` and the one
+admitted `installation_token` grant cover the same scoped operations as equivalent
+hand-made grants, including individual
 credential-id requests covered by a category and remote records. Before consulting any
 grant, the transfer-key fence checks the resolved principal and key use: category coverage
 cannot expose vault transfer keys beyond callosum's announcement access, and secret-deposit
 keys remain inaccessible. First-use diagnostics remain under the resolved principal.
-`sign`, `open` and `seal` still require hand-made grants. For `credential.list_scoped`,
+`sign`, `open` and `seal` still require hand-made grants. For `credential.installation_token`,
+the captured declaration is checked with the hand grants both before minting and in the
+same fenced write as the issue audit. For `credential.list_scoped`,
 the union replaces the caller's grant list before existing filtering and projection:
 `deposit` remains absent from row `operations` and `grant_tuples`,
 `grants == grant_tuples.length`, and the view digest follows the resulting rows and
@@ -670,8 +677,8 @@ at subscribe. No new `credential.*` reply field is added. `connectors.list`,
 **Last-seen inventory and audit.** Schema step 45 adds `declared_grant_sets`, keyed by
 `module_id`, with `declaration_digest`, `approved_declarations_digest`, `origin`,
 `grants_json`, `skipped_count` and `first_seen_ms`. `grants_json` is a compact JSON array
-of `{"selector_kind":"category","selector":"<selector>","operation":"<op>"}` objects
-(`selector_kind` is `category` or `audience`), with keys in that order, sorted by the
+of `{"selector_kind":"<kind>","selector":"<selector>","operation":"<op>"}` objects
+(`selector_kind` is `category`, `audience` or `exact`), with keys in that order, sorted by the
 text-byte order of `(selector_kind, selector, operation)` and deduplicated. A rejected
 declaration stores `[]`; `skipped_count` is advisory, and for a whole-declaration rejection
 counts raw entries (zero when `grants` is not an array).
@@ -766,7 +773,7 @@ not consulted when authorizing a read.
 
 #### Approval wording
 
-The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.json` and its companion `declared-grants-v3.SHA256SUMS`. The published v1 and v2 samples remain byte-identical. V1's parser cases and approval wording are still checked against live code; v2 is checked against its published checksum. Regenerate v3 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_vectors_are_emitted_by_parser_and_wording_code_and_pinned`.
+The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.1.json` and its companion `declared-grants-v3.1.SHA256SUMS`. The published v1, v2 and v3 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.1 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_1_vectors_add_the_installation_token_case_and_refusals`.
 
 The following is **the vault's approval text** for desktop daemon-approval screens.
 Substitute the category's plain name from the table below and the literal audience;
@@ -778,6 +785,7 @@ fall back to raw JSON for an unrecognized declaration shape.
 | Category `list` | See which &lt;category name&gt; logins and keys exist (no secrets) |
 | Category `deposit` | Save browser sign-ins into the vault (&lt;category name&gt;) |
 | Audience `account_token` | Get short-lived CortexKit account tokens for &lt;audience&gt; |
+| Exact `installation_token` | Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App |
 
 The table covers the current catalog's purpose categories and native families, plus
 its built-in browser-session and GitHub App families (`CredentialCategory`,
@@ -5419,11 +5427,24 @@ The picker reads neither mint nor return GitHub installation tokens. Both requir
 daemon's live trusted-desktop stamp; unstamped requests, including from phone carriers
 and Cingulate, receive transport `operator_carrier_required` before any lookup.
 
-Only `reserved:entorhinal` can mint. It needs a persisted exact `installation_token`
-grant on `opaque:cortexkit-github`. Neither a `read` grant, a category or audience
+Only `reserved:entorhinal` can mint. It needs an exact `installation_token`
+grant on `opaque:cortexkit-github`, supplied either by the hand-grant command below or
+by its admitted module declaration. Neither a `read` grant, a category or audience
 selector, nor an enrollment token substitutes. Migration 60 adds the exact-only
 operation to the existing grants table. At startup the daemon creates the fixed opaque
-record if missing; its payload is the relay origin, not credential material. Grant it with:
+record if missing; its payload is the relay origin, not credential material.
+
+Entorhinal's approved `provider_declarations.claustrum` entry can declare exactly this
+grant and no other installation-token tuple:
+
+```json
+{"v":1,"grants":[{"exact":"opaque:cortexkit-github","operation":"installation_token"}]}
+```
+
+Another principal, selector kind or exact id is skipped like any other undeclarable
+operation. The declaration follows the first-party own-route admission rules in §2.2,
+confers authority only for that bind, creates no `read_grants` row, and appears in
+`ck auth grants --declared`. The hand grant still works and appears in `ck auth grants`:
 
 ```sh
 ck auth grant --principal reserved:entorhinal --selector-kind exact \

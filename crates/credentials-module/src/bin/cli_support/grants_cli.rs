@@ -1017,7 +1017,9 @@ fn render_declared_grants(result: &serde_json::Value) -> DeclaredGrantReport {
     ));
     let inventory = parse_credential_categories(result);
     for row in rows {
-        let reach = if row.selector_kind == SelectorKind::Audience {
+        let reach = if row.selector_kind == SelectorKind::Audience
+            || row.operation == GrantOperation::InstallationToken
+        {
             "token".into()
         } else {
             grant_reach(&inventory, row.selector_kind.as_str(), &row.selector).to_string()
@@ -1420,6 +1422,29 @@ mod tests {
         }
         reply["declared_grants"] = serde_json::json!({});
         assert!(render_declared_grants(&reply).incomplete);
+    }
+
+    #[test]
+    fn declared_inventory_renderer_lists_the_installation_token_declaration() {
+        let reply = serde_json::json!({
+            "read_grants": [],
+            "credentials": [],
+            "declared_grants": [{
+                "module_id":"entorhinal",
+                "selector_kind":"exact",
+                "selector":"opaque:cortexkit-github",
+                "operation":"installation_token",
+                "first_seen_ms":0
+            }]
+        });
+        let report = render_declared_grants(&reply);
+        assert_eq!(report.count, 1);
+        assert!(!report.incomplete);
+        assert_eq!(report.lines.len(), 3);
+        assert!(report.lines[2].contains("entorhinal"));
+        assert!(report.lines[2].contains("exact"));
+        assert!(report.lines[2].contains("installation_token"));
+        assert!(report.lines[2].contains("  token  "));
     }
 
     /// A status report this CLI will not trust must not be blamed on the running module.

@@ -3250,6 +3250,7 @@ async fn serve_read_request(
                 writer,
                 admin,
                 principal.as_ref(),
+                caller.declared.as_ref(),
                 request.params,
             )
             .await;

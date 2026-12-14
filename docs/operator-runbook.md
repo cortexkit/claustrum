@@ -1155,6 +1155,23 @@ hand-made grants; they are not rows created by `ck auth grant`. Only an attested
 first-party module calling for itself on its own reserved route qualifies. Enrolled
 programs, relay calls and federation callers do not inherit declared authority.
 
+Agents and Projects can declare its GitHub clone-token grant in entorhinal's approved
+`provider_declarations.claustrum` entry:
+
+```json
+{"v":1,"grants":[{"exact":"opaque:cortexkit-github","operation":"installation_token"}]}
+```
+
+Only `reserved:entorhinal` may declare this operation, and only with that exact selector.
+Other principals, category selectors and exact ids are skipped without failing the bind.
+The declaration does not create a hand-grant row. The equivalent hand grant remains
+available when an operator prefers it:
+
+```sh
+ck auth grant --principal reserved:entorhinal --selector-kind exact \
+  --selector opaque:cortexkit-github --operation installation_token
+```
+
 ```sh
 ck auth grants            # unchanged hand-grant stdout
 ck auth grants --declared # only the last-seen declared inventory
@@ -1165,7 +1182,8 @@ so strict parsers keep working. When declared rows exist, it adds a one-line std
 pointer to `ck auth grants --declared`, not another stdout section. The opt-in command
 prints `declared grants (last declaration each module presented):` and columns
 `MODULE  SELECTOR KIND  SELECTOR  OP  REACHES  FIRST SEEN`. `REACHES` counts matching
-credentials for a category and is `token` for an audience. `FIRST SEEN` is the time the
+credentials for a category and is `token` for an audience and for the exact
+`installation_token` declaration. `FIRST SEEN` is the time the
 module's stored declaration digest or grant set last changed, not its last connection.
 
 The inventory is **not live authority**. It shows the last declaration each module

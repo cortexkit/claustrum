@@ -1,0 +1,282 @@
+{
+  "cases": [
+    {
+      "case": "mint",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "expires_at_ms": 1917684000000,
+          "permissions": {
+            "contents": "read",
+            "metadata": "read"
+          },
+          "repositories": [
+            "fixture-org/example"
+          ],
+          "token": "fake-github-repository-token"
+        }
+      }
+    },
+    {
+      "case": "disabled",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "github_unavailable",
+            "message": "GitHub repository access isn't turned on yet"
+          }
+        }
+      }
+    },
+    {
+      "case": "wrong-method",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_request"
+          }
+        }
+      }
+    },
+    {
+      "case": "unauthorized",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "auth_required",
+            "code": "account_sign_in_required"
+          }
+        }
+      }
+    },
+    {
+      "case": "invalid-request",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_request"
+          }
+        }
+      }
+    },
+    {
+      "case": "installation-not-bound",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "installation_not_bound"
+          }
+        }
+      }
+    },
+    {
+      "case": "account-inactive",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "account_inactive"
+          }
+        }
+      }
+    },
+    {
+      "case": "rate-limited",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "rate_limited",
+            "retry_after_ms": 60000
+          }
+        }
+      }
+    },
+    {
+      "case": "account-status-unavailable",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "github_unavailable"
+          }
+        }
+      }
+    },
+    {
+      "case": "relay-internal",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "github_unavailable"
+          }
+        }
+      }
+    },
+    {
+      "case": "repository-not-in-installation",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "repository_not_in_installation"
+          }
+        }
+      }
+    },
+    {
+      "case": "permission-not-accepted",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "permission_not_accepted"
+          }
+        }
+      }
+    },
+    {
+      "case": "installation-suspended",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "installation_suspended"
+          }
+        }
+      }
+    },
+    {
+      "case": "github-unavailable",
+      "params": {
+        "installation_id": 73101,
+        "repository": "fixture-org/example"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "github_unavailable"
+          }
+        }
+      }
+    },
+    {
+      "case": "step-up-required",
+      "params": {
+        "installation_id": 42,
+        "repository": "Owner/Repo"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "auth_required",
+            "code": "step_up_required"
+          }
+        }
+      }
+    },
+    {
+      "case": "scope-mismatch",
+      "params": {
+        "installation_id": 42,
+        "repository": "Owner/Repo"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "scope_mismatch"
+          }
+        }
+      }
+    },
+    {
+      "case": "store-error",
+      "params": {
+        "installation_id": 42,
+        "repository": "Owner/Repo"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "store_error"
+          }
+        }
+      }
+    },
+    {
+      "case": "not-found",
+      "params": {
+        "installation_id": 42,
+        "repository": "Owner/Repo"
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      }
+    }
+  ],
+  "v": "ck-installation-token/v1"
+}

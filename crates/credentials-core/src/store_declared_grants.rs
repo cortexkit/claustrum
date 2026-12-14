@@ -28,6 +28,8 @@ const CATEGORY_DEPOSIT_APPROVAL_TEMPLATE: &str =
     "Save browser sign-ins into the vault (<category name>)";
 const AUDIENCE_ACCOUNT_TOKEN_APPROVAL_TEMPLATE: &str =
     "Get short-lived CortexKit account tokens for <audience>";
+const EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE: &str =
+    "Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App";
 
 /// Desktop approval templates in the order used by the wire contract.
 pub const DECLARED_GRANT_APPROVAL_TEMPLATES: &[(&str, &str)] = &[
@@ -37,6 +39,10 @@ pub const DECLARED_GRANT_APPROVAL_TEMPLATES: &[(&str, &str)] = &[
     (
         "Audience `account_token`",
         AUDIENCE_ACCOUNT_TOKEN_APPROVAL_TEMPLATE,
+    ),
+    (
+        "Exact `installation_token`",
+        EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE,
     ),
 ];
 
@@ -78,6 +84,9 @@ pub fn declared_grant_approval_sentence(grant: &DeclaredGrant) -> Option<String>
             return Some(
                 AUDIENCE_ACCOUNT_TOKEN_APPROVAL_TEMPLATE.replace("<audience>", &grant.selector),
             );
+        }
+        (SelectorKind::Exact, GrantOperation::InstallationToken) => {
+            return Some(EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE.to_owned());
         }
         _ => return None,
     };
@@ -200,8 +209,14 @@ fn validate_declared_grant(module_id: &str, grant: &DeclaredGrant) -> Result<(),
     // Check the closed string vocabulary before the broader hand-grant validator.
     match (grant.selector_kind, grant.operation.as_str()) {
         (SelectorKind::Category, "read" | "list" | "deposit")
-        | (SelectorKind::Audience, "account_token") => {}
+        | (SelectorKind::Audience, "account_token")
+        | (SelectorKind::Exact, "installation_token") => {}
         _ => return Err("operation"),
+    }
+    if grant.operation == GrantOperation::InstallationToken
+        && (module_id != "entorhinal" || grant.selector != CORTEXKIT_GITHUB_RECORD_ID)
+    {
+        return Err("operation");
     }
     validate_read_grant(
         "reserved",
@@ -230,6 +245,10 @@ fn parse_entry(module_id: &str, value: &serde_json::Value) -> Result<DeclaredGra
         (SelectorKind::Category, "category")
     } else if entry.contains_key("audience") {
         (SelectorKind::Audience, "audience")
+    } else if entry.contains_key("exact")
+        && entry.get("operation").and_then(|v| v.as_str()) == Some("installation_token")
+    {
+        (SelectorKind::Exact, "exact")
     } else {
         return Err("selector");
     };
@@ -243,6 +262,7 @@ fn parse_entry(module_id: &str, value: &serde_json::Value) -> Result<DeclaredGra
         (SelectorKind::Category, "list") => GrantOperation::List,
         (SelectorKind::Category, "deposit") => GrantOperation::Deposit,
         (SelectorKind::Audience, "account_token") => GrantOperation::AccountToken,
+        (SelectorKind::Exact, "installation_token") => GrantOperation::InstallationToken,
         _ => return Err("operation"),
     };
     if entry

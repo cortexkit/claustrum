@@ -53,6 +53,52 @@ fn declared_grant_approval_wording_formats_admitted_grants_and_unknown_categorie
 }
 
 #[test]
+fn installation_token_declaration_admits_only_entorhinals_fixed_exact_grant() {
+    let declaration = json!({"v":1,"grants":[
+        {"exact":"opaque:cortexkit-github","operation":"installation_token"}
+    ]});
+    let (set, diagnostics) = parse_declared_grants("entorhinal", &declaration);
+    assert_eq!(diagnostics, DeclarationDiagnostics::default());
+    assert_eq!(set.grants().len(), 1);
+    assert_eq!(
+        declared_grant_approval_sentence(&set.grants()[0]).as_deref(),
+        Some(
+            "Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App"
+        )
+    );
+    assert_eq!(
+        DeclaredGrantSet::from_grants_json("entorhinal", &set.grants_json()).unwrap(),
+        set
+    );
+
+    let (_root, store) = rig("installation-token-declaration", 226);
+    store.ensure_cortexkit_github_record().unwrap();
+    assert!(store.prepare_installation_token(&set).unwrap().is_some());
+    assert!(store.list_read_grants().unwrap().is_empty());
+
+    for (module_id, entry) in [
+        (
+            "plexus",
+            json!({"exact":"opaque:cortexkit-github","operation":"installation_token"}),
+        ),
+        (
+            "entorhinal",
+            json!({"category":"opaque:cortexkit-github","operation":"installation_token"}),
+        ),
+        (
+            "entorhinal",
+            json!({"exact":"opaque:other","operation":"installation_token"}),
+        ),
+    ] {
+        let (set, diagnostics) = parse_declared_grants(module_id, &json!({"v":1,"grants":[entry]}));
+        assert!(set.grants().is_empty(), "{module_id}: {entry}");
+        assert_eq!(diagnostics.skipped_count, 1);
+        assert_eq!(diagnostics.skipped[0].reason, "operation");
+        assert!(store.prepare_installation_token(&set).unwrap().is_none());
+    }
+}
+
+#[test]
 fn declared_grant_approval_wording_matches_wire_contract_tables() {
     fn table(section: &str, header: &str) -> Vec<(String, String)> {
         let mut lines = section.lines().skip_while(|line| *line != header);
@@ -133,6 +179,35 @@ fn declared_grant_catalog_categories_have_plain_names() {
             category.as_str()
         );
     }
+}
+
+fn declared_grant_case(
+    case: &str,
+    module_id: &str,
+    declaration: serde_json::Value,
+) -> serde_json::Value {
+    let (set, diagnostics) = parse_declared_grants(module_id, &declaration);
+    let skipped: Vec<_> = diagnostics
+        .skipped
+        .iter()
+        .map(|skip| json!({"index":skip.index,"reason":skip.reason}))
+        .collect();
+    // Sentences zip with the admitted grants, not the original declaration entries.
+    let approval_sentences: Vec<_> = set
+        .grants()
+        .iter()
+        .map(|grant| declared_grant_approval_sentence(grant).expect("admitted grant wording"))
+        .collect();
+    json!({
+        "case":case,
+        "declaration":declaration,
+        "module_id":module_id,
+        "grants_json":set.grants_json(),
+        "skipped":skipped,
+        "whole_reason":diagnostics.whole_reason,
+        "skipped_count":diagnostics.skipped_count,
+        "approval_sentences":approval_sentences,
+    })
 }
 
 fn declared_grants_vectors() -> serde_json::Value {
@@ -220,35 +295,12 @@ fn declared_grants_vectors() -> serde_json::Value {
     let module_id = "striatum";
     let cases: Vec<_> = declarations
         .into_iter()
-        .map(|(case, declaration)| {
-            let (set, diagnostics) = parse_declared_grants(module_id, &declaration);
-            let skipped: Vec<_> = diagnostics
-                .skipped
-                .iter()
-                .map(|skip| json!({"index":skip.index,"reason":skip.reason}))
-                .collect();
-            // Sentences zip with the admitted grants, not the original declaration entries.
-            let approval_sentences: Vec<_> = set
-                .grants()
-                .iter()
-                .map(|grant| {
-                    declared_grant_approval_sentence(grant).expect("admitted grant wording")
-                })
-                .collect();
-            json!({
-                "case":case,
-                "declaration":declaration,
-                "module_id":module_id,
-                "grants_json":set.grants_json(),
-                "skipped":skipped,
-                "whole_reason":diagnostics.whole_reason,
-                "skipped_count":diagnostics.skipped_count,
-                "approval_sentences":approval_sentences,
-            })
-        })
+        .map(|(case, declaration)| declared_grant_case(case, module_id, declaration))
         .collect();
+    // Versions 1 through 3 predate the installation-token approval row.
     let templates: Vec<_> = DECLARED_GRANT_APPROVAL_TEMPLATES
         .iter()
+        .take(4)
         .map(|(shape, template)| json!({"shape":shape,"template":template}))
         .collect();
     let category_names: Vec<_> = DECLARED_GRANT_CATEGORY_NAMES
@@ -256,6 +308,49 @@ fn declared_grants_vectors() -> serde_json::Value {
         .map(|(category, plain_name)| json!({"category":category,"plain_name":plain_name}))
         .collect();
     json!({"version":3,"templates":templates,"category_names":category_names,"cases":cases})
+}
+
+fn declared_grants_v3_1_vectors() -> serde_json::Value {
+    let mut emitted = declared_grants_vectors();
+    emitted["version"] = json!(3.1);
+    emitted["templates"] = DECLARED_GRANT_APPROVAL_TEMPLATES
+        .iter()
+        .map(|(shape, template)| json!({"shape":shape,"template":template}))
+        .collect();
+    let cases = emitted["cases"].as_array_mut().unwrap();
+    for (case, module_id, declaration) in [
+        (
+            "installation-token",
+            "entorhinal",
+            json!({"v":1,"grants":[
+                {"exact":"opaque:cortexkit-github","operation":"installation_token"}
+            ]}),
+        ),
+        (
+            "installation-token-other-principal",
+            "plexus",
+            json!({"v":1,"grants":[
+                {"exact":"opaque:cortexkit-github","operation":"installation_token"}
+            ]}),
+        ),
+        (
+            "installation-token-category-selector",
+            "entorhinal",
+            json!({"v":1,"grants":[
+                {"category":"github-app-native","operation":"installation_token"}
+            ]}),
+        ),
+        (
+            "installation-token-other-exact-id",
+            "entorhinal",
+            json!({"v":1,"grants":[
+                {"exact":"opaque:other","operation":"installation_token"}
+            ]}),
+        ),
+    ] {
+        cases.push(declared_grant_case(case, module_id, declaration));
+    }
+    emitted
 }
 
 #[test]
@@ -301,6 +396,35 @@ fn declared_grants_v3_vectors_are_emitted_by_parser_and_wording_code_and_pinned(
         assert_eq!(
             bytes, expected,
             "vault-emitted declared-grant vectors changed"
+        );
+        assert_eq!(std::fs::read_to_string(&sums_path).unwrap(), sums);
+    }
+}
+
+#[test]
+fn declared_grants_v3_1_vectors_add_the_installation_token_case_and_refusals() {
+    use sha2::{Digest, Sha256};
+
+    let emitted = declared_grants_v3_1_vectors();
+    assert_eq!(emitted["version"], 3.1);
+    assert_eq!(emitted["cases"].as_array().unwrap().len(), 18);
+    let bytes = serde_json::to_vec_pretty(&emitted).unwrap();
+    let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/declared-grants-v3.1.json");
+    let sums_path = pinned.with_file_name("declared-grants-v3.1.SHA256SUMS");
+    let sums = format!("{:x}  declared-grants-v3.1.json\n", Sha256::digest(&bytes));
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+        std::fs::write(&pinned, bytes).unwrap();
+        std::fs::write(&sums_path, &sums).unwrap();
+        println!(
+            "emitted 18 declared-grant cases including the narrowly declared installation token"
+        );
+    } else {
+        let expected = std::fs::read(&pinned).expect("pinned declared-grant v3.1 vectors");
+        assert_eq!(
+            bytes, expected,
+            "vault-emitted declared-grant v3.1 vectors changed"
         );
         assert_eq!(std::fs::read_to_string(&sums_path).unwrap(), sums);
     }

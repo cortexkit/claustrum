@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.1
+
+- Adds `ClaustrumCredentialResolver::installation_token` for single-repository
+  GitHub App clone tokens. The returned `InstallationToken` redacts and zeroizes
+  its `Secret<String>` token and exposes the expiry, repositories and permissions.
+- Adds the transport-independent `decode_installation_token_reply`. Vault refusals
+  preserve their `credential.installation_token` code and class, including permanent
+  caller/grant `not_found`, authentication, scope, rate-limit and store failures.
+
 ## 0.22.0
 
 - `ResolvedCredential` carries `project_id`: the Google Cloud Code project the

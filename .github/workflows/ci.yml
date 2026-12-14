@@ -139,9 +139,11 @@ jobs:
 
       # One command list for GitHub and the local gate's native Windows runner.
       # The shared lane retains per-step names, counts and Bun/runtime timeouts.
+      # Green runs took 54-66 minutes in December 2026, so 75 left no room for new
+      # tests. A hang still ends here rather than at GitHub's six-hour job limit.
       - name: Windows CI checks
         if: runner.os == 'Windows'
-        timeout-minutes: 75
+        timeout-minutes: 100
         shell: bash
         run: bash scripts/gate.sh --lane windows-ci
 

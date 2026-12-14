@@ -148,6 +148,11 @@ impl EncryptedStore {
             let state = RecordState::from_str(&row.get::<_, String>(4)?);
             let categories = crate::store::metadata::split_categories(row.get(5)?);
             let incarnation: String = row.get(3)?;
+            let resource = if state != RecordState::Corrupt {
+                crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned)
+            } else {
+                None
+            };
             local.push(ConnectorRow {
                 permissions: permissions.ids_for(&id, &categories),
                 auth_reason: if state == RecordState::Active {
@@ -164,6 +169,7 @@ impl EncryptedStore {
                     categories,
                     provider_ids: metadata::split_provider_ids(row.get(9)?),
                     kind,
+                    resource,
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,

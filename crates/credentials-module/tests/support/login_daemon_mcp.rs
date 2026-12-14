@@ -127,14 +127,14 @@ impl HttpTransport for StandIn {
     }
 }
 
-fn provider_reply(status: u16, body: Value) -> HttpResponse {
+pub(super) fn provider_reply(status: u16, body: Value) -> HttpResponse {
     HttpResponse {
         status,
         body: body.to_string().into_bytes(),
     }
 }
 
-fn sign_in_replies(issuer: &str, client_id: &str, refresh: &str) -> [HttpResponse; 3] {
+pub(super) fn sign_in_replies(issuer: &str, client_id: &str, refresh: &str) -> [HttpResponse; 3] {
     [
         provider_reply(
             200,

@@ -396,6 +396,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
         if let Some(added_at_ms) = record.created_at_ms {
             value["added_at_ms"] = json!(added_at_ms);
         }
+        if let Some(resource) = record.resource {
+            value["resource"] = json!(resource);
+        }
         labels(
             &mut value,
             &record.identity,
@@ -435,6 +438,11 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             ),
         );
         value["added_at_ms"] = json!(record.created_at_ms);
+        if let Some(resource) = record.refresh_adapter.as_deref().and_then(|adapter| {
+            credentials_core::refresh_adapters::mcp::hosted_resource(&record.credential_id, adapter)
+        }) {
+            value["resource"] = json!(resource);
+        }
         labels(
             &mut value,
             &record.identity,

@@ -73,13 +73,94 @@ pub(super) async fn created(rig: &Rig, params: Value, id: &str) -> (String, Valu
     (incarnation, captured)
 }
 
-fn connector(list: &Value) -> &Value {
+fn connector<'a>(list: &'a Value, id: &str) -> &'a Value {
     list["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == ID)
+        .find(|row| row["id"] == id)
         .unwrap()
+}
+
+#[tokio::test]
+async fn desktop_token_key_is_hidden_from_connector_category_grants() {
+    use credentials_core::store::{GrantOperation, SelectorKind, SetCategoryMode};
+
+    const ORDINARY_ID: &str = "apikey:connector-fixture";
+    let rig = desktop().await;
+    created(&rig, create_params(), ID).await;
+    rig.store
+        .create_audited(
+            ORDINARY_ID,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"inert".to_vec(), None),
+            AuditCtx::admin(AuditOp::Put),
+        )
+        .unwrap();
+    rig.store
+        .set_categories_audited(
+            ORDINARY_ID,
+            SetCategoryMode::Set,
+            &["connector".into()],
+            AuditCtx::admin(AuditOp::SetCategory),
+        )
+        .unwrap();
+
+    let grant = |selector, value, operation| {
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                "plexus",
+                selector,
+                value,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    };
+    for operation in [GrantOperation::Read, GrantOperation::List] {
+        grant(SelectorKind::Category, "connector", operation);
+    }
+    let epoch = EPOCH + 1;
+    rig.bind(epoch, reserved("plexus"), None, None).await;
+    let vault = &rig;
+    let scoped = |corr, method: &'static str, params| async move {
+        let mut replies = request_on(vault, (CHANNEL, epoch), corr, method, params).await;
+        frame_result(next_reply(&mut replies, method).await)
+    };
+    let read = scoped(1, "credential.get_scoped", json!({"credential_id":ID})).await;
+    let list = scoped(2, "credential.list_scoped", json!({})).await;
+    let rows = list["credentials"].as_array().unwrap();
+    assert_eq!(
+        (
+            read["error"]["code"].as_str(),
+            rows.iter().any(|row| row["id"] == ID)
+        ),
+        (Some("not_found"), false),
+        "a connector category grant must neither read nor list a new token key"
+    );
+    assert!(read.get("payload").is_none());
+    assert!(rows.iter().any(|row| row["id"] == ORDINARY_ID));
+    let ordinary = scoped(
+        3,
+        "credential.get_scoped",
+        json!({"credential_id":ORDINARY_ID}),
+    )
+    .await;
+    assert!(ordinary["payload"] == json!(b"inert"));
+
+    grant(SelectorKind::Exact, ID, GrantOperation::Read);
+    let exact = scoped(4, "credential.get_scoped", json!({"credential_id":ID})).await;
+    assert_eq!(exact["credential_id"], ID);
+    let jwt: Vec<u8> = serde_json::from_value(exact["payload"].clone()).unwrap();
+    assert_eq!(jwt.split(|byte| *byte == b'.').count(), 3);
+    let audit = rig.store.read_audit(None).unwrap();
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|row| row.op == "token_key_mint" && row.credential_id.as_deref() == Some(ID))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -161,7 +242,7 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
     let (first, _) = created(&rig, create_params(), ID).await;
     let stored = rig.store.get(ID).unwrap();
     let meta = rig.store.meta(ID).unwrap();
-    assert_eq!(meta.categories, ["connector"]);
+    assert!(meta.categories.is_empty());
     assert!(meta.provider_ids.is_empty());
     assert_eq!(meta.token_ends_at_ms, None);
     assert_eq!(stored.kind, CredentialKind::TokenKey);
@@ -193,11 +274,11 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
         .unwrap();
     let before = call(&rig, "connectors.list", json!({})).await;
     assert_eq!(
-        connector(&before),
+        connector(&before, ID),
         &json!({
             "id":ID,"kind":"token_key","incarnation":first,"name":"App Store Connect",
             "added_at_ms":added_at_ms,
-            "provider":PROVIDER,"groups":["connector"],"category":"connector","permissions":[],
+            "provider":PROVIDER,"groups":[],"permissions":[],
             "status":{"state":"ok"},"setup":[{"step":"key","state":"done","where":"computer"}],
         })
     );
@@ -231,7 +312,7 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
     let refused = call(&rig, "connectors.list", json!({})).await;
     assert_eq!(notice["seq"], 2);
     assert_eq!(notice["version"], refused["version"]);
-    let row = connector(&refused);
+    let row = connector(&refused, ID);
     assert_eq!(row["status"]["state"], "key_refused");
     assert_eq!(
         row["setup"],
@@ -248,8 +329,8 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
     let restored = call(&rig, "connectors.list", json!({})).await;
     assert_eq!(notice["seq"], 3);
     assert_eq!(notice["version"], restored["version"]);
-    assert_eq!(connector(&restored)["status"]["state"], "ok");
-    assert_eq!(connector(&restored)["incarnation"], second);
+    assert_eq!(connector(&restored, ID)["status"]["state"], "ok");
+    assert_eq!(connector(&restored, ID)["incarnation"], second);
     let audit = rig.store.read_audit(None).unwrap();
     let writes: Vec<_> = audit
         .iter()
@@ -437,18 +518,28 @@ async fn desktop_token_key_samples_are_producer_generated_and_pinned() {
     cases.insert("replace".into(), overwrite);
     let mut label = create_params();
     label["label"] = json!("work");
-    let (_, labelled) = created(&rig, label, &format!("{ID}:work")).await;
+    let labelled_id = format!("{ID}:work");
+    let (_, labelled) = created(&rig, label, &labelled_id).await;
     cases.insert("create_labelled".into(), labelled);
-    let mut reply = call(&rig, "connectors.list", json!({})).await;
-    crate::connectors::project_historical_inventory(&mut reply);
-    let mut connector = connector(&reply).clone();
-    connector["incarnation"] = json!("<incarnation>");
+    let reply = call(&rig, "connectors.list", json!({})).await;
+    let inventory_row = |id: &str| {
+        let mut row = connector(&reply, id).clone();
+        assert_eq!(row["groups"], json!([]));
+        assert!(row.get("category").is_none());
+        row["incarnation"] = json!("<incarnation>");
+        row.as_object_mut().unwrap().remove("added_at_ms");
+        row
+    };
+    let labelled_row = inventory_row(&labelled_id);
+    assert_eq!(labelled_row["label"], "work");
+    assert_eq!(labelled_row["name"], "App Store Connect");
     let corpus = json!({
-        "v":"ck-token-key-desktop-samples/v1",
+        "v":"ck-token-key-desktop-samples/v1.1",
         "login.providers_row":row,
         "login.start":starts,
         "key.create":cases,
-        "connectors.list_row":connector,
+        "connectors.list_row":inventory_row(ID),
+        "connectors.list_labelled_row":labelled_row,
     });
     pin_samples(&corpus);
 }
@@ -470,7 +561,7 @@ fn pin_samples(corpus: &Value) {
         );
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/token-key-v1/desktop-key.json");
+        .join("tests/fixtures/token-key-v1.1/desktop-key.json");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         std::fs::write(&path, &bytes).unwrap();
     }

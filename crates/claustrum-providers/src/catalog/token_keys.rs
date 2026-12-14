@@ -65,7 +65,7 @@ pub const TOKEN_KEY_PROVIDERS: &[TokenKeyProvider] = &[TokenKeyProvider {
     ],
     hosts: &["api.appstoreconnect.apple.com"],
     auth: Some(BEARER_AUTH),
-    categories: &[CredentialCategory::Connector],
+    categories: &[],
     default_provider_ids: &[],
     serves: &[],
     fusiform_provider_id: None,

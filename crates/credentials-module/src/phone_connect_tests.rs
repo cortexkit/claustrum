@@ -149,7 +149,13 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         return;
     }
-    for folder in ["token-key-v1", "connect-flow-v1", "connect-flow-v1.1", "connect-flow-v1.2"] {
+    for folder in [
+        "token-key-v1",
+        "token-key-v1.1",
+        "connect-flow-v1",
+        "connect-flow-v1.1",
+        "connect-flow-v1.2",
+    ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(folder);
@@ -828,8 +834,10 @@ async fn flow_pin_carry_delete_then_create_does_not_move_a_binding() {
 
 #[tokio::test]
 async fn flow_pin_carry_desktop_token_key_moves_the_incarnation() {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
     use p256::pkcs8::{EncodePrivateKey, LineEnding};
     let (rig, stand) = setup(true, true, confirmed()).await;
+    bind_shared_flow_route(&rig).await;
     let mut ask = shared_flow_requests().0;
     let provider = PROVIDER_CATALOG.token_key_provider("appstoreconnect").unwrap();
     ask["provider"] = json!(provider.key);
@@ -837,12 +845,29 @@ async fn flow_pin_carry_desktop_token_key_moves_the_incarnation() {
     let request = request_shared_flow(&rig, &ask);
     let (bytes, _) = shared_flow_statement(&ask, &request);
     approve_shared_flow(&rig, &request, &bytes).await;
+    let params = shared_flow_release_params(&ask);
+    let unbound = result(&rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await);
+    assert_eq!(unbound, permanent("needs_connect"));
+    let key = p256::SecretKey::from_slice(&[21; 32]).unwrap();
+    let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap();
     let fields = |key_id| {
-        let pem = p256::SecretKey::from_slice(&[21; 32]).unwrap().to_pkcs8_pem(LineEnding::LF).unwrap();
         json!({"issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":key_id, "private_key":pem.as_str()})
     };
     let initial = result(&route(&rig, "key.create", json!({"provider":provider.key,"fields":fields("FIXTURE001"),"connect_ref":CARD})).await);
     assert_eq!(initial["id"], provider.default_id);
+    assert!(rig.store.meta(provider.default_id).unwrap().categories.is_empty());
+    let released = result(&rig.route(SHARED_FLOW_CHANNEL, "secret.use", params).await);
+    assert_eq!(released["status"], "released");
+    assert_eq!(released["location"], "authorization_bearer");
+    let jwt = sc_unb64(released["key_b64url"].as_str().unwrap());
+    let (signed, sig) = std::str::from_utf8(&jwt).unwrap().rsplit_once('.').unwrap();
+    assert!(ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ECDSA_P256_SHA256_FIXED,
+        key.public_key().to_encoded_point(false).as_bytes(),
+    ).verify(signed.as_bytes(), &sc_unb64(sig)).is_ok());
+    let claims: Value = serde_json::from_slice(&sc_unb64(signed.split_once('.').unwrap().1)).unwrap();
+    assert!(claims["scope"] == json!(["GET /apps"]));
+
     stand.requests.lock().unwrap().clear();
     let replacement = result(&route(&rig, "key.create", json!({"provider":provider.key,"fields":fields("FIXTURE002"),"replace":true})).await);
     assert_eq!(replacement["automations_kept"], 1);
@@ -1011,6 +1036,9 @@ async fn phone_key_deposit_samples_cover_preflight_envelope_fields_and_replay() 
     let stored = paired_phone(&rig, KEY_OP, &valid, NOW + 3).await;
     assert_eq!(result(&stored)["id"], "tokenkey:appstoreconnect");
     assert!(result(&stored)["incarnation"].is_string());
+    assert!(rig.store.meta("tokenkey:appstoreconnect").unwrap().categories.is_empty());
+    let described = route(&rig, DESCRIBE, json!({"providers":["appstoreconnect"]})).await;
+    assert_eq!(result(&described)["providers"]["appstoreconnect"]["connected"], true);
     cases.insert("stored".to_owned(), record_sample(&valid, &stored));
     let after_create = deposit_counts(&conn);
     let mut edited = valid.clone();

@@ -5224,6 +5224,7 @@ and the vault's health counts.
 | `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
 | `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
+| `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
@@ -5276,8 +5277,8 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. A change to `token_ends_at_ms`, including appearance or omission,
-also changes the version. Notices may be
+changes the version. Changes to `resource` or `token_ends_at_ms`, including
+appearance or omission, also change the version. Notices may be
 dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.
@@ -9360,6 +9361,11 @@ different resource (or by a non-MCP credential) returns `id_in_use` (`permanent`
 choose another id. The same resource replaces only with `replace: true`. If a
 different credential acquired the id during sign-in, `login.watch` ends with
 `{"event":"failed","reason":"id_in_use"}` instead of replacing it.
+
+The [desktop MCP sign-in samples](../crates/credentials-module/tests/vectors/desktop-mcp-signin-v1/README.md)
+record the vault's browser-start replies for default and explicit ids, along
+with the refusals for missing, malformed, or inapplicable `resource` values.
+They also show the completion events and connector inventory after sign-in.
 
 The server URL and every endpoint used in discovery or sign-in must be HTTPS,
 including on private networks. HTTP is allowed only at `127.0.0.1`, `[::1]`, or

@@ -1719,6 +1719,7 @@ mod connectors_contract {
                 "payload",
                 "token",
                 "handle",
+                "resource",
             ] {
                 assert!(row.get(absent).is_none(), "{absent}");
             }
@@ -1920,6 +1921,8 @@ mod connectors_contract {
             );
         }
     }
+
+    include!("../tests/support/connector_resource.rs");
 
     #[tokio::test]
     async fn connectors_groups_match_list_scoped_categories() {

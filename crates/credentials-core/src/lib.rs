@@ -127,6 +127,7 @@ pub struct ConnectorRecordMetadata {
     pub categories: Vec<String>,
     pub provider_ids: Vec<String>,
     pub kind: &'static str,
+    pub resource: Option<String>,
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,

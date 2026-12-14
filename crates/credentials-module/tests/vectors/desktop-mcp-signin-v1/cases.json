@@ -1,0 +1,181 @@
+{
+  "cases": {
+    "describe_refuse_invalid_resource": {
+      "description": "Connect refuses a non-loopback HTTP address in resources.",
+      "method": "connect.describe",
+      "params": {
+        "providers": [
+          "mcp"
+        ],
+        "resources": [
+          "http://mcp.example.test/team/mcp"
+        ]
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"code\":\"invalid_params\",\"message\":\"params not decodable: invalid secret params\"}",
+          "frame": "Error"
+        }
+      ]
+    },
+    "describe_stored_resources": {
+      "description": "Only the exact signed-in path is connected; the other path on the same host is not.",
+      "method": "connect.describe",
+      "params": {
+        "providers": [
+          "mcp"
+        ],
+        "resources": [
+          "https://mcp.example.test/team/mcp",
+          "https://mcp.example.test/other/mcp"
+        ]
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"providers\":{\"mcp\":{\"display_name\":\"MCP server\",\"mode\":\"browser\"}},\"resources\":{\"https://mcp.example.test/other/mcp\":{\"connected\":false},\"https://mcp.example.test/team/mcp\":{\"connected\":true}}}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "list_connectors_after_notice": {
+      "description": "Reading the announced version shows generic and hosted MCP addresses beside an ordinary login.",
+      "method": "connectors.list",
+      "params": {},
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"rows\":[{\"added_at_ms\":1755000000000,\"category\":\"ai_models\",\"fusiform_provider_id\":\"anthropic\",\"groups\":[\"anthropic-native\",\"llm-provider\"],\"id\":\"oauth:anthropic\",\"incarnation\":\"00000000000000000000000000000004\",\"kind\":\"account\",\"name\":\"Claude\",\"permissions\":[],\"setup\":[{\"state\":\"done\",\"step\":\"sign_in\",\"where\":\"computer\"}],\"status\":{\"state\":\"ok\"}},{\"added_at_ms\":1755000000000,\"category\":\"connector\",\"groups\":[\"connector\",\"mcp-native\"],\"id\":\"oauth:mcp:mcp.example.test\",\"incarnation\":\"00000000000000000000000000000001\",\"kind\":\"account\",\"label\":\"mcp.example.test\",\"name\":\"MCP server\",\"permissions\":[],\"resource\":\"https://mcp.example.test/team/mcp\",\"setup\":[{\"state\":\"done\",\"step\":\"sign_in\",\"where\":\"computer\"}],\"status\":{\"state\":\"ok\"}},{\"added_at_ms\":1755000000000,\"category\":\"connector\",\"groups\":[\"connector\",\"mcp-native\"],\"id\":\"oauth:mcp:personal\",\"incarnation\":\"00000000000000000000000000000002\",\"kind\":\"account\",\"label\":\"personal\",\"name\":\"MCP server\",\"permissions\":[],\"resource\":\"https://mcp.example.test/personal/mcp\",\"setup\":[{\"state\":\"done\",\"step\":\"sign_in\",\"where\":\"computer\"}],\"status\":{\"state\":\"ok\"}},{\"added_at_ms\":1755000000000,\"category\":\"connector\",\"groups\":[\"connector\",\"notion-native\"],\"id\":\"oauth:notion\",\"incarnation\":\"00000000000000000000000000000003\",\"kind\":\"account\",\"name\":\"Notion\",\"permissions\":[],\"resource\":\"https://mcp.notion.com/mcp\",\"setup\":[{\"state\":\"done\",\"step\":\"sign_in\",\"where\":\"computer\"}],\"status\":{\"state\":\"ok\"}}],\"version\":\"8abaaf33e537965861b75d7de70d8aa64c2edf4498ee57b18a567fd89c1936d5\",\"watch\":true}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "refuse_malformed_resource": {
+      "description": "Generic MCP sign-in refuses a server URL with a fragment.",
+      "method": "login.start",
+      "params": {
+        "provider": "mcp",
+        "replace": false,
+        "resource": "https://mcp.example.test/team/mcp#fragment"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"address_refused\",\"message\":\"MCP server or discovery address is not allowed\"}}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "refuse_missing_resource": {
+      "description": "Generic MCP sign-in requires a server URL.",
+      "method": "login.start",
+      "params": {
+        "provider": "mcp",
+        "replace": false
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"invalid_params\",\"message\":\"The login parameters are invalid.\"}}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "refuse_resource_for_other_provider": {
+      "description": "A provider other than generic MCP does not accept a server URL.",
+      "method": "login.start",
+      "params": {
+        "provider": "openai",
+        "replace": false,
+        "resource": "https://mcp.example.test/team/mcp"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"invalid_params\",\"message\":\"The login parameters are invalid.\"}}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "start_default_id": {
+      "description": "Start browser sign-in without an id; the credential id is derived from the server host.",
+      "method": "login.start",
+      "params": {
+        "provider": "mcp",
+        "replace": false,
+        "resource": "https://mcp.example.test/team/mcp"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"mode\":\"loopback\",\"session\":\"00000000000000000000000000000000\",\"url\":\"https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=fixture-mcp-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000\"}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "start_explicit_id": {
+      "description": "Start browser sign-in with an explicit credential id.",
+      "method": "login.start",
+      "params": {
+        "id": "oauth:mcp:personal",
+        "provider": "mcp",
+        "replace": false,
+        "resource": "https://mcp.example.test/personal/mcp"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"mode\":\"loopback\",\"session\":\"01010101010101010101010101010101\",\"url\":\"https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fpersonal%2Fmcp&client_id=fixture-mcp-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000\"}}",
+          "frame": "Response"
+        }
+      ]
+    },
+    "watch_connector_version": {
+      "description": "The first connector notice announces the version of the inventory, without rows.",
+      "method": "connectors.watch",
+      "params": {},
+      "replies": [
+        {
+          "body_utf8": "{\"epoch\":\"cccccccccccccccccccccccccccccccc\",\"kind\":\"changed\",\"seq\":1,\"version\":\"8abaaf33e537965861b75d7de70d8aa64c2edf4498ee57b18a567fd89c1936d5\"}",
+          "frame": "StreamData"
+        }
+      ]
+    },
+    "watch_default_id": {
+      "description": "The fake issuer completes sign-in and the watch returns the stored credential id.",
+      "method": "login.watch",
+      "params": {
+        "session": "00000000000000000000000000000000"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"event\":\"waiting\"}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "{\"event\":\"done\",\"id\":\"oauth:mcp:mcp.example.test\",\"identity\":{},\"notes\":[]}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "",
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "watch_explicit_id": {
+      "description": "The fake issuer completes sign-in and the watch returns the stored credential id.",
+      "method": "login.watch",
+      "params": {
+        "session": "01010101010101010101010101010101"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"event\":\"waiting\"}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "{\"event\":\"done\",\"id\":\"oauth:mcp:personal\",\"identity\":{},\"notes\":[]}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "",
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "v": "ck-desktop-mcp-signin-samples/v1"
+}

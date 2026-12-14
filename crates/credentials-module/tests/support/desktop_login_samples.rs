@@ -14,6 +14,9 @@ mod vault_safety_samples;
 #[path = "connect_media_samples.rs"]
 mod connect_media_samples;
 
+#[path = "desktop_mcp_signin_samples.rs"]
+mod mcp_signin_samples;
+
 const KEY: &str = "fixture-private-api-key";
 const CODE: &str = "fixture-private-oauth-code";
 const KEY_ID: &str = "apikey:openai";
@@ -519,9 +522,12 @@ async fn desktop_vault_removal_samples_are_producer_generated_and_pinned() {
 }
 
 fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(version);
+    let relative = Path::new("tests/fixtures").join(version);
+    pin_sample_directory(&relative, files);
+}
+
+fn pin_sample_directory(relative: &Path, files: &[(&str, &[u8])]) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     if emit {
         fs::create_dir_all(&directory).unwrap();
@@ -541,7 +547,8 @@ fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
         } else {
             assert!(
                 current == *bytes,
-                "desktop action sample {filename} changed"
+                "desktop sample {} changed",
+                path.display()
             );
         }
     }

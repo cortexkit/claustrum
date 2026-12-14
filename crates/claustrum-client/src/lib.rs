@@ -159,6 +159,7 @@ pub struct CredentialResolverError {
     pub class: CredentialErrorClass,
     code: String,
     safe_message: String,
+    retry_after_ms: Option<u64>,
     established_route_dead: bool,
     sdk_route_credit_exhausted: bool,
 }
@@ -170,6 +171,7 @@ impl CredentialResolverError {
             class,
             code: code.to_owned(),
             safe_message: safe_message.into(),
+            retry_after_ms: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -191,6 +193,7 @@ impl CredentialResolverError {
             class: CredentialErrorClass::Unclassified,
             code: code.into(),
             safe_message: message.into(),
+            retry_after_ms: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -198,6 +201,15 @@ impl CredentialResolverError {
 
     pub fn code(&self) -> &str {
         &self.code
+    }
+
+    /// Milliseconds to wait before retrying, when the vault supplied a backoff hint.
+    ///
+    /// Only `credential.installation_token` refusals carry this member today; every
+    /// other error reports `None`. A missing, negative or non-integer member is
+    /// also `None`, never a decode failure.
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.retry_after_ms
     }
 
     pub fn retryable(&self) -> bool {
@@ -2238,6 +2250,7 @@ fn classify_route_open_error(body: ErrorBody) -> CredentialResolverError {
             class: CredentialErrorClass::Transport,
             code: body.code,
             safe_message: body.message,
+            retry_after_ms: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -2260,6 +2273,7 @@ fn classify_established_route_verdict(
             class: CredentialErrorClass::Transport,
             code: body.code,
             safe_message: body.message,
+            retry_after_ms: None,
             established_route_dead: true,
             sdk_route_credit_exhausted: false,
         };

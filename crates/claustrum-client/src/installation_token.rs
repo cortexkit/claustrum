@@ -37,6 +37,8 @@ struct MaybeRefusal<'a> {
 struct InstallationTokenRefusal<'a> {
     code: &'a str,
     class: &'a str,
+    #[serde(default)]
+    retry_after_ms: Option<serde_json::Value>,
 }
 
 fn installation_token_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolverError> {
@@ -57,10 +59,16 @@ fn installation_token_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolv
         };
         // This operation's not_found also covers caller and grant admission, so keep
         // the producer's permanent class rather than reclassifying it as absent.
+        // A missing, negative or non-integer backoff hint is absent, never invalid.
+        let retry_after_ms = error
+            .retry_after_ms
+            .as_ref()
+            .and_then(serde_json::Value::as_u64);
         return Err(CredentialResolverError {
             class,
             code: error.code.to_owned(),
             safe_message: "vault refused the installation token operation".to_owned(),
+            retry_after_ms,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         });

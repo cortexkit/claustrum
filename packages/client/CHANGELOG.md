@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.0
+
+- `listScoped` rows carry optional `resource`: the exact server address a remote
+  MCP login signs in to. Older vaults and other logins omit it.
+- `getScoped` results already carried `projectId` for Antigravity logins; it is
+  now pinned against the vault's own replies.
+
 ## 0.26.0
 
 - Served credential auth descriptors recognize `key`, `token`, and `basic`

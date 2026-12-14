@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0
+
+- `ResolvedCredential` carries `project_id`: the Google Cloud Code project the
+  vault discovered for an Antigravity login, when known.
+- Scoped listing rows carry `resource`: the exact server address a remote MCP
+  login signs in to. Older vaults and other logins omit it.
+- Both are new public struct fields, so struct literals must add them.
+
 ## 0.21.0
 
 - `AuthScheme` now has `Key`, `Token`, `Basic` (the `Key `, `Token `, and

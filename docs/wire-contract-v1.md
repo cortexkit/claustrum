@@ -102,6 +102,7 @@ produces them. Every other code in the table is a `ReadError` the read surface e
 both directions.
 
 `credential.policy_token` refusals, including `action_digest_unsupported` (`permanent`), are listed in [Policy-narrowed GitHub token](#policy-narrowed-github-token).
+`credential.installation_repositories` refusals are listed in [GitHub App installation repositories](#github-app-installation-repositories).
 
 For `kind_mismatch`, `admin.op` returns the existing `admin_refused` route Error with
 message `kind_mismatch/permanent: '<id>' holds a <kind>; remove it first with ck auth remove --id <id> to store a different kind.`
@@ -330,7 +331,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `open` | `credential.open` with a KEM key; the row (without identity) in `list_scoped` | the token, `sign` |
 | `list` | the row in `list_scoped` WITH its identity (`account_id`, `person_id`, `org_id`, `email`, `org_name` where present) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
-| `policy_token` | `credential.policy_token` and `policy.request_action` for one GitHub App credential, limited by the signed policy and subject to each method's partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
+| `policy_token` | `credential.policy_token` and `policy.request_action` limited by the signed policy, and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
 
 An operator can add or revoke `policy_token` with `ck auth grant` or
@@ -6752,6 +6753,49 @@ in Cingulate. A Cingulate answer alone cannot release a token. If the vault
 refuses the token, do not send the request. For a multi-leg action that stopped
 partway through, any retry after fresh reads needs a new card for the unsent
 legs only.
+
+### GitHub App installation repositories
+
+`credential.installation_repositories` is a Query advertised by the
+`installation-repositories/v1` capability. It takes the closed request
+`{"credential_id":"github_app:example-app"}`. Only attested `reserved:aft` and
+`reserved:plexus` callers with a persisted exact `policy_token` grant on that
+GitHub App credential may use it on a Single or Home vault. A `read` grant
+does not suffice and is not required. No signed policy, binding, or approval
+is required: the listing is used to discover repositories before binding.
+
+Success is `{repository_selection, total_count, repositories}`.
+`repository_selection` is GitHub's `"all"` or `"selected"`; `total_count` is the
+number of returned repositories. Each entry is exactly `{full_name, private}`,
+with GitHub's `owner/name` string and a boolean. The vault uses an internal
+installation token requested with only `metadata: read` and no repository list.
+It fetches pages of 100 even for `"all"` installations, with a cap of 1,000
+repositories (inclusive) and ten pages. GitHub may omit selection on a page;
+when present, it must agree with installation discovery. The vault returns
+the complete listing or an error, never a partial list. No token or key leaves
+the vault; the reply contains neither token expiry nor permissions.
+
+The vault rechecks the grant and credential before returning a successful
+listing. It records the first successful use of `policy_token` for the caller
+and credential as a scoped auth event, without appending an audit row per call.
+
+| Class | Code | Meaning |
+|---|---|---|
+| `permanent` | `too_many` | The first page reports more than 1,000 repositories; no further pages are fetched |
+| `transient` | `listing_changed` | Page counts or selection disagree, a repository name repeats (ignoring case), a page exceeds 100 entries, or the collected count does not match the reported count |
+
+The other application refusals use the class and shape in
+[Policy-narrowed GitHub token](#policy-narrowed-github-token): `not_found`
+(caller, role, grant, or ID outside `github_app:*`); `not_installed` (missing
+or pending row after the exact grant check); `needs_reauth` (retired or needs
+reauthentication); `corrupt`; `vault_locked`; `installation_unusable` (wrong
+credential kind, unusable App material, or no matching installation);
+`installation_suspended`; `store_error`; and `github_unavailable` (transport
+or upstream failure, malformed reply including unknown selection, changed
+record, or timeout). GitHub mint 401 and 404 are transient and do not latch
+`needs_reauth`; this Query does not change credential state. A malformed
+request from an admitted caller on a serving vault is a transport
+`invalid_params` error.
 
 ### Request broker action approval
 

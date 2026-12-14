@@ -1,4 +1,4 @@
-//! Partner-only GitHub token minting. The cache shares provider work, never authorization.
+//! Partner-only GitHub App reads. The policy token cache shares minting, never authorization.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -8,7 +8,11 @@ use std::{
 
 use credentials_core::{
     refresh_adapters::{
-        github_app::{mint_narrowed_installation_token, GithubNarrowedInstallationError},
+        github_app::{
+            list_installation_repositories, mint_narrowed_installation_token,
+            GithubInstallationRepositories, GithubInstallationRepositoriesError,
+            GithubNarrowedInstallationError,
+        },
         HttpTransport,
     },
     secret::SecretString,
@@ -18,7 +22,7 @@ use credentials_core::{
     },
     ReqwestTransport,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame};
 use tokio::sync::{mpsc, watch};
@@ -29,6 +33,7 @@ use crate::{
 };
 
 pub(crate) const OP_POLICY_TOKEN: &str = "credential.policy_token";
+pub(crate) const OP_INSTALLATION_REPOSITORIES: &str = "credential.installation_repositories";
 const MIN_POLICY_TOKEN_CACHE_TTL_MS: i64 = 5 * 60 * 1_000 + 1;
 const POLICY_TOKEN_MINT_TIME_LIMIT: Duration = Duration::from_secs(30);
 
@@ -123,6 +128,18 @@ impl From<GithubNarrowedInstallationError> for Refusal {
     }
 }
 
+impl From<GithubInstallationRepositoriesError> for Refusal {
+    fn from(error: GithubInstallationRepositoriesError) -> Self {
+        match error {
+            GithubInstallationRepositoriesError::Mint(error) => error.into(),
+            GithubInstallationRepositoriesError::TooMany => Self::permanent("too_many"),
+            GithubInstallationRepositoriesError::ListingChanged => {
+                Self::transient("listing_changed")
+            }
+        }
+    }
+}
+
 type Mint = Result<Arc<Token>, Refusal>;
 type Flight = watch::Receiver<Option<Mint>>;
 #[cfg(test)]
@@ -137,7 +154,7 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct PolicyTokens {
     entries: Mutex<HashMap<Arc<Key>, Entry>>,
-    live_http: OnceLock<Result<ReqwestTransport, Refusal>>,
+    live_http: OnceLock<Result<Arc<dyn HttpTransport>, Refusal>>,
     #[cfg(test)]
     pub(crate) http: Mutex<Option<Arc<dyn HttpTransport>>>,
     #[cfg(test)]
@@ -147,6 +164,19 @@ pub(crate) struct PolicyTokens {
 }
 
 impl PolicyTokens {
+    fn http(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
+        #[cfg(test)]
+        if let Some(http) = self.http.lock().unwrap().clone() {
+            return Ok(http);
+        }
+        self.live_http
+            .get_or_init(|| {
+                let http = ReqwestTransport::new().map_err(|_| Refusal::GITHUB_UNAVAILABLE)?;
+                Ok(Arc::new(http))
+            })
+            .clone()
+    }
+
     fn now(&self) -> i64 {
         #[cfg(test)]
         if let Some(clock) = self.clock.lock().unwrap().clone() {
@@ -229,26 +259,13 @@ impl PolicyTokens {
         })
         .await
         .map_err(|_| Refusal::STORE_ERROR)??;
-        #[cfg(test)]
-        let available = self.http.lock().unwrap().clone();
-        #[cfg(test)]
-        let injected = available.as_deref();
-        #[cfg(not(test))]
-        let injected = None;
-        let http: &dyn HttpTransport = match injected {
-            Some(http) => http,
-            None => self
-                .live_http
-                .get_or_init(|| ReqwestTransport::new().map_err(|_| Refusal::GITHUB_UNAVAILABLE))
-                .as_ref()
-                .map_err(|error| *error)?,
-        };
+        let http = self.http()?;
         let token = mint_narrowed_installation_token(
             &key.identity,
             &material,
             &key.repositories,
             &key.permissions,
-            http,
+            http.as_ref(),
         )
         .await?;
         Ok(Arc::new(Token {
@@ -358,6 +375,88 @@ impl PolicyTokens {
         }
         Err(Refusal::GITHUB_UNAVAILABLE)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallationRepositoriesParams {
+    credential_id: String,
+}
+
+pub(crate) async fn serve_installation_repositories(
+    header: EnvelopeHeader,
+    writer: &mpsc::Sender<Frame>,
+    store: &Arc<EncryptedStore>,
+    cache: &PolicyTokens,
+    module_id: &str,
+    params: &Value,
+) -> Result<(), ModuleError> {
+    let request = params
+        .is_object()
+        .then(|| serde_json::from_value::<InstallationRepositoriesParams>(params.clone()).ok())
+        .flatten();
+    let prepared = {
+        let store = Arc::clone(store);
+        let module_id = module_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let record = store.prepare_installation_repositories(
+                &module_id,
+                request
+                    .as_ref()
+                    .map(|request| request.credential_id.as_str()),
+            )?;
+            let identity = request
+                .ok_or(PolicyTokenError::InvalidParams)?
+                .credential_id;
+            let key = record.key.clone();
+            let material = store.open_policy_token_material(&identity, record)?;
+            Ok((identity, key, material))
+        })
+        .await
+        .unwrap_or(Err(PolicyTokenError::StoreError))
+    };
+    let result: Result<GithubInstallationRepositories, Refusal> = match prepared {
+        Ok((identity, key, material)) => {
+            async {
+                let http = cache.http()?;
+                let listing = tokio::time::timeout(
+                    POLICY_TOKEN_MINT_TIME_LIMIT,
+                    list_installation_repositories(&identity, &material, http.as_ref()),
+                )
+                .await
+                .map_err(|_| Refusal::GITHUB_UNAVAILABLE)??;
+                let store = Arc::clone(store);
+                let module_id = module_id.to_owned();
+                let current = tokio::task::spawn_blocking(move || {
+                    store.handoff_installation_repositories(&module_id, &identity, &key)
+                })
+                .await
+                .map_err(|_| Refusal::STORE_ERROR)??;
+                if !current {
+                    return Err(Refusal::GITHUB_UNAVAILABLE);
+                }
+                Ok(listing)
+            }
+            .await
+        }
+        Err(PolicyTokenError::InvalidParams) => {
+            return crate::invalid_params(
+                writer,
+                header.ver,
+                header.channel,
+                header.epoch,
+                header.corr,
+                "invalid credential.installation_repositories parameters",
+            )
+            .await;
+        }
+        Err(error) => Err(error.into()),
+    };
+    let body = match result {
+        Ok(listing) => json!(listing),
+        Err(error) => json!({"error":error}),
+    };
+    crate::send_route_result(writer, header, crate::wrap_result(body)).await
 }
 
 pub(crate) async fn serve(

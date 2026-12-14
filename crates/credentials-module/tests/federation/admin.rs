@@ -1872,6 +1872,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "policy_reads_tests.rs",
         "policy_token.rs",
         "policy_token_tests.rs",
+        "installation_repositories_tests.rs",
         "plan_warnings.rs",
         "long_lived_plan.rs",
         "health_summary.rs",

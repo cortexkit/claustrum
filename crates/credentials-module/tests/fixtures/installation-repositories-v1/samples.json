@@ -1,0 +1,516 @@
+[
+  {
+    "case": "selected",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "repositories": [
+          {
+            "full_name": "example-org/alpha",
+            "private": true
+          },
+          {
+            "full_name": "example-org/beta",
+            "private": false
+          }
+        ],
+        "repository_selection": "selected",
+        "total_count": 2
+      }
+    }
+  },
+  {
+    "case": "all-two-pages",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "repositories": [
+          {
+            "full_name": "example-org/repo-0000",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0001",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0002",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0003",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0004",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0005",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0006",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0007",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0008",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0009",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0010",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0011",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0012",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0013",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0014",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0015",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0016",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0017",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0018",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0019",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0020",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0021",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0022",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0023",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0024",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0025",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0026",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0027",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0028",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0029",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0030",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0031",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0032",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0033",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0034",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0035",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0036",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0037",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0038",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0039",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0040",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0041",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0042",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0043",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0044",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0045",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0046",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0047",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0048",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0049",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0050",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0051",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0052",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0053",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0054",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0055",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0056",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0057",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0058",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0059",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0060",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0061",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0062",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0063",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0064",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0065",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0066",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0067",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0068",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0069",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0070",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0071",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0072",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0073",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0074",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0075",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0076",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0077",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0078",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0079",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0080",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0081",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0082",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0083",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0084",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0085",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0086",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0087",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0088",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0089",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0090",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0091",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0092",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0093",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0094",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0095",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0096",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0097",
+            "private": false
+          },
+          {
+            "full_name": "example-org/repo-0098",
+            "private": true
+          },
+          {
+            "full_name": "example-org/repo-0099",
+            "private": false
+          },
+          {
+            "full_name": "example-org/last",
+            "private": false
+          }
+        ],
+        "repository_selection": "all",
+        "total_count": 101
+      }
+    }
+  },
+  {
+    "case": "too-many",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "too_many"
+        }
+      }
+    }
+  },
+  {
+    "case": "listing-changed",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "listing_changed"
+        }
+      }
+    }
+  },
+  {
+    "case": "no-grant",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    }
+  },
+  {
+    "case": "upstream-failure",
+    "request": {
+      "method": "credential.installation_repositories",
+      "params": {
+        "credential_id": "github_app:example-app"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "github_unavailable"
+        }
+      }
+    }
+  }
+]

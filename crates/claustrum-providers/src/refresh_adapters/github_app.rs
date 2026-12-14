@@ -43,6 +43,7 @@ const JWT_BACKDATE_SECS: i64 = 60;
 const JWT_LIFETIME_SECS: i64 = 9 * 60;
 const MAX_INSTALLATION_REPOSITORIES: usize = 1_000;
 const MAX_REPOSITORY_PAGES: usize = 10;
+const MAX_INSTALLATION_REPOSITORIES_PER_PAGE: usize = 100;
 
 #[derive(Serialize)]
 struct AppJwtClaims<'a> {
@@ -155,6 +156,39 @@ pub enum GithubNarrowedInstallationError {
     ScopeUnavailable,
     ScopeMismatch,
     GithubUnavailable,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GithubInstallationRepositories {
+    repository_selection: RepositorySelection,
+    total_count: usize,
+    repositories: Vec<GithubInstallationRepository>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct GithubInstallationRepository {
+    full_name: String,
+    private: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RepositorySelection {
+    All,
+    Selected,
+}
+
+#[derive(Debug)]
+pub enum GithubInstallationRepositoriesError {
+    Mint(GithubNarrowedInstallationError),
+    TooMany,
+    ListingChanged,
+}
+
+impl From<GithubNarrowedInstallationError> for GithubInstallationRepositoriesError {
+    fn from(error: GithubNarrowedInstallationError) -> Self {
+        Self::Mint(error)
+    }
 }
 
 /// Result of a read-only repository check. No bearer token leaves this check.
@@ -627,26 +661,9 @@ pub async fn mint_narrowed_installation_token(
         })
         .collect::<Option<_>>()
         .ok_or(Error::ScopeUnavailable)?;
-    let client_id = cred
-        .client_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .ok_or(Error::InstallationUnusable)?;
-    let jwt = GithubAppAdapter::mint_app_jwt(cred, now_secs())
-        .map_err(|_| Error::InstallationUnusable)?;
-    let authorization = format!("Bearer {jwt}");
-    let headers = GithubAppAdapter::auth_headers(&authorization);
-    let installation = match GithubAppAdapter::new()
-        .discover_installation(record_id, client_id, &headers, http)
-        .await
-        .map_err(|_| Error::GithubUnavailable)?
-    {
-        InstallationDiscovery::Found { installation, .. } => installation,
-        InstallationDiscovery::Check(_) => return Err(Error::InstallationUnusable),
-    };
-    if installation.suspended_at.is_some() {
-        return Err(Error::InstallationSuspended);
-    }
+    let authorization = app_authorization(cred)?;
+    let headers = GithubAppAdapter::auth_headers(authorization.expose());
+    let installation = discover_narrowed_installation(record_id, cred, &headers, http).await?;
     let login = installation
         .account
         .as_ref()
@@ -671,10 +688,75 @@ pub async fn mint_narrowed_installation_token(
         permissions,
     })
     .map_err(|_| Error::ScopeUnavailable)?;
+    let (access_token, expires_at_ms, reply) =
+        exchange_narrowed_token(installation.id, &headers, body, http).await?;
+    if !narrowed_repositories_match(reply.get("repositories"), &repositories) {
+        return Err(Error::ScopeMismatch);
+    }
+    let observed = canonical_permissions(reply.get("permissions")).ok_or(Error::ScopeMismatch)?;
+    if !narrowed_installation_permissions_match(&observed, permissions) {
+        return Err(Error::ScopeMismatch);
+    }
+    Ok(GithubNarrowedInstallationToken {
+        access_token,
+        expires_at_ms,
+        repositories,
+        permissions: permissions.clone(),
+    })
+}
+
+fn app_authorization(
+    cred: &OAuthCredential,
+) -> Result<SecretString, GithubNarrowedInstallationError> {
+    let jwt = GithubAppAdapter::mint_app_jwt(cred, now_secs())
+        .map_err(|_| GithubNarrowedInstallationError::InstallationUnusable)?;
+    Ok(format!("Bearer {jwt}").into())
+}
+
+async fn discover_narrowed_installation(
+    record_id: &str,
+    cred: &OAuthCredential,
+    headers: &[(&str, &str)],
+    http: &dyn HttpTransport,
+) -> Result<Installation, GithubNarrowedInstallationError> {
+    use GithubNarrowedInstallationError as Error;
+    let client_id = cred
+        .client_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .ok_or(Error::InstallationUnusable)?;
+    match GithubAppAdapter::new()
+        .discover_installation(record_id, client_id, headers, http)
+        .await
+        .map_err(|_| Error::GithubUnavailable)?
+    {
+        InstallationDiscovery::Found { installation, .. }
+            if installation.suspended_at.is_some() =>
+        {
+            Err(Error::InstallationSuspended)
+        }
+        InstallationDiscovery::Found { installation, .. } => Ok(installation),
+        InstallationDiscovery::Check(_) => Err(Error::InstallationUnusable),
+    }
+}
+
+type NarrowedTokenReply = (
+    SecretString,
+    i64,
+    serde_json::Map<String, serde_json::Value>,
+);
+
+async fn exchange_narrowed_token(
+    installation_id: u64,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+    http: &dyn HttpTransport,
+) -> Result<NarrowedTokenReply, GithubNarrowedInstallationError> {
+    use GithubNarrowedInstallationError as Error;
     let response = http
         .post(
-            &access_tokens_url(installation.id),
-            &headers,
+            &access_tokens_url(installation_id),
+            headers,
             "application/json",
             body,
         )
@@ -701,19 +783,103 @@ pub async fn mint_narrowed_installation_token(
     if access_token.expose().is_empty() || expires_at_ms <= chrono::Utc::now().timestamp_millis() {
         return Err(Error::GithubUnavailable);
     }
-    if !narrowed_repositories_match(reply.get("repositories"), &repositories) {
-        return Err(Error::ScopeMismatch);
+    Ok((access_token, expires_at_ms, reply))
+}
+
+#[derive(Deserialize)]
+struct MetadataRepositoryPage {
+    #[serde(default, deserialize_with = "present_repository_selection")]
+    repository_selection: Option<RepositorySelection>,
+    total_count: usize,
+    repositories: Vec<GithubInstallationRepository>,
+}
+
+fn present_repository_selection<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RepositorySelection>, D::Error> {
+    RepositorySelection::deserialize(deserializer).map(Some)
+}
+
+/// List repository names and visibility with a metadata-only token. The result
+/// cannot carry an installation token or other token-exchange fields.
+pub async fn list_installation_repositories(
+    record_id: &str,
+    cred: &OAuthCredential,
+    http: &dyn HttpTransport,
+) -> Result<GithubInstallationRepositories, GithubInstallationRepositoriesError> {
+    use GithubInstallationRepositoriesError::{ListingChanged, TooMany};
+    use GithubNarrowedInstallationError::GithubUnavailable;
+
+    let authorization = app_authorization(cred)?;
+    let headers = GithubAppAdapter::auth_headers(authorization.expose());
+    let installation = discover_narrowed_installation(record_id, cred, &headers, http).await?;
+    let repository_selection = match installation.repository_selection.as_deref() {
+        Some("all") => RepositorySelection::All,
+        Some("selected") => RepositorySelection::Selected,
+        _ => return Err(GithubUnavailable.into()),
+    };
+    let permissions = BTreeMap::from([("metadata".to_owned(), "read".to_owned())]);
+    let body = serde_json::to_vec(&serde_json::json!({"permissions": permissions}))
+        .map_err(|_| GithubUnavailable)?;
+    let (token, _, reply) = exchange_narrowed_token(installation.id, &headers, body, http)
+        .await
+        .map_err(|error| match error {
+            GithubNarrowedInstallationError::ScopeUnavailable => GithubUnavailable,
+            other => other,
+        })?;
+    if canonical_permissions(reply.get("permissions")).as_ref() != Some(&permissions) {
+        return Err(GithubUnavailable.into());
     }
-    let observed = canonical_permissions(reply.get("permissions")).ok_or(Error::ScopeMismatch)?;
-    if !narrowed_installation_permissions_match(&observed, permissions) {
-        return Err(Error::ScopeMismatch);
+
+    let authorization: SecretString = format!("Bearer {}", token.expose()).into();
+    let headers = GithubAppAdapter::auth_headers(authorization.expose());
+    let mut total_count = None;
+    let mut repositories = Vec::new();
+    let mut seen = HashSet::new();
+    for page_number in 1..=MAX_REPOSITORY_PAGES {
+        let response = http
+            .get(&installation_repository_page_url(page_number), &headers)
+            .await
+            .map_err(|_| GithubUnavailable)?;
+        if response.status != 200 {
+            return Err(GithubUnavailable.into());
+        }
+        let page: MetadataRepositoryPage =
+            serde_json::from_slice(&response.body).map_err(|_| GithubUnavailable)?;
+        match total_count {
+            None if page.total_count > MAX_INSTALLATION_REPOSITORIES => return Err(TooMany),
+            None => total_count = Some(page.total_count),
+            Some(count) if count != page.total_count => return Err(ListingChanged),
+            Some(_) => {}
+        }
+        // GitHub reports selection during discovery and may omit it on repository pages.
+        if page
+            .repository_selection
+            .is_some_and(|value| value != repository_selection)
+            || page.repositories.len() > MAX_INSTALLATION_REPOSITORIES_PER_PAGE
+            || repositories.len() + page.repositories.len() > page.total_count
+            || (page.repositories.is_empty() && repositories.len() < page.total_count)
+        {
+            return Err(ListingChanged);
+        }
+        // A page boundary can shift without changing GitHub's total_count.
+        if page
+            .repositories
+            .iter()
+            .any(|entry| !seen.insert(entry.full_name.to_ascii_lowercase()))
+        {
+            return Err(ListingChanged);
+        }
+        repositories.extend(page.repositories);
+        if repositories.len() == page.total_count {
+            return Ok(GithubInstallationRepositories {
+                repository_selection,
+                total_count: page.total_count,
+                repositories,
+            });
+        }
     }
-    Ok(GithubNarrowedInstallationToken {
-        access_token,
-        expires_at_ms,
-        repositories,
-        permissions: permissions.clone(),
-    })
+    Err(ListingChanged)
 }
 
 fn narrowed_repositories_match(value: Option<&serde_json::Value>, expected: &[String]) -> bool {
@@ -734,6 +900,10 @@ fn narrowed_repositories_match(value: Option<&serde_json::Value>, expected: &[St
 
 fn access_tokens_url(installation_id: u64) -> String {
     format!("{ACCESS_TOKENS_URL_PREFIX}{installation_id}/access_tokens")
+}
+
+fn installation_repository_page_url(page_number: usize) -> String {
+    format!("https://api.github.com/installation/repositories?per_page={MAX_INSTALLATION_REPOSITORIES_PER_PAGE}&page={page_number}")
 }
 
 async fn mint_installation_token_inner(
@@ -870,9 +1040,7 @@ async fn check_github_repository_inner(
     let mut entries = 0;
     let mut seen = HashSet::new();
     for page_number in 1..=MAX_REPOSITORY_PAGES {
-        let url = format!(
-            "https://api.github.com/installation/repositories?per_page=100&page={page_number}"
-        );
+        let url = installation_repository_page_url(page_number);
         let response = http.get(&url, &headers).await?;
         if response.status != 200 {
             return Ok(GithubRepositoryCheck::GithubUnavailable);

@@ -456,8 +456,12 @@ async fn capture_browser_watches(
     complete_sample.unwrap()
 }
 
-#[tokio::test]
-async fn desktop_vault_actions_samples_are_producer_generated_and_pinned() {
+#[test]
+fn desktop_vault_actions_samples_are_producer_generated_and_pinned() {
+    crate::test_support::run_recording(record_desktop_vault_actions_samples);
+}
+
+async fn record_desktop_vault_actions_samples() {
     let operator = capture_operator().await;
     let starts = capture_starts().await;
     let mut refusals = capture_login_refusals().await;

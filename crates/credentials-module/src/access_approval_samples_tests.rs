@@ -1952,8 +1952,12 @@ fn pretty(value: &Value) -> Vec<u8> {
     bytes
 }
 
-#[tokio::test]
-async fn vault_access_approval_samples_regenerate_byte_for_byte() {
+#[test]
+fn vault_access_approval_samples_regenerate_byte_for_byte() {
+    crate::test_support::run_recording(record_vault_access_approval_samples);
+}
+
+async fn record_vault_access_approval_samples() {
     let (samples, synthetic, catalog_with_gateway) = generate().await;
     let public_key = signer()
         .verifying_key()

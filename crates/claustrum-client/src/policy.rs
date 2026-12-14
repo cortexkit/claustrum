@@ -120,6 +120,7 @@ pub(super) fn policy_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolve
             class,
             code: error.code.to_owned(),
             safe_message: "vault refused the policy operation".to_owned(),
+            retry_after_ms: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         });

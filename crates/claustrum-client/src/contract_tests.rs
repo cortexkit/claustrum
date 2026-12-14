@@ -1518,3 +1518,49 @@ fn installation_token_decoder_rejects_malformed_replies() {
         assert_eq!(error.class, CredentialErrorClass::InvalidResponse);
     }
 }
+
+#[test]
+fn installation_token_refusal_carries_retry_after_ms_when_present() {
+    let samples = gateway_producer_reply("installation-token-v1.json");
+    let cases = samples["cases"].as_array().unwrap();
+
+    // The recorded rate-limited reply carries the vault's backoff hint.
+    let limited = cases
+        .iter()
+        .find(|case| case["case"] == "rate-limited")
+        .unwrap();
+    let error = decode_installation_token_reply(&serde_json::to_vec(&limited["reply"]).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code(), "rate_limited");
+    assert_eq!(error.class, CredentialErrorClass::Transient);
+    assert_eq!(error.retry_after_ms(), Some(60000));
+
+    // A refusal without the member leaves the hint absent.
+    let unavailable = cases
+        .iter()
+        .find(|case| case["case"] == "github-unavailable")
+        .unwrap();
+    let error =
+        decode_installation_token_reply(&serde_json::to_vec(&unavailable["reply"]).unwrap())
+            .unwrap_err();
+    assert_eq!(error.code(), "github_unavailable");
+    assert_eq!(error.retry_after_ms(), None);
+
+    // A negative or non-integer hint is ignored, not a decode failure.
+    for malformed in [
+        json!(-1),
+        json!("60000"),
+        json!(1.5),
+        json!(true),
+        json!(None::<u64>),
+        json!({"ms": 60000}),
+        json!([60000]),
+    ] {
+        let reply = json!({"result": {"error": {"code": "rate_limited", "class": "transient", "retry_after_ms": malformed}}});
+        let error =
+            decode_installation_token_reply(&serde_json::to_vec(&reply).unwrap()).unwrap_err();
+        assert_eq!(error.code(), "rate_limited");
+        assert_eq!(error.class, CredentialErrorClass::Transient);
+        assert_eq!(error.retry_after_ms(), None, "malformed hint {malformed}");
+    }
+}

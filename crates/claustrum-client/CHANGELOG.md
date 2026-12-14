@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.2
+
+- `CredentialResolverError::retry_after_ms()` exposes the vault's backoff hint
+  for `credential.installation_token` refusals that carry `retry_after_ms`.
+  The recorded `rate_limited` refusal carries 60000 ms. A missing, negative or
+  non-integer hint decodes to `None`, never to an `InvalidResponse`; every
+  other error also reports `None`.
+
 ## 0.22.1
 
 - Adds `ClaustrumCredentialResolver::installation_token` for single-repository

@@ -8889,6 +8889,24 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
     assert!(!stderr.to_ascii_lowercase().contains("delete"));
     assert!(!format!("{stdout}{stderr}{callback}").contains("manifest-fixture-canary"));
 
+    let grants =
+        credentials_core::store::list_read_grants_read_only(&vault.data_dir.join("store.db"))
+            .unwrap();
+    let grants: Vec<_> = grants
+        .into_iter()
+        .filter(|grant| {
+            grant.principal_kind == "reserved"
+                && grant.principal_id == "plexus"
+                && grant.selector == "github_app:saved-app"
+                && grant.operation == credentials_core::store::GrantOperation::PolicyToken
+        })
+        .collect();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        grants[0].selector_kind,
+        credentials_core::store::SelectorKind::Exact
+    );
+
     let observed = peer.observed.lock().unwrap();
     let ops: Vec<_> = observed
         .iter()

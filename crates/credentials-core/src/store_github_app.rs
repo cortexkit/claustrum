@@ -3,8 +3,8 @@ use zeroize::Zeroizing;
 
 use super::store_agent_secrets::secret_home_role_conn;
 use super::{
-    append_audit_tx, hex32, now_ms, write_token_end_tx, AuditOp, AuditRecord, EncryptedStore,
-    StoreOpError, StoredRead,
+    append_audit_tx, create_read_grant_audited_tx, hex32, now_ms, write_token_end_tx, AuditCtx,
+    AuditOp, AuditRecord, EncryptedStore, GrantOperation, SelectorKind, StoreOpError, StoredRead,
 };
 use crate::agent_policy::{valid_app_slug, valid_github_app_agent};
 use crate::oauth::OAuthCredential;
@@ -292,7 +292,8 @@ impl EncryptedStore {
         })
     }
 
-    /// Create the OAuth record, its agent association and optional webhook companion together.
+    /// Create the OAuth record, its agent association, optional webhook companion and
+    /// Service Connections policy-token grant together.
     /// The caller holds the App lock through this write and the initial relay PUT.
     pub fn create_github_app_audited(
         &self,
@@ -425,6 +426,19 @@ impl EncryptedStore {
                     return Ok(Err(error));
                 }
             }
+            // Service Connections mints narrowed GitHub tokens through policy_token. Use
+            // the ordinary grant writer so a repeated tuple needs no new audit row.
+            create_read_grant_audited_tx(
+                tx,
+                &self.audit_key,
+                "reserved",
+                "plexus",
+                SelectorKind::Exact,
+                &id,
+                GrantOperation::PolicyToken,
+                now,
+                AuditCtx::route_admin(AuditOp::GrantCreate, actor),
+            )?;
             append_audit_tx(
                 tx,
                 &self.audit_key,
@@ -672,6 +686,55 @@ mod tests {
     use crate::store::taxonomy_tests::rig;
 
     #[test]
+    fn github_app_create_reuses_an_existing_service_connections_grant() {
+        let (_dir, store) = rig("github-app-existing-policy-grant", 213);
+        let id = "github_app:existing-grant";
+        store
+            .create_read_grant_audited(
+                "reserved",
+                "plexus",
+                SelectorKind::Exact,
+                id,
+                GrantOperation::PolicyToken,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+        let pem = SecretString::new("test-pem".into());
+        let create = || {
+            store.create_github_app_audited(
+                GitHubAppCreation {
+                    slug: "existing-grant",
+                    app_id: 17,
+                    agent: "agent_0123456789abcdef",
+                    pem: &pem,
+                    client_id: "test-client",
+                    relay: None,
+                },
+                "test",
+            )
+        };
+        create().unwrap();
+        assert!(matches!(create(), Err(StoreOpError::AlreadyExists)));
+        let grants = store
+            .list_read_grants()
+            .unwrap()
+            .into_iter()
+            .filter(|grant| grant.selector == id)
+            .count();
+        assert_eq!(grants, 1);
+        let grant_audits = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM audit_log WHERE op = 'grant_create'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(grant_audits, 1);
+    }
+
+    #[test]
     fn github_app_refresh_keeps_attested_identity_but_updates_hand_added_identity() {
         let (_dir, store) = rig("github-app-refresh-identity", 212);
         let id = "github_app:created-app";
@@ -749,6 +812,11 @@ mod tests {
         }
         let hand_added = "github_app:hand-added";
         store.create(hand_added, &store.get(id).unwrap()).unwrap();
+        assert!(store
+            .list_read_grants()
+            .unwrap()
+            .iter()
+            .all(|grant| grant.selector != hand_added));
         let hand_added_report = GithubAppIdentity {
             slug: "hand-added".into(),
             ..alleged_identity

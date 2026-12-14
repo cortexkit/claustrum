@@ -985,8 +985,8 @@ async fn github_app_create_complete_commits_record_grant_and_audits_before_put()
     let before = rig.counts();
     let wire = rig.call(&create_body(CODE, AGENT, Some(SLOT))).await;
     assert_result(wire, created("created-app"));
-    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
     assert_eq!(policy_token_grant_count(&rig, "github_app:created-app"), 1);
+    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
     let row: (String, String, i64, String, String) = rig.db.query_row(
         "SELECT github_app_id, github_app_slug, github_app_created_at_ms, github_app_agent, github_app_relay_slot FROM credentials WHERE credential_id='github_app:created-app'",
         [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
@@ -1013,11 +1013,14 @@ async fn github_app_create_complete_commits_record_grant_and_audits_before_put()
         grant.operation,
         credentials_core::store::GrantOperation::PolicyToken
     );
-    let grant_audit: (String, String) = rig.db.query_row(
-        "SELECT actor, credential_id FROM audit_log WHERE op = 'grant.create'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let grant_audit: (String, String) = rig
+        .db
+        .query_row(
+            "SELECT actor, credential_id FROM audit_log WHERE op = 'grant_create'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(grant_audit.0, "route-admin");
     assert_eq!(
         grant_audit.1,
@@ -1063,7 +1066,7 @@ async fn github_app_create_complete_commits_record_grant_and_audits_before_put()
     );
     assert_eq!(rig.counts(), before);
     assert_eq!(policy_token_grant_count(&rig, "github_app:created-app"), 1);
-    assert_eq!(audit_count(&rig, "grant.create"), 1);
+    assert_eq!(audit_count(&rig, "grant_create"), 1);
     assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
 }
 
@@ -1744,7 +1747,7 @@ async fn github_app_create_complete_code_accepts_128_and_refuses_129_before_http
         rig.call(&create_body(&limit, AGENT, None)).await,
         created("boundary-code"),
     );
-    assert_eq!(rig.counts(), (before.0 + 1, before.1 + 1, before.2));
+    assert_eq!(rig.counts(), (before.0 + 1, before.1 + 2, before.2));
     assert!(
         rig.http.requests.lock().unwrap().as_slice()
             == [format!("{GITHUB_MANIFEST_BASE}/{limit}/conversions")]
@@ -1795,7 +1798,7 @@ async fn github_app_create_complete_put_failure_table_keeps_app_and_companion() 
             rig.call(&create_body(CODE, AGENT, Some(SLOT))).await,
             expected,
         );
-        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
+        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
         assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
         let companion = rig
             .store
@@ -1816,7 +1819,7 @@ async fn github_app_create_complete_put_failure_table_keeps_app_and_companion() 
         rig.call(&create_body(CODE, AGENT, Some(SLOT))).await,
         expected,
     );
-    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
+    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
     assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     assert_redacted(&capture.0.lock().unwrap());
 }
@@ -1909,7 +1912,10 @@ async fn github_app_create_complete_rolls_back_rows_if_audit_fails() {
         }),
     );
     assert_eq!(rig.counts(), before);
-    assert_eq!(policy_token_grant_count(&rig, "github_app:audit-rollback"), 0);
+    assert_eq!(
+        policy_token_grant_count(&rig, "github_app:audit-rollback"),
+        0
+    );
     assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     assert_conversion_audit_redacted(&rig);
     assert_redacted(&capture.0.lock().unwrap());
@@ -1962,7 +1968,7 @@ async fn github_app_create_complete_concurrent_agent_loser_returns_its_own_slug(
             .waiting_for_install
     );
     assert!(rig.store.get(&format!("github_app:{loser_slug}")).is_err());
-    assert_eq!(rig.counts(), (before.0 + 1, before.1 + 1, before.2));
+    assert_eq!(rig.counts(), (before.0 + 1, before.1 + 2, before.2));
     assert_refused(
         rig.call(&create_body(CODE, AGENT, None)).await,
         "github_app_agent_exists/permanent",
@@ -2124,7 +2130,7 @@ async fn github_app_create_complete_keeps_lock_through_put_timeout_or_interrupti
             ))
             .await
         );
-        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
+        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
         if interrupted {
             call.abort();
             assert!(call.await.unwrap_err().is_cancelled());
@@ -2141,7 +2147,7 @@ async fn github_app_create_complete_keeps_lock_through_put_timeout_or_interrupti
             rig.call(PREPARE).await,
             json!({"status":"pending", "slug":"locked-app"}),
         );
-        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
+        assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
         assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
     }
 }

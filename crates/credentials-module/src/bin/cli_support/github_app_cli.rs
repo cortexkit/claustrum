@@ -508,11 +508,14 @@ fn report_creation(
         return Err(invalid_completion());
     };
     let install_url = format!("{GITHUB_ORIGIN}/apps/{slug}/installations/new");
-    if reply["install_url"].as_str() != Some(&install_url) {
+    if reply["install_url"].as_str() != Some(&install_url)
+        || reply["policy_token_granted"].as_bool() != Some(true)
+    {
         return Err(invalid_completion());
     }
     emit(&format!("Slug: {slug}"));
     emit(&format!("App id: {app_id}"));
+    emit("Service Connections can now get limited GitHub tokens for this bot.");
     let relay_warning = if outcome == Some("relay_registration_failed") {
         let mut message = format!("relay_registration_failed: The App is saved (GitHub name {name:?}), but webhook events will not arrive without relay registration.");
         if reply["cause"].as_str() == Some("relay_unavailable") {
@@ -663,7 +666,9 @@ pub(super) fn help(verb: &str) -> &'static str {
             Create a private GitHub App for the agent. Approve the form in a browser\n\
             on this computer. You may paste the full callback URL in the terminal.\n\
             The running daemon stores the App key and registers its webhook with the\n\
-            relay unless you use --no-relay. The CLI sees neither secret.\n\
+            relay unless you use --no-relay. The CLI sees neither secret. Creation also\n\
+            grants Service Connections exact policy_token access to the App, so it can\n\
+            mint limited GitHub tokens for this bot.\n\
             Install the App on GitHub. It stays hidden from consumers until GitHub\n\
             confirms the install; the vault then records the agent's GitHub identity.\n\
             Re-run for the same agent to finish installation or retry the identity\n\
@@ -1075,9 +1080,9 @@ mod tests {
             ]
         );
         assert!(output.contains("App id: 9007199254740993"));
-        assert!(output.contains(
-            "Service Connections can now get limited GitHub tokens for this bot."
-        ));
+        assert!(
+            output.contains("Service Connections can now get limited GitHub tokens for this bot.")
+        );
         assert!(output.contains("Only select repositories"));
 
         let (calls, _, result) = exercise_create(true, false, vec![prepared()]);
@@ -1086,6 +1091,30 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("state did not match"));
+    }
+
+    #[test]
+    fn github_app_cli_creation_requires_policy_token_grant_confirmation() {
+        let mut reply = json!({
+            "outcome":"created", "slug":"created-app", "app_id":"17",
+            "install_url":"https://github.com/apps/created-app/installations/new",
+        });
+        for granted in [None, Some(false)] {
+            match granted {
+                Some(granted) => reply["policy_token_granted"] = json!(granted),
+                None => {
+                    reply
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("policy_token_granted");
+                }
+            }
+            let mut lines = Vec::new();
+            let error = report_creation(reply.clone(), NAME, |line| lines.push(line.to_owned()))
+                .unwrap_err();
+            assert!(error.to_string().contains("did not confirm"));
+            assert!(lines.is_empty());
+        }
     }
 
     #[test]

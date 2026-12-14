@@ -442,6 +442,7 @@ impl GitHubAppAdmin {
             "slug": app.slug,
             "app_id": app_id,
             "install_url": format!("{GITHUB_APPS_BASE}/{}/installations/new", app.slug),
+            "policy_token_granted": true,
         });
         if let Some((slot, secret)) = slot.zip(app.webhook_secret.as_ref()) {
             let put = self.put_relay_slot(engine, http, deadline, slot, &app_id, secret);

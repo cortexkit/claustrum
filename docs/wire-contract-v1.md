@@ -7214,7 +7214,7 @@ use `v: 1` and create an agent's GitHub App or manage its webhook relay:
 |---|---|---|
 | `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}` or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
-| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url}` or a result with a failure outcome (below) |
+| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
@@ -7250,6 +7250,14 @@ and a non-empty `client_id`. A non-empty `webhook_secret` is required if a slot
 was supplied; otherwise it is ignored. No private material or manifest code is
 returned. `app_id` is a canonical decimal string.
 
+The App record and an exact `policy_token` grant for principal `reserved:plexus`
+on the new credential id commit in one store transaction, using the same audited
+grant writer as `admin.grant_create_v2`. An existing identical grant is left
+unchanged. `policy_token_granted: true` confirms that the grant is present; this
+result field also appears on a `relay_registration_failed` result because that App and
+its grant remain saved. A failed App transaction writes neither the record nor
+the grant.
+
 The following failures return `admin_refused`:
 
 | Code | Class | Condition |
@@ -7267,7 +7275,7 @@ frame so the caller can distinguish whether the App was saved:
 | Outcome | Fields besides `outcome` | `cause` |
 |---|---|---|
 | `github_app_unsaved` | `cause`, optional validated `slug` and `app_id` | `reply_invalid`, `busy` (App lock deadline), `github_app_exists` (App or companion id already exists locally or remotely), `github_app_agent_exists` (agent already claimed at commit), or `store_failed` |
-| `relay_registration_failed` | `slug`, `app_id`, `install_url`, `cause` | `relay_unavailable` (mint, deadline, transport, redirect, `429` or server failure), `relay_unavailable_for_account` (missing machine key, `401` or `403`), `relay_slot_expired` (`404`), `relay_app_mismatch` (`409`), `relay_request_refused` (other client error), or `relay_reply_invalid` (unexpected or oversized success reply) |
+| `relay_registration_failed` | `slug`, `app_id`, `install_url`, `policy_token_granted`, `cause` | `relay_unavailable` (mint, deadline, transport, redirect, `429` or server failure), `relay_unavailable_for_account` (missing machine key, `401` or `403`), `relay_slot_expired` (`404`), `relay_app_mismatch` (`409`), `relay_request_refused` (other client error), or `relay_reply_invalid` (unexpected or oversized success reply) |
 
 Once GitHub returns the key, a daemon that acquires the App lock finishes the
 store write even if the App lock's deadline passes. With a slot, it keeps the lock through the

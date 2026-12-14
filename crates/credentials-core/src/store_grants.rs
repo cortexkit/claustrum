@@ -1044,9 +1044,30 @@ impl EncryptedStore {
                     schema_version,
                 )?;
                 declared.union_into(principal_kind, &principal_id, &mut grants);
-                grants.retain(|grant| grant.selector_kind != SelectorKind::Exact
-                    || (!crate::agent_secret::is_deposit_key(&grant.selector)
-                        && !is_github_app_companion_id(&grant.selector)));
+                // An install-pending App is absent from scoped inventory. Keep its exact
+                // policy_token grants out of coverage and grant tuples too, so creating
+                // the grant cannot disclose the App id before publication.
+                let pending_policy_tokens = if grants.iter().any(|grant| {
+                    grant.selector_kind == SelectorKind::Exact
+                        && grant.operation == GrantOperation::PolicyToken
+                }) {
+                    let sql = format!(
+                        "SELECT credential_id FROM credentials WHERE {} = 1",
+                        github_app_store::install_pending_column(schema_version)
+                    );
+                    let mut stmt = conn.prepare(&sql)?;
+                    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                    rows.collect::<rusqlite::Result<BTreeSet<_>>>()?
+                } else {
+                    BTreeSet::new()
+                };
+                grants.retain(|grant| {
+                    grant.selector_kind != SelectorKind::Exact
+                        || (!crate::agent_secret::is_deposit_key(&grant.selector)
+                            && !is_github_app_companion_id(&grant.selector)
+                            && !(grant.operation == GrantOperation::PolicyToken
+                                && pending_policy_tokens.contains(&grant.selector)))
+                });
                 after_grants()?;
 
                 // Resolve coverage without fetching envelopes. A row reached by both

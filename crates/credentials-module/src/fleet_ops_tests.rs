@@ -20,7 +20,12 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
         }
         assert_invalid_fleet_params(&surface, &admin, 120, op, params).await;
     }
-    for invalid in [json!({}), json!({"through": -1}), json!({"through": "1"}), json!({"through": 1.5})] {
+    for invalid in [json!({}), json!({"through": -1}), json!({"through": "1"}), json!({"through": 1.5}),
+        json!({"through": 1, "fleet_id": null}), json!({"through": 1, "fleet_id": 0}),
+        json!({"through": 1, "fleet_id": "a".repeat(31)}), json!({"through": 1, "fleet_id": "a".repeat(33)}),
+        json!({"through": 1, "fleet_id": "A".repeat(32)}), json!({"through": 1, "fleet_id": "g".repeat(32)}),
+        json!({"through": 1, "fleet_id": "a".repeat(32), "extra": true}),
+    ] {
         assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, invalid).await;
     }
     for invalid in [json!({"cursor": null}), json!({"cursor": 1}), json!({"cursor":"bad"})] {

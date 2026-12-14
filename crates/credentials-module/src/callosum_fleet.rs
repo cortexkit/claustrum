@@ -1,7 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use credentials_core::fleet_record_guard::{sign_record, MAX_CONTAINER_B64URL};
+use credentials_core::{
+    federation::is_lower_hex_16_bytes,
+    fleet_record_guard::{sign_record, MAX_CONTAINER_B64URL},
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame, Principal};
@@ -178,8 +181,17 @@ fn decode_cursor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CutParams {
-    #[serde(rename = "through")]
-    _through: u64,
+    through: u64,
+    #[serde(default, deserialize_with = "decode_cut_fleet")]
+    fleet_id: Option<String>,
+}
+
+fn decode_cut_fleet<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let id = String::deserialize(d)?;
+    if !is_lower_hex_16_bytes(&id) {
+        return Err(serde::de::Error::custom("invalid caught-up fleet id"));
+    }
+    Ok(Some(id))
 }
 
 impl Admission {
@@ -282,12 +294,21 @@ impl GuardOp {
                 .await?
             }
             Self::CaughtUp => {
-                if CutParams::deserialize(params).is_err() {
+                let Ok(params) = CutParams::deserialize(params) else {
                     return Ok(None);
+                };
+                if let Some(fleet_id) = params.fleet_id {
+                    let store = Arc::clone(surface.store());
+                    blocking_task(move || {
+                        match store.fleet_records_caught_up(&fleet_id, params.through) {
+                            Ok(()) => json!({}),
+                            Err(_) => lifecycle::transient("store_error"),
+                        }
+                    })
+                    .await?
+                } else {
+                    json!({})
                 }
-                // This is an acknowledgement of earlier requests, not a stored
-                // checkpoint of the carrier's bucket sequence.
-                json!({})
             }
         };
         Ok(Some(reply))

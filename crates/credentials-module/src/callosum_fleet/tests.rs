@@ -1053,16 +1053,42 @@ async fn fleet_guard_pages_containers_without_skips_or_duplicates() {
 }
 
 #[tokio::test]
-async fn fleet_guard_caught_up_waits_for_an_earlier_delivery_commit_without_writing() {
+async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits() {
     use std::{
         future::{poll_fn, Future},
         task::Poll,
     };
     use tokio::sync::oneshot;
 
-    let (surface, _, store, _, _root) = scoped_rig_with_db(236);
+    let (surface, _, store, db, _root) = scoped_rig_with_db(236);
     let surface = ready_surface(surface);
     store.fleet_name_current(FLEET).unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        [FLEET],
+    )
+    .unwrap();
+    let paused = || {
+        conn.query_row(
+            "SELECT paused FROM fleet_paused_fleets WHERE fleet_id = ?1",
+            [FLEET],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    let writes = store.subscribe_writes();
+    assert_eq!(
+        GuardOp::CaughtUp
+            .run(&surface, None, &json!({"through": 41}))
+            .await
+            .unwrap(),
+        Some(json!({}))
+    );
+    assert!(paused());
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
+    assert!(!writes.has_changed().unwrap());
+
     let (started, reading) = oneshot::channel();
     let (release, stalled) = oneshot::channel();
     let wait = std::sync::Mutex::new(Some((started, stalled)));
@@ -1119,7 +1145,7 @@ async fn fleet_guard_caught_up_waits_for_an_earlier_delivery_commit_without_writ
         })
     };
     reading.await.unwrap();
-    let through = json!({"through":42});
+    let through = json!({"through":u64::MAX,"fleet_id":FLEET});
     let caught_up = Admission::Guard(GuardOp::CaughtUp).serve(
         &writer,
         header,
@@ -1132,17 +1158,19 @@ async fn fleet_guard_caught_up_waits_for_an_earlier_delivery_commit_without_writ
     assert!(poll_fn(|cx| Poll::Ready(caught_up.as_mut().poll(cx).is_pending())).await);
     assert!(replies.try_recv().is_err());
     assert!(store.fleet_held_record(&key).unwrap().is_none());
+    assert!(paused());
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
     release.send(()).unwrap();
     deliver.await.unwrap();
     let held = store.fleet_held_record(&key).unwrap().unwrap();
-    let writes = store.subscribe_writes();
     caught_up.await.unwrap();
     for _ in 0..2 {
         let reply: Value = serde_json::from_slice(&replies.recv().await.unwrap().body).unwrap();
         assert_eq!(reply, wrap_result(json!({})));
     }
     assert_eq!(store.fleet_held_record(&key).unwrap(), Some(held));
-    assert!(!writes.has_changed().unwrap());
+    assert!(!paused());
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(u64::MAX));
 }
 
 #[tokio::test(start_paused = true)]

@@ -918,6 +918,15 @@ fn migration_69_adds_local_revoke_state_without_pausing_existing_fleets() {
 
     sqlite
         .with_conn(|conn| {
+            let checkpoint = "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) \
+                              VALUES ('invalid-cut', 0, ?1)";
+            for invalid in ["01", "-1", "1.0", "", "1\0junk"] {
+                assert!(matches!(
+                    conn.execute(checkpoint, [invalid]),
+                    Err(rusqlite::Error::SqliteFailure(error, _))
+                        if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK
+                ), "non-canonical cut {invalid:?} was not rejected by the CHECK");
+            }
             let unbuilt = "INSERT INTO fleet_local_revoke_intents \
                  (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest) \
                  VALUES (?1, 'grant', 'row', 'fleet', NULL, 1, ?2, NULL, NULL)";
@@ -941,6 +950,56 @@ fn migration_69_adds_local_revoke_state_without_pausing_existing_fleets() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn caught_up_records_the_full_unsigned_cut_only_for_the_current_fleet() {
+    let (_dir, _, store) = rig("fleet-caught-up-cut");
+    let current = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let previous = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    store.fleet_records_caught_up(current, 1).unwrap();
+    assert_eq!(store.fleet_last_caught_up(current).unwrap(), None);
+
+    store.fleet_name_current(current).unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            pause_fleet(tx.tx, current)?;
+            pause_fleet(tx.tx, previous)
+        })
+        .unwrap();
+    let paused = |fleet: &str| {
+        store
+            .with_fleet_record_transaction(|tx| tx.fleet_is_paused(fleet))
+            .unwrap()
+    };
+    let writes = store.subscribe_writes();
+    store.fleet_records_caught_up(previous, 42).unwrap();
+    assert!(
+        !writes.has_changed().unwrap(),
+        "wrong-fleet cut wrote state"
+    );
+    assert!(paused(current));
+    assert!(paused(previous));
+    assert_eq!(store.fleet_last_caught_up(current).unwrap(), None);
+    assert_eq!(store.fleet_last_caught_up(previous).unwrap(), None);
+
+    for through in [0, i64::MAX as u64 + 1, u64::MAX] {
+        store.fleet_records_caught_up(current, through).unwrap();
+        assert_eq!(store.fleet_last_caught_up(current).unwrap(), Some(through));
+        assert!(!paused(current));
+        assert!(paused(previous));
+        assert_eq!(store.fleet_last_caught_up(previous).unwrap(), None);
+    }
+
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.tx.execute(
+                "UPDATE fleet_paused_fleets SET last_through = '18446744073709551616' WHERE fleet_id = ?1",
+                [current],
+            )
+        })
+        .unwrap();
+    assert!(store.fleet_last_caught_up(current).is_err());
 }
 
 #[test]
@@ -1021,7 +1080,7 @@ fn recovery_discards_local_revoke_state_keeps_own_keys_and_pauses_only_named_cur
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, Option<String>>(2)?,
                         ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

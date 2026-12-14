@@ -27,7 +27,13 @@ CREATE TABLE fleet_local_removals (
 CREATE TABLE fleet_paused_fleets (
     fleet_id TEXT NOT NULL PRIMARY KEY,
     paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
-    last_through INTEGER CHECK (last_through IS NULL OR last_through >= 0)
+    last_through TEXT CHECK (
+        last_through IS NULL OR (
+            typeof(last_through) = 'text' AND instr(last_through, char(0)) = 0
+            AND last_through NOT GLOB '*[^0-9]*'
+            AND (last_through = '0' OR last_through GLOB '[1-9]*')
+        )
+    )
 );
 CREATE TABLE fleet_own_key_history (
     machine_id TEXT NOT NULL,

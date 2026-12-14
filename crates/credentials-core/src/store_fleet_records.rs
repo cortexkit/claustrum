@@ -127,6 +127,51 @@ impl EncryptedStore {
         .map_err(StoreOpError::from)
     }
 
+    /// Record `through` and clear the pause only when `fleet_id` matches the current fleet.
+    pub fn fleet_records_caught_up(
+        &self,
+        fleet_id: &str,
+        through: u64,
+    ) -> Result<(), StoreOpError> {
+        self.with_fleet_record_transaction(|tx| {
+            let current = tx.current_fleet()?;
+            if current.is_empty() || current != fleet_id {
+                return Ok(());
+            }
+            // SQLite INTEGER is signed; decimal text preserves the full unsigned `through` value.
+            tx.tx.execute(
+                "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) \
+                 VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE \
+                 SET paused = 0, last_through = excluded.last_through",
+                params![current, through.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fleet_last_caught_up(&self, fleet_id: &str) -> Result<Option<u64>, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let last: Option<String> = conn
+                    .query_row(
+                        "SELECT last_through FROM fleet_paused_fleets WHERE fleet_id = ?1",
+                        [fleet_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                last.map(|text| {
+                    text.parse::<u64>()
+                        .ok()
+                        .filter(|value| value.to_string() == text)
+                        .ok_or(rusqlite::Error::InvalidQuery)
+                })
+                .transpose()
+            })
+            .map_err(Into::into)
+    }
+
     pub fn fleet_held_record(&self, key: &RecordKey) -> Result<Option<HeldRecord>, StoreOpError> {
         self.store
             .with_conn(|conn| held(conn, key))

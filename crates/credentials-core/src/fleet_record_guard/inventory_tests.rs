@@ -308,6 +308,132 @@ async fn paused_permissions_row_is_identical_but_has_no_effective_actions() {
 }
 
 #[tokio::test]
+async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
+    use crate::{
+        recovery::{recover::RecoveryPreflight, RecoveryKey},
+        store::fleet_records::LocalRevokeSubmission,
+    };
+
+    let (_dir, descriptor, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let f = Fixture {
+        _dir,
+        store,
+        guard: FleetRecordGuard::new(MACHINE.into()),
+        reports: Reports::default(),
+        secret: key(3),
+    };
+    let mut input = grant_input(1);
+    sibling_of(&mut input);
+    let (grant, payload) = grant(input, 10, 100);
+    let key = record_key(&grant);
+    let revoke = revoke(
+        2,
+        21,
+        vec![Cancel::Grant {
+            grant_id: key.id.clone(),
+            row_key: Some(ROW_KEY.into()),
+            action_id: None,
+        }],
+    );
+    assert_eq!(f.deliver(&grant, Some(&payload), 20).await, applied());
+    assert_eq!(f.deliver(&revoke, None, 22).await, applied());
+    assert_eq!(f.list(None, 22), [sibling_row(&key, 20)]);
+    assert_eq!(
+        f.revoke_here(SIBLING_ID, Some(MACHINE), 23),
+        json!({"outcome":"revoked"})
+    );
+    let queued = f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .unwrap();
+    f.store
+        .finish_local_fleet_revoke(&queued.record_id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    assert!(f
+        .store
+        .with_fleet_record_transaction(|tx| {
+            tx.matches_signable_local_revoke(&queued.record_id, &queued.record)
+        })
+        .unwrap());
+    f.store.ensure_fleet_keys(23).unwrap();
+    let recovery_key = RecoveryKey::new([67; 32]);
+    f.store
+        .publish_recovery_wrap(&f._dir.canonicalize().unwrap(), &recovery_key)
+        .unwrap();
+    let Fixture {
+        _dir,
+        store,
+        secret,
+        ..
+    } = f;
+    drop(store);
+
+    let (store, _, _) = RecoveryPreflight::open(&descriptor)
+        .unwrap()
+        .authenticate(recovery_key)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let f = Fixture {
+        _dir,
+        store,
+        guard: FleetRecordGuard::new(MACHINE.into()),
+        reports: Reports::default(),
+        secret,
+    };
+    let paused = || {
+        f.store
+            .with_fleet_record_transaction(|tx| tx.fleet_is_paused(FLEET))
+            .unwrap()
+    };
+    assert!(paused());
+    assert!(f.store.fleet_held_record(&key).unwrap().is_none());
+    let error = sign_record(
+        &f.store,
+        Some(&f.guard),
+        &URL_SAFE_NO_PAD.encode(&queued.record),
+        24,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (error.code, error.class),
+        ("revoke_not_requested", "permanent")
+    );
+
+    assert_eq!(f.deliver(&grant, Some(&payload), 30).await, applied());
+    let held = f.store.fleet_held_record(&key).unwrap().unwrap();
+    assert_eq!(held.phase, RecordPhase::Accepted);
+    let listed = [applied_row(&key, 30, None), sibling_row(&key, 30)];
+    assert_eq!(f.list(None, 30), listed);
+    assert!(f.effective(30).await.0.is_empty());
+
+    f.store.fleet_records_caught_up(FLEET_B, 41).unwrap();
+    assert!(
+        paused(),
+        "a cut for another fleet must not lift the current pause"
+    );
+    assert_eq!(f.list(None, 30), listed);
+    assert!(f.effective(30).await.0.is_empty());
+
+    assert_eq!(f.deliver(&revoke, None, 31).await, applied());
+    assert_eq!(f.list(None, 31), [sibling_row(&key, 30)]);
+    assert!(paused());
+    assert!(f.effective(31).await.0.is_empty());
+
+    f.store.fleet_records_caught_up(FLEET, 42).unwrap();
+    assert!(!paused());
+    assert_eq!(f.store.fleet_last_caught_up(FLEET).unwrap(), Some(42));
+    let effective = f.effective(32).await;
+    assert_eq!(
+        effective.0.keys().map(String::as_str).collect::<Vec<_>>(),
+        [SIBLING_KEY]
+    );
+}
+
+#[tokio::test]
 async fn reading_permissions_rows_does_not_update_answers_marks_or_reports() {
     let f = Fixture::new();
     let key = f.accept(grant_input(1), 20).await;

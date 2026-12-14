@@ -124,19 +124,20 @@ impl FleetRecordGuard {
         let run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
                 let key = &incoming.header.key;
-                if let Some(reply) = delivery::replay(tx, key)? {
-                    if tx
-                        .held(key)?
-                        .is_some_and(|row| row.phase == RecordPhase::Accepted)
-                    {
-                        effect::accepted_answers(tx, env)?;
-                        let reply = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer;
-                        return Ok(Step::Done(
-                            reply,
-                            Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
-                        ));
+                match delivery::replay(tx, key)? {
+                    Some(delivery::Replay::Conflict) => {
+                        return Ok(Step::Done(answer("record_conflict"), None));
                     }
-                    return Ok(Step::Done(reply, None));
+                    Some(delivery::Replay::Settled) => {
+                        let mut row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
+                        if row.phase == RecordPhase::Accepted {
+                            effect::accepted_answers(tx, env)?;
+                            row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
+                        }
+                        let batch = dispatch.plan_redelivery(tx, env.fleet, &row, bytes)?;
+                        return Ok(Step::Done(row.answer, batch));
+                    }
+                    None => {}
                 }
                 if let Err(code) = incoming.stage_one(env.machine, env.vocabulary) {
                     let reply = answer(code);

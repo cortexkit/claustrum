@@ -374,6 +374,15 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    pub(crate) fn has_container(&self, key: &RecordKey, bytes: &[u8]) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fleet_record_containers
+             WHERE record_id = ?1 AND record_digest = ?2 AND container_hash = ?3)",
+            params![key.id, key.digest, sha256_hex_of_bytes(bytes)],
+            |row| row.get(0),
+        )
+    }
+
     /// Delete only the failed signature's container. If none remain, the record
     /// and its report authorization disappear together, without a new report.
     pub fn drop_invalid_signature(&self, key: &RecordKey, hash: &str) -> rusqlite::Result<()> {

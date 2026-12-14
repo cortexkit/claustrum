@@ -4,7 +4,7 @@ use cortexkit_fleet_records::result::State;
 
 use super::{FleetReport, Recheck, ReportSink};
 use crate::store::fleet_records::{
-    FleetRecordTransaction, RecordAnswer, RecordKey, ReportedAnswer,
+    FleetRecordTransaction, HeldRecord, RecordAnswer, RecordKey, RecordPhase, ReportedAnswer,
 };
 
 #[derive(Default)]
@@ -20,11 +20,7 @@ impl Dispatch {
         fleet: &str,
         trigger: Recheck,
     ) -> rusqlite::Result<Batch> {
-        let mut batch = Batch {
-            seq: self.seq,
-            outstanding: self.outstanding.clone(),
-            reports: Vec::new(),
-        };
+        let mut batch = self.batch();
         let rows = tx.held_records()?;
         batch.outstanding.retain(|key, _| {
             rows.iter()
@@ -34,14 +30,10 @@ impl Dispatch {
             if !reportable(fleet, &row) {
                 continue;
             }
-            let key = row.header.key;
-            let report = ReportedAnswer {
-                fleet_id: (!fleet.is_empty()).then(|| fleet.to_owned()),
-                answer: result_answer(&row.answer),
-            };
+            let report = projected_report(fleet, &row);
             let pending = batch
                 .outstanding
-                .get(&key)
+                .get(&row.header.key)
                 .is_some_and(|(_, failed)| *failed);
             if row.last_reported.as_ref() == Some(&report)
                 && !matches!(trigger, Recheck::Startup | Recheck::Adopted)
@@ -49,21 +41,50 @@ impl Dispatch {
             {
                 continue;
             }
-            if !tx.note_projected_report(&key, &row.answer, &report)? {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            batch.seq = batch
-                .seq
-                .checked_add(1)
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            batch.outstanding.insert(key.clone(), (batch.seq, false));
-            batch.reports.push(FleetReport {
-                key,
-                answer: report.answer,
-                seq: batch.seq,
-            });
+            batch.note(tx, &row, report)?;
         }
         Ok(batch)
+    }
+
+    pub fn plan_redelivery(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        fleet: &str,
+        row: &HeldRecord,
+        bytes: &[u8],
+    ) -> rusqlite::Result<Option<Batch>> {
+        if !reportable(fleet, row) {
+            return Ok(None);
+        }
+        let report = projected_report(fleet, row);
+        // Final answers alone do not prove that the signature was checked.
+        let verified = match row.phase {
+            RecordPhase::Accepted => true,
+            RecordPhase::Final => matches!(
+                row.answer.reason.as_deref(),
+                Some("window_ended" | "issued_in_future" | "window_too_long")
+            ),
+            RecordPhase::Held => false,
+        };
+        let forced = verified
+            && row.answer.state != State::Waiting
+            && tx.has_container(&row.header.key, bytes)?;
+        if !forced
+            && (row.phase != RecordPhase::Accepted || row.last_reported.as_ref() == Some(&report))
+        {
+            return Ok(None);
+        }
+        let mut batch = self.batch();
+        batch.note(tx, row, report)?;
+        Ok(Some(batch))
+    }
+
+    fn batch(&self) -> Batch {
+        Batch {
+            seq: self.seq,
+            outstanding: self.outstanding.clone(),
+            reports: Vec::new(),
+        }
     }
 
     pub fn send(&mut self, batch: Batch, sink: &dyn ReportSink) {
@@ -97,7 +118,39 @@ pub(super) struct Batch {
     reports: Vec<FleetReport>,
 }
 
-fn reportable(fleet: &str, row: &crate::store::fleet_records::HeldRecord) -> bool {
+impl Batch {
+    fn note(
+        &mut self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        row: &HeldRecord,
+        report: ReportedAnswer,
+    ) -> rusqlite::Result<()> {
+        let key = &row.header.key;
+        if !tx.note_projected_report(key, &row.answer, &report)? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.seq = self
+            .seq
+            .checked_add(1)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        self.outstanding.insert(key.clone(), (self.seq, false));
+        self.reports.push(FleetReport {
+            key: key.clone(),
+            answer: report.answer,
+            seq: self.seq,
+        });
+        Ok(())
+    }
+}
+
+fn projected_report(fleet: &str, row: &HeldRecord) -> ReportedAnswer {
+    ReportedAnswer {
+        fleet_id: Some(fleet.to_owned()),
+        answer: result_answer(&row.answer),
+    }
+}
+
+fn reportable(fleet: &str, row: &HeldRecord) -> bool {
     !fleet.is_empty()
         && fleet == row.header.fleet_id
         && row.answer.reason.as_deref() != Some("fleet_mismatch")

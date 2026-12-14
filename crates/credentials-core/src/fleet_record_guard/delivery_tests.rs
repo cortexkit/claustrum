@@ -1,0 +1,236 @@
+use super::*;
+use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+
+#[tokio::test]
+async fn identical_redelivery_dispatches_only_the_current_answer_once() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+
+    let (grant, payload) = grant(grant_input(1), 10, 100);
+    let bytes = signed(&grant, Some(&payload), &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 20, &book, &reports).await,
+        applied()
+    );
+    let revoke = revoke(2, 21, vec![cancel(1)]);
+    let removal = signed(&revoke, None, &signer, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &removal, 22, &book, &reports).await,
+        applied()
+    );
+    let (count, seq) = {
+        let sent = reports.sent();
+        assert_eq!(sent.len(), 3);
+        (sent.len(), sent.last().unwrap().seq)
+    };
+
+    let changed = signed(&grant, Some(&payload), &signer, &key(4));
+    assert_ne!(changed, bytes);
+    assert_eq!(
+        guard
+            .deliver(&store, &changed, || 23, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        answer("cancelled")
+    );
+    assert_eq!(reports.sent().len(), count);
+
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 24, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        answer("cancelled")
+    );
+    let sent = reports.sent();
+    assert_eq!(
+        &sent[count..],
+        &[FleetReport {
+            key: record_key(&grant),
+            answer: RecordAnswer {
+                state: State::Removed,
+                reason: None,
+                superseded_by: None
+            },
+            seq: seq + 1,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn identical_redelivery_of_verified_final_answer_dispatches_once() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let (grant, payload) = grant(grant_input(1), 10, 100);
+    let bytes = signed(&grant, Some(&payload), &signer, &secret);
+    let refusal = answer("window_ended");
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 101, &book, &reports).await,
+        refusal
+    );
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&grant))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Final
+    );
+
+    let changed = signed(&grant, Some(&payload), &signer, &key(4));
+    assert_eq!(
+        guard
+            .deliver(&store, &changed, || 102, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        refusal
+    );
+    assert_eq!(reports.sent().len(), 1);
+    assert_eq!(
+        guard
+            .deliver(&store, &bytes, || 103, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        refusal
+    );
+    let sent = reports.sent();
+    assert_eq!(
+        &sent[1..],
+        &[FleetReport {
+            key: record_key(&grant),
+            answer: refusal,
+            seq: 2
+        }]
+    );
+}
+
+fn key_pair(seed: u8) -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+}
+
+fn computer_revoke(id: u8, pair: &Ed25519KeyPair) -> Vec<u8> {
+    let record = revoke(id, 10, vec![cancel(1)]);
+    let signer = Signer::Computer {
+        box_id: MACHINE.into(),
+    };
+    let signature = pair.sign(&records::signing_input(&record, &signer));
+    records::encode_container(&record, &signer, signature.as_ref(), None).unwrap()
+}
+
+async fn deliver_computer_revoke(store: &EncryptedStore, bytes: &[u8], now: u64) -> RecordAnswer {
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let book = key_snapshot(now).reconcile(store, &guard).unwrap();
+    guard
+        .deliver(store, bytes, || now, ready(Some(book)), &Reports::default())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn own_key_history_verifies_earlier_keys_only_under_the_current_machine() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let current = store.get(RECORD_KEY_ID).unwrap();
+    let current =
+        ed25519_public_bytes(std::str::from_utf8(current.payload.expose()).unwrap()).unwrap();
+    let old = key_pair(7);
+    let foreign = key_pair(8);
+    let old_public: [u8; 32] = old.public_key().as_ref().try_into().unwrap();
+    let foreign_public: [u8; 32] = foreign.public_key().as_ref().try_into().unwrap();
+    assert_ne!(old_public, current);
+    store
+        .append_own_fleet_record_key(MACHINE, &old_public)
+        .unwrap();
+    store
+        .append_own_fleet_record_key(OTHER, &foreign_public)
+        .unwrap();
+
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let keys = key_snapshot(20).reconcile(&store, &guard).unwrap();
+    assert_eq!(keys.computer(MACHINE), [old_public, current]);
+    assert!(keys.computer(OTHER).is_empty());
+    assert_eq!(
+        deliver_computer_revoke(&store, &computer_revoke(2, &old), 20).await,
+        applied()
+    );
+    assert_eq!(
+        deliver_computer_revoke(&store, &computer_revoke(3, &foreign), 21).await,
+        answer("signature_invalid")
+    );
+}
+
+#[tokio::test]
+async fn restoring_backup_retains_earlier_own_keys_but_loses_keys_added_after_backup() {
+    use crate::recovery::{recover::RecoveryPreflight, RecoveryKey};
+
+    let (dir, descriptor, store) = rig();
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let retained = key_pair(7);
+    let lost = key_pair(8);
+    store
+        .append_own_fleet_record_key(MACHINE, retained.public_key().as_ref())
+        .unwrap();
+    let recovery_key = RecoveryKey::new([67; 32]);
+    let dir = dir.canonicalize().unwrap();
+    store.publish_recovery_wrap(&dir, &recovery_key).unwrap();
+
+    let source = dir.join("store.db");
+    let backup = dir.join("before-key.db");
+    let busy: i64 = rusqlite::Connection::open(&source)
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
+    std::fs::copy(source, &backup).unwrap();
+
+    store
+        .append_own_fleet_record_key(MACHINE, lost.public_key().as_ref())
+        .unwrap();
+    let lost_revoke = computer_revoke(2, &lost);
+    assert_eq!(
+        deliver_computer_revoke(&store, &lost_revoke, 20).await,
+        applied()
+    );
+    drop(store);
+
+    let backup_descriptor = StorageDescriptor {
+        backend: StorageBackend::Sqlite {
+            path: backup.to_str().unwrap().into(),
+        },
+        ..descriptor
+    };
+    let (restored, _, _) = RecoveryPreflight::open(&backup_descriptor)
+        .unwrap()
+        .authenticate(recovery_key)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(
+        deliver_computer_revoke(&restored, &lost_revoke, 21).await,
+        answer("signature_invalid")
+    );
+    assert_eq!(
+        deliver_computer_revoke(&restored, &computer_revoke(3, &retained), 22).await,
+        applied()
+    );
+}

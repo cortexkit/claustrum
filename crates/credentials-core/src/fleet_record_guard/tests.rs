@@ -133,6 +133,18 @@ fn device(key: &SigningKey) -> Signer {
     }
 }
 
+fn key_snapshot(now: u64) -> KeyBookSnapshot {
+    KeyBookSnapshot {
+        devices: crate::store::fleet_records::DeviceSnapshot {
+            devices: vec![],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: now,
+    }
+}
+
 #[derive(Default)]
 struct Reports(Mutex<Vec<FleetReport>>);
 
@@ -150,6 +162,8 @@ impl ReportSink for Reports {
 
 use fixtures::{action, signed};
 
+#[path = "delivery_tests.rs"]
+mod delivery_tests;
 #[path = "inventory_tests.rs"]
 mod inventory_tests;
 #[path = "record_sign_tests.rs"]
@@ -1052,6 +1066,14 @@ async fn vocabulary_withdrawal_suspends_correct_labels_but_does_not_clear_final_
         let report_count = reports.sent().len();
         assert_eq!(
             guard
+                .deliver(&store, &bytes, || 24, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            answer("vocabulary_unknown")
+        );
+        assert_eq!(reports.sent().len(), report_count);
+        assert_eq!(
+            guard
                 .deliver(&store, &wrong_bytes, || 24, unexpected_keybook(), &reports)
                 .await
                 .unwrap(),
@@ -1293,7 +1315,10 @@ async fn accepted_grant_replays_after_desktop_key_replacement_without_reverifica
         store.fleet_held_record(&record_key(&record)).unwrap(),
         Some(accepted)
     );
-    assert_eq!(reports.sent().len(), report_count);
+    let sent = reports.sent();
+    assert_eq!(sent.len(), report_count + 1);
+    assert_eq!(sent[report_count].key, record_key(&record));
+    assert_eq!(sent[report_count].answer, applied());
 }
 
 #[tokio::test]

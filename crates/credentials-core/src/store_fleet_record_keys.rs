@@ -231,6 +231,14 @@ fn register_desktop(conn: &Connection, public_key: &[u8]) -> rusqlite::Result<()
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn own_key_history(&self, machine: &str) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT public_key FROM fleet_own_key_history WHERE machine_id = ?1 ORDER BY public_key",
+        )?;
+        let rows = stmt.query_map([machine], |row| row.get(0))?;
+        rows.collect()
+    }
+
     /// Replace the set of listed peer key versions after a successful read,
     /// retaining when each version was first seen.
     pub fn reconcile_peer_keys(&self, versions: &[PeerKey]) -> rusqlite::Result<()> {

@@ -79,8 +79,12 @@ impl KeyBookSnapshot {
                         .push(key.public_key);
                 }
             }
-            if let Some((guard, Some(own))) = own {
-                computers.insert(guard.machine.clone(), vec![own]);
+            if let Some((guard, current)) = own {
+                let mut history = tx.own_key_history(&guard.machine)?;
+                if let Some(current) = current.filter(|key| !history.contains(key)) {
+                    history.push(current);
+                }
+                computers.insert(guard.machine.clone(), history);
             }
             Ok((changed, FleetKeyBook { devices, computers }))
         })

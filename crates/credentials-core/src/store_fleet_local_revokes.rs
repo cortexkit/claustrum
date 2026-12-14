@@ -145,6 +145,30 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
+    pub(crate) fn complete_local_revoke(
+        &self,
+        record_id: &str,
+        canonical: &[u8],
+    ) -> rusqlite::Result<()> {
+        let pair = self
+            .tx
+            .query_row(
+                "UPDATE fleet_local_revoke_intents SET state = 'signed'
+             WHERE record_id = ?1 AND record = ?2 AND state IN ('unsent', 'accepted')
+             RETURNING grant_id, row_key",
+                params![record_id, canonical],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((grant_id, row_key)) = pair {
+            self.tx.execute(
+                "DELETE FROM fleet_local_removals WHERE grant_id = ?1 AND row_key = ?2",
+                params![grant_id, row_key],
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn revoke_local_fleet_row(
         &self,
         id: &str,

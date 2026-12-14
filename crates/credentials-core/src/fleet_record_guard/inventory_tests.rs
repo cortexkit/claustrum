@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::fleet_records::LocalRevokeSubmission;
+use crate::store::fleet_records::{LocalRevokeSubmission, PendingLocalRevoke};
 use serde_json::json;
 
 const ROW_KEY: &str =
@@ -83,6 +83,61 @@ impl Fixture {
 
     fn intent_db(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self._dir.join("store.db")).unwrap()
+    }
+
+    fn pending_revoke(&self, now: i64) -> PendingLocalRevoke {
+        assert_eq!(
+            self.revoke_here(ROW_ID, Some(MACHINE), now),
+            json!({"outcome":"revoked"})
+        );
+        self.store
+            .next_local_fleet_revoke(MACHINE, "")
+            .unwrap()
+            .unwrap()
+    }
+
+    fn intent_state(&self, id: &str) -> String {
+        self.intent_db()
+            .query_row(
+                "SELECT state FROM fleet_local_revoke_intents WHERE record_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn local_removals(&self) -> i64 {
+        self.intent_db()
+            .query_row("SELECT count(*) FROM fleet_local_removals", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    fn sign_local_revoke(&self, record: &Record, now: u64) -> Vec<u8> {
+        self.store.ensure_fleet_keys(now as i64).unwrap();
+        let signature = sign_record(
+            &self.store,
+            Some(&self.guard),
+            &record_sign_input(record),
+            now,
+        )
+        .unwrap();
+        let signature_bytes = URL_SAFE_NO_PAD.decode(signature.signature_b64url).unwrap();
+        records::encode_container(record, &signature.signer, &signature_bytes, None).unwrap()
+    }
+
+    async fn deliver_local_revoke(
+        &self,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<RecordAnswer, StoreOpError> {
+        let keys = key_snapshot(now)
+            .reconcile(&self.store, &self.guard)
+            .unwrap();
+        self.guard
+            .deliver(&self.store, bytes, || now, ready(Some(keys)), &self.reports)
+            .await
     }
 }
 
@@ -455,4 +510,102 @@ async fn this_computer_revoke_refuses_mismatched_machine_and_releases_only_its_r
         .unwrap()
         .is_none());
     assert_eq!(f.list(None, 27), [applied_row(&grant, 20, None)]);
+}
+
+#[tokio::test]
+async fn delivered_own_revoke_replaces_local_removal_atomically_and_signed_is_terminal() {
+    let f = Fixture::new();
+    let mut input = grant_input(1);
+    sibling_of(&mut input);
+    let grant = f.accept(input, 20).await;
+    let intent = f.pending_revoke(21);
+    let record = Record::decode(&intent.record).unwrap();
+    let bytes = f.sign_local_revoke(&record, 21);
+    f.store
+        .finish_local_fleet_revoke(&intent.record_id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+
+    let db = f.intent_db();
+    db.execute_batch(
+        "CREATE TRIGGER fail_removal_delete BEFORE DELETE ON fleet_local_removals
+                      BEGIN SELECT RAISE(FAIL, 'local removal unavailable'); END;",
+    )
+    .unwrap();
+    let reports = f.reports.sent().clone();
+    assert!(f.deliver_local_revoke(&bytes, 22).await.is_err());
+    assert_eq!(f.intent_state(&intent.record_id), "accepted");
+    assert_eq!(f.local_removals(), 1);
+    assert!(f
+        .store
+        .fleet_held_record(&record_key(&record))
+        .unwrap()
+        .is_none());
+    assert_eq!(*f.reports.sent(), reports);
+
+    db.execute_batch("DROP TRIGGER fail_removal_delete")
+        .unwrap();
+    assert_eq!(f.deliver_local_revoke(&bytes, 23).await.unwrap(), applied());
+    assert_eq!(f.intent_state(&intent.record_id), "signed");
+    assert_eq!(f.local_removals(), 0);
+    assert_eq!(f.list(None, 23), [sibling_row(&grant, 20)]);
+    assert_eq!(
+        f.effective(23).await.0.keys().collect::<Vec<_>>(),
+        [SIBLING_KEY]
+    );
+
+    for late_reply in [
+        LocalRevokeSubmission::Accepted,
+        LocalRevokeSubmission::Refused,
+    ] {
+        f.store
+            .finish_local_fleet_revoke(&intent.record_id, late_reply)
+            .unwrap();
+        assert_eq!(f.intent_state(&intent.record_id), "signed");
+    }
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    assert_eq!(f.intent_state(&intent.record_id), "signed");
+}
+
+#[tokio::test]
+async fn delivered_revoke_with_different_record_bytes_does_not_complete_intent() {
+    let f = Fixture::new();
+    f.accept(grant_input(1), 20).await;
+    let intent = f.pending_revoke(21);
+    let Record::Revoke(mut revoke) = Record::decode(&intent.record).unwrap() else {
+        panic!("expected a revoke")
+    };
+    revoke.issued_at_ms += 1;
+    let record = Record::Revoke(revoke);
+    assert_eq!(f.deliver(&record, None, 22).await, applied());
+    let removals = f
+        .store
+        .with_fleet_record_transaction(|tx| tx.removals(FLEET))
+        .unwrap();
+    assert_eq!(removals[0].key, record_key(&record));
+    assert_eq!(f.intent_state(&intent.record_id), "unsent");
+    assert_eq!(f.local_removals(), 1);
+}
+
+#[tokio::test]
+async fn delivered_refused_revoke_applies_without_disturbing_newer_intent_or_removal() {
+    let f = Fixture::new();
+    f.accept(grant_input(1), 20).await;
+    let old = f.pending_revoke(21);
+    let record = Record::decode(&old.record).unwrap();
+    let bytes = f.sign_local_revoke(&record, 21);
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    assert_eq!(f.intent_state(&old.record_id), "refused");
+    assert_eq!(f.local_removals(), 0);
+
+    let new = f.pending_revoke(22);
+    assert_eq!(f.deliver_local_revoke(&bytes, 23).await.unwrap(), applied());
+    let removals = f
+        .store
+        .with_fleet_record_transaction(|tx| tx.removals(FLEET))
+        .unwrap();
+    assert_eq!(removals[0].key, record_key(&record));
+    assert!(f.effective(23).await.0.is_empty());
+    assert_eq!(f.intent_state(&old.record_id), "refused");
+    assert_eq!(f.intent_state(&new.record_id), "unsent");
+    assert_eq!(f.local_removals(), 1);
 }

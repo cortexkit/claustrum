@@ -31,15 +31,16 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
     <&RawValue>::deserialize(d).map(Some)
 }
 
-pub(super) struct Delivery {
+pub(super) struct Delivery<'a> {
     pub header: RecordHeader,
+    raw: &'a [u8],
     record: Record,
     signer: Option<Signer>,
     payload: Option<Vec<u8>>,
 }
 
-impl Delivery {
-    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+impl<'a> Delivery<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
         const BAD: &str = "record_undecodable";
         if bytes.len() > MAX_CONTAINER {
             return Err(BAD);
@@ -97,6 +98,7 @@ impl Delivery {
                 fleet_id: fleet_id.clone(),
                 deliver_until_ms,
             },
+            raw,
             record,
             signer,
             payload,
@@ -188,7 +190,8 @@ pub(super) fn settle_held(
     let mut bad_delivery = false;
     let mut verified_candidate = None;
     let mut final_candidate = None;
-    for container in tx.containers(key)? {
+    let containers = tx.containers(key)?;
+    for container in &containers {
         let record =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let payload = match record.stage_one(env.machine, env.vocabulary) {
@@ -223,8 +226,9 @@ pub(super) fn settle_held(
             match result {
                 Ok(verified) => {
                     verified_candidate.get_or_insert((
-                        container.hash,
+                        container.hash.as_str(),
                         record.header,
+                        record.raw,
                         verified,
                         payload,
                         late,
@@ -240,7 +244,7 @@ pub(super) fn settle_held(
                 Err(Refusal::SignerUnknown) => "signer_unknown",
                 Err(error @ (Refusal::IssuedInFuture | Refusal::WindowTooLong)) => {
                     // These checks occur only after a successful signature check.
-                    final_candidate.get_or_insert((container.hash, answer(error.code())));
+                    final_candidate.get_or_insert((container.hash.as_str(), answer(error.code())));
                     continue;
                 }
                 Err(_) => return Err(rusqlite::Error::InvalidQuery),
@@ -250,7 +254,7 @@ pub(super) fn settle_held(
         };
         earliest.get_or_insert_with(|| answer(waiting));
     }
-    let current = if let Some((hash, header, verified, payload, late)) = verified_candidate {
+    let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
         // For a late grant the verifier ran without its early window check,
         // so signature, time sanity and detached payload all passed first.
         let settled = if late {
@@ -262,13 +266,18 @@ pub(super) fn settle_held(
             (Record::Grant(g), Some(payload)) => {
                 let grant = accepted_grant(&header, g, payload, env)?;
                 if late {
-                    tx.end_grant_window(&grant, &hash, &verified.signer)?
+                    tx.end_grant_window(&grant, hash, &verified.signer)?
                 } else {
-                    tx.accept_grant(&grant, &hash, &settled)?
+                    tx.accept_grant(&grant, hash, &settled)?
                 }
             }
             (Record::Revoke(revoke), None) => {
-                tx.accept_revoke(&revoke, &key.digest, &hash, &verified.signer, &settled)?
+                let accepted =
+                    tx.accept_revoke(&revoke, &key.digest, hash, &verified.signer, &settled)?;
+                if accepted && revoke.issuer == "claustrum" {
+                    tx.complete_local_revoke(&key.id, raw)?;
+                }
+                accepted
             }
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
@@ -277,7 +286,7 @@ pub(super) fn settle_held(
         }
         Some(settled)
     } else if let Some((hash, refusal)) = final_candidate {
-        tx.finalize(key, &hash, &refusal)?;
+        tx.finalize(key, hash, &refusal)?;
         Some(refusal)
     } else if let Some(current) = earliest {
         tx.update_answer(key, &current)?;
@@ -343,18 +352,23 @@ fn accepted_grant(
     })
 }
 
+pub(super) enum Replay {
+    Conflict,
+    Settled,
+}
+
 pub(super) fn replay(
     tx: &FleetRecordTransaction<'_, '_>,
     key: &RecordKey,
-) -> rusqlite::Result<Option<RecordAnswer>> {
+) -> rusqlite::Result<Option<Replay>> {
     if tx
         .reserved_digest(&key.id)?
         .is_some_and(|digest| digest != key.digest)
     {
-        return Ok(Some(answer("record_conflict")));
+        return Ok(Some(Replay::Conflict));
     }
     Ok(tx
         .held(key)?
         .filter(|held| held.phase != RecordPhase::Held)
-        .map(|held| held.answer))
+        .map(|_| Replay::Settled))
 }

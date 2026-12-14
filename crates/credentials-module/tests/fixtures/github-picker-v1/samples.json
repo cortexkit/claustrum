@@ -1,0 +1,170 @@
+[
+  {
+    "case": "installations-two",
+    "reply": {
+      "body": {
+        "result": {
+          "installations": [
+            {
+              "account_login": "example-user",
+              "account_type": "User",
+              "contents_read": true,
+              "installation_id": 1101
+            },
+            {
+              "account_login": "example-org",
+              "account_type": "Organization",
+              "contents_read": false,
+              "installation_id": 1102
+            }
+          ]
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installations",
+      "params": {}
+    }
+  },
+  {
+    "case": "installations-empty",
+    "reply": {
+      "body": {
+        "result": {
+          "installations": []
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installations",
+      "params": {}
+    }
+  },
+  {
+    "case": "repositories-page-one",
+    "reply": {
+      "body": {
+        "result": {
+          "cursor": "synthetic-cursor-0001",
+          "repositories": [
+            {
+              "default_branch": "main",
+              "full_name": "example-org/alpha",
+              "private": true
+            },
+            {
+              "default_branch": "main",
+              "full_name": "example-org/beta",
+              "private": false
+            }
+          ]
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installation_repositories",
+      "params": {
+        "installation_id": 1102
+      }
+    }
+  },
+  {
+    "case": "repositories-page-two",
+    "reply": {
+      "body": {
+        "result": {
+          "repositories": [
+            {
+              "default_branch": "trunk",
+              "full_name": "example-org/gamma",
+              "private": false
+            }
+          ]
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installation_repositories",
+      "params": {
+        "cursor": "synthetic-cursor-0001",
+        "installation_id": 1102
+      }
+    }
+  },
+  {
+    "case": "installations-disabled",
+    "reply": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "github_unavailable",
+            "message": "GitHub repository access isn't turned on yet"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installations",
+      "params": {}
+    }
+  },
+  {
+    "case": "installations-sign-in-required",
+    "reply": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "auth_required",
+            "code": "account_sign_in_required"
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installations",
+      "params": {}
+    }
+  },
+  {
+    "case": "repositories-rate-limited",
+    "reply": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "rate_limited",
+            "retry_after_ms": 60000
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "github.installation_repositories",
+      "params": {
+        "installation_id": 1102
+      }
+    }
+  },
+  {
+    "case": "installations-unstamped",
+    "reply": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
+    "request": {
+      "method": "github.installations",
+      "params": {}
+    }
+  }
+]

@@ -1,6 +1,6 @@
 use claustrum_providers::catalog::{
     connector_metadata, inventory_provider, AuthDescriptor, AuthScheme, CatalogKeyKind,
-    CredentialCategory, ProviderCatalog, PROVIDER_CATALOG, TOKEN_KEY_PROVIDERS,
+    ProviderCatalog, PROVIDER_CATALOG, TOKEN_KEY_PROVIDERS,
 };
 use serde_json::json;
 
@@ -20,7 +20,9 @@ fn token_key_catalog_profile_is_exact() {
             scheme: AuthScheme::Bearer,
         })
     );
-    assert_eq!(profile.categories, &[CredentialCategory::Connector]);
+    // Token keys join no group by default: a category grant (such as
+    // Service Connections' `connector` read) must not mint from them.
+    assert!(profile.categories.is_empty());
     assert!(profile.default_provider_ids.is_empty());
     assert!(profile.serves.is_empty());
     assert_eq!(profile.fusiform_provider_id, None);

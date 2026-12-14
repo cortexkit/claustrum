@@ -1,0 +1,219 @@
+{
+  "apikey.create": {
+    "exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "The requested item already exists."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "name": "mcp-remote:example.com-0123abcd",
+    "refusals": {
+      "colon_in_label": {
+        "name": "mcp-remote:example:com-0123abcd",
+        "reply": {
+          "body": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "invalid_name",
+                "message": "Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part."
+              }
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "long_host": {
+        "name": "mcp-remote:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0123abcd",
+        "reply": {
+          "body": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "invalid_name",
+                "message": "Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part."
+              }
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "missing_label": {
+        "name": "mcp-remote",
+        "reply": {
+          "body": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "invalid_name",
+                "message": "Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part."
+              }
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "short_hash": {
+        "name": "mcp-remote:example.com-0123abc",
+        "reply": {
+          "body": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "invalid_name",
+                "message": "Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part."
+              }
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "uppercase_hash": {
+        "name": "mcp-remote:example.com-0123ABCd",
+        "reply": {
+          "body": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "invalid_name",
+                "message": "Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part."
+              }
+            }
+          },
+          "frame": "Response"
+        }
+      }
+    },
+    "reply": {
+      "body": {
+        "result": {
+          "id": "apikey:mcp-remote:example.com-0123abcd",
+          "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "connectors.list": {
+    "body": {
+      "result": {
+        "rows": [
+          {
+            "added_at_ms": 1755000000000,
+            "category": "connector",
+            "groups": [
+              "connector"
+            ],
+            "id": "apikey:mcp-remote:example.com-0123abcd",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "api_key",
+            "label": "example.com-0123abcd",
+            "name": "apikey:mcp-remote:example.com-0123abcd",
+            "permissions": [],
+            "setup": [
+              {
+                "state": "done",
+                "step": "key",
+                "where": "computer"
+              }
+            ],
+            "status": {
+              "state": "ok"
+            }
+          }
+        ],
+        "version": "0f74b2a9f6b623c08fe11327c1d990172a37420e13da7b876dda3d6ff5304a3e",
+        "watch": true
+      }
+    },
+    "frame": "Response"
+  },
+  "credential.get_scoped": {
+    "body": {
+      "result": {
+        "credential_id": "apikey:mcp-remote:example.com-0123abcd",
+        "expires_at_ms": null,
+        "payload": [
+          102,
+          105,
+          120,
+          116,
+          117,
+          114,
+          101,
+          45,
+          112,
+          114,
+          105,
+          118,
+          97,
+          116,
+          101,
+          45,
+          100,
+          101,
+          115,
+          107,
+          116,
+          111,
+          112,
+          45,
+          107,
+          101,
+          121
+        ],
+        "record_version": 1
+      }
+    },
+    "frame": "Response"
+  },
+  "credential.list_scoped": {
+    "body": {
+      "result": {
+        "credentials": [
+          {
+            "auth_method": "apikey",
+            "categories": [
+              "connector"
+            ],
+            "id": "apikey:mcp-remote:example.com-0123abcd",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "operations": [
+              "read",
+              "list"
+            ],
+            "plan_tier_observed_at_ms": null,
+            "provider": null,
+            "provider_ids": [],
+            "record_version": 1,
+            "serves": [],
+            "state": "active",
+            "type": "apikey"
+          }
+        ],
+        "grant_tuples": [
+          {
+            "operation": "list",
+            "selector": "connector",
+            "selector_kind": "category"
+          },
+          {
+            "operation": "read",
+            "selector": "connector",
+            "selector_kind": "category"
+          }
+        ],
+        "grants": 2,
+        "view": "k3Q2mVkF7oWuOTCldLwEGuUseRIjosXKUc6WaAGC2zY="
+      }
+    },
+    "frame": "Response"
+  },
+  "v": "ck-mcp-remote-key-samples/v1"
+}

@@ -614,7 +614,9 @@ create the App in an organization. The default name uses the agent's display
 name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
 overrides it. If GitHub says a name is taken, edit it on GitHub's page.
 
-The vault keeps the App key. After creation, the command opens GitHub's install
+The vault keeps the App key. Creation also gives Service Connections an exact
+`policy_token` grant on the new `github_app:<slug>` credential, so it can mint
+limited GitHub tokens for the bot. After creation, the command opens GitHub's install
 page and waits for GitHub to confirm the installation. `--no-browser` prints
 the creation link and the install link without opening them. Choose **Only select repositories** when
 installing. The App is hidden from other modules until this step finishes;
@@ -899,12 +901,14 @@ credential is stamped with at creation:
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
   (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
   Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase (`connector`).
+- New remote MCP static keys (`apikey:mcp-remote:<label>`) join `connector` by default.
+  The service name is built in and cannot be registered with `ck auth provider set`.
 - A credential that speaks a provider's OAuth protocol is also stamped `<adapter>-native`.
 - Every new `cookie:` record is stamped only `browser-session`.
 
-The assignments are per-entry fields in `crates/claustrum-providers/src/catalog`;
-no fallback derives them from the id. `ModelVendor` (`serves`) is a separate, advisory
-vocabulary that never authorizes.
+The catalog assignments are per-entry fields in `crates/claustrum-providers/src/catalog`;
+no fallback infers a category for arbitrary service names. `ModelVendor` (`serves`)
+is a separate, advisory vocabulary that never authorizes.
 
 ```sh
 ck auth categories                                   # every category, its count, and the grants naming it

@@ -521,7 +521,7 @@ async fn desktop_vault_removal_samples_are_producer_generated_and_pinned() {
     );
 }
 
-fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
+pub(super) fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
     let relative = Path::new("tests/fixtures").join(version);
     pin_sample_directory(&relative, files);
 }

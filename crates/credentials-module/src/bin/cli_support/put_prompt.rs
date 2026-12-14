@@ -77,6 +77,7 @@ fn cookie_id(domain: &str, account: &str) -> Result<String, String> {
 }
 
 fn manual_id(id: &str) -> Result<String, String> {
+    credentials_core::catalog::validate_mcp_remote_key_id(id)?;
     validate_deposit_credential_id(id).map_err(|error| error.to_string())?;
     Ok(id.to_string())
 }
@@ -223,7 +224,9 @@ pub(super) fn provider(
     if service.contains("-gw-") {
         return Ok(unchanged);
     }
-    if credentials_core::catalog::provider(id).is_some() {
+    if service == credentials_core::catalog::MCP_REMOTE_SERVICE
+        || credentials_core::catalog::provider(id).is_some()
+    {
         return Ok(unchanged);
     }
     let registered =

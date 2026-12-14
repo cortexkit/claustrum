@@ -5302,6 +5302,10 @@ key, two individually labeled and dated OpenAI keys, recognized and unlisted
 plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
 shows a DeepSeek key in both the models and search groups and a media-only fal key.
 
+Remote MCP servers that use static header keys instead of OAuth store
+`apikey:mcp-remote:<label>` in the `connector` group by default, with no default
+routing provider ids. See [`apikey.create`](#apikeycreate) for the required label.
+
 Earlier recordings and their `SHA256SUMS` remain in
 `crates/credentials-module/tests/vectors/connectors-v1/`. Its `inventory.json` includes
 an Anthropic login with identity and plan, a refused OpenAI key with its reason,
@@ -5395,6 +5399,9 @@ App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
 All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
 category `connector`. Each uses its provider name as the default routing provider
 id, including for labeled ids.
+
+`mcp-remote` static keys appear in connector inventory, but are not a
+`login.providers` offering.
 
 `gateway`, when present, supplies the desktop's company AI gateway form choices:
 
@@ -7279,7 +7286,7 @@ use `v: 1` and create an agent's GitHub App or manage its webhook relay:
 |---|---|---|
 | `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}` or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
-| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url}` or a result with a failure outcome (below) |
+| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
@@ -7315,6 +7322,14 @@ and a non-empty `client_id`. A non-empty `webhook_secret` is required if a slot
 was supplied; otherwise it is ignored. No private material or manifest code is
 returned. `app_id` is a canonical decimal string.
 
+The App record and an exact `policy_token` grant for principal `reserved:plexus`
+on the new credential id commit in one store transaction, using the same audited
+grant writer as `admin.grant_create_v2`. An existing identical grant is left
+unchanged. `policy_token_granted: true` confirms that the grant is present; this
+result field also appears on a `relay_registration_failed` result because that App and
+its grant remain saved. A failed App transaction writes neither the record nor
+the grant.
+
 The following failures return `admin_refused`:
 
 | Code | Class | Condition |
@@ -7332,7 +7347,7 @@ frame so the caller can distinguish whether the App was saved:
 | Outcome | Fields besides `outcome` | `cause` |
 |---|---|---|
 | `github_app_unsaved` | `cause`, optional validated `slug` and `app_id` | `reply_invalid`, `busy` (App lock deadline), `github_app_exists` (App or companion id already exists locally or remotely), `github_app_agent_exists` (agent already claimed at commit), or `store_failed` |
-| `relay_registration_failed` | `slug`, `app_id`, `install_url`, `cause` | `relay_unavailable` (mint, deadline, transport, redirect, `429` or server failure), `relay_unavailable_for_account` (missing machine key, `401` or `403`), `relay_slot_expired` (`404`), `relay_app_mismatch` (`409`), `relay_request_refused` (other client error), or `relay_reply_invalid` (unexpected or oversized success reply) |
+| `relay_registration_failed` | `slug`, `app_id`, `install_url`, `policy_token_granted`, `cause` | `relay_unavailable` (mint, deadline, transport, redirect, `429` or server failure), `relay_unavailable_for_account` (missing machine key, `401` or `403`), `relay_slot_expired` (`404`), `relay_app_mismatch` (`409`), `relay_request_refused` (other client error), or `relay_reply_invalid` (unexpected or oversized success reply) |
 
 Once GitHub returns the key, a daemon that acquires the App lock finishes the
 store write even if the App lock's deadline passes. With a slot, it keeps the lock through the
@@ -9675,6 +9690,14 @@ the `ck auth` API-key naming prompt. The provider and optional label are nonempt
 and do not contain whitespace or control characters; the provider cannot contain
 `|`, and a label cannot contain another `:`. The vault derives `apikey:<name>`.
 
+The reserved service `mcp-remote` requires a label of the form
+`<host part>-<8 lowercase hex>`. The host part is 1–55 ASCII bytes drawn from
+`A–Z`, `a–z`, `0–9`, `.`, `_` and `-`. For example,
+`mcp-remote:example.com-0123abcd` is a valid name. The desktop builds the label
+from the sanitized server host and the first eight hex digits of the SHA-256
+digest of the exact server address. The vault checks only the label shape;
+Service Connections checks the hash against the address.
+
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|
 | `invalid_params` | Malformed request, including `media` present but not a boolean. |
@@ -9682,11 +9705,15 @@ and do not contain whitespace or control characters; the provider cannot contain
 | `gateway_name` | The provider segment contains `-gw-`; use `gateway.create`. |
 | `catalog_provider` | The provider is a catalog API-key offering, with or without a label. `login_id` names the catalog offering to open instead. |
 | `empty_key` | The key is empty after trimming. The vault replies before any store work with `message: "Enter the API key."`. |
+| `exists` | The derived id is already taken. A create never replaces the existing key. |
 
 The normal static-key `put` create applies any saved categories and provider ids
 for that service in the same transaction, including the `set_providers` audit row
-when ids are applied. An unregistered service has no groups or provider ids.
-Neither case changes the provider's registration.
+when ids are applied. The vault gives `mcp-remote` keys the `connector` group by
+default, with no provider ids and no operator setup. It is not a catalog API-key
+offering, and `ck auth provider set --service mcp-remote` refuses the built-in
+name. Other unregistered services have no groups or provider ids. Creating a key
+does not change provider registration.
 
 The result is `{id, incarnation, media_dropped?}`. For a registered service
 whose defaults include `media-provider`, `"ask"` keeps that group only for
@@ -9698,6 +9725,9 @@ actually dropped the group, and otherwise omits it.
 `desktop-key-create.json` in `crates/credentials-module/tests/fixtures/desktop-vault-actions-v1/`
 records both handlers, including the unstamped refusals and a named key's inventory
 row without groups. Regenerate it with the desktop samples command above.
+`crates/credentials-module/tests/fixtures/mcp-remote-key-v1/` records the remote
+MCP key create, its connector inventory and scoped replies, and refusals for
+invalid names and a duplicate create.
 
 ### `key.create`
 

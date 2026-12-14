@@ -1362,26 +1362,80 @@ fn registered_provider_explicit_flags_win_and_replace_keeps_the_stored_sets() {
 }
 
 #[test]
+fn mcp_remote_key_put_refuses_bad_labels_before_reading_payload() {
+    let fixture = Fixture::new();
+    let before = fixture.store().audit_tip().unwrap();
+    let missing_file = fixture.0.join("no-payload-file");
+    for id in [
+        "apikey:mcp-remote".into(),
+        "apikey:mcp-remote:example.com-0123abc".into(),
+        "apikey:mcp-remote:example.com-0123ABCd".into(),
+        format!("apikey:mcp-remote:{}-0123abcd", "a".repeat(56)),
+        "apikey:mcp-remote:example:com-0123abcd".into(),
+    ] {
+        let output = fixture
+            .command(&[
+                "put",
+                "--id",
+                &id,
+                "--payload-file",
+                missing_file.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{id}");
+        assert!(output.stdout.is_empty(), "{id}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Use mcp-remote:<host>-<8 lowercase hex>"),
+            "{id}: {stderr}"
+        );
+        assert!(!stderr.contains("no-payload-file"), "{id}: {stderr}");
+    }
+    assert_eq!(fixture.store().audit_tip().unwrap(), before);
+}
+
+#[test]
+fn mcp_remote_key_put_applies_defaults_without_a_provider_prompt() {
+    let fixture = Fixture::new();
+    let id = "apikey:mcp-remote:example.com-0123abcd";
+    let screen = fixture.terminal(
+        &["put", "--id", id],
+        &[("Value (hidden)", format!("{VALUE}\r").as_bytes(), true)],
+    );
+    assert!(!screen.contains("is unknown"), "{screen}");
+    let store = fixture.store();
+    assert_eq!(store.categories(id).unwrap(), ["connector"]);
+    assert!(store.provider_ids(id).unwrap().is_empty());
+}
+
+#[test]
 fn registered_provider_catalog_services_are_refused_without_audit() {
     let fixture = Fixture::new();
     let before = fixture.store().audit_tip().unwrap();
-    let output = fixture
-        .command(&[
-            "provider",
-            "set",
-            "--service",
-            "groq",
-            "--category",
-            "web-search",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("fixed provider catalog"));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Provider service \"groq\""), "{stderr}");
-    assert!(!stderr.contains("storage error"), "{stderr}");
+    for service in ["groq", "mcp-remote"] {
+        let output = fixture
+            .command(&[
+                "provider",
+                "set",
+                "--service",
+                service,
+                "--category",
+                "web-search",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{service}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("fixed provider catalog"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("Provider service {service:?}")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("storage error"), "{stderr}");
+    }
     let store = fixture.store();
     assert!(store.registered_providers().unwrap().is_empty());
     assert_eq!(store.audit_tip().unwrap(), before);

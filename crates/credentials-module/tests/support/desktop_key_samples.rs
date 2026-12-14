@@ -338,3 +338,116 @@ pub(super) async fn capture() -> Value {
     assert!(!samples.contains(HEADER_VALUE));
     captures
 }
+
+#[tokio::test]
+async fn mcp_remote_key_samples_are_producer_generated_and_pinned() {
+    use credentials_core::store::{GrantOperation, SelectorKind};
+
+    const NAME: &str = "mcp-remote:example.com-0123abcd";
+    const ID: &str = "apikey:mcp-remote:example.com-0123abcd";
+    let rig = key_rig();
+    bind_desktop(&rig).await;
+
+    let mut refusals = serde_json::Map::new();
+    for (case, name) in [
+        ("missing_label", "mcp-remote".into()),
+        ("short_hash", "mcp-remote:example.com-0123abc".into()),
+        ("uppercase_hash", "mcp-remote:example.com-0123ABCd".into()),
+        (
+            "long_host",
+            format!("mcp-remote:{}-0123abcd", "a".repeat(56)),
+        ),
+        ("colon_in_label", "mcp-remote:example:com-0123abcd".into()),
+    ] {
+        let reply = refused(&rig, "apikey.create", named(&name), "invalid_name").await;
+        refusals.insert(case.into(), json!({"name": name, "reply": reply}));
+    }
+
+    let success = created(&rig, "apikey.create", named(NAME), ID).await;
+    let before = rig.store.get(ID).unwrap();
+    let exists = refused(
+        &rig,
+        "apikey.create",
+        json!({"name":NAME, "key":"different-fake-key"}),
+        "exists",
+    )
+    .await;
+    let after = rig.store.get(ID).unwrap();
+    assert!(
+        after.payload.expose() == before.payload.expose(),
+        "a duplicate create changed the stored key"
+    );
+    assert!(rig.store.meta(ID).unwrap().provider_ids.is_empty());
+    rig.store
+        .force_credential_incarnation_for_test(ID, INCARNATION);
+    rig.db()
+        .execute(
+            "UPDATE credentials SET created_at_ms = 1755000000000 WHERE credential_id = ?1",
+            [ID],
+        )
+        .unwrap();
+    let inventory = sample(&raw_reply(&rig, "connectors.list", json!({})).await);
+    let providers = call(&rig, "login.providers", json!({})).await;
+    assert!(providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["provider"] != "mcp-remote"));
+
+    for operation in [GrantOperation::Read, GrantOperation::List] {
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                "plexus",
+                SelectorKind::Category,
+                "connector",
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    let epoch = EPOCH + 1;
+    rig.bind(epoch, reserved("plexus"), None, None).await;
+    let vault = &rig;
+    let scoped = |corr, method: &'static str, params| async move {
+        let mut replies = request_on(vault, (CHANNEL, epoch), corr, method, params).await;
+        let frame = next_reply(&mut replies, method).await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        sample(&frame)
+    };
+    let read = scoped(1, "credential.get_scoped", json!({"credential_id":ID})).await;
+    let list = scoped(2, "credential.list_scoped", json!({})).await;
+    let result = &read["body"]["result"];
+    assert_eq!(
+        result["credential_id"], ID,
+        "connector category grant must read the new remote MCP key"
+    );
+    assert!(result["payload"] == json!(KEY.as_bytes()));
+    let rows = list["body"]["result"]["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], ID);
+    assert_eq!(rows[0]["categories"], json!(["connector"]));
+    let rows = inventory["body"]["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], ID);
+    assert_eq!(rows[0]["groups"], json!(["connector"]));
+
+    let corpus = json!({
+        "v": "ck-mcp-remote-key-samples/v1",
+        "apikey.create": {"name": NAME, "reply": success, "exists": exists, "refusals": refusals},
+        "connectors.list": inventory,
+        "credential.get_scoped": read,
+        "credential.list_scoped": list,
+    });
+    let bytes = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
+    super::desktop_samples::pin_samples(
+        "mcp-remote-key-v1",
+        &[
+            (
+                "README.md",
+                include_bytes!("../fixtures/mcp-remote-key-v1/README.md"),
+            ),
+            ("mcp-remote-key.json", bytes.as_bytes()),
+        ],
+    );
+}

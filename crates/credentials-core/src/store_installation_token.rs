@@ -20,17 +20,26 @@ pub enum InstallationTokenRelease {
 
 fn authorized_record(
     conn: &rusqlite::Connection,
+    declared: &DeclaredGrantSet,
 ) -> rusqlite::Result<Option<InstallationTokenRecord>> {
+    let mut declared_grants = Vec::new();
+    declared.union_into("reserved", MODULE_ID, &mut declared_grants);
+    let declared = declared_grants.iter().any(|grant| {
+        grant.selector_kind == SelectorKind::Exact
+            && grant.selector == CORTEXKIT_GITHUB_RECORD_ID
+            && grant.operation == GrantOperation::InstallationToken
+    });
     conn.query_row(
         "SELECT record_version, incarnation FROM credentials \
-         WHERE credential_id = ?1 AND state = 'active' AND EXISTS ( \
+         WHERE credential_id = ?1 AND state = 'active' AND (?4 OR EXISTS ( \
            SELECT 1 FROM read_grants WHERE principal_kind = 'reserved' AND principal_id = ?2 \
              AND selector_kind = 'exact' AND selector = ?1 AND operation = ?3 \
-         )",
+         ))",
         rusqlite::params![
             CORTEXKIT_GITHUB_RECORD_ID,
             MODULE_ID,
-            GrantOperation::InstallationToken.as_str()
+            GrantOperation::InstallationToken.as_str(),
+            declared,
         ],
         |row| {
             Ok(InstallationTokenRecord {
@@ -70,13 +79,14 @@ impl EncryptedStore {
         })?
     }
 
-    /// The route must already attest `reserved:entorhinal`. Declared grants and
-    /// enrollment tokens are not authority for this operation.
+    /// The route must already attest `reserved:entorhinal`. Its captured declaration
+    /// may carry the one admitted exact grant; enrollment tokens are not authority.
     pub fn prepare_installation_token(
         &self,
+        declared: &DeclaredGrantSet,
     ) -> Result<Option<InstallationTokenRecord>, StoreOpError> {
         self.store
-            .with_conn(authorized_record)
+            .with_conn(|conn| authorized_record(conn, declared))
             .map_err(StoreOpError::from)
     }
 
@@ -85,12 +95,13 @@ impl EncryptedStore {
     pub fn release_installation_token(
         &self,
         record: &InstallationTokenRecord,
+        declared: &DeclaredGrantSet,
         installation_id: u64,
         repository: &str,
         expires_at_ms: i64,
     ) -> Result<InstallationTokenRelease, StoreOpError> {
         self.fenced_write(|tx| {
-            if authorized_record(tx)?.as_ref() != Some(record) {
+            if authorized_record(tx, declared)?.as_ref() != Some(record) {
                 return Ok(InstallationTokenRelease::NotFound);
             }
             if expires_at_ms <= now_ms() {

@@ -6,7 +6,7 @@ use credentials_core::{
     http::MAX_RESPONSE_BODY_BYTES,
     refresh_adapters::{github_app::narrowed_installation_permissions_match, BoundedHttpResponse},
     secret::{SecretBytes, SecretString},
-    store::{InstallationTokenRelease, CORTEXKIT_GITHUB_RELAY_ORIGIN},
+    store::{DeclaredGrantSet, InstallationTokenRelease, CORTEXKIT_GITHUB_RELAY_ORIGIN},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -456,14 +456,21 @@ pub(crate) async fn serve_picker(
     crate::send_live_operator_frame(writer, header, routes, response).await
 }
 
-async fn mint_token(admin: &AdminSurface, params: TokenParams) -> Result<TokenReply, Refusal> {
+async fn mint_token(
+    admin: &AdminSurface,
+    params: TokenParams,
+    declared: &DeclaredGrantSet,
+) -> Result<TokenReply, Refusal> {
     let (engine, _) = admin.github_relay();
     let store = Arc::clone(engine.store());
-    let record = tokio::task::spawn_blocking(move || store.prepare_installation_token())
-        .await
-        .map_err(|_| Refusal::store_error())?
-        .map_err(|_| Refusal::store_error())?
-        .ok_or_else(Refusal::not_found)?;
+    let declared_for_prepare = declared.clone();
+    let record = tokio::task::spawn_blocking(move || {
+        store.prepare_installation_token(&declared_for_prepare)
+    })
+    .await
+    .map_err(|_| Refusal::store_error())?
+    .map_err(|_| Refusal::store_error())?
+    .ok_or_else(Refusal::not_found)?;
     let body = relay_exchange(admin, Request::Token(&params)).await?;
     let token = checked_token(body, &params)?;
 
@@ -471,8 +478,15 @@ async fn mint_token(admin: &AdminSurface, params: TokenParams) -> Result<TokenRe
     let expires_at_ms = token.expires_at_ms;
     let repository = params.repository.clone();
     let installation_id = params.installation_id.get();
+    let declared_for_release = declared.clone();
     let release = tokio::task::spawn_blocking(move || {
-        store.release_installation_token(&record, installation_id, &repository, expires_at_ms)
+        store.release_installation_token(
+            &record,
+            &declared_for_release,
+            installation_id,
+            &repository,
+            expires_at_ms,
+        )
     })
     .await
     .map_err(|_| Refusal::store_error())?
@@ -489,6 +503,7 @@ pub(crate) async fn serve_token(
     writer: &mpsc::Sender<Frame>,
     admin: &AdminSurface,
     principal: Option<&Principal>,
+    declared: &DeclaredGrantSet,
     params: Value,
 ) -> Result<(), ModuleError> {
     if !matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "entorhinal") {
@@ -500,7 +515,7 @@ pub(crate) async fn serve_token(
     if !is_repository(&params.repository) {
         return invalid_params(writer, header).await;
     }
-    let reply = mint_token(admin, params).await;
+    let reply = mint_token(admin, params, declared).await;
     // Serialize the secret straight into the response frame, never through an
     // intermediate JSON value that could render the bearer in Debug.
     crate::send(writer, reply_frame(header, reply)?).await

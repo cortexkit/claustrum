@@ -55,6 +55,7 @@ use tokio::time::Instant;
 #[cfg(feature = "consumer")]
 mod consumer;
 mod fleet_epoch;
+mod installation_token;
 mod module_secret;
 mod policy;
 #[cfg(any(feature = "transport", test))]
@@ -67,6 +68,7 @@ pub use fleet_epoch::{
     decode_fleet_epoch_seal_batch_reply, decode_fleet_epoch_seal_reply, FleetEpochOpenRequest,
     FleetEpochOpenResult, FleetEpochSeal, FleetEpochSealRequest,
 };
+pub use installation_token::{decode_installation_token_reply, InstallationToken};
 pub use module_secret::{
     ModuleSecret, ModuleSecretError, ModuleSecretState, ModuleSecretSummary, ModuleSecretWritten,
     Secret,

@@ -19,12 +19,12 @@ fall back to `plan_tier_observed_at_ms`.
 
 ```toml
 [dependencies]
-cortexkit-claustrum-client = "0.22.0"
+cortexkit-claustrum-client = "0.22.1"
 ```
 
 The default `transport` and `consumer` features provide the resolver, live watch,
 and SDK consumer adapter. For decoders only, use `cortexkit-claustrum-client = { version =
-"0.22.0", default-features = false }` for the public `decode_*_reply` functions,
+"0.22.1", default-features = false }` for the public `decode_*_reply` functions,
 the route-open and established-route error decoders, record/error types,
 `WatchNotice`, and `WatchTracker` without
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;
@@ -319,6 +319,10 @@ Login condition tests read the producer's `login-conditions-v1/` samples for
 scoped listings and report and clear replies. Fleet epoch tests also read the
 tagged Magic Context and Prefrontal samples in
 `../credentials-module/tests/fixtures/fleet-epoch-*-v1/` at run time.
+Installation-token tests replay the producer-generated
+`../credentials-module/tests/vectors/installation-token-v1.json` and verify its checksum.
+Regenerate that sample and its `SHA256SUMS` row with
+`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum every_cloud_recorded_relay_case_replays_through_the_vault`.
 
 ## Changes
 

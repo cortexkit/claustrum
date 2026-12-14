@@ -1452,3 +1452,69 @@ async fn producer_seal_reply_decodes_through_the_resolver() {
     assert_eq!(sealed.key_id, "a0289810032eb417");
     assert_eq!(sealed.enc.len(), 32);
 }
+
+#[test]
+fn installation_token_decodes_the_vaults_recorded_success_and_every_refusal() {
+    let samples = gateway_producer_reply("installation-token-v1.json");
+    assert_eq!(samples["v"], "ck-installation-token/v1");
+    let cases = samples["cases"].as_array().unwrap();
+    let success = cases.iter().find(|case| case["case"] == "mint").unwrap();
+    let token =
+        decode_installation_token_reply(&serde_json::to_vec(&success["reply"]).unwrap()).unwrap();
+    assert_eq!(token.token.expose(), "fake-github-repository-token");
+    assert_eq!(token.expires_at_ms, 1_917_684_000_000);
+    assert_eq!(token.repositories, ["fixture-org/example"]);
+    assert_eq!(
+        token.permissions,
+        BTreeMap::from([
+            ("contents".into(), "read".into()),
+            ("metadata".into(), "read".into()),
+        ])
+    );
+    assert!(!format!("{token:?}").contains("fake-github-repository-token"));
+
+    for (code, class) in [
+        ("not_found", CredentialErrorClass::Permanent),
+        ("installation_not_bound", CredentialErrorClass::Permanent),
+        (
+            "repository_not_in_installation",
+            CredentialErrorClass::Permanent,
+        ),
+        ("permission_not_accepted", CredentialErrorClass::Permanent),
+        ("installation_suspended", CredentialErrorClass::Permanent),
+        ("account_inactive", CredentialErrorClass::Permanent),
+        ("scope_mismatch", CredentialErrorClass::Permanent),
+        ("invalid_request", CredentialErrorClass::Permanent),
+        (
+            "account_sign_in_required",
+            CredentialErrorClass::AuthRequired,
+        ),
+        ("step_up_required", CredentialErrorClass::AuthRequired),
+        ("rate_limited", CredentialErrorClass::Transient),
+        ("github_unavailable", CredentialErrorClass::Transient),
+        ("store_error", CredentialErrorClass::Transient),
+    ] {
+        let sample = cases
+            .iter()
+            .find(|case| case["reply"]["result"]["error"]["code"] == code)
+            .unwrap_or_else(|| panic!("producer sample is missing {code}"));
+        let error = decode_installation_token_reply(&serde_json::to_vec(&sample["reply"]).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.class, class, "{code}");
+    }
+}
+
+#[test]
+fn installation_token_decoder_rejects_malformed_replies() {
+    for reply in [
+        json!({"result":null}),
+        json!({"result":{"error":{"code":"not_found","class":"unknown"}}}),
+        json!({"result":{"token":"","expires_at_ms":1,"repositories":[],"permissions":{}}}),
+        json!({"result":{"token":"token","expires_at_ms":-1,"repositories":[],"permissions":{}}}),
+    ] {
+        let error =
+            decode_installation_token_reply(&serde_json::to_vec(&reply).unwrap()).unwrap_err();
+        assert_eq!(error.class, CredentialErrorClass::InvalidResponse);
+    }
+}

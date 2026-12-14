@@ -1136,3 +1136,53 @@ async fn fleet_epoch_consumer_does_not_replay_a_refusal() {
     tokio::join!(calls, server);
     rig.consumer.close().await;
 }
+
+#[tokio::test]
+async fn installation_token_uses_the_attested_route_and_recorded_wire_shape() {
+    let samples: Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../credentials-module/tests/vectors/installation-token-v1.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cases = samples["cases"].as_array().unwrap();
+    let success = cases.iter().find(|case| case["case"] == "mint").unwrap();
+    let refusal = cases
+        .iter()
+        .find(|case| case["case"] == "scope-mismatch")
+        .unwrap();
+    let mut rig = Rig::new().await;
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let calls = async {
+        let token = resolver
+            .installation_token(73_101, "fixture-org/example")
+            .await
+            .unwrap();
+        assert_eq!(token.token.expose(), "fake-github-repository-token");
+        assert_eq!(token.repositories, ["fixture-org/example"]);
+        let error = resolver
+            .installation_token(42, "Owner/Repo")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "scope_mismatch");
+        assert_eq!(error.class, CredentialErrorClass::Permanent);
+    };
+    let server = async {
+        for sample in [success, refusal] {
+            let (frame, body) = rig.next().await;
+            assert_eq!(
+                body,
+                json!({
+                    "method":"credential.installation_token",
+                    "params":sample["params"],
+                })
+            );
+            rig.reply(&frame, FrameType::Response, sample["reply"].clone())
+                .await;
+        }
+    };
+    tokio::join!(calls, server);
+    rig.consumer.close().await;
+}

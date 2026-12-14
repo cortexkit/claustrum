@@ -11,6 +11,8 @@ const CLONE_TOKEN_MARKER: &str = "fixture-github-clone-token-redaction-canary";
 const CLOUD_RELAY_ROUTES: &[u8] =
     include_bytes!("../tests/fixtures/relay-github-installations-v1/routes.jsonl");
 
+include!("../tests/support/gateway_vector_pin.rs");
+
 #[test]
 fn cloud_recorded_relay_bytes_match_the_upstream_digest() {
     use sha2::{Digest, Sha256};
@@ -84,10 +86,14 @@ fn recorded_refusal(name: &str) -> Value {
     refusal
 }
 
+/// Replays the relay capture through the vault and pins the resulting token replies for
+/// the Rust client. Regenerate `installation-token-v1.json` and its SHA256SUMS row with
+/// `CK_EMIT_SECRET_VECTORS=1` on this test.
 #[tokio::test]
 async fn every_cloud_recorded_relay_case_replays_through_the_vault() {
     let (rig, _) = token_rig(vec![]);
     let mut cursor = None;
+    let mut client_replies = Vec::new();
     for line in CLOUD_RELAY_ROUTES
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -126,7 +132,7 @@ async fn every_cloud_recorded_relay_case_replays_through_the_vault() {
         } else {
             bind(&rig, Principal::Direct, true)
         };
-        let (ty, actual) = request(&rig, &routes, method, params).await;
+        let (ty, actual) = request(&rig, &routes, method, params.clone()).await;
         if let Some(server) = server {
             server.await.unwrap();
         }
@@ -146,7 +152,50 @@ async fn every_cloud_recorded_relay_case_replays_through_the_vault() {
             "repositories-page-two" => assert!(actual["result"].get("cursor").is_none()),
             _ => {}
         }
+        if method == TOKEN {
+            client_replies.push(json!({"case":name,"params":params,"reply":actual}));
+        }
     }
+    let routes = bind(&rig, reserve("entorhinal"), false);
+    for (name, code, response) in [
+        (
+            "step-up-required",
+            "step_up_required",
+            reply(403, json!({"error":"step_up_required"})),
+        ),
+        (
+            "scope-mismatch",
+            "scope_mismatch",
+            reply(
+                200,
+                json!({
+                    "token":CLONE_TOKEN_MARKER,
+                    "expires_at_ms":4_102_444_800_000i64,
+                    "repositories":["Owner/Different"],
+                    "permissions":{"contents":"read","metadata":"read"},
+                }),
+            ),
+        ),
+    ] {
+        rig.http.steps.lock().unwrap().extend(script([response]));
+        let (_, actual) = request(&rig, &routes, TOKEN, token_params()).await;
+        assert_eq!(actual["result"]["error"]["code"], code);
+        client_replies.push(json!({"case":name,"params":token_params(),"reply":actual}));
+    }
+    rig.db.execute_batch("DROP TABLE read_grants;").unwrap();
+    let (_, actual) = request(&rig, &routes, TOKEN, token_params()).await;
+    assert_eq!(actual["result"]["error"]["code"], "store_error");
+    client_replies.push(json!({"case":"store-error","params":token_params(),"reply":actual}));
+    let missing = Rig::new(vec![], true);
+    let routes = bind(&missing, reserve("entorhinal"), false);
+    let (_, actual) = request(&missing, &routes, TOKEN, token_params()).await;
+    assert_eq!(actual["result"]["error"]["code"], "not_found");
+    client_replies.push(json!({"case":"not-found","params":token_params(),"reply":actual}));
+    pin_gateway_vectors(&[(
+        "installation-token-v1.json",
+        serde_json::to_vec_pretty(&json!({"v":"ck-installation-token/v1","cases":client_replies}))
+            .unwrap(),
+    )]);
     assert_eq!(
         issue_count(&rig),
         1,
@@ -178,6 +227,38 @@ fn bind(rig: &Rig, principal: Principal, stamped: bool) -> Arc<RouteEpochs> {
         stamped.then(|| crate::operator_admission::DESKTOP_APP.into()),
         None,
         None,
+        None,
+    );
+    routes
+}
+
+fn declared_token_bind(rig: &Rig, module_id: &str, grants: Value) -> Arc<RouteEpochs> {
+    use subc_protocol::peer::{CallerAttestation, CallerClaim, CallerOrigin};
+
+    let caller = CallerAttestation::new(
+        "declared-installation-token-test",
+        1,
+        1,
+        CallerClaim::Own,
+        true,
+        CallerOrigin::Release,
+        "approved",
+    )
+    .unwrap()
+    .with_declaration(
+        json!({"v":1,"grants":grants}).as_object().unwrap().clone(),
+        "digest",
+    );
+    let routes = Arc::new(RouteEpochs::default());
+    routes.install(CHANNEL, EPOCH);
+    rig.admin.record_connector_bind(
+        CHANNEL,
+        EPOCH,
+        reserve(module_id),
+        "fixture",
+        None,
+        None,
+        Some(&caller),
         None,
     );
     routes
@@ -708,6 +789,57 @@ async fn clone_token_only_uses_the_entorhinal_exact_installation_grant_and_fixed
     );
     assert!(rig.http.requests.lock().unwrap().is_empty());
     assert_eq!(issue_count(&rig), 0);
+}
+
+#[tokio::test]
+async fn declared_installation_token_is_narrowly_admitted_and_mints() {
+    let expected = token_reply();
+    let rig = Rig::new(script([reply(200, expected.clone())]), true);
+    rig.store.ensure_cortexkit_github_record().unwrap();
+    let denied = json!({"result":{"error":{"code":"not_found","class":"permanent"}}});
+    for (module_id, grants) in [
+        (
+            "plexus",
+            json!([{"exact":"opaque:cortexkit-github","operation":"installation_token"}]),
+        ),
+        (
+            "entorhinal",
+            json!([{"category":"github-app-native","operation":"installation_token"}]),
+        ),
+        (
+            "entorhinal",
+            json!([{"exact":"opaque:other","operation":"installation_token"}]),
+        ),
+    ] {
+        let routes = declared_token_bind(&rig, module_id, grants);
+        assert_eq!(
+            request(&rig, &routes, TOKEN, token_params()).await.1,
+            denied
+        );
+    }
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+
+    let routes = declared_token_bind(
+        &rig,
+        "entorhinal",
+        json!([{"exact":"opaque:cortexkit-github","operation":"installation_token"}]),
+    );
+    assert_eq!(
+        request(&rig, &routes, TOKEN, token_params()).await,
+        (FrameType::Response, json!({"result":expected}))
+    );
+    assert_eq!(issue_count(&rig), 1);
+    assert!(rig.store.list_read_grants().unwrap().is_empty());
+    let inventory = rig.store.list_declared_grant_sets().unwrap();
+    let declared = inventory
+        .rows
+        .iter()
+        .find(|row| row.module_id == "entorhinal")
+        .unwrap();
+    assert_eq!(
+        declared.grants.grants_json(),
+        "[{\"selector_kind\":\"exact\",\"selector\":\"opaque:cortexkit-github\",\"operation\":\"installation_token\"}]"
+    );
 }
 
 #[tokio::test]

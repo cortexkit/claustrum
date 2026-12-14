@@ -1354,7 +1354,9 @@ impl From<StoreError> for StoreOpError {
 /// Validate a deposit id. The CLI reuses this check so its prompt and the store
 /// refuse exactly the same ids.
 pub fn validate_deposit_credential_id(credential_id: &str) -> Result<(), StoreOpError> {
-    if !crate::credential_id::is_valid_deposit_credential_id(credential_id) {
+    if !crate::credential_id::is_valid_deposit_credential_id(credential_id)
+        || crate::catalog::validate_mcp_remote_key_id(credential_id).is_err()
+    {
         return Err(StoreOpError::InvalidCredentialId);
     }
     Ok(())

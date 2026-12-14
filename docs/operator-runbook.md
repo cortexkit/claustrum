@@ -901,12 +901,14 @@ credential is stamped with at creation:
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
   (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
   Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase (`connector`).
+- New remote MCP static keys (`apikey:mcp-remote:<label>`) join `connector` by default.
+  The service name is built in and cannot be registered with `ck auth provider set`.
 - A credential that speaks a provider's OAuth protocol is also stamped `<adapter>-native`.
 - Every new `cookie:` record is stamped only `browser-session`.
 
-The assignments are per-entry fields in `crates/claustrum-providers/src/catalog`;
-no fallback derives them from the id. `ModelVendor` (`serves`) is a separate, advisory
-vocabulary that never authorizes.
+The catalog assignments are per-entry fields in `crates/claustrum-providers/src/catalog`;
+no fallback infers a category for arbitrary service names. `ModelVendor` (`serves`)
+is a separate, advisory vocabulary that never authorizes.
 
 ```sh
 ck auth categories                                   # every category, its count, and the grants naming it

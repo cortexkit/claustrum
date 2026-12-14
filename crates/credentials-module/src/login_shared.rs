@@ -33,6 +33,7 @@ pub(crate) fn api_key_id(name: &str) -> Result<String, String> {
     let provider = name.split(':').next().unwrap_or_default();
     let label = name.split_once(':').map(|(_, label)| label);
     let id = format!("apikey:{name}");
+    credentials_core::catalog::validate_mcp_remote_key_id(&id)?;
     if !valid_api_key_service_name(provider)
         || label.is_some_and(|label| {
             label.contains(char::is_whitespace) || label.contains(char::is_control)

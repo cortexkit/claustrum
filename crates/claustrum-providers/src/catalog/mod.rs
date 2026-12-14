@@ -1336,6 +1336,42 @@ impl ApiKeyProvider {
     }
 }
 
+/// Built-in static-key service for remote MCP servers, not a catalog login offering.
+pub const MCP_REMOTE_SERVICE: &str = "mcp-remote";
+const MAX_MCP_REMOTE_HOST_BYTES: usize = 55;
+
+/// Identify the reserved id family without validating the label.
+pub fn is_mcp_remote_key(id: &str) -> bool {
+    id.strip_prefix("apikey:")
+        .and_then(|name| name.split(':').next())
+        == Some(MCP_REMOTE_SERVICE)
+}
+
+/// Check only the label shape. The consumer verifies the hash against its server address.
+pub fn validate_mcp_remote_key_id(id: &str) -> Result<(), &'static str> {
+    if !is_mcp_remote_key(id) {
+        return Ok(());
+    }
+    let valid = id
+        .splitn(3, ':')
+        .nth(2)
+        .and_then(|label| label.rsplit_once('-'))
+        .is_some_and(|(host, hash)| {
+            (1..=MAX_MCP_REMOTE_HOST_BYTES).contains(&host.len())
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && hash.len() == 8
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+    if !valid {
+        return Err("Use mcp-remote:<host>-<8 lowercase hex>, with 1 to 55 ASCII letters, digits, dots, underscores or hyphens in the host part.");
+    }
+    Ok(())
+}
+
 /// The categories a credential is stamped with at creation.
 ///
 /// Two kinds, and they answer different questions:
@@ -1365,6 +1401,9 @@ impl ApiKeyProvider {
 pub fn category_defaults(credential_id: &str) -> Vec<String> {
     if credential_id.starts_with("cookie:") {
         return vec!["browser-session".to_owned()];
+    }
+    if is_mcp_remote_key(credential_id) {
+        return vec![CredentialCategory::Connector.as_str().to_owned()];
     }
     let mut categories: Vec<String> = catalog_match(credential_id)
         .map(|entry| {
@@ -1468,6 +1507,26 @@ mod media_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_remote_key_label_accepts_55_host_bytes_and_refuses_56() {
+        for (host, valid) in [
+            ("".to_owned(), false),
+            ("Z".to_owned(), true),
+            ("MiX_0.ed-host".to_owned(), true),
+            ("a".repeat(55), true),
+            ("a".repeat(56), false),
+            ("é".to_owned(), false),
+        ] {
+            let id = format!("apikey:mcp-remote:{host}-0123abcd");
+            assert_eq!(
+                super::validate_mcp_remote_key_id(&id).is_ok(),
+                valid,
+                "{id}"
+            );
+        }
+        assert!(super::validate_mcp_remote_key_id("apikey:mcp-remote-other").is_ok());
+    }
+
     #[test]
     fn hosted_mcp_catalog_pins_both_profiles_and_keeps_receiving_hosts_separate() {
         for (key, name, id, issuer, host, scopes) in [

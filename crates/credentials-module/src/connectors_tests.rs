@@ -1250,7 +1250,9 @@ mod connectors_contract {
                     Some((GrantOperation::Deposit, "category browser-session", true))
                 }
                 OP_ACCOUNT_TOKEN => Some((GrantOperation::AccountToken, "audience", true)),
-                "credential.policy_token" | "policy.request_action" => {
+                "credential.policy_token"
+                | "policy.request_action"
+                | "credential.installation_repositories" => {
                     Some((GrantOperation::PolicyToken, "exact identity (not handle)", false))
                 }
                 "credential.installation_token" => {

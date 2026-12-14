@@ -853,6 +853,11 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
 pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
+    // Gmail's client flags are refused for every other named provider before any
+    // provider-specific flag check, so the refusal never depends on the provider.
+    if let Some(provider) = optional(args, "--provider") {
+        google_login::validate_client_flags(args, &provider)?;
+    }
     let resource = match (
         optional(args, "--provider").as_deref(),
         optional(args, "--resource"),

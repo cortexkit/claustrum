@@ -319,6 +319,10 @@ Login condition tests read the producer's `login-conditions-v1/` samples for
 scoped listings and report and clear replies. Fleet epoch tests also read the
 tagged Magic Context and Prefrontal samples in
 `../credentials-module/tests/fixtures/fleet-epoch-*-v1/` at run time.
+Installation-token tests replay the producer-generated
+`../credentials-module/tests/vectors/installation-token-v1.json` and verify its checksum.
+Regenerate that sample and its `SHA256SUMS` row with
+`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum every_cloud_recorded_relay_case_replays_through_the_vault`.
 
 ## Changes
 

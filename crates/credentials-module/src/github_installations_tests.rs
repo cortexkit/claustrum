@@ -86,6 +86,9 @@ fn recorded_refusal(name: &str) -> Value {
     refusal
 }
 
+/// Replays the relay capture through the vault and pins the resulting token replies for
+/// the Rust client. Regenerate `installation-token-v1.json` and its SHA256SUMS row with
+/// `CK_EMIT_SECRET_VECTORS=1` on this test.
 #[tokio::test]
 async fn every_cloud_recorded_relay_case_replays_through_the_vault() {
     let (rig, _) = token_rig(vec![]);

@@ -461,8 +461,12 @@ async fn record_flow_sample(register: &Value, valid_roster: &Value) -> (Value, [
     (case, statements.try_into().unwrap())
 }
 
-#[tokio::test]
-async fn app_approval_samples_regenerate_byte_for_byte() {
+#[test]
+fn app_approval_samples_regenerate_byte_for_byte() {
+    crate::test_support::run_recording(record_app_approval_samples);
+}
+
+async fn record_app_approval_samples() {
     let f = Fixture::new().await;
     let key = signer().verifying_key().to_encoded_point(false);
     let hash = digest(key.as_bytes());

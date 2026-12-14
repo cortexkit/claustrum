@@ -32,3 +32,28 @@ impl credentials_core::refresh_adapters::HttpTransport for NoHttp {
         ))
     }
 }
+
+/// Runs a sample recording on its own thread with a 16 MiB stack.
+///
+/// A recording drives dozens of handlers from one async function, and in debug
+/// builds its poll frames outgrow the default 2 MiB test thread on Windows. The
+/// panic of a failed check is passed on unchanged.
+pub(crate) fn run_recording<F, Fut>(recording: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    let thread = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("recording runtime")
+                .block_on(recording())
+        })
+        .expect("recording thread");
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}

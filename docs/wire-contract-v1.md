@@ -3443,6 +3443,89 @@ the apps can check how a long label wraps on screen:
 Regenerate them with
 `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_credential_grants_dispatcher_lists_and_pins_samples`.
 
+#### Fleet-grant permissions rows
+
+**Deploy readers first.** Before deploying a vault build that lists `fleet`
+rows, deploy Cingulate 0.45.x with its fleet-row reader and its `operator.confirm`
+check before forwarding a `this_computer` revoke. Policy mode does not turn
+off listing or local revocation.
+
+`permissions.list {agent_id?}` adds one `permissions/v1` row per `row_key` in
+the current fleet's inventory. A `(grant_id, row_key)` is in the inventory if
+the grant is accepted for the current fleet, has not expired or been superseded
+through `replaces`, and the pair still has a guard action after verified
+cancellations and local removals. The inventory ignores the fleet pause: a
+paused row looks identical to an unpaused one, even though its actions are not
+in effect. Listing writes no record answer or report state and sends no reports.
+
+When several grants contribute to a row, the latest accepted grant is primary;
+the greatest `grant_id` breaks ties. Replacement can change the primary without
+changing the row `id`. The fields are:
+
+| Field | Value |
+|---|---|
+| `module`, `scope` | `claustrum`, `fleet-grant` |
+| `id` | `fleet:` followed by the `row_key`; use the returned id to revoke |
+| `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
+| `subject_label` | The repository's `owner/name`, decoded from the stored resource key |
+| `scope_label` | Labels of the remaining actions across all contributing grants, ordered by action id, deduplicated and joined with `, ` |
+| `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
+| `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
+
+Fleet rows have no `card_ref`. The provider's `computers` array is not the
+enriched list of per-computer statuses that Cingulate serves to its readers.
+`applied_and_replacement_permissions_rows_keep_the_same_id` in
+[`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
+pins the provider rows for both an applied grant and its replacement.
+
+#### Revoking a fleet row on this computer
+
+After `operator.confirm`, Cingulate's `this_computer` path sends the provider
+`permissions.revoke {id}`; `scope` and `targets` belong to Cingulate's own
+envelope, not the provider call. The vault rechecks the id against the inventory
+inside the write transaction. No matching pair returns `outcome: "not_found"`
+and creates no intent. Otherwise one commit locally removes every inventory
+pair for that row key and stores one revoke intent per pair. The row disappears
+from the list and the guard's effective set at once; a sibling row of the same
+grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
+local commit succeeded, not that any signature or carrier acknowledgement has
+arrived. Repeating the request while the row is absent returns `not_found`.
+
+Each intent fixes a new record id, the target pair, the current fleet id, the
+machine id if known, and `issued_at_ms` at commit. Its `fleet-revoke/v1` record has
+issuer `claustrum`, `computers` containing only that machine id, and cancels
+exactly the target pair. The vault stores the canonical record bytes and digest
+when it builds the record using `cortexkit-fleet-records` 0.2.0.
+
+- **`unbuilt`:** The machine id was unknown at commit. The intent binds to the
+  first machine id the vault learns and builds the record with its original id
+  and time.
+- **`unsent`:** The record is built but not acknowledged. For its current fleet
+  and machine, the vault sends `callosum.fleet_revoke_sign {record}` at startup,
+  when the local route comes up, and after backoff on a transient failure.
+  `record` is an object, not base64url. `fed_not_ready`, `fed_not_authorized`,
+  connection loss, a lost reply and a mismatched reply id are retryable. Retries
+  reuse identical bytes and keep the local removal.
+- **`accepted`:** Connected Devices replied `{queued: true, record_id}` with
+  the intent's id. A queue acknowledgement is not a signature.
+- **`signed`:** A verified matching signed container completed the intent on
+  delivery, not on signing. The intent never leaves this state.
+- **`refused`:** The vault stops submitting the intent. `fed_bad_request` keeps
+  the local removal. A fleet change refuses the previous fleet's `unbuilt`,
+  `unsent` and `accepted` intents in the same commit, keeping their removals.
+  A mismatched bound machine id refuses the intent without sending it and drops
+  its local removal.
+
+Local removals and pauses do not change the reported record answer. See
+[Fleet record signing](#fleet-record-signing-fleet-record-signv1) and
+[Pause after recovery and adoption](#pause-after-recovery-and-adoption).
+
+`this_computer_revoke_replays_served_fixture_and_retries_identically` in
+[`callosum_fleet/tests.rs`](../crates/credentials-module/src/callosum_fleet/tests.rs)
+pins the provider request, reply and outbound retry by replaying the
+`this_computer` path from Cingulate's
+[served revoke sample](../crates/credentials-module/tests/fixtures/cingulate/served-revoke-this-computer.json).
+
 ### Secret home: one vault holds every agent secret
 
 One vault holds every agent secret, every grant and every flow grant for the account.
@@ -7703,18 +7786,38 @@ mistyped or unknown fields fail with the `invalid_params` frame. `record_b64url`
 is the bare canonical fleet record, not a signed container or signing envelope,
 encoded as unpadded base64url.
 
-The vault checks in the order shown. Refusals are `{"error":{"code":code,"class":class}}`:
+Refusals are `{"error":{"code":code,"class":class}}`. While fleet adoption is
+in progress, signing refuses with transient `store_error` before decoding the
+record. Otherwise the vault decodes and validates the canonical record first
+(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1` and
+`fleet-revoke/v1` are signable; any other decoded kind returns permanent
+`record_kind_not_signable`.
+
+For a revoke, the first failed check in this table decides the refusal:
+
+| Check | Code | Class | Failure |
+|---|---|---|---|
+| 1 | `machine_id_unavailable` | `transient` | The supervisor did not supply a valid local machine id. |
+| 2 | `revoke_not_addressed` | `permanent` | `computers` is neither `"fleet"` nor exactly `[this machine id]`. |
+| 3 | `no_current_fleet` / `fleet_mismatch` | `permanent` | There is no named current fleet, or the record names a different fleet, respectively. |
+| 4 | `issued_in_future` | `permanent` | `issued_at_ms` is more than five minutes ahead of the vault's clock. |
+| 5 | `revoke_not_requested` | `permanent` | The issuer is `claustrum` and the vault has no intent with the same record id and byte-identical canonical record in state `unsent`, `accepted` or `refused`. |
+
+For another issuer, there is no intent or person check: Connected Devices
+admits live guard modules acting as their own issuer, and these records can
+only remove access. In particular, such a revoke may be fleet-wide if it
+passes the other checks. The vault signs a revoke over the pinned crate's
+`signing_input(record, signer)`.
+
+For a result, the existing checks after decoding still run in this order:
 
 | Code | Class | Condition |
 |---|---|---|
-| `record_invalid` | `permanent` | The string is not unpadded base64url or the pinned fleet-records crate cannot decode its bytes as a canonical record. |
-| `record_kind_not_signable` | `permanent` | The decoded kind is neither `fleet-revoke/v1` nor `fleet-record-result/v1`. |
 | `no_current_fleet` | `permanent` | The vault has no named current fleet. |
 | `fleet_mismatch` | `permanent` | The record's fleet differs from the current fleet. |
-| `machine_id_unavailable` | `transient` | The record is a result and the supervisor did not supply a valid local machine id. |
+| `machine_id_unavailable` | `transient` | The supervisor did not supply a valid local machine id. |
 | `machine_mismatch` | `permanent` | The result names a different machine. |
 | `result_not_reported` | `permanent` | A `claustrum` result does not match the vault's last report under the current fleet. |
-| `revoke_not_requested` | `permanent` | No local revoke intent matches. This version stores no intents, so every revoke that reaches this check is refused. |
 
 For `guard: "claustrum"`, the vault checks under its report handoff lock that it
 retained a record with the same `record_id` and `record_digest` for the current
@@ -7722,8 +7825,7 @@ fleet, its last report was under that fleet, and `state`, `reason` and
 `superseded_by` exactly match that report. Other guards, including `subc`, do
 not report through this vault, so their results need only pass the record, fleet
 and machine checks. `revision` and `at_ms` are supplied by Connected Devices,
-subject to the pinned crate's record validation. In this version of the crate a
-revoke has no box id field.
+subject to the pinned crate's record validation.
 
 On success the body is `{signer, signature_b64url}`. The vault selects its own
 computer signer (`{key: "computer", box_id: <local machine id>}`), not a signer
@@ -7736,10 +7838,19 @@ Ed25519 signature uses unpadded base64url. This path calls the current
 the Agents and Projects prefix described above.
 
 An unavailable signing key is `not_found`, unusable key material is `corrupt`,
-and a stale master key is `vault_locked`. A store failure is `store_error`
-(`transient`). If the key requires per-signature audit, the vault first appends
-the `sign` audit row with actor `reserved:callosum` and the SHA-256 of the exact
-signed bytes. A failed append returns `store_error` and produces no signature.
+and a stale master key is `vault_locked` (transient). Before signing either a
+result or a revoke, the vault records the current public key under the current
+machine id in its append-only own-key history. If per-signature audit is
+required, it then appends the `sign` audit row with actor `reserved:callosum`
+and the SHA-256 of the exact signed bytes. A failed write returns transient
+`store_error` and produces no signature.
+
+`revoke_sign_checks_machine_address_fleet_time_and_intent_in_order` and
+`record_sign_commits_history_before_signing_and_never_signs_if_it_fails` in
+[`record_sign_tests.rs`](../crates/credentials-core/src/fleet_record_guard/record_sign_tests.rs)
+pin the checks and signature ordering. The same file's
+`revoke_sign_replays_connected_devices_fleet_revoke_sign_v1` replays Connected
+Devices' producer [revoke queue cases](../crates/credentials-core/tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json).
 
 ### This computer's desktop fleet key
 
@@ -7786,7 +7897,8 @@ The vault declares `role_declarations["fleet-guard/v1"]` as
 `{"kinds":["fleet-revoke/v1","fleet-grant/v1"]}`. This list tells Connected
 Devices to route revokes and grants, not settings, to the guard. A grant result
 such as `applied` describes guard state only; it does not authorize credential
-issuance or use. No minting path or other consumer reads accepted grants.
+issuance or use. `credential.policy_token` still authorizes from signed policy,
+not the guard's effective set.
 
 Only the local Connected Devices module (`reserved:callosum`) can call the
 guard methods below. Other callers, including federated members and epoch
@@ -7798,7 +7910,7 @@ fields with the wrong type return `invalid_params`.
 |---|---|---|
 | `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 139,720 characters. Delivery is at least once. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
-| `fleet.records_caught_up` | `{through}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). The vault does not compare or store it. |
+| `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
 
 Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to
 continue, even across a process restart. An absent `next_cursor` ends the scan;
@@ -7809,9 +7921,10 @@ container has gone. The list includes held grants whose delivery deadline has
 not passed and all held revokes. The vault returns the exact retained containers,
 not re-encoded records. The barrier covers deliveries the vault received earlier,
 in ingress order even across route channels; it neither checks for gaps in the
-bucket sequence nor changes any answer. Delivery
-can refuse `machine_id_unavailable` when startup supplied no local machine id.
-Delivery and listing can refuse `store_error` on a store failure (both transient).
+bucket sequence nor changes any answer. Delivery can refuse transient
+`machine_id_unavailable` when startup supplied no local machine id. Delivery,
+listing and a caught-up with `fleet_id` can refuse transient `store_error` on
+a store failure.
 
 Delivery acknowledges receipt, not acceptance. It does not return a record
 verdict in the reply. Undecodable or oversized containers, and containers
@@ -7830,7 +7943,11 @@ report in a vault process uses `seq:1` and every dispatch increments the same
 counter. Connected Devices treats a new vault process as a new sequence. The
 vault never stores the counter, a revision or a report outbox. The retry timer
 reads both key snapshots and retries failed calls with the current answer. At
-startup and after adoption it reports the current answers again. Signing uses
+startup and after adoption it reports the current answers again. A byte-identical
+redelivery of a previously verified held container with an accepted or final
+answer also reports that record's current answer again, even if it is unchanged.
+It does not force reports for other held records. A changed container or an
+answer still `waiting` does not trigger this replay rule. Signing uses
 the last answer handed off for dispatch, even if that call is still outstanding;
 completion never changes which answer can be signed. Connected Devices chooses
 `revision` and `at_ms` when requesting the result signature. The vault reports
@@ -7895,10 +8012,60 @@ second supplies `peers`; computer rows with a `machine_id` can announce a
 single current `fleet_record_ed25519` entry in `key_record.keys`, with `pub`
 (32 bytes in lowercase hex) and `version` (decimal string). The vault can use
 previously observed versions only for computers still listed. A restore clears
-that history, so only versions reported again are available. Computer keys never
-authorize grants. Refusals, transport failures and malformed snapshots are not
-empty rosters. Each reply is a separate observation of its own roster; the
-vault reconciles both together only after both replies validate.
+peer key history, so only versions reported again are available for peers. For
+its own machine id, the vault uses the current key plus keys from its own-key
+history for that id; it never uses history recorded under another id. Computer
+keys never authorize grants. Refusals, transport failures and malformed
+snapshots are not empty rosters. Each reply is a separate observation of its own
+roster; the vault reconciles both together only after both replies validate.
+
+A verified own revoke applies like any other revoke, even with no matching
+intent. If its canonical bytes match an `unsent` or `accepted` intent, delivery
+sets that intent `signed` and drops the corresponding local removal in the same
+transaction. The verified revoke keeps the row removed. A matching `refused`
+intent is not advanced to `signed` on delivery.
+
+#### Pause after recovery and adoption
+
+Recovery discards held fleet records, local revoke intents and local removals,
+and pauses the named current fleet in the same transaction. If no fleet is
+named, recovery pauses nothing. An adopt or join that changes the current fleet
+pauses the new fleet in the change transaction, including re-adoption after
+`fleet.drop`. Neither an `adopted: false` reply nor an upgrade alone adds a pause.
+The pause survives restart. Accepted grants on a paused fleet are held and
+listed but are not in effect, so redelivered grants cannot take effect before
+the corresponding revokes are redelivered.
+
+Only `fleet.records_caught_up` naming the current fleet clears its pause. The
+same write records `through` for that fleet without comparing it to earlier
+values. An omitted or different `fleet_id` still gets the delivery barrier and
+does not change fleet state. There is no separate resync call. Before sending
+caught-up, Connected Devices waits for this guard process to answer the
+revokes and settings addressed to this computer through the bucket sequence
+named by `through`. Recovery runs with the vault stopped, so this barrier
+follows redelivery to the restarted guard. A carrier that still omits
+`fleet_id` leaves a paused fleet paused; adding the field on the carrier side
+is a prerequisite for enabling grants mode, not for deploying this vault in
+policy mode.
+
+**Recovery limits:**
+
+- A `claustrum` revoke queued by Connected Devices but unsigned before recovery
+  is refused with `revoke_not_requested` when retried against the same fleet:
+  the intent is gone. It can still appear pending in Approvals; the operator
+  must revoke again.
+- Recovery preserves only the own-key history present in the backup. A key
+  first recorded after the backup is lost from that history. If the restored
+  current key is different, an own revoke signed with the lost key no longer
+  verifies.
+
+`fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits` in
+[`callosum_fleet/tests.rs`](../crates/credentials-module/src/callosum_fleet/tests.rs)
+pins the barrier and reply. `recovery_keeps_redelivered_grants_paused_until_matching_caught_up`
+in [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
+and `restoring_backup_retains_earlier_own_keys_but_loses_keys_added_after_backup`
+in [`delivery_tests.rs`](../crates/credentials-core/src/fleet_record_guard/delivery_tests.rs)
+pin the recovery behavior.
 
 ## 19. Module-owned secrets (`module_secret.*`)
 

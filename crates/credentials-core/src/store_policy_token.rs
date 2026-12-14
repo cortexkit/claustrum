@@ -182,6 +182,51 @@ impl EncryptedStore {
             .map_err(|_| PolicyTokenError::StoreError)?
     }
 
+    /// Listing installation metadata needs the exact grant, but no signed binding
+    /// or active policy: callers use the listing to discover possible bindings.
+    pub fn prepare_installation_repositories(
+        &self,
+        module_id: &str,
+        identity: Option<&str>,
+    ) -> Result<PolicyTokenRecord, PolicyTokenError> {
+        self.store
+            .with_conn(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                let result = read_granted_installation(&tx, module_id, identity)?;
+                tx.commit()?;
+                Ok(result)
+            })
+            .map_err(|_| PolicyTokenError::StoreError)?
+    }
+
+    /// Recheck the grant and row before releasing data fetched from GitHub. A
+    /// replacement row must not inherit the previous installation's listing.
+    pub fn handoff_installation_repositories(
+        &self,
+        module_id: &str,
+        identity: &str,
+        expected: &PolicyTokenRecordKey,
+    ) -> Result<bool, PolicyTokenError> {
+        self.fenced_write(|tx| {
+            let record = match read_granted_installation(tx, module_id, Some(identity))? {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(error)),
+            };
+            if &record.key != expected {
+                return Ok(Ok(false));
+            }
+            record_scoped_first_use_tx(
+                tx,
+                identity,
+                "reserved",
+                Some(module_id),
+                GrantOperation::PolicyToken.as_str(),
+            )?;
+            Ok(Ok(true))
+        })
+        .map_err(|_| PolicyTokenError::StoreError)?
+    }
+
     /// Open the bytes already read by the gates. The ordinary credential read can
     /// quarantine the row; a token request must never change its state.
     pub fn open_policy_token_material(
@@ -296,6 +341,23 @@ pub(super) fn has_exact_grant(
         params![module_id, identity, GrantOperation::PolicyToken.as_str()],
         |row| row.get(0),
     )
+}
+
+fn read_granted_installation(
+    conn: &Connection,
+    module_id: &str,
+    identity: Option<&str>,
+) -> rusqlite::Result<Result<PolicyTokenRecord, PolicyTokenError>> {
+    if let Err(error) = serving_role(conn) {
+        return Ok(Err(error));
+    }
+    let Some(identity) = identity else {
+        return Ok(Err(PolicyTokenError::InvalidParams));
+    };
+    if !identity.starts_with("github_app:") || !has_exact_grant(conn, module_id, identity)? {
+        return Ok(Err(PolicyTokenError::NotFound));
+    }
+    read_record(conn, identity)
 }
 
 fn prepare(

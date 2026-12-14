@@ -223,6 +223,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("policy.active", "Show bot GitHub permissions"),
     ("policy.watch", "Watch bot GitHub permissions"),
     ("credential.policy_token", "Create a GitHub access token"),
+    (
+        "credential.installation_repositories",
+        "List GitHub App repositories",
+    ),
     (github_installations::TOKEN, "Create a GitHub clone token"),
     ("policy.request_action", "Request approval for a bot action"),
     ("policy.approve_action", "Approve a bot action"),
@@ -2495,6 +2499,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::KEY_DEPOSIT_OP
                 | callosum_fleet::DELIVER
                 | policy_token::OP_POLICY_TOKEN
+                | policy_token::OP_INSTALLATION_REPOSITORIES
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
                 | recovery_create_route::PREPARE
@@ -4205,6 +4210,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-use-query/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
+            "installation-repositories/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
@@ -4426,6 +4432,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: policy_token::OP_INSTALLATION_REPOSITORIES.into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },
@@ -5085,6 +5092,7 @@ mod tests {
                 "secret-use-query/v1",
                 "approval-key-rsa/v1",
                 "policy-token-action/v1",
+                "installation-repositories/v1",
                 "fleet-record-sign/v1",
             ]
         );
@@ -5148,6 +5156,7 @@ mod tests {
             "policy.active",
             "policy.watch",
             policy_token::OP_POLICY_TOKEN,
+            policy_token::OP_INSTALLATION_REPOSITORIES,
             broker_action::OP_REQUEST_ACTION,
             "federation.manifest_latest",
             "federation.manifest_watch",
@@ -5179,6 +5188,7 @@ mod tests {
                     | "policy.active"
                     | "policy.watch"
                     | policy_token::OP_POLICY_TOKEN
+                    | policy_token::OP_INSTALLATION_REPOSITORIES
                     | "federation.manifest_latest"
                     | "federation.manifest_watch"
             ) {
@@ -5199,12 +5209,13 @@ mod tests {
         assert!(!m.operation_delivery.contains_key("policy.active"));
         for name in [
             policy_token::OP_POLICY_TOKEN,
+            policy_token::OP_INSTALLATION_REPOSITORIES,
             broker_action::OP_REQUEST_ACTION,
             secret_phone::OP_APPROVE_ACTION,
         ] {
             assert!(
                 !m.operation_delivery.contains_key(name),
-                "broker action operation must not declare watch delivery: {name}"
+                "operation must not declare watch delivery: {name}"
             );
         }
     }
@@ -5306,6 +5317,10 @@ mod tests {
             ("policy.active", "Show bot GitHub permissions"),
             ("policy.watch", "Watch bot GitHub permissions"),
             ("credential.policy_token", "Create a GitHub access token"),
+            (
+                "credential.installation_repositories",
+                "List GitHub App repositories",
+            ),
             (
                 "credential.installation_token",
                 "Create a GitHub clone token",

@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     manifest_active_report::{parse_active_report, record_own_manifest_active_report},
-    policy_token::{self, OP_POLICY_TOKEN},
+    policy_token::{self, OP_INSTALLATION_REPOSITORIES, OP_POLICY_TOKEN},
     read_surface::ReadSurface,
     ModuleError,
 };
@@ -32,13 +32,14 @@ pub(crate) fn is_op(method: &str) -> bool {
             | OP_POLICY_ACTIVE
             | OP_POLICY_WATCH
             | OP_POLICY_TOKEN
+            | OP_INSTALLATION_REPOSITORIES
     )
 }
 
 pub(crate) fn admitted(method: &str, principal: Option<&Principal>) -> bool {
     matches!(principal, Some(Principal::Reserved { module_id }) if match method {
         OP_LATEST | OP_REPORT_ACTIVE => module_id == "aft",
-        OP_WATCH | OP_POLICY_ACTIVE | OP_POLICY_WATCH | OP_POLICY_TOKEN => module_id == "aft" || module_id == "plexus",
+        OP_WATCH | OP_POLICY_ACTIVE | OP_POLICY_WATCH | OP_POLICY_TOKEN | OP_INSTALLATION_REPOSITORIES => module_id == "aft" || module_id == "plexus",
         OP_ACTIVE_STATUS => module_id == "plexus",
         _ => false,
     })
@@ -139,6 +140,19 @@ pub(crate) async fn serve(
     }
     if let (OP_POLICY_TOKEN, Some(Principal::Reserved { module_id })) = (method, principal) {
         return policy_token::serve(
+            header,
+            writer,
+            surface.store(),
+            &surface.policy_tokens,
+            module_id,
+            params,
+        )
+        .await;
+    }
+    if let (OP_INSTALLATION_REPOSITORIES, Some(Principal::Reserved { module_id })) =
+        (method, principal)
+    {
+        return policy_token::serve_installation_repositories(
             header,
             writer,
             surface.store(),

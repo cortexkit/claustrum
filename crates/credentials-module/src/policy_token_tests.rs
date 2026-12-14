@@ -16,6 +16,8 @@ use std::{
 
 #[path = "broker_action_request_tests.rs"]
 mod broker_action_request_tests;
+#[path = "installation_repositories_tests.rs"]
+mod installation_repositories_tests;
 
 const APP: &str = "github_app:plex-alfonso";
 const INSTALLATIONS: &[u8] =

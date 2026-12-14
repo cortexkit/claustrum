@@ -3371,7 +3371,7 @@ mod tests {
         // 46 additional media and speech APIs,
         // and 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
         assert_eq!(API_KEY_PROVIDERS.len(), 361);
-        assert_eq!(LOGIN_PROVIDERS.len(), 21);
+        assert_eq!(LOGIN_PROVIDERS.len(), 22);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
@@ -3411,6 +3411,7 @@ mod tests {
                 ("oauth:vercel", vec!["connector"]),
                 ("oauth:figma", vec!["connector"]),
                 ("oauth:supabase", vec!["connector"]),
+                ("oauth:mcp", vec!["connector"]),
             ]
         );
         assert_eq!(
@@ -5112,6 +5113,7 @@ mod source_ownership_tests {
                 ("oauth:vercel", vec![]),
                 ("oauth:figma", vec![]),
                 ("oauth:supabase", vec![]),
+                ("oauth:mcp", vec![]),
             ]
         );
     }

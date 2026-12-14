@@ -915,7 +915,22 @@ fn assert_redacted(text: &str) {
 
 fn created(slug: &str) -> Value {
     json!({"outcome":"created", "slug":slug, "app_id":LARGE_APP_ID.to_string(),
-        "install_url":format!("https://github.com/apps/{slug}/installations/new")})
+        "install_url":format!("https://github.com/apps/{slug}/installations/new"),
+        "policy_token_granted":true})
+}
+
+fn policy_token_grant_count(rig: &Rig, id: &str) -> usize {
+    rig.store
+        .list_read_grants()
+        .unwrap()
+        .into_iter()
+        .filter(|grant| {
+            grant.principal_kind == "reserved"
+                && grant.principal_id == "plexus"
+                && grant.selector == id
+                && grant.operation == credentials_core::store::GrantOperation::PolicyToken
+        })
+        .count()
 }
 
 fn assert_result((frame, value): (FrameType, Value), expected: Value) {
@@ -960,7 +975,7 @@ fn assert_conversion_audit_redacted(rig: &Rig) {
 }
 
 #[tokio::test]
-async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
+async fn github_app_create_complete_commits_record_grant_and_audits_before_put() {
     let capture = Capture::default();
     let _capture = tracing::subscriber::set_default(capture.clone());
     let mut steps = vec![reply(201, conversion("created-app"))];
@@ -970,7 +985,8 @@ async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
     let before = rig.counts();
     let wire = rig.call(&create_body(CODE, AGENT, Some(SLOT))).await;
     assert_result(wire, created("created-app"));
-    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 1, before.2));
+    assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
+    assert_eq!(policy_token_grant_count(&rig, "github_app:created-app"), 1);
     let row: (String, String, i64, String, String) = rig.db.query_row(
         "SELECT github_app_id, github_app_slug, github_app_created_at_ms, github_app_agent, github_app_relay_slot FROM credentials WHERE credential_id='github_app:created-app'",
         [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
@@ -980,6 +996,33 @@ async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
     assert!(row.2 > 0);
     assert_eq!(row.3, AGENT);
     assert_eq!(row.4, SLOT);
+    let grant = rig
+        .store
+        .list_read_grants()
+        .unwrap()
+        .into_iter()
+        .find(|grant| grant.selector == "github_app:created-app")
+        .expect("creation grants Service Connections policy_token access");
+    assert_eq!(grant.principal_kind, "reserved");
+    assert_eq!(grant.principal_id, "plexus");
+    assert_eq!(
+        grant.selector_kind,
+        credentials_core::store::SelectorKind::Exact
+    );
+    assert_eq!(
+        grant.operation,
+        credentials_core::store::GrantOperation::PolicyToken
+    );
+    let grant_audit: (String, String) = rig.db.query_row(
+        "SELECT actor, credential_id FROM audit_log WHERE op = 'grant.create'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(grant_audit.0, "route-admin");
+    assert_eq!(
+        grant_audit.1,
+        "grant:policy_token:reserved:plexus:exact|github_app:created-app"
+    );
     assert!(matches!(
         rig.store.get("github_app:created-app"),
         Err(StoreOpError::NotFound)
@@ -1019,6 +1062,8 @@ async fn github_app_create_complete_commits_record_and_one_audit_before_put() {
         "github_app_agent_exists/permanent",
     );
     assert_eq!(rig.counts(), before);
+    assert_eq!(policy_token_grant_count(&rig, "github_app:created-app"), 1);
+    assert_eq!(audit_count(&rig, "grant.create"), 1);
     assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
 }
 
@@ -1839,6 +1884,7 @@ async fn github_app_create_complete_rejects_local_companion_and_remote_collision
             }),
         );
         assert_eq!(rig.counts(), before);
+        assert_eq!(policy_token_grant_count(&rig, "github_app:collision"), 0);
         assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     }
 }
@@ -1863,6 +1909,7 @@ async fn github_app_create_complete_rolls_back_rows_if_audit_fails() {
         }),
     );
     assert_eq!(rig.counts(), before);
+    assert_eq!(policy_token_grant_count(&rig, "github_app:audit-rollback"), 0);
     assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     assert_conversion_audit_redacted(&rig);
     assert_redacted(&capture.0.lock().unwrap());

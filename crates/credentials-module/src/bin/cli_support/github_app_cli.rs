@@ -801,6 +801,7 @@ mod tests {
         RouteCommit::Committed(json!({
             "outcome":outcome, "cause":cause, "slug":"created-app", "app_id":"9007199254740993",
             "install_url":"https://github.com/apps/created-app/installations/new", "ignored":MARKERS,
+            "policy_token_granted":true,
         }))
     }
 
@@ -1074,6 +1075,9 @@ mod tests {
             ]
         );
         assert!(output.contains("App id: 9007199254740993"));
+        assert!(output.contains(
+            "Service Connections can now get limited GitHub tokens for this bot."
+        ));
         assert!(output.contains("Only select repositories"));
 
         let (calls, _, result) = exercise_create(true, false, vec![prepared()]);

@@ -157,19 +157,25 @@ pub async fn catalog_list(stream: &mut TcpStream, corr: u64) -> Vec<Value> {
     value["modules"].as_array().cloned().unwrap_or_default()
 }
 
-/// Poll `catalog.list` until the vault module appears (the real daemon spawns the
-/// module asynchronously, so registration is not immediate after connect).
+/// Poll `catalog.list` until the vault module is listed as running (the real
+/// daemon spawns the module asynchronously, so registration is not immediate after
+/// connect). A listed module can still be `starting`, and `ck auth` refuses a
+/// starting vault with "try again", so callers that run the CLI next must wait for
+/// `running`. A row without `state` comes from an older daemon and counts as
+/// running, as it does for `ck auth`.
 pub async fn wait_for_catalog(stream: &mut TcpStream, module_id: &str, wait: Duration) {
     let deadline = Instant::now() + wait;
     let mut corr = 1000;
     loop {
         let modules = catalog_list(stream, corr).await;
-        if modules.iter().any(|m| m["module_id"] == module_id) {
+        if modules.iter().any(|m| {
+            m["module_id"] == module_id && m.get("state").is_none_or(|state| state == "running")
+        }) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "module {module_id} did not appear in catalog within {wait:?}"
+            "module {module_id} was not running in the catalog within {wait:?}"
         );
         corr += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;

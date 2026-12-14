@@ -3478,6 +3478,8 @@ enriched list of per-computer statuses that Cingulate serves to its readers.
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
 pins the provider rows for both an applied grant and its replacement.
 
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+
 #### Revoking a fleet row on this computer
 
 After `operator.confirm`, Cingulate's `this_computer` path sends the provider
@@ -3525,6 +3527,8 @@ Local removals and pauses do not change the reported record answer. See
 pins the provider request, reply and outbound retry by replaying the
 `this_computer` path from Cingulate's
 [served revoke sample](../crates/credentials-module/tests/fixtures/cingulate/served-revoke-this-computer.json).
+
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 
 ### Secret home: one vault holds every agent secret
 
@@ -7852,6 +7856,8 @@ pin the checks and signature ordering. The same file's
 `revoke_sign_replays_connected_devices_fleet_revoke_sign_v1` replays Connected
 Devices' producer [revoke queue cases](../crates/credentials-core/tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json).
 
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+
 ### This computer's desktop fleet key
 
 Only this computer's Alfonso Desktop can call these methods. The daemon must
@@ -8066,6 +8072,8 @@ in [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inve
 and `restoring_backup_retains_earlier_own_keys_but_loses_keys_added_after_backup`
 in [`delivery_tests.rs`](../crates/credentials-core/src/fleet_record_guard/delivery_tests.rs)
 pin the recovery behavior.
+
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 
 ## 19. Module-owned secrets (`module_secret.*`)
 

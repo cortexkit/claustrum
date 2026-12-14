@@ -22,6 +22,9 @@ use credentials_core::{
 use p256::ecdsa::SigningKey;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+#[path = "../../tests/fixtures/fleet_revoke_producer.rs"]
+mod producer;
+
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

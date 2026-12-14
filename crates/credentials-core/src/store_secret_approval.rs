@@ -97,6 +97,8 @@ impl EncryptedStore {
         now: i64,
     ) -> Result<Value, SecretError> {
         self.store.with_conn(|conn| {
+            let read = conn.unchecked_transaction()?;
+            let conn = &read;
             let mut stmt = conn.prepare("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id")?;
             let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
                 let name: String = r.get(4)?;
@@ -130,6 +132,11 @@ impl EncryptedStore {
                 grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
             }
             grants.extend(local_permission_rows(conn, agent_id, now)?);
+            grants.extend(crate::fleet_record_guard::fleet_permission_rows(
+                &super::super::fleet_records::FleetRecordTransaction::for_read(&read, self),
+                agent_id,
+                u64::try_from(now).unwrap_or_default(),
+            )?);
             Ok(json!({"grants":grants}))
         }).map_err(|_|SecretError::StoreError)
     }

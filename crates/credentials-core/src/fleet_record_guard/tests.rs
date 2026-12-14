@@ -150,6 +150,8 @@ impl ReportSink for Reports {
 
 use fixtures::{action, signed};
 
+#[path = "inventory_tests.rs"]
+mod inventory_tests;
 #[path = "vectors.rs"]
 mod vectors;
 
@@ -1653,6 +1655,13 @@ async fn signed_grant_redelivery_after_recovery_requires_fresh_verification() {
         deliver(&guard, &restored, &bytes, 31, &book, &reports).await,
         applied()
     );
+    let pairs = restored
+        .with_fleet_record_transaction(|tx| fleet_inventory(tx, 31))
+        .unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].key, record_key);
+    assert_eq!(pairs[0].row.actions.len(), 1);
+    assert_eq!(pairs[0].row.actions[0].id, "github.actions.job_log");
     let effective = guard
         .recheck(
             &restored,
@@ -1663,11 +1672,7 @@ async fn signed_grant_redelivery_after_recovery_requires_fresh_verification() {
         )
         .await
         .unwrap();
-    assert_eq!(effective.0.len(), 1);
-    assert_eq!(
-        effective.0.values().next().unwrap()["github.actions.job_log"],
-        [id(1)].into_iter().collect()
-    );
+    assert!(effective.0.is_empty());
     assert_eq!(calls.get(), 3);
 }
 

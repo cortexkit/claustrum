@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cortexkit_fleet_records::{effective, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts};
 
-use super::{answer, applied, delivery::app_id, vocabulary_support, Evaluation};
+use super::{answer, applied, delivery::app_id, vocabulary_support, Evaluation, Vocabulary};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
-    AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase,
+    AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
 };
 
 pub(super) fn fleet_gate(fleet: &str, record_fleet: &str) -> Option<&'static str> {
@@ -38,31 +38,14 @@ pub(super) fn accepted_answers(
     }
     for fleet in by_fleet {
         let grants = tx.accepted_grants(&fleet)?;
-        let mut superseded_by = BTreeMap::new();
-        let (survivors, gate) = if let Some(code) = fleet_gate(env.fleet, &fleet) {
-            (EffectiveSet::default(), Some(code))
+        let (survivors, superseded_by, gate) = if let Some(code) = fleet_gate(env.fleet, &fleet) {
+            (EffectiveSet::default(), BTreeMap::new(), Some(code))
         } else {
-            for grant in &grants {
-                for id in &grant.replaces {
-                    let candidate = (grant.issued_at_ms, grant.key.id.as_str());
-                    let selected = superseded_by.entry(id.as_str()).or_insert(candidate);
-                    *selected = (*selected).min(candidate);
-                }
-            }
-            let facts = grants
-                .iter()
-                .map(grant_facts)
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let removals = tx
-                .removals(&fleet)?
-                .into_iter()
-                .map(|r| RemovalFacts {
-                    id: r.key.id,
-                    issued_at_ms: r.issued_at_ms,
-                    cancels: r.cancels,
-                })
-                .collect::<Vec<_>>();
-            (effective(&facts, &removals, env.now), None)
+            (
+                surviving_actions(tx, &fleet, &grants, env.now)?,
+                replacements(&grants),
+                None,
+            )
         };
         for grant in &grants {
             let replacement = superseded_by.get(grant.key.id.as_str()).map(|(_, id)| *id);
@@ -78,6 +61,11 @@ pub(super) fn accepted_answers(
             tx.update_answer(&grant.key, &result)?;
         }
     }
+    // Local enforcement does not change the answer reported for a signed record.
+    subtract_local_removals(tx, env.fleet, &mut in_effect)?;
+    if tx.fleet_is_paused(env.fleet)? {
+        return Ok(EffectiveSet::default());
+    }
     Ok(in_effect)
 }
 
@@ -86,6 +74,79 @@ fn subject(row: &GrantRow) -> rusqlite::Result<&str> {
         .get("id")
         .and_then(serde_json::Value::as_str)
         .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+pub(super) fn agent_holder(row: &GrantRow) -> Option<&str> {
+    if row.holder.get("kind")?.as_str()? != "agent" {
+        return None;
+    }
+    row.holder.get("agent_id")?.as_str()
+}
+
+pub(super) fn replacements(grants: &[AcceptedGrant]) -> BTreeMap<&str, (u64, &str)> {
+    let mut superseded_by = BTreeMap::new();
+    for grant in grants {
+        for id in &grant.replaces {
+            let candidate = (grant.issued_at_ms, grant.key.id.as_str());
+            let selected = superseded_by.entry(id.as_str()).or_insert(candidate);
+            *selected = (*selected).min(candidate);
+        }
+    }
+    superseded_by
+}
+
+pub(super) fn surviving_actions(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    grants: &[AcceptedGrant],
+    now: u64,
+) -> rusqlite::Result<EffectiveSet> {
+    let facts = grants
+        .iter()
+        .map(grant_facts)
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let removals = tx
+        .removals(fleet)?
+        .into_iter()
+        .map(|r| RemovalFacts {
+            id: r.key.id,
+            issued_at_ms: r.issued_at_ms,
+            cancels: r.cancels,
+        })
+        .collect::<Vec<_>>();
+    Ok(effective(&facts, &removals, now))
+}
+
+pub(super) fn subtract_local_removals(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    actions: &mut EffectiveSet,
+) -> rusqlite::Result<()> {
+    for (grant_id, row_key) in tx.local_removals(fleet)? {
+        if let Some(row) = actions.0.get_mut(&row_key) {
+            row.retain(|_, grants| {
+                grants.remove(&grant_id);
+                !grants.is_empty()
+            });
+            if row.is_empty() {
+                actions.0.remove(&row_key);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn includes_action(
+    actions: &EffectiveSet,
+    grant: &str,
+    row: &str,
+    action: &str,
+) -> bool {
+    actions
+        .0
+        .get(row)
+        .and_then(|row| row.get(action))
+        .is_some_and(|ids| ids.contains(grant))
 }
 
 fn grant_facts(grant: &AcceptedGrant) -> rusqlite::Result<GrantFacts> {
@@ -126,19 +187,11 @@ fn evaluate_grant(
     if grant.display_mismatch {
         return Ok(answer("display_mismatch"));
     }
-    for row in &grant.rows {
-        for action in row.actions.iter().filter(|a| !a.checked) {
-            match vocabulary_support(env.vocabulary, action) {
-                GithubActionSupport::DisplayMismatch => {
-                    tx.mark_display_mismatch(&grant.key)?;
-                    return Ok(answer("display_mismatch"));
-                }
-                GithubActionSupport::Matched => {
-                    tx.mark_action_checked(&grant.key, &row.row_key, &action.id)?
-                }
-                GithubActionSupport::Unknown => (),
-            }
-        }
+    if !display_checks(grant, env.vocabulary, |row, action| {
+        tx.mark_action_checked(&grant.key, &row.row_key, &action.id)
+    })? {
+        tx.mark_display_mismatch(&grant.key)?;
+        return Ok(answer("display_mismatch"));
     }
     if let Some(code) = gate {
         return Ok(answer(code));
@@ -150,21 +203,46 @@ fn evaluate_grant(
         });
     }
 
+    collect_grant_actions(tx, env.vocabulary, env.now, grant, surviving, in_effect)
+}
+
+pub(super) fn display_checks(
+    grant: &AcceptedGrant,
+    vocabulary: &Vocabulary,
+    mut matched: impl FnMut(&GrantRow, &StoredAction) -> rusqlite::Result<()>,
+) -> rusqlite::Result<bool> {
+    for row in &grant.rows {
+        for action in row.actions.iter().filter(|a| !a.checked) {
+            match vocabulary_support(vocabulary, action) {
+                GithubActionSupport::DisplayMismatch => return Ok(false),
+                GithubActionSupport::Matched => matched(row, action)?,
+                GithubActionSupport::Unknown => (),
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn collect_grant_actions(
+    tx: &FleetRecordTransaction<'_, '_>,
+    vocabulary: &Vocabulary,
+    now: u64,
+    grant: &AcceptedGrant,
+    surviving: &EffectiveSet,
+    in_effect: &mut EffectiveSet,
+) -> rusqlite::Result<RecordAnswer> {
     let mut first_reason = None;
     let mut applied_action = false;
     for row in &grant.rows {
-        let actions = row.actions.iter().filter(|action| {
-            surviving
-                .0
-                .get(&row.row_key)
-                .and_then(|row| row.get(&action.id))
-                .is_some_and(|ids| ids.contains(&grant.key.id))
-        });
+        let actions = row
+            .actions
+            .iter()
+            .filter(|action| includes_action(surviving, &grant.key.id, &row.row_key, &action.id));
         let mut actions = actions.peekable();
         if actions.peek().is_none() {
             continue;
         }
-        if grant.expires_at_ms.is_some_and(|end| env.now >= end) {
+        if grant.expires_at_ms.is_some_and(|end| now >= end) {
             return Ok(answer("expired"));
         }
         let id = app_id(subject(row)?).ok_or(rusqlite::Error::InvalidQuery)?;
@@ -172,19 +250,15 @@ fn evaluate_grant(
             first_reason.get_or_insert("subject_unknown");
             continue;
         };
-        if agent.as_deref().is_none_or(|agent| {
-            row.holder.get("kind").and_then(serde_json::Value::as_str) != Some("agent")
-                || row
-                    .holder
-                    .get("agent_id")
-                    .and_then(serde_json::Value::as_str)
-                    != Some(agent)
-        }) {
+        if agent
+            .as_deref()
+            .is_none_or(|agent| agent_holder(row) != Some(agent))
+        {
             first_reason.get_or_insert("holder_not_bound");
             continue;
         }
         for action in actions {
-            if vocabulary_support(env.vocabulary, action) != GithubActionSupport::Matched {
+            if vocabulary_support(vocabulary, action) != GithubActionSupport::Matched {
                 first_reason.get_or_insert("vocabulary_unknown");
                 continue;
             }

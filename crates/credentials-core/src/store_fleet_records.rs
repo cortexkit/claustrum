@@ -223,6 +223,17 @@ fn answer_json(answer: &RecordAnswer) -> rusqlite::Result<String> {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// Reads share the caller's snapshot and do not need to verify the writer's lease.
+    pub(crate) fn for_read<'tx, 'conn>(
+        tx: &'tx Transaction<'conn>,
+        store: &'tx EncryptedStore,
+    ) -> FleetRecordTransaction<'tx, 'conn> {
+        FleetRecordTransaction {
+            tx,
+            audit_key: &store.audit_key,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_execute(
         &self,
@@ -242,6 +253,23 @@ impl FleetRecordTransaction<'_, '_> {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    pub(crate) fn fleet_is_paused(&self, fleet: &str) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)",
+            [fleet],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn local_removals(&self, fleet: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT r.grant_id, r.row_key FROM fleet_local_removals r
+             JOIN fleet_accepted_grants g USING (grant_id) WHERE g.fleet_id = ?1",
+        )?;
+        let rows = stmt.query_map([fleet], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
     }
 
     pub(crate) fn active_app_agent(

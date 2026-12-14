@@ -23,10 +23,13 @@ use crate::{EncryptedStore, StoreOpError};
 mod delivery;
 mod dispatch;
 mod effect;
+mod inventory;
 mod keybook;
 mod record_sign;
 
 pub use cortexkit_fleet_records::result::State as ResultState;
+pub(crate) use inventory::fleet_permission_rows;
+pub use inventory::{fleet_inventory, fleet_permission_id, FleetInventoryPair};
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 

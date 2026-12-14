@@ -2973,6 +2973,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn permissions_operator_wrapper_lists_an_accepted_fleet_grant() {
+        use credentials_core::store::fleet_records::StoredAction;
+        use credentials_core::test_support::fleet_records::grant_input;
+        use serde_json::json;
+
+        let r = rig(94);
+        let fleet_id = "aa".repeat(16);
+        let machine_id = "bb".repeat(16);
+        let grant_id = "cc".repeat(16);
+        let digest = "dd".repeat(32);
+        let row_key =
+            "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";
+        let input = grant_input(grant_id.clone(), &machine_id);
+        let row = &input.rows[0];
+        let action = &row.actions[0];
+        let actions = [StoredAction {
+            id: action.id.clone(),
+            definition_digest: action.definition_digest.clone(),
+            label: action.label.clone(),
+            effect: action.effect.as_str().into(),
+            checked: true,
+        }];
+        r.store
+            .create(
+                "github_app:demo",
+                &VaultRecord::new_static(CredentialKind::SigningKey, "test", vec![8; 32], None),
+            )
+            .unwrap();
+        let conn = rusqlite::Connection::open(r._root.join("store.db")).unwrap();
+        conn.execute(
+            "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
+             github_app_slug = 'demo', github_app_created_at_ms = 0 WHERE credential_id = 'github_app:demo'", [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+            [&fleet_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers, issued_at_ms, deliver_until_ms, replaces, accepted_at_ms)
+             VALUES (?1, ?2, 'claustrum', ?3, ?4, 10, 100, '[]', 20)",
+            rusqlite::params![grant_id, digest, fleet_id, json!(input.computers).to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![grant_id, row_key, json!(row.holder).to_string(), json!(row.subject).to_string(), json!(row.resource).to_string(), json!(actions).to_string()],
+        ).unwrap();
+
+        r.admin.record_bind(77, Principal::Direct);
+        let body = r#"{"op":"permissions.list","v":1}"#;
+        let (tag, _) = challenge_and_sign(&r, 77, body);
+        let AdminOutcome::Ok(reply) = r.admin.execute(77, body.as_bytes(), &tag).await else {
+            panic!("authenticated permissions list was refused");
+        };
+        assert_eq!(
+            reply,
+            json!({"grants": [{
+                "module": "claustrum",
+                "id": format!("fleet:{row_key}"),
+                "holder": {"kind": "agent", "agent_id": "agent_example_a"},
+                "agent_id": "agent_example_a",
+                "subject_label": "example-org/demo",
+                "scope": "fleet-grant",
+                "scope_label": "Read an Actions job log",
+                "granted_at_ms": 20,
+                "fleet": {"grant_id": grant_id, "record_digest": digest, "row_key": row_key, "computers": [machine_id]},
+            }]})
+        );
+    }
+
+    #[tokio::test]
     async fn direct_bind_set_identity_reseals_an_oauth_record_without_replacing_its_secret() {
         let r = rig(11);
         r.admin.record_bind(5, Principal::Direct);

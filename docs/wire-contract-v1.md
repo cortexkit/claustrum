@@ -918,10 +918,12 @@ Minting does not advance `record_version` or the connector inventory version.
 The reply omits `project_id`, `account_id`, `person_id`, `org_id`, `email`, and `org_name`. Status reports
 the credential's state, not the lifetime of a particular JWT.
 
-A scoped read uses an ordinary `read` grant, including a `connector` category
-grant. Settings-only access cannot read a token key. Each read is pinned to the
-record incarnation admitted before authorization: a replacement during the read
-gives `not_found`, not a token of the replacement. `get_scoped` projects the token
+A new token key has no default groups. A module or plugin needs an exact `read`
+grant for the key, or a flow grant bound to the entry for `secret.use`. A group
+grant such as `connector` does not reach an ungrouped key. Existing keys keep
+their stored groups. Settings-only access cannot read a token key. Each read is
+pinned to the record incarnation admitted before authorization: a replacement
+during the read gives `not_found`, not a token of the replacement. `get_scoped` projects the token
 key's catalog `hosts` and `auth` with `invalid_key: null`. For App Store Connect
 the receiving host is `api.appstoreconnect.apple.com` and the descriptor is
 `{"header":"authorization","scheme":"bearer"}`.
@@ -5227,7 +5229,7 @@ and the vault's health counts.
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
 | `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Unknown is absent. |
+| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
@@ -9700,9 +9702,9 @@ a default `media-provider` group, and at `"automatic"` the default groups are
 unchanged. The result includes `media_dropped: true` only when the group was
 dropped. Replacement keeps the stored groups regardless of `media`.
 
-Creation derives the catalog's default id
-with `:<label>` appended if present and saves the field set, provider ids,
-and categories in one transaction. With `replace: true` the transaction
+Creation derives the catalog's default id with `:<label>` appended if present
+and saves the field set and provider ids in one transaction. Token keys have
+no default groups. With `replace: true` the transaction
 requires an existing token key, assigns a new incarnation, and drops its kept
 tokens. The operation audits `Put` on create and `Overwrite` on replace, with
 `conn-<channel>` as actor. The first flow-usable entry created with a given
@@ -9724,7 +9726,8 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `exists` | Creation would occupy an id already held by any kind of record. |
 | `not_found` | The id is absent or not a token key when replacing. |
 
-The desktop samples are in `crates/credentials-module/tests/fixtures/token-key-v1/`.
+The current [desktop samples](../crates/credentials-module/tests/fixtures/token-key-v1.1/README.md)
+show an ungrouped token key. The original `token-key-v1` recordings are unchanged.
 
 The [vault safety settings samples](../crates/credentials-module/tests/fixtures/vault-safety-settings-v1/README.md)
 record `login.providers` at both settings and both media choices at `"ask"`

@@ -4191,6 +4191,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // manifest would panic here if it ever didn't.
     .module_name(Some("Claustrum".into()))
     .expect("the vault's project name is a valid literal")
+    // The Lucide icon the apps show beside the module in Settings and the catalog.
+    .icon("key-round")
+    .expect("the vault's icon is a valid Lucide name")
     .bindings(Some(Bindings {
         storage: StorageBinding {
             kind: StorageKind::Sqlite,
@@ -5688,6 +5691,7 @@ mod tests {
     fn the_manifest_declares_the_person_facing_name() {
         let manifest = super::manifest("claustrum", None);
         assert_eq!(manifest.display_name.as_deref(), Some("Credential Vault"));
+        assert_eq!(manifest.icon.as_deref(), Some("key-round"));
         // The project name the desktop app's Settings page shows over the module
         // id. Without it the app falls back to capitalising the module id.
         assert_eq!(

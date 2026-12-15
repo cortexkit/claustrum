@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 #[cfg(test)]
 use cingulate_grant::Action;
 use cingulate_grant::Effect;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::{
     encode_jcs, github_rule_set_for_named_release, policy_sha256, Class, Kind, Request, RuleSet,
@@ -36,26 +36,34 @@ pub(crate) struct Version<'a> {
     kind: &'static str,
     pre_reads: PreReads,
     presentation: &'a [DisplayEntry],
+    groups: &'static [DisplayEntry],
 }
 
 pub(crate) const V1: Version<'static> = Version {
     kind: "github-vocabulary/v1",
     pre_reads: &[],
     presentation: presentation::V1,
+    groups: &[],
 };
 pub(crate) const V1_1: Version<'static> = Version {
     kind: "github-vocabulary/v1.1",
     pre_reads: presentation::V1_1_PRE_READS,
-    presentation: presentation::V1,
+    ..V1
+};
+pub(crate) const V1_2: Version<'static> = Version {
+    kind: "github-vocabulary/v1.2",
+    groups: presentation::V1_2_GROUPS,
+    ..V1_1
 };
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2];
 
-/// Compiled action definitions for a release's carried GitHub vocabulary versions.
+/// Compiled actions and groups for a release's carried GitHub vocabulary versions.
 /// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
 /// definition or historical pins.
 pub(crate) struct CarriedGithubVocabulary {
     actions: Vec<VocabularyAction<'static>>,
+    groups: Vec<GithubActionGroup<'static>>,
 }
 
 pub(crate) static DEFAULT_GITHUB_VOCABULARY: LazyLock<CarriedGithubVocabulary> =
@@ -77,6 +85,8 @@ struct Vocabulary<'a> {
     redirect_hosts: &'a [String],
     kinds: Vec<&'a Kind>,
     actions: Vec<VocabularyAction<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<GithubActionGroup<'a>>,
 }
 
 #[derive(Serialize)]
@@ -94,6 +104,39 @@ struct DigestInput<'a> {
     matcher_version: &'a str,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct GithubActionGroup<'a> {
+    id: &'static str,
+    label: &'static str,
+    pub(crate) effect: Effect,
+    #[serde(serialize_with = "serialize_member_ids")]
+    pub(crate) members: Vec<GithubGroupMember<'a>>,
+    digest: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct GithubGroupMember<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) definition_digest: String,
+}
+
+#[derive(Serialize)]
+struct GroupDigestInput<'a> {
+    group: &'static str,
+    kind: &'static str,
+    members: &'a [GithubGroupMember<'a>],
+}
+
+fn serialize_member_ids<S>(
+    members: &[GithubGroupMember<'_>],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.collect_seq(members.iter().map(|member| member.id))
+}
+
 impl Default for CarriedGithubVocabulary {
     fn default() -> Self {
         Self::new(CARRIED_VERSIONS)
@@ -102,16 +145,18 @@ impl Default for CarriedGithubVocabulary {
 
 impl CarriedGithubVocabulary {
     pub(crate) fn new(versions: &[Version<'_>]) -> Self {
-        let actions = RELEASE_RULES
-            .iter()
-            .flat_map(|rules| {
-                versions
-                    .iter()
-                    .filter_map(|version| vocabulary(rules, version).ok())
-            })
-            .flat_map(|vocabulary| vocabulary.actions)
-            .collect();
-        Self { actions }
+        let mut actions = Vec::new();
+        let mut groups = Vec::new();
+        let vocabularies = RELEASE_RULES.iter().flat_map(|rules| {
+            versions
+                .iter()
+                .filter_map(|version| vocabulary(rules, version).ok())
+        });
+        for vocabulary in vocabularies {
+            actions.extend(vocabulary.actions);
+            groups.extend(vocabulary.groups);
+        }
+        Self { actions, groups }
     }
 
     fn find(&self, id: &str, digest: &str) -> Option<&VocabularyAction<'static>> {
@@ -147,6 +192,46 @@ impl CarriedGithubVocabulary {
             Some(entry) if entry.matches_display(label, effect) => GithubActionSupport::Matched,
             Some(_) => GithubActionSupport::DisplayMismatch,
         }
+    }
+}
+
+#[allow(dead_code, reason = "Group lookups are not yet wired into grants")]
+impl CarriedGithubVocabulary {
+    pub(crate) fn find_group(&self, id: &str, digest: &str) -> Option<&GithubActionGroup<'static>> {
+        self.groups
+            .iter()
+            .find(|group| group.id == id && group.digest == digest)
+    }
+
+    pub(crate) fn check_group_display(
+        &self,
+        id: &str,
+        digest: &str,
+        label: &str,
+        effect: &str,
+    ) -> GithubActionSupport {
+        match self.find_group(id, digest) {
+            None => GithubActionSupport::Unknown,
+            Some(group) if group.label == label && group.effect.as_str() == effect => {
+                GithubActionSupport::Matched
+            }
+            Some(_) => GithubActionSupport::DisplayMismatch,
+        }
+    }
+
+    pub(crate) fn group_contains_action(
+        &self,
+        group_id: &str,
+        group_digest: &str,
+        action_id: &str,
+        action_digest: &str,
+    ) -> bool {
+        self.find_group(group_id, group_digest)
+            .is_some_and(|group| {
+                group.members.iter().any(|member| {
+                    member.id == action_id && member.definition_digest == action_digest
+                })
+            })
     }
 }
 
@@ -224,6 +309,11 @@ fn vocabulary<'a>(
     if let Some((id, _)) = display.first_key_value() {
         return Err(format!("unused vocabulary display entry for {id}").into());
     }
+    let groups = if version.groups.is_empty() {
+        Vec::new()
+    } else {
+        compile_groups(&actions, version.groups)?
+    };
     Ok(Vocabulary {
         kind: version.kind,
         rules_release: &rules.source.release,
@@ -232,7 +322,54 @@ fn vocabulary<'a>(
         redirect_hosts: &rules.redirect_hosts,
         kinds: kinds.into_values().collect(),
         actions,
+        groups,
     })
+}
+
+fn compile_groups<'a>(
+    actions: &[VocabularyAction<'a>],
+    display: &[DisplayEntry],
+) -> Result<Vec<GithubActionGroup<'a>>, Box<dyn Error>> {
+    for action in actions {
+        if !display.iter().any(|entry| entry.2 == action.effect) {
+            return Err(format!(
+                "unsupported group effect {} for {}",
+                action.effect.as_str(),
+                action.id
+            )
+            .into());
+        }
+    }
+    let mut groups = Vec::new();
+    for &(id, label, effect) in display {
+        let mut members: Vec<_> = actions
+            .iter()
+            .filter(|action| action.effect == effect)
+            .map(|action| GithubGroupMember {
+                id: action.id,
+                definition_digest: action.definition_digest.clone(),
+            })
+            .collect();
+        if members.is_empty() {
+            return Err(format!("group {id} has no members").into());
+        }
+        members.sort_unstable_by_key(|member| member.id);
+        let input = GroupDigestInput {
+            group: id,
+            kind: "github-action-group/v1",
+            members: &members,
+        };
+        let digest = policy_sha256(&encode_jcs(&input)?);
+        groups.push(GithubActionGroup {
+            id,
+            label,
+            effect,
+            members,
+            digest,
+        });
+    }
+    groups.sort_unstable_by_key(|group| group.id);
+    Ok(groups)
 }
 
 fn require_read_effect_for_equivalent_kinds(

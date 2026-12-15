@@ -159,3 +159,9 @@ pub(super) const V1_1_PRE_READS: &[(&str, &[&str])] = &[
     ("stack_unstack", &["github.stack.get"]),
     ("unresolve_thread", &["github.review_thread.get"]),
 ];
+
+pub(super) const V1_2_GROUPS: &[(&str, &str, Effect)] = &[
+    ("github.group.change", "Change", Change),
+    ("github.group.read", "Read", Read),
+    ("github.group.send", "Send", Send),
+];

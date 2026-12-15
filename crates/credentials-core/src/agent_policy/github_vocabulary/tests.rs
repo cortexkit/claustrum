@@ -4,11 +4,15 @@ use serde_json::{json, Value};
 
 use super::*;
 
+mod groups;
+
 const FILE: &str = "github-vocabulary.json";
 const PUBLISHED: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1/github-vocabulary.json");
 const PUBLISHED_V1_1: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json");
+const PUBLISHED_V1_2: &[u8] =
+    include_bytes!("../../../../../test-vectors/github-vocabulary-v1.2/github-vocabulary.json");
 
 // Keep published pins here after withdrawal so a newly carried version cannot
 // change the presentation of a pair shared only with a withdrawn version.
@@ -22,6 +26,11 @@ const HISTORY: &[(&str, &[u8], &str)] = &[
         "github-vocabulary/v1.1",
         PUBLISHED_V1_1,
         "28969cee3d732f0eb54e6c015199489d8c12bac4a060d756130b4a17c0056b7e",
+    ),
+    (
+        "github-vocabulary/v1.2",
+        PUBLISHED_V1_2,
+        "d7a8c441310bc43c378b39b5ac2cd5a402ba626e1fff92b4084ada41adf80064",
     ),
 ];
 
@@ -161,6 +170,11 @@ fn regenerates_github_vocabulary_v1() {
 #[test]
 fn regenerates_github_vocabulary_with_pre_reads_v1_1() {
     assert_regenerates(&V1_1, "github-vocabulary-v1.1");
+}
+
+#[test]
+fn regenerates_github_vocabulary_with_groups_v1_2() {
+    assert_regenerates(&V1_2, "github-vocabulary-v1.2");
 }
 
 fn assert_regenerates(version: &Version<'_>, directory: &str) {
@@ -366,6 +380,7 @@ fn github_vocabulary_rejects_pre_reads_without_read_effect() {
 fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED);
     check_published_digests(PUBLISHED_V1_1);
+    check_published_digests(PUBLISHED_V1_2);
 }
 
 fn check_published_digests(bytes: &[u8]) {

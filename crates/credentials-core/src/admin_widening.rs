@@ -220,6 +220,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | PolicyRootShow { .. }
         | AgentPolicyList { .. }
         | AgentPolicyMigrateDryRun(_)
+        | AgentPolicyMigrateStatus(_)
         | AgentPolicyMigrateStart(_)
         | AgentPolicyMigrateCancel(_)
         | AgentPolicyExport { .. }
@@ -479,6 +480,7 @@ impl AdminOpBody {
             | PolicyRootShow { .. }
             | AgentPolicyList { .. }
             | AgentPolicyMigrateDryRun(_)
+            | AgentPolicyMigrateStatus(_)
             | AgentPolicyMigrateStart(_)
             | AgentPolicyMigrateCancel(_)
             | AgentPolicyExport { .. }

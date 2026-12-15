@@ -1114,7 +1114,10 @@ fn scan_verb_args(
     while let Some(arg) = input.next() {
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = verb_flags(&command, subcommand);
-        let bool_flags = if path == "policy migrate dry-run" {
+        let bool_flags = if matches!(
+            path.as_str(),
+            "policy migrate dry-run" | "policy migrate status"
+        ) {
             &["--json"][..]
         } else {
             bool_flags
@@ -1252,7 +1255,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        categories          which categories exist and what they cover\n\
        approve             record a master-key approval before a signing window\n\
         manifest            import, sign and track GitHub routing manifests\n\
-          policy              derive, sign, list, export or migrate dry-run\n\
+          policy              derive, sign, list, export or migrate bot permissions\n\
          policy-root         initialize or show the policy signing root\n\
             put                 store or generate a secret; enroll gateway keys\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
@@ -4183,7 +4186,7 @@ mod deposit_cli_tests {
         assert!(invocation.options.has_flag("--json"));
         for args in [
             &["policy", "migrate"][..],
-            &["policy", "migrate", "start"],
+            &["policy", "migrate", "unknown"],
             &["policy", "migrate", "--json", "dry-run"],
             &["policy", "migrate", "dry-run", "--machine-id", "extra"],
             &["policy", "migrate", "dry-run", "--json", "--json"],
@@ -4199,6 +4202,31 @@ mod deposit_cli_tests {
             )),
             ExitCode::FAILURE
         );
+    }
+
+    #[test]
+    fn policy_migration_status_and_control_verbs_parse_only_documented_arguments() {
+        let parse =
+            |args: &[&str]| parse_invocation(args.iter().map(|arg| (*arg).into()).collect());
+        for verb in ["start", "status", "cancel"] {
+            assert!(parse(&["policy", "migrate", verb]).is_ok());
+            let help = help_verb(&format!("policy migrate {verb}"));
+            assert!(help.starts_with(&format!("ck auth policy migrate {verb}")));
+            assert!(help.lines().all(|line| line.chars().count() <= 80));
+        }
+        assert!(parse(&["policy", "migrate", "status", "--json"])
+            .unwrap()
+            .options
+            .has_flag("--json"));
+        for args in [
+            &["policy", "migrate", "start", "--json"][..],
+            &["policy", "migrate", "cancel", "--json"],
+            &["policy", "migrate", "status", "--json", "--json"],
+            &["policy", "migrate", "status", "extra"],
+            &["policy", "migrate", "--json", "status"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

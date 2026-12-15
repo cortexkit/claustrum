@@ -45,7 +45,7 @@ use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    SettingsRefSet, StoreOpError,
+    MigrationWithdrawalStatus, SettingsRefSet, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -95,7 +95,8 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
         store: &Arc<EncryptedStore>,
         outbound: Option<&crate::federation::OutboundClient>,
         only_grant_id: Option<&str>,
-    );
+        deadline: Option<tokio::time::Instant>,
+    ) -> Vec<MigrationWithdrawalStatus>;
 }
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
@@ -1336,6 +1337,17 @@ impl AdminSurface {
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
         }
+        if matches!(op, AdminOpBody::AgentPolicyMigrateStatus(_)) {
+            if let AdminAdmission::Direct(approval) = admission {
+                if self
+                    .while_direct(approval.channel, approval.epoch, || ())
+                    .is_none()
+                {
+                    return AdminDispatch::Daemon(approval_unavailable("route_closed"));
+                }
+            }
+            return AdminDispatch::Daemon(self.policy_migration_status().await);
+        }
         // Daemon-only ops never reach the synchronous `apply` path.
         if op.requires_daemon() {
             let started = tokio::time::Instant::now();
@@ -1636,6 +1648,36 @@ impl AdminSurface {
         }
     }
 
+    async fn policy_migration_status(&self) -> AdminOutcome {
+        let store = self.engine.store();
+        let attempts = match self.phone_requests.get() {
+            Some(cards) => {
+                cards
+                    .withdraw_migration_cards(
+                        store,
+                        self.home.outbound(),
+                        None,
+                        Some(tokio::time::Instant::now() + self.federation_budget),
+                    )
+                    .await
+            }
+            None => Vec::new(),
+        };
+        let store = Arc::clone(store);
+        match tokio::task::spawn_blocking(move || {
+            store.migration_status(crate::secret_phone::wall_now_ms())
+        })
+        .await
+        {
+            Ok(Ok(mut status)) => {
+                status.record_withdrawal_attempts(attempts);
+                AdminOutcome::Ok(serde_json::json!(status))
+            }
+            Ok(Err(error)) => store_err(error),
+            Err(_) => store_err(StoreOpError::PolicyMigrationStoreUnavailable),
+        }
+    }
+
     async fn cancel_policy_migration(&self) -> AdminOutcome {
         let store = Arc::clone(self.engine.store());
         let grant_id =
@@ -1650,6 +1692,7 @@ impl AdminSurface {
                     self.engine.store(),
                     self.home.outbound(),
                     Some(&grant_id),
+                    None,
                 )
                 .await;
         }
@@ -4324,6 +4367,40 @@ mod tests {
         let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(body).unwrap());
         assert!(matches!(r.admin.execute(5, body, &tag).await,
             AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored agent policy"));
+        assert_eq!(r.store.audit_tip().unwrap(), tip);
+    }
+
+    #[tokio::test]
+    async fn policy_migration_status_requires_both_admin_gates_and_closed_v2_body() {
+        let r = rig(231);
+        r.admin.record_bind(5, Principal::Direct);
+        r.admin.record_bind(
+            6,
+            Principal::Reserved {
+                module_id: "test".into(),
+            },
+        );
+        let body = r#"{"op":"admin.agent_policy_migrate_status","v":2}"#;
+        let tip = r.store.audit_tip().unwrap();
+        let (tag, _) = challenge_and_sign(&r, 5, body);
+        assert!(matches!(r.admin.execute(6, body.as_bytes(), &tag).await,
+            AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
+        assert!(
+            matches!(r.admin.execute(5, body.as_bytes(), &"00".repeat(tag.len() / 2)).await,
+            AdminOutcome::Refused(message) if message == "auth failed")
+        );
+        let extra = r#"{"op":"admin.agent_policy_migrate_status","v":2,"retry":false}"#;
+        let (tag, _) = challenge_and_sign(&r, 5, extra);
+        assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
+            AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
+        let (tag, _) = challenge_and_sign(&r, 5, body);
+        let first = serde_json::from_str::<serde_json::Value>(include_str!(
+            "../tests/fixtures/policy_migration_status.json"
+        ))
+        .unwrap()[0]
+            .clone();
+        assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
+            AdminOutcome::Ok(status) if status == first));
         assert_eq!(r.store.audit_tip().unwrap(), tip);
     }
 

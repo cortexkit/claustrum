@@ -413,6 +413,68 @@ fn settled(id: &str, statement: &str, choice: &str) -> Value {
 }
 
 #[tokio::test(start_paused = true)]
+async fn policy_migration_status_retries_only_known_cards_and_reports_each_outcome() {
+    let f = Fixture::new().await;
+    assert!(f
+        .rig
+        .admin
+        .attach_phone_requests(f.rig.routes.phone_requests().clone()));
+    let now = wall_now_ms();
+    for (n, outcome) in [
+        (1, MigrationFilingOutcome::Unknown),
+        (2, MigrationFilingOutcome::Filed("old-card")),
+    ] {
+        let (id, _) = seed_migration(&f, n, now);
+        f.rig
+            .store
+            .claim_migration_filing(&id, || now)
+            .unwrap()
+            .unwrap();
+        f.rig
+            .store
+            .record_migration_filing(&id, outcome, || now)
+            .unwrap();
+        f.rig.store.cancel_policy_migration().unwrap();
+    }
+    let op = json!({"op":"admin.agent_policy_migrate_status","v":2});
+    let status = || async {
+        let params = f.rig.signed_admin_params(&op).await;
+        let response = f.rig.request("admin.op", params).await;
+        let body = serde_json::from_slice::<Value>(&response.body).unwrap();
+        assert_eq!(
+            response.header.ty,
+            subc_protocol::FrameType::Response,
+            "{body}"
+        );
+        body["result"].clone()
+    };
+    let drop_after_ms = now + MIGRATION_DELIVERY_WINDOW_MS;
+    let unknown = json!({"grant_id":format!("{:032x}", 1),"card_id":null,"drop_after_ms":drop_after_ms,"retry_result":null});
+    f.answer(WITHDRAW, Reply::RouteRefusal("withdraw_unavailable".into()));
+    let mut known = json!({"grant_id":format!("{:032x}", 2),"card_id":"old-card","drop_after_ms":drop_after_ms,"retry_result":"retry_failed"});
+    let first = wait_for_signal(status()).await;
+    assert_eq!(first["phase"], "none");
+    assert_eq!(first["withdrawals"], json!([unknown, known]));
+    assert_eq!(f.rig.store.migration_withdrawals(now).unwrap().len(), 2);
+
+    f.answer(WITHDRAW, card_reply("old-card"));
+    known["retry_result"] = json!("withdrawn");
+    assert_eq!(
+        wait_for_signal(status()).await["withdrawals"],
+        json!([unknown, known])
+    );
+    assert_eq!(
+        wait_for_signal(status()).await["withdrawals"],
+        json!([unknown])
+    );
+    assert_eq!(
+        f.requests(WITHDRAW),
+        vec![json!({"elicitation_id":"old-card"}); 2]
+    );
+    assert!(f.requests(FILINGS).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn same_key_retries_committed_request_and_dedupes_concurrent_filings() {
     let f = Fixture::new().await;
     f.answer(FILINGS, Reply::RouteRefusal("kind_unavailable".into()));

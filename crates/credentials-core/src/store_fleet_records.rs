@@ -270,6 +270,14 @@ pub(super) fn held(conn: &Connection, key: &RecordKey) -> rusqlite::Result<Optio
     .optional()
 }
 
+pub(super) fn records_for_id(conn: &Connection, id: &str) -> rusqlite::Result<Vec<HeldRecord>> {
+    let mut query = conn.prepare(&format!(
+        "{HELD_SELECT} WHERE record_id = ?1 ORDER BY record_digest"
+    ))?;
+    let rows = query.query_map([id], read_held)?;
+    rows.collect()
+}
+
 fn answer_json(answer: &RecordAnswer) -> rusqlite::Result<String> {
     // A bad signature belongs to a container's reply, never to the held record.
     if answer.reason.as_deref() == Some("signature_invalid") {

@@ -82,6 +82,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ),
         ("agent_policy_list", json!({})),
         ("agent_policy_migrate_dry_run", json!({})),
+        ("agent_policy_migrate_status", json!({})),
         ("agent_policy_migrate_start", json!({})),
         ("agent_policy_migrate_cancel", json!({})),
         ("agent_policy_export", json!({"version":1})),

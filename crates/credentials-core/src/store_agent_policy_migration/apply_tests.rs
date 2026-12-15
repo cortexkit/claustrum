@@ -910,9 +910,119 @@ async fn migration_checks_prioritize_card_payload_policy_bot_and_pause() {
 }
 
 #[tokio::test]
+async fn migration_status_preserves_each_digest_reason_in_both_orders_across_restart() {
+    for drifted_first in [true, false] {
+        let (dir, store) = taxonomy_tests::rig("migration-status-digests", 89);
+        setup(&store, release(), bindings(1, 1));
+        let batch = Batch::start(&store);
+        let signed = batch.signed();
+        let (drifted_key, drifted) = batch.drifted();
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE agent_policy_migration SET card_state = 'answered'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+                    [FLEET],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let cases = if drifted_first {
+            [&drifted, &signed]
+        } else {
+            [&signed, &drifted]
+        };
+        deliver(&guard, &store, cases[0], &reports).await;
+        let status = store.migration_status(NOW as i64).unwrap();
+        assert_eq!(
+            status.delivery_state.as_deref(),
+            Some(if drifted_first {
+                "answered, waiting for the signed record"
+            } else {
+                "received, held: paused"
+            })
+        );
+        deliver(&guard, &store, cases[1], &reports).await;
+        let check = |store: &EncryptedStore| {
+            let status = store.migration_status(NOW as i64).unwrap();
+            assert_eq!(status.phase, "frozen");
+            assert_eq!(status.card_state.as_deref(), Some("answered"));
+            assert_eq!(
+                status.delivery_state.as_deref(),
+                Some("received, held: paused")
+            );
+            assert_eq!(status.other_digests.len(), 1);
+            assert_eq!(status.other_digests[0].digest, drifted_key.digest);
+            assert_eq!(
+                status.other_digests[0].delivery_state,
+                "received, held: record_bytes"
+            );
+        };
+        check(&store);
+        drop(store);
+        check(&reopen_migration_store(&dir, 89));
+    }
+}
+
+#[tokio::test]
+async fn migration_status_shows_current_guard_reason_before_and_after_the_card_answer() {
+    let (_dir, store) = taxonomy_tests::rig("migration-status-keybook", 90);
+    let mut policy = setup(&store, release(), bindings(1, 1));
+    let batch = Batch::start(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let delivery_state = || {
+        store
+            .migration_status(NOW as i64)
+            .unwrap()
+            .delivery_state
+            .unwrap()
+    };
+    assert_eq!(delivery_state(), "not received");
+    guard
+        .deliver(
+            &store,
+            &batch.signed(),
+            || NOW,
+            ready(None::<Book>),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery_state(), "received, held: keybook_unavailable");
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE agent_policy_migration SET card_state = 'answered'",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(delivery_state(), "received, held: keybook_unavailable");
+    policy.version = 9;
+    store.with_raw_conn(|conn| pair(conn, 9, &policy)).unwrap();
+    guard
+        .recheck(
+            &store,
+            || NOW,
+            Recheck::LocalChange,
+            ready(Some(book())),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery_state(), "received, held: policy_changed");
+}
+
+#[tokio::test]
 async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_delivery() {
     for late in [false, true] {
-        let (_dir, store) = taxonomy_tests::rig("migration-apply-window", 88);
+        let (dir, store) = taxonomy_tests::rig("migration-apply-window", 88);
         setup(&store, release(), bindings(1, 1));
         let batch = Batch::start(&store);
         let (drifted_key, drifted) = batch.drifted();
@@ -928,6 +1038,14 @@ async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_deliv
         deliver(&guard, &store, &batch.signed(), &reports).await;
         held_for(&store, &drifted_key, "record_bytes");
         held_for(&store, &batch.key, "paused");
+        assert_eq!(
+            store
+                .migration_status(NOW as i64)
+                .unwrap()
+                .delivery_state
+                .as_deref(),
+            Some("received, held: paused")
+        );
         store.fleet_records_caught_up(FLEET, 0).unwrap();
         let now = if late {
             batch.record.deliver_until_ms + 1
@@ -944,8 +1062,32 @@ async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_deliv
             )
             .await
             .unwrap();
+        let delivery = if late {
+            "received, refused: window_ended"
+        } else {
+            "received, applied"
+        };
+        assert_eq!(
+            store
+                .migration_status(now as i64)
+                .unwrap()
+                .delivery_state
+                .as_deref(),
+            Some(delivery)
+        );
+        drop(store);
+        let store = reopen_migration_store(&dir, 88);
+        let status = store.migration_status(now as i64).unwrap();
+        assert_eq!(status.delivery_state.as_deref(), Some(delivery));
         let current = store.fleet_held_record(&batch.key).unwrap().unwrap();
         if late {
+            assert_eq!(status.phase, "frozen");
+            assert_eq!(status.other_digests.len(), 1);
+            assert_eq!(status.other_digests[0].digest, drifted_key.digest);
+            assert_eq!(
+                status.other_digests[0].delivery_state,
+                "received, refused: window_ended"
+            );
             reason(&current.answer, ResultState::Refused, "window_ended");
             assert_eq!(current.phase, RecordPhase::Final);
             assert_eq!(state(&store), ("policy".into(), "frozen".into(), 0, 2));
@@ -954,6 +1096,8 @@ async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_deliv
                 Some("migration_batch_closed")
             );
         } else {
+            assert_eq!(status.phase, "switched");
+            assert!(status.other_digests.is_empty());
             assert_eq!(current.answer.state, ResultState::Applied);
             assert_eq!(current.phase, RecordPhase::Accepted);
             assert!(store.fleet_held_record(&drifted_key).unwrap().is_none());

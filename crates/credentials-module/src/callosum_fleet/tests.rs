@@ -1526,3 +1526,72 @@ async fn fleet_guard_pages_mixed_records_and_continues_the_cursor_after_restart(
         .unwrap();
     assert_eq!(last, json!({"containers_b64url":expected[64..]}));
 }
+
+/// Connected Devices refuses `fed_bad_request`/`record_not_canonical` unless
+/// the `record` member of `callosum.fleet_revoke_sign` is the canonical
+/// record byte for byte. `submit_revoke` parses the stored canonical bytes
+/// into a `Value` and re-serializes them inside the request, which stays
+/// byte-identical only while the frame encoder writes compact JSON with
+/// sorted keys. This pins the wire bytes: a real local revoke intent goes
+/// through `submit_revoke`, the captured request is encoded exactly as the
+/// outbound client encodes it, and the `record` member's raw bytes must equal
+/// the stored canonical bytes byte for byte.
+#[tokio::test(start_paused = true)]
+async fn fleet_revoke_sign_sends_the_stored_canonical_record_bytes() {
+    let mut rig = RevokeRig::new("00000000000000000000000000000001", |_, record| {
+        Ok(json!({"queued":true,"record_id":record["id"]}))
+    })
+    .await;
+    let listed = rig.permissions("permissions.list", json!({})).await;
+    let id = listed["grants"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        rig.surface
+            .store()
+            .secret_permissions_revoke_on_machine(
+                id,
+                "reserved:cingulate",
+                now_ms() as i64,
+                Some(MACHINE)
+            )
+            .unwrap(),
+        json!({"outcome":"revoked"})
+    );
+    let (_, canonical) = rig.intent();
+    let mut run = std::pin::pin!(Carrier::run_revokes(
+        Arc::clone(&rig.surface),
+        None,
+        Duration::from_secs(60)
+    ));
+    poll_revoke_sender(run.as_mut()).await;
+    let call = rig.calls.try_recv().unwrap();
+    assert_eq!(call.request["method"], lifecycle::REVOKE_SIGN);
+    // Encode the captured request exactly as OutboundClient::route_request
+    // does (federation/outbound.rs): the whole request Value serialized into
+    // a Request frame body. The record bytes asserted below are the bytes
+    // inside that frame, not a re-serialization of the parsed record.
+    let frame = Frame::build(
+        FrameType::Request,
+        subc_protocol::Flags::new(false, subc_protocol::Priority::Interactive, false),
+        0,
+        0,
+        7,
+        serde_json::to_vec(&call.request).unwrap(),
+    )
+    .unwrap();
+    #[derive(serde::Deserialize)]
+    struct WireParams {
+        record: Box<serde_json::value::RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct WireRequest {
+        params: WireParams,
+    }
+    // RawValue keeps the member's bytes verbatim instead of re-serializing
+    // the parsed record, so this compares what Connected Devices receives.
+    let wire: WireRequest = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(
+        wire.params.record.get().as_bytes(),
+        canonical.as_slice(),
+        "outbound fleet_revoke_sign must carry the stored canonical record bytes verbatim"
+    );
+}

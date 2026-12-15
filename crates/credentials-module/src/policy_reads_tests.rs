@@ -598,14 +598,106 @@ async fn policy_watch_shares_the_daemon_cap() {
             (FrameType::StreamData, channel)
         );
     }
-    ingress.bind(&rig, 65, "aft");
-    ingress.open(&rig, 65, 11).await;
+    ingress.bind(&rig, 65, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 65, 11))
+        .await;
     let next = frame(&mut rig).await;
     assert_eq!(
         (next.header.ty, next.header.channel),
         (FrameType::Response, 65)
     );
     assert_eq!(body(&next), crate::uniform_not_found());
+}
+
+#[tokio::test]
+async fn bot_grants_reads_admit_only_plexus_and_serve_only_single_or_home() {
+    let mut rig = Rig::new();
+    let ingress = Ingress::new(&rig);
+    let empty = json!({"mode":"policy", "generation":null, "bindings":null});
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        empty
+    );
+
+    ingress.bind(&rig, 1, "aft");
+    ingress.open(&rig, 1, 10).await;
+    policy_notice(&mut rig, 10, 1, ABSENT, &ABSENT).await;
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 11))
+        .await;
+    let refused = frame(&mut rig).await;
+    assert_eq!(
+        (refused.header.ty, refused.header.corr),
+        (FrameType::Response, 11)
+    );
+    assert_eq!(body(&refused), crate::uniform_not_found());
+    for module in ["aft", "other"] {
+        assert_eq!(
+            rig.call(module, OP_BOT_GRANTS_ACTIVE, json!({"invalid":true}))
+                .await,
+            refusal("not_found", "permanent")
+        );
+    }
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(
+            &rig,
+            request(OP_BOT_GRANTS_WATCH, json!({"invalid":true}), 1, 12),
+        )
+        .await;
+    let invalid = frame(&mut rig).await;
+    assert_eq!(
+        (invalid.header.ty, invalid.header.corr),
+        (FrameType::Error, 12)
+    );
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 13))
+        .await;
+    let mut frames = [frame(&mut rig).await, frame(&mut rig).await];
+    frames.sort_by_key(|frame| frame.header.corr);
+    assert_eq!(
+        (frames[0].header.ty, frames[0].header.corr),
+        (FrameType::StreamEnd, 10)
+    );
+    assert_eq!(
+        (frames[1].header.ty, frames[1].header.corr),
+        (FrameType::StreamData, 13)
+    );
+    let notice = body(&frames[1]);
+    assert_eq!(
+        notice,
+        json!({"kind":"changed", "epoch":notice["epoch"], "seq":1, "mode":"policy", "generation":null})
+    );
+    ingress.stop(&rig, FrameType::Cancel, 1, 13).await;
+    crate::assert_cancelled_watch(&frame(&mut rig).await, 1, 3, 13);
+
+    use_remote_home(&rig);
+    for ready_self in [false, true] {
+        if ready_self {
+            rig.self_member();
+        }
+        assert_eq!(
+            rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+            refusal("not_found", "permanent")
+        );
+        ingress
+            .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 14))
+            .await;
+        let refused = frame(&mut rig).await;
+        assert_eq!(
+            (refused.header.ty, refused.header.corr),
+            (FrameType::Response, 14)
+        );
+        assert_eq!(body(&refused), crate::uniform_not_found());
+    }
+    rig.store
+        .set_secret_home_audited(Some(SELF), AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        empty
+    );
 }
 
 #[tokio::test]

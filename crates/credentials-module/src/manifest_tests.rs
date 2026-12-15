@@ -177,7 +177,7 @@ fn caller(module: &str) -> crate::federation::RouteCaller {
 
 fn request(method: &str, params: Value, channel: u16, corr: u64) -> Frame {
     let mut flags = Flags::new(false, Priority::Interactive, false);
-    if matches!(method, OP_WATCH | OP_POLICY_WATCH) {
+    if matches!(method, OP_WATCH | OP_POLICY_WATCH | OP_BOT_GRANTS_WATCH) {
         flags.0 |= subc_protocol::FLAG_SUBSCRIPTION;
     }
     Frame::build_with_version(

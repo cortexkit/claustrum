@@ -50,6 +50,8 @@ pub(crate) struct WatchHub {
     pub(crate) exited: watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) policy_snapshot_hook: Mutex<Option<PolicySnapshotHook>>,
+    #[cfg(test)]
+    pub(crate) bot_grants_clock: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 impl Default for WatchHub {
@@ -65,6 +67,8 @@ impl Default for WatchHub {
             exited: watch::channel(0).0,
             #[cfg(test)]
             policy_snapshot_hook: Mutex::default(),
+            #[cfg(test)]
+            bot_grants_clock: OnceLock::new(),
         }
     }
 }
@@ -85,6 +89,7 @@ enum Inventory {
     Connectors(Arc<crate::admin_surface::AdminSurface>),
     Manifest,
     Policy,
+    BotGrants,
 }
 
 fn process_epoch() -> &'static str {
@@ -214,6 +219,23 @@ impl WatchHub {
         header: subc_protocol::EnvelopeHeader,
     ) -> bool {
         self.open_inventory(surface, writer, header, Inventory::Policy)
+    }
+
+    pub(crate) fn open_bot_grants(
+        &self,
+        surface: Arc<ReadSurface>,
+        writer: mpsc::Sender<Frame>,
+        header: subc_protocol::EnvelopeHeader,
+    ) -> bool {
+        self.open_inventory(surface, writer, header, Inventory::BotGrants)
+    }
+
+    pub(crate) fn bot_grants_now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = self.bot_grants_clock.get() {
+            return clock();
+        }
+        crate::callosum_fleet::now_ms()
     }
 
     fn open_inventory(
@@ -370,6 +392,7 @@ impl Subscription {
         let mut last = None;
         let mut seq = 0u64;
         loop {
+            let mut next_expiry_ms = None;
             // Cancellation wins over a ready snapshot/send. Dropping a blocking
             // worker cannot stop SQLite, but it can prevent publishing its result.
             let stopped = &mut self.stopped;
@@ -389,13 +412,13 @@ impl Subscription {
                     }
                     let snapshot = snapshot(snapshots, move || match inventory {
                         Inventory::Scoped { caller, params } => surface.watch_scoped(&caller, &params)
-                            .map(|(view, keys)| (json!({"view":view, "keys":keys}), None)),
+                            .map(|(view, keys)| (json!({"view":view, "keys":keys}), None, None)),
                         Inventory::Connectors(_) => crate::connectors::list(surface.store()).and_then(|reply| {
-                            reply["version"].as_str().map(|version| (json!({"version":version}), None)).ok_or(ReadError::StoreError)
+                            reply["version"].as_str().map(|version| (json!({"version":version}), None, None)).ok_or(ReadError::StoreError)
                         }),
                         Inventory::Manifest => {
                             let reply = crate::manifest::watch_snapshot(surface.store());
-                            if reply["error"]["code"] == "store_error" { Err(ReadError::StoreError) } else { Ok((reply, None)) }
+                            if reply["error"]["code"] == "store_error" { Err(ReadError::StoreError) } else { Ok((reply, None, None)) }
                         }
                         Inventory::Policy => {
                             let (reply, rollout) = crate::manifest::policy_watch_snapshot(surface.store());
@@ -411,12 +434,16 @@ impl Subscription {
                             if reply["error"]["code"] == "store_error" {
                                 Err(ReadError::StoreError)
                             } else {
-                                Ok((reply, rollout))
+                                Ok((reply, rollout, None))
                             }
                         }
+                        Inventory::BotGrants => crate::manifest::bot_grants_snapshot(&surface).map(|view| {
+                            (json!({"mode": view.mode, "generation": view.generation}), None, view.next_expiry_ms)
+                        }),
                     }).await;
                     match snapshot {
-                        Ok((values, rollout)) => {
+                        Ok((values, rollout, expiry)) => {
+                            next_expiry_ms = expiry;
                             if values.get("error").is_some() {
                                 let body = serde_json::to_vec(&wrap_result(values)).map_err(ModuleError::Json)?;
                                 emit(&writer, header, FrameType::Response, body).await?;
@@ -454,6 +481,7 @@ impl Subscription {
                 biased;
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
+                _ = wait_for_expiry(next_expiry_ms, &self.surface.watches) => {}
             }
             tokio::select! {
                 biased;
@@ -526,6 +554,15 @@ impl Subscription {
                 emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await
             }
         }
+    }
+}
+
+async fn wait_for_expiry(expiry_ms: Option<u64>, watches: &WatchHub) {
+    if let Some(expiry_ms) = expiry_ms {
+        let remaining = expiry_ms.saturating_sub(watches.bot_grants_now());
+        tokio::time::sleep(Duration::from_millis(remaining)).await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 

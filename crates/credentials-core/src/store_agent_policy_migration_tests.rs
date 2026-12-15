@@ -1200,6 +1200,7 @@ fn migration_70_pins_state_columns_and_rejects_impossible_writes() {
             ("agent_policy_migration_refusals", "grant_id record_digest code reason refused_at_ms"),
             ("agent_policy_migration_withdrawals", "grant_id card_id drop_after_ms"),
             ("bot_grant_proposals", "proposal_id agent_id app_id app_slug repo grant_id record_bytes payload_bytes deliver_until_ms filing last_attempt_ms card_id card_state state"),
+            ("bot_grants_view", "singleton generation digest dirty"),
             ("grant_card_tombstones", "card_id seen_at_ms"),
         ] {
             let actual = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
@@ -1207,7 +1208,7 @@ fn migration_70_pins_state_columns_and_rejects_impossible_writes() {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             assert_eq!(actual.join(" "), columns);
             let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))?;
-            assert_eq!(count, 0, "{table}");
+            assert_eq!(count, i64::from(table == "bot_grants_view"), "{table}");
         }
         const INSERT: &str = "INSERT INTO agent_policy_migration
             (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,

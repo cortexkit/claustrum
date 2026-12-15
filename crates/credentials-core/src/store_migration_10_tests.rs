@@ -1548,6 +1548,12 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
 fn remove_fleet_record_additions(tables: &mut TableRows) {
+    use rusqlite::types::Value::{Integer, Null};
+
+    assert_eq!(
+        tables.remove("bot_grants_view"),
+        Some(vec![vec![Integer(1), Integer(0), Null, Integer(0)]])
+    );
     for table in [
         "agent_policy_migration",
         "agent_policy_migration_bots",

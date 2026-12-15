@@ -663,6 +663,16 @@ impl FleetGrantFixture {
         let (_, bytes) = fixtures::device_grant(input, GRANT_FLEET, 10, 100, &self.key);
         self.deliver(rig, &bytes).await;
     }
+
+    async fn allow_repo(&self, rig: &Rig, id: &str, repo: &str, expires_at_ms: Option<i64>) {
+        let mut input = fixtures::grant_input(id.repeat(16), GRANT_MACHINE);
+        input.expires_at_ms = expires_at_ms;
+        let resource = input.rows[0].resource.as_mut().unwrap();
+        resource.key = format!("github:{repo}");
+        resource.label = repo.into();
+        let (_, bytes) = fixtures::device_grant(input, GRANT_FLEET, 10, 100, &self.key);
+        self.deliver(rig, &bytes).await;
+    }
 }
 
 async fn setup_grants() -> (Rig, Arc<Github>, FleetGrantFixture) {
@@ -686,6 +696,216 @@ fn pause_grants(rig: &Rig) {
             [GRANT_FLEET],
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
+    use credentials_core::store::{BotGrantProposalOutcome, GhManifestProposalInput};
+
+    let (mut rig, github, _) = setup_for_agent(vec!["org/s".into()], "agent_example_a");
+    let fleet = FleetGrantFixture::new(&rig);
+    rig.store
+        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
+        .unwrap();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let BotGrantProposalOutcome::Pending(proposal) = rig
+        .store
+        .propose_bot_grant(
+            &GhManifestProposalInput {
+                agent_id: "agent_example_a".into(),
+                app_id: 20418,
+                app_slug: "plex-alfonso".into(),
+                repo: "Org/R".into(),
+                installation_permissions: BTreeMap::new(),
+            },
+            Some(GRANT_MACHINE),
+            || true,
+            || 10,
+        )
+        .unwrap()
+    else {
+        panic!("expected a grants-mode proposal")
+    };
+    let filing = rig
+        .store
+        .claim_bot_grant_filing(&proposal.grant_id, || 11)
+        .unwrap()
+        .unwrap();
+    let signed =
+        fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
+    fleet.deliver(&rig, &signed).await;
+    pause_grants(&rig);
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        json!({"mode":"grants", "generation":2, "bindings":[
+            {"service":"github", "agent":"agent_example_a", "identity":APP, "resources":["org/r"]}
+        ]})
+    );
+
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+    let mut request = params_with_action();
+    request.as_object_mut().unwrap().remove("policy_version");
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_TOKEN, request.clone()).await,
+        grants_refusal("grant_paused", "transient")
+    );
+    rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap();
+    let minted = rig.call("plexus", OP_POLICY_TOKEN, request).await;
+    assert_eq!(minted["mode"], "grants");
+    assert_eq!(minted["token"], "fixture-token-1");
+    github.counts(1, 1);
+    assert_eq!(
+        github.posts.lock().unwrap()[0]["repositories"],
+        json!(["r"])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn bot_grants_watch_wakes_at_expiry_only_noticing_loss_of_last_cover() {
+    let mut rig = Rig::new();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    let fleet = FleetGrantFixture::new(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    fleet.allow_repo(&rig, "01", "org/r", Some(1_020)).await;
+    fleet.allow_repo(&rig, "02", "org/r", Some(2_020)).await;
+
+    let start = tokio::time::Instant::now();
+    assert!(rig
+        .surface
+        .watches
+        .bot_grants_clock
+        .set(Box::new(move || {
+            20 + u64::try_from(start.elapsed().as_millis()).unwrap()
+        }))
+        .is_ok());
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    let mut completed = rig.surface.watches.completed.subscribe();
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
+        .await;
+    let initial = rig.notice(1, 41, 1).await;
+    assert_eq!(
+        initial,
+        json!({"kind":"changed", "epoch":initial["epoch"], "seq":1, "mode":"grants", "generation":2})
+    );
+    wait_count(&mut completed, 1).await;
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    wait_count(&mut completed, 2).await;
+    assert!(
+        rig.rx.try_recv().is_err(),
+        "one unexpired grant still covers the repository"
+    );
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await["generation"],
+        2
+    );
+
+    let changed = tokio::time::timeout(Duration::from_secs(5), rig.notice(1, 41, 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        changed,
+        json!({"kind":"changed", "epoch":initial["epoch"], "seq":2, "mode":"grants", "generation":3})
+    );
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        json!({"mode":"grants", "generation":3, "bindings":[]})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn bot_grants_generation_counts_apply_and_revoke_with_or_without_a_watch() {
+    let mut rig = Rig::new();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    let fleet = FleetGrantFixture::new(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let baseline = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        baseline,
+        json!({"mode":"grants", "generation":1, "bindings":[]})
+    );
+
+    let apply_and_revoke = async |rig: &Rig, suffix: &str, revoke: &str| {
+        fleet.allow_repo(rig, suffix, "org/r", None).await;
+        let revoke = fixtures::device_revoke(
+            revoke.repeat(16),
+            GRANT_FLEET,
+            suffix.repeat(16),
+            20,
+            &fleet.key,
+        );
+        fleet.deliver(rig, &revoke).await;
+    };
+    apply_and_revoke(&rig, "11", "12").await;
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        json!({"mode":"grants", "generation":3, "bindings":[]})
+    );
+
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
+        .await;
+    let first = rig.notice(1, 41, 1).await;
+    assert_eq!(first["generation"], 3);
+    apply_and_revoke(&rig, "13", "14").await;
+    let next = tokio::time::timeout(Duration::from_secs(5), rig.notice(1, 41, 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        next,
+        json!({"kind":"changed", "epoch":first["epoch"], "seq":2, "mode":"grants", "generation":5})
+    );
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        json!({"mode":"grants", "generation":5, "bindings":[]})
+    );
+}
+
+#[tokio::test]
+async fn bot_grants_active_persists_expiry_without_a_watch() {
+    let mut rig = Rig::new();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    let fleet = FleetGrantFixture::new(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    fleet.allow_repo(&rig, "01", "org/r", Some(80)).await;
+    let clock = Arc::new(AtomicUsize::new(79));
+    let read_clock = Arc::clone(&clock);
+    assert!(rig
+        .surface
+        .watches
+        .bot_grants_clock
+        .set(Box::new(move || read_clock.load(Ordering::SeqCst) as u64))
+        .is_ok());
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        json!({"mode":"grants", "generation":2, "bindings":[
+            {"service":"github", "agent":"agent_example_a", "identity":APP, "resources":["org/r"]}
+        ]})
+    );
+    clock.store(80, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(
+            rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+            json!({"mode":"grants", "generation":3, "bindings":[]})
+        );
+    }
+    let (generation, digest, dirty): (i64, String, bool) = Connection::open(&rig.path)
+        .unwrap()
+        .query_row(
+            "SELECT generation, digest, dirty FROM bot_grants_view",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (generation, digest, dirty),
+        (3, policy_sha256(b"[]"), false)
+    );
 }
 
 #[tokio::test]

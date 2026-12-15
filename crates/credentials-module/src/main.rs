@@ -222,6 +222,8 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("manifest.active_status", "Show the active bot command list"),
     ("policy.active", "Show bot GitHub permissions"),
     ("policy.watch", "Watch bot GitHub permissions"),
+    ("bot_grants.active", "Show bot GitHub repository access"),
+    ("bot_grants.watch", "Watch bot GitHub repository access"),
     ("credential.policy_token", "Create a GitHub access token"),
     (
         "credential.installation_repositories",
@@ -1944,7 +1946,9 @@ async fn handle_frame(
                     request.method == OP_WATCH_SCOPED
                         || (matches!(
                             request.method.as_str(),
-                            manifest::OP_WATCH | manifest::OP_POLICY_WATCH
+                            manifest::OP_WATCH
+                                | manifest::OP_POLICY_WATCH
+                                | manifest::OP_BOT_GRANTS_WATCH
                         ) && manifest::admitted(&request.method, principal.as_ref())
                             && request.params.as_object().is_some_and(|p| p.is_empty()))
                 }) {
@@ -4264,6 +4268,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         ("connectors.watch".to_owned(), OperationDelivery::WATCH),
         (manifest::OP_WATCH.to_owned(), OperationDelivery::WATCH),
         (manifest::OP_POLICY_WATCH.to_owned(), OperationDelivery::WATCH),
+        (manifest::OP_BOT_GRANTS_WATCH.to_owned(), OperationDelivery::WATCH),
         (federation::ingress::OP_MANIFEST_WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
     // `provenance` carries the ONE fact this build actually knows about itself.
@@ -4450,6 +4455,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "manifest.active_status".into(), description: Some("Show whether every computer uses the expected signed command list.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for agents' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: manifest::OP_BOT_GRANTS_ACTIVE.into(), description: Some("Show the GitHub repository grants for agents' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: manifest::OP_BOT_GRANTS_WATCH.into(), description: Some("Follow changes to the GitHub repository grants for agents' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
@@ -5175,6 +5182,8 @@ mod tests {
             "manifest.active_status",
             "policy.active",
             "policy.watch",
+            manifest::OP_BOT_GRANTS_ACTIVE,
+            manifest::OP_BOT_GRANTS_WATCH,
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
             broker_action::OP_REQUEST_ACTION,
@@ -5207,6 +5216,8 @@ mod tests {
                     | "manifest.active_status"
                     | "policy.active"
                     | "policy.watch"
+                    | manifest::OP_BOT_GRANTS_ACTIVE
+                    | manifest::OP_BOT_GRANTS_WATCH
                     | policy_token::OP_POLICY_TOKEN
                     | policy_token::OP_INSTALLATION_REPOSITORIES
                     | "federation.manifest_latest"
@@ -5227,6 +5238,13 @@ mod tests {
             Some(&OperationDelivery::WATCH)
         );
         assert!(!m.operation_delivery.contains_key("policy.active"));
+        assert_eq!(
+            m.operation_delivery.get(manifest::OP_BOT_GRANTS_WATCH),
+            Some(&OperationDelivery::WATCH)
+        );
+        assert!(!m
+            .operation_delivery
+            .contains_key(manifest::OP_BOT_GRANTS_ACTIVE));
         for name in [
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
@@ -5336,6 +5354,8 @@ mod tests {
             ("manifest.active_status", "Show the active bot command list"),
             ("policy.active", "Show bot GitHub permissions"),
             ("policy.watch", "Watch bot GitHub permissions"),
+            ("bot_grants.active", "Show bot GitHub repository access"),
+            ("bot_grants.watch", "Watch bot GitHub repository access"),
             ("credential.policy_token", "Create a GitHub access token"),
             (
                 "credential.installation_repositories",

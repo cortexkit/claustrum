@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use credentials_core::store::{AgentPolicyRollout, EncryptedStore, SecretHomeRole};
+use credentials_core::store::{
+    AgentPolicyRollout, BotGrantsSnapshot, EncryptedStore, SecretHomeRole, StoreOpError,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame, FrameType, Principal};
@@ -21,6 +23,8 @@ pub(crate) const OP_REPORT_ACTIVE: &str = "manifest.report_active";
 pub(crate) const OP_ACTIVE_STATUS: &str = "manifest.active_status";
 pub(crate) const OP_POLICY_ACTIVE: &str = "policy.active";
 pub(crate) const OP_POLICY_WATCH: &str = "policy.watch";
+pub(crate) const OP_BOT_GRANTS_ACTIVE: &str = "bot_grants.active";
+pub(crate) const OP_BOT_GRANTS_WATCH: &str = "bot_grants.watch";
 
 pub(crate) fn is_op(method: &str) -> bool {
     matches!(
@@ -31,6 +35,8 @@ pub(crate) fn is_op(method: &str) -> bool {
             | OP_ACTIVE_STATUS
             | OP_POLICY_ACTIVE
             | OP_POLICY_WATCH
+            | OP_BOT_GRANTS_ACTIVE
+            | OP_BOT_GRANTS_WATCH
             | OP_POLICY_TOKEN
             | OP_INSTALLATION_REPOSITORIES
     )
@@ -40,7 +46,7 @@ pub(crate) fn admitted(method: &str, principal: Option<&Principal>) -> bool {
     matches!(principal, Some(Principal::Reserved { module_id }) if match method {
         OP_LATEST | OP_REPORT_ACTIVE => module_id == "aft",
         OP_WATCH | OP_POLICY_ACTIVE | OP_POLICY_WATCH | OP_POLICY_TOKEN | OP_INSTALLATION_REPOSITORIES => module_id == "aft" || module_id == "plexus",
-        OP_ACTIVE_STATUS => module_id == "plexus",
+        OP_ACTIVE_STATUS | OP_BOT_GRANTS_ACTIVE | OP_BOT_GRANTS_WATCH => module_id == "plexus",
         _ => false,
     })
 }
@@ -127,6 +133,18 @@ pub(crate) fn policy_watch_snapshot(store: &EncryptedStore) -> (Value, Option<Ag
     (reply, state.rollout)
 }
 
+pub(crate) fn bot_grants_snapshot(
+    surface: &ReadSurface,
+) -> Result<BotGrantsSnapshot, crate::read_surface::ReadError> {
+    surface
+        .store()
+        .bot_grants_snapshot(|| surface.watches.bot_grants_now())
+        .map_err(|error| match error {
+            StoreOpError::NotFound => crate::read_surface::ReadError::NotFound,
+            _ => crate::read_surface::ReadError::StoreError,
+        })
+}
+
 pub(crate) async fn serve(
     header: EnvelopeHeader,
     writer: &mpsc::Sender<Frame>,
@@ -190,15 +208,21 @@ pub(crate) async fn serve(
         )
         .await;
     }
-    if matches!(method, OP_WATCH | OP_POLICY_WATCH) {
-        let opened = if method == OP_POLICY_WATCH {
-            surface
+    if matches!(method, OP_WATCH | OP_POLICY_WATCH | OP_BOT_GRANTS_WATCH) {
+        let opened = match method {
+            OP_POLICY_WATCH => {
+                surface
+                    .watches
+                    .open_policy(Arc::clone(surface), writer.clone(), header)
+            }
+            OP_BOT_GRANTS_WATCH => {
+                surface
+                    .watches
+                    .open_bot_grants(Arc::clone(surface), writer.clone(), header)
+            }
+            _ => surface
                 .watches
-                .open_policy(Arc::clone(surface), writer.clone(), header)
-        } else {
-            surface
-                .watches
-                .open_manifest(Arc::clone(surface), writer.clone(), header)
+                .open_manifest(Arc::clone(surface), writer.clone(), header),
         };
         if !opened {
             let writer = writer.clone();
@@ -238,11 +262,19 @@ pub(crate) async fn serve(
             };
         }
     }
-    let store = Arc::clone(surface.store());
+    let surface = Arc::clone(surface);
     let method = method.to_owned();
     let reply = tokio::task::spawn_blocking(move || {
+        if method == OP_BOT_GRANTS_ACTIVE {
+            return match bot_grants_snapshot(&surface) {
+                Ok(view) => json!(view),
+                Err(crate::read_surface::ReadError::NotFound) => refusal("not_found", "permanent"),
+                Err(_) => refusal("store_error", "transient"),
+            };
+        }
+        let store = surface.store();
         if method == OP_POLICY_ACTIVE {
-            return policy_active_snapshot(&store);
+            return policy_active_snapshot(store);
         }
         if let Some(reply) = role_refusal(store.secret_home_role(), &method) {
             return reply;
@@ -260,7 +292,7 @@ pub(crate) async fn serve(
             },
             OP_REPORT_ACTIVE => match store.federation_self_member() {
                 Ok(Some(member)) => {
-                    record_own_manifest_active_report(&store, &member, &report.unwrap())
+                    record_own_manifest_active_report(store, &member, &report.unwrap())
                 }
                 Ok(None) => refusal("secret_setup_incomplete", "permanent"),
                 Err(_) => refusal("store_error", "transient"),

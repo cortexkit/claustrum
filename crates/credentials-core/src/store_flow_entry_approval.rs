@@ -1,7 +1,7 @@
-//! Entry approval requests and their single-approval transaction.
+//! Entry approval requests and their grant validation and commit.
 use super::{desktop::summary, phone, *};
 use crate::agent_secret::{
-    credential_flow_approval_statement, ApprovalEnvelope, CredentialFlowUse,
+    credential_flow_approval_statement, ApprovalEnvelope, ApprovalItem, CredentialFlowUse,
     FlowCredentialSelector, FlowIdentity, SecretError, SecretFlowApproval, UseTarget,
     FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS,
 };
@@ -356,18 +356,22 @@ fn approval_required(id: &str, statement: &[u8], expiry: i64) -> Value {
     json!({"status":"approval_required","request_id":id,"statement_b64url":URL_SAFE_NO_PAD.encode(statement),"expires_at_ms":expiry})
 }
 
-pub(super) fn has_single_entry_request(
-    conn: &Connection,
-    envelope: &ApprovalEnvelope,
-) -> rusqlite::Result<bool> {
-    let [item] = envelope.items.as_slice() else {
-        return Ok(false);
-    };
+pub(super) fn has_entry_request(conn: &Connection, item: &ApprovalItem) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM flow_entry_requests WHERE request_id=?1)",
         [&item.request_id],
         |r| r.get(0),
     )
+}
+
+pub(super) fn has_single_entry_request(
+    conn: &Connection,
+    envelope: &ApprovalEnvelope,
+) -> rusqlite::Result<bool> {
+    match envelope.items.as_slice() {
+        [item] => has_entry_request(conn, item),
+        _ => Ok(false),
+    }
 }
 
 struct PendingEntry {
@@ -501,15 +505,13 @@ impl EncryptedStore {
     pub(super) fn check_entry_approval<'a>(
         &self,
         conn: &Connection,
-        envelope: &'a ApprovalEnvelope,
+        envelope: &ApprovalEnvelope,
+        item: &'a ApprovalItem,
         member: Option<&str>,
         catalog: ProviderCatalog<'_>,
         now: i64,
     ) -> EntryResult<CheckedEntryApproval<'a>> {
         let invalid = || EntryFlowError::from(SecretError::ApprovalInvalid);
-        let [item] = envelope.items.as_slice() else {
-            return Ok(Err(invalid()));
-        };
         let Some(p) = PendingEntry::read(conn, &item.request_id)? else {
             return Ok(Err(invalid()));
         };

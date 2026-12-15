@@ -1,5 +1,8 @@
 //! Records paired desktop answers from the real route with a scripted Callosum roster.
 
+#[path = "../vectors/vault-app-approval-vectors-v2.1/record.rs"]
+mod flow_entries;
+
 use super::*;
 use crate::{
     manifest_propose::tests::manifest_binding_vectors,

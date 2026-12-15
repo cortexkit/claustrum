@@ -1,5 +1,5 @@
 use super::desktop::{DesktopPreview, DesktopSecretItem};
-use super::entry_approval::has_single_entry_request;
+use super::entry_approval::{has_entry_request, has_single_entry_request};
 use super::*;
 use crate::agent_secret::{
     ApprovalEnvelope, ApprovalItem, SecretError, SecretScope,
@@ -234,12 +234,15 @@ impl EncryptedStore {
             Err(_) => None,
         };
         let hash = phone::hex(&payload_hash(bytes));
-        let entry = !delete && has_single_entry_request(tx, &envelope)?;
+        let single_entry = !delete && has_single_entry_request(tx, &envelope)?;
+        let paired_batch = !delete
+            && envelope.items.len() > 1
+            && matches!(authority, super::desktop::ApprovalAuthority::Paired { .. });
         // An exact resend answers with the first reply: its requests are consumed,
         // so re-running the items would hide grants that already exist. The phone
         // signature, or the separately gated development admission, was checked
         // before consulting replies. Replies retain the envelope's fingerprint.
-        if !entry {
+        if !single_entry {
             tx.execute(
                 "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
                 [now],
@@ -254,55 +257,66 @@ impl EncryptedStore {
         }
         let actor = authority.actor(fingerprint, false);
         let mut results = Vec::with_capacity(envelope.items.len());
-        if entry {
-            let item = &envelope.items[0];
-            match self.check_entry_approval(
+        for item in &envelope.items {
+            if single_entry || (paired_batch && has_entry_request(tx, item)?) {
+                match self.check_entry_approval(
+                    tx,
+                    &envelope,
+                    item,
+                    member.as_deref(),
+                    PROVIDER_CATALOG,
+                    now,
+                )? {
+                    Ok(checked) => {
+                        checked.apply(tx, &self.audit_key, &hash, &actor, card_ref, now)?;
+                        results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
+                    }
+                    Err(error) => {
+                        // Keep the existing whole-reply domain errors for a single entry.
+                        if single_entry
+                            && error != EntryFlowError::Secret(SecretError::ApprovalInvalid)
+                        {
+                            return Ok(Ok(error.body()));
+                        }
+                        let body = error.body();
+                        let code = body["error"]["code"]
+                            .as_str()
+                            .ok_or_else(|| rusqlite_err("missing flow entry refusal code"))?;
+                        results.push(
+                            json!({"request_id":item.request_id,"outcome":"refused","code":code}),
+                        );
+                    }
+                }
+                continue;
+            }
+            let local_item: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get(0))?;
+            if local_item && !phone::local_programs_enabled(tx) {
+                results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"secret_local_programs_disabled"}));
+                continue;
+            }
+            let accepted = self.secret_approval_item_tx(
                 tx,
+                ItemMode::Write(tx),
+                item,
                 &envelope,
                 member.as_deref(),
-                PROVIDER_CATALOG,
+                &hash,
+                &actor,
+                card_ref,
+                delete,
                 now,
-            )? {
-                Ok(checked) => {
-                    checked.apply(tx, &self.audit_key, &hash, &actor, card_ref, now)?;
-                    results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
-                }
-                Err(EntryFlowError::Secret(SecretError::ApprovalInvalid)) => {
-                    results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}));
-                }
-                Err(error) => return Ok(Ok(error.body())),
-            }
-        } else {
-            for item in &envelope.items {
-                let local_item: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get(0))?;
-                if local_item && !phone::local_programs_enabled(tx) {
-                    results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"secret_local_programs_disabled"}));
-                    continue;
-                }
-                let accepted = self.secret_approval_item_tx(
-                    tx,
-                    ItemMode::Write(tx),
-                    item,
-                    &envelope,
-                    member.as_deref(),
-                    &hash,
-                    &actor,
-                    card_ref,
-                    delete,
-                    now,
-                )?;
-                if accepted {
-                    results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
-                } else {
-                    results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}));
-                }
+            )?;
+            if accepted {
+                results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
+            } else {
+                results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}));
             }
         }
         let reply = json!({"results":results});
         // Stored for as long as the envelope's issue time stays inside the skew window,
         // which is the longest a resend of these bytes could still be applied.
         if in_window {
-            if entry {
+            if single_entry {
                 tx.execute(
                     "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
                     [now],
@@ -340,24 +354,28 @@ impl EncryptedStore {
                 return Ok(Ok(DesktopPreview::Replay(reply)));
             }
         }
-        if !delete && has_single_entry_request(conn, &envelope)? {
-            return Ok(Ok(
-                match self.check_entry_approval(
-                    conn,
-                    &envelope,
-                    Some(&member),
-                    PROVIDER_CATALOG,
-                    now,
-                )? {
-                    Ok(checked) => DesktopPreview::Summary(checked.summary()),
-                    Err(EntryFlowError::Secret(SecretError::ApprovalInvalid)) => {
-                        DesktopPreview::Reply(json!({
-                            "results":[{"request_id":envelope.items[0].request_id,"outcome":"refused","code":"approval_invalid"}]
-                        }))
-                    }
-                    Err(error) => DesktopPreview::Reply(error.body()),
-                },
-            ));
+        match envelope.items.as_slice() {
+            [item] if !delete && has_entry_request(conn, item)? => {
+                return Ok(Ok(
+                    match self.check_entry_approval(
+                        conn,
+                        &envelope,
+                        item,
+                        Some(&member),
+                        PROVIDER_CATALOG,
+                        now,
+                    )? {
+                        Ok(checked) => DesktopPreview::Summary(checked.summary()),
+                        Err(EntryFlowError::Secret(SecretError::ApprovalInvalid)) => {
+                            DesktopPreview::Reply(json!({
+                                "results":[{"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}]
+                            }))
+                        }
+                        Err(error) => DesktopPreview::Reply(error.body()),
+                    },
+                ));
+            }
+            _ => {}
         }
         let mut items = Vec::with_capacity(envelope.items.len());
         let mut refusals = Vec::with_capacity(envelope.items.len());

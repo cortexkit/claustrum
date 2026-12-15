@@ -346,6 +346,109 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
         .unwrap();
 }
 
+fn submit_paired(store: &EncryptedStore, envelope: &ApprovalEnvelope) -> Value {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    let signer = SigningKey::from_slice(&[0x76; 32]).unwrap();
+    let key = signer.verifying_key().to_encoded_point(false);
+    let bytes = envelope.canonical_bytes().unwrap();
+    let signature: Signature = signer.sign(&bytes);
+    store
+        .fenced_write(|tx| {
+            store.secret_approval_tx(
+                tx,
+                FP,
+                super::desktop::ApprovalAuthority::Paired {
+                    class: crate::federation::ApproverClass::App,
+                    public_key: key.as_bytes(),
+                    signature: signature.to_der().as_bytes(),
+                },
+                &bytes,
+                Some("install-card"),
+                false,
+                NOW,
+            )
+        })
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn paired_mixed_approval_refuses_the_conflict_and_grants_the_other_items() {
+    let (_root, store) = setup("paired-mixed-conflict");
+    let key = "openai";
+    let id = row(key).default_id;
+    let other = format!("{id}:other");
+    for (id, material) in [(id, b"fixture one"), (other.as_str(), b"fixture two")] {
+        store
+            .create(id, &record(CredentialKind::ApiKey, material))
+            .unwrap();
+    }
+    let cred = call(key, "/apps");
+    let first = request(&store, &cred, &EntryApprovalSelector::Credential(id.into()));
+    let conflict = request(&store, &cred, &EntryApprovalSelector::Credential(other));
+    let connect = request(
+        &store,
+        &call("anthropic", "/v1"),
+        &provider("anthropic", Some("new-key")),
+    );
+    put_agent_secret(&store, &cred);
+    let agent = store
+        .secret_request_flow_approval(&cred, || NOW)
+        .unwrap()
+        .reply;
+    let batch = envelope(
+        [&conflict, &agent, &connect]
+            .into_iter()
+            .map(entry_item)
+            .collect(),
+    );
+
+    assert_eq!(
+        submit_paired(&store, &envelope(vec![entry_item(&first)])),
+        json!({
+            "results":[{"request_id":first["request_id"],"outcome":"granted"}]
+        })
+    );
+    assert_eq!(
+        submit_paired(&store, &batch),
+        json!({"results":[
+            {"request_id":conflict["request_id"],"outcome":"refused","code":"grant_conflict"},
+            {"request_id":agent["request_id"],"outcome":"granted"},
+            {"request_id":connect["request_id"],"outcome":"granted"}
+        ]})
+    );
+    assert_eq!(store.store.with_conn(|conn| conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM secret_flow_grants), (SELECT COUNT(*) FROM flow_entry_grants), \
+          (SELECT credential_id FROM flow_entry_grants WHERE provider='openai')",
+        [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+    )).unwrap(), (1, 2, id.to_owned()));
+}
+
+#[test]
+fn paired_mixed_approval_exact_resend_replays_without_writes() {
+    let (_root, store) = setup("paired-mixed-replay");
+    let call = call("openai", "/apps");
+    put_agent_secret(&store, &call);
+    let agent = store
+        .secret_request_flow_approval(&call, || NOW)
+        .unwrap()
+        .reply;
+    let entry = request(&store, &call, &provider("openai", Some("new-key")));
+    let batch = envelope(vec![entry_item(&agent), entry_item(&entry)]);
+    let reply = submit_paired(&store, &batch);
+    assert_eq!(
+        reply,
+        json!({"results":[
+            {"request_id":agent["request_id"],"outcome":"granted"},
+            {"request_id":entry["request_id"],"outcome":"granted"}
+        ]})
+    );
+    let audit = store.read_audit(None).unwrap();
+    assert_eq!(submit_paired(&store, &batch), reply);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
 fn release_call(approval: &SecretFlowApproval, key: &str, path: &str) -> EntryFlowUse {
     EntryFlowUse {
         provider: key.into(),
@@ -886,6 +989,7 @@ fn flow_entry_approval_reuses_identity_and_refuses_catalog_drift_until_requested
                 .with_conn(|conn| store.check_entry_approval(
                     conn,
                     &envelope,
+                    &envelope.items[0],
                     Some(MEMBER),
                     catalog,
                     NOW
@@ -908,6 +1012,7 @@ fn flow_entry_approval_reuses_identity_and_refuses_catalog_drift_until_requested
         .with_conn(|conn| store.check_entry_approval(
             conn,
             &new_envelope,
+            &new_envelope.items[0],
             Some(MEMBER),
             drifted,
             NOW

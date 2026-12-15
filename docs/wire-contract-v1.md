@@ -3933,7 +3933,14 @@ malformed `card_ref`, 65 bytes included, is `invalid_params`.
 Reply `{results: [{request_id, outcome: "granted"} | {request_id, outcome: "refused",
 code}]}`, one entry per envelope item in envelope order. A local-program item is refused
 with `secret_local_programs_disabled` when `secret.local_programs` is off or unreadable.
-Other item refusals use `approval_invalid` and do not identify the failed check.
+Ordinary secret items otherwise use `approval_invalid` and do not identify the failed
+check. A paired desktop or phone can sign one `version` envelope containing `cred`,
+`connect`, and ordinary flow secret requests together. The vault checks and applies
+each item in envelope order in one transaction. In a multi-item envelope an entry
+refusal is reported on that item, with the entry error code (for example,
+`grant_conflict`, `credential_replaced`, or `approval_invalid`). It does not prevent
+other valid items from granting. A single entry still returns `approval_invalid`
+as an item refusal and other entry errors as a whole-reply `error`.
 
 <!-- golden:approve.result -->
 ```json
@@ -3947,10 +3954,10 @@ key registered under the current pairing) answers one `approval_invalid` result 
 instead of `results`.
 
 An exact resend is answered, not refused. The vault keeps each accepted envelope's reply,
-keyed by the SHA-256 of the envelope bytes and scoped to the phone that sent it, until
+keyed by the SHA-256 of the envelope bytes and scoped to the paired approver that sent it, until
 `issued_at_ms + 120000` — the same skew limit the envelope is checked against. A
-byte-identical envelope sent again by that phone in that window, signed again or not,
-gets its first `results` back and grants nothing a second time. So a phone whose reply was
+byte-identical envelope sent again by that approver in that window, signed again or not,
+gets its first `results` back and grants nothing a second time. So an approver whose reply was
 lost learns the outcome by resending the exact bytes. This is not a licence to re-sign:
 a different envelope naming an already-consumed request is refused `approval_invalid`, and
 so is an exact resend after the window, when it is handled as the ordinary duplicate-item
@@ -4341,7 +4348,10 @@ A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
 `use:{host,location,methods,path_prefix}` for the single requested host. The
 fingerprint is not signed. The approval envelope must name the request id and
 hash of those exact bytes. These two tags are reserved as flow ids only on
-selector-form requests.
+selector-form requests. A paired phone or desktop can include both statement
+types and ordinary flow secret statements in one signed `secret.approve` envelope.
+A refusal in a multi-item envelope uses the entry's error code in the item's
+result and does not stop approval of other valid items.
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when agent secrets live on another member. Approval checks

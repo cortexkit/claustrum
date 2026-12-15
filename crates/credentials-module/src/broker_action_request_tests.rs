@@ -697,6 +697,31 @@ async fn broker_action_token_shape_and_no_approval_precedence() {
 }
 
 #[tokio::test]
+async fn policy_token_grants_refuses_an_approved_once_proof_without_spending_it() {
+    let (mut rig, github, _) = setup_actions();
+    let _clock = token_gate_clock(&rig);
+    let approved = mint_at(&rig, NOW).unwrap();
+    approve_for_issue(&rig, &approved);
+    let request = issue_params(&approved);
+
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+        grants_refusal("once_approval_unavailable", "permanent")
+    );
+    assert_eq!(issued_legs(&rig, &approved), 0);
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    let minted = rig.call("aft", OP_POLICY_TOKEN, request).await;
+    assert_eq!(minted["token"], "fixture-token-1");
+    assert_eq!(minted["mode"], "policy");
+    assert_eq!(issued_legs(&rig, &approved), 1);
+    github.counts(1, 1);
+}
+
+#[tokio::test]
 async fn broker_action_token_releases_only_the_next_approved_leg_and_audits_it() {
     let (mut rig, github, _) = setup_actions();
     let clock = token_gate_clock(&rig);

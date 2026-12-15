@@ -111,6 +111,8 @@ impl From<PolicyTokenError> for Refusal {
             // Only prepare can produce this; its caller sends a transport error.
             InvalidParams => Self::permanent("invalid_params"),
             ActionDigestUnsupported => Self::permanent("action_digest_unsupported"),
+            OnceApprovalUnavailable => Self::permanent("once_approval_unavailable"),
+            ActionRequired => Self::permanent("action_required"),
             VersionNotActive => Self::permanent("policy_version_not_active"),
             ApprovalRequired => Self::permanent("approval_required"),
             ApprovalInvalid => Self::permanent("approval_invalid"),

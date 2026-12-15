@@ -194,6 +194,10 @@ fn policy_refusal(code: &str, class: &str) -> Value {
     result
 }
 
+fn grants_refusal(code: &str, class: &str) -> Value {
+    json!({"error":{"code":code,"class":class,"mode":"grants"}})
+}
+
 fn params_with_action() -> Value {
     params_with_published_action(
         include_bytes!("../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"),
@@ -544,17 +548,89 @@ async fn policy_token_bad_mode_read_has_no_mode_or_github_call() {
 }
 
 #[tokio::test]
-async fn policy_token_configured_grants_fails_closed_without_policy_fallback() {
+async fn policy_token_grants_ignores_policy_version() {
     let (mut rig, github, _) = setup();
     rig.store.set_authorization_mode_for_test("grants").unwrap();
+    for (mut request, expected) in [
+        (params(), grants_refusal("action_required", "permanent")),
+        (
+            params_with_action(),
+            grants_refusal("store_error", "transient"),
+        ),
+    ] {
+        request.as_object_mut().unwrap().remove("policy_version");
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+            expected
+        );
+        request["policy_version"] = json!(2);
+        assert_eq!(rig.call("aft", OP_POLICY_TOKEN, request).await, expected);
+    }
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_grants_preserves_common_check_order() {
+    let (mut rig, github, _) = setup();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let mut once = params_with_action();
+    once["approval_request_id"] = json!("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    once["request_sha256"] = json!("a".repeat(64));
+    let mut unsupported = once.clone();
+    unsupported["action_digest"] = json!("0".repeat(64));
+    let mut malformed_proof = unsupported.clone();
+    malformed_proof
+        .as_object_mut()
+        .unwrap()
+        .remove("request_sha256");
+
+    let not_found = refusal("not_found", "permanent");
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        json!({"error":{"code":"store_error","class":"transient","mode":"grants"}})
+        rig.call("plexus", OP_POLICY_TOKEN, malformed_proof.clone())
+            .await,
+        not_found
+    );
+    let mut wrong_service = malformed_proof.clone();
+    wrong_service["service"] = json!("other");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, wrong_service).await,
+        not_found
+    );
+
+    for (corr, field) in [(1, "action"), (2, "action_digest"), (3, "request_sha256")] {
+        let mut malformed = if field == "request_sha256" {
+            unsupported.clone()
+        } else {
+            once.clone()
+        };
+        malformed.as_object_mut().unwrap().remove(field);
+        rig.request(caller("aft"), OP_POLICY_TOKEN, malformed, 1, corr)
+            .await;
+        let response = frame(&mut rig).await;
+        assert_eq!(
+            (response.header.ty, response.header.corr),
+            (FrameType::Error, corr)
+        );
+        assert_eq!(body(&response)["code"], "invalid_params", "missing {field}");
+        assert!(body(&response).get("mode").is_none());
+    }
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, unsupported).await,
+        grants_refusal("action_digest_unsupported", "permanent")
     );
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
+        rig.call("aft", OP_POLICY_TOKEN, once).await,
+        grants_refusal("once_approval_unavailable", "permanent")
     );
+
+    use_remote_home(&rig);
+    rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, malformed_proof).await,
+        not_found
+    );
+    assert!(first_uses(&rig).is_empty());
     github.counts(0, 0);
 }
 

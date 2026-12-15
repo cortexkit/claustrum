@@ -123,6 +123,8 @@ pub enum PolicyTokenError {
     StoreError,
     InvalidParams,
     ActionDigestUnsupported,
+    OnceApprovalUnavailable,
+    ActionRequired,
     VersionNotActive,
     ApprovalRequired,
     ApprovalInvalid,
@@ -443,6 +445,101 @@ fn policy_token_mode_is_read_inside_both_transactions() {
 
 #[cfg(test)]
 #[test]
+fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let (_dir, store) = super::taxonomy_tests::rig("policy-token-grants-no-policy", 79);
+    let identity = "github_app:agent";
+    store.set_authorization_mode_for_test("grants").unwrap();
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "aft",
+            super::SelectorKind::Exact,
+            identity,
+            GrantOperation::PolicyToken,
+            crate::audit::AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&reads);
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name:
+                        table @ ("agent_policies"
+                        | "gh_manifests"
+                        | "gh_manifest_activations"
+                        | "broker_action_requests"),
+                    ..
+                } = context.action
+                {
+                    observed.lock().unwrap().push(table.to_owned());
+                }
+                Authorization::Allow
+            }))
+        })
+        .unwrap();
+
+    let vocabulary: Value = serde_json::from_slice(include_bytes!(
+        "../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"
+    ))
+    .unwrap();
+    let digest = vocabulary["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "comment")
+        .unwrap()["definition_digest"]
+        .clone();
+    let mut request: PolicyTokenRequest = serde_json::from_value(serde_json::json!({
+        "identity":identity,"service":"github","kind":"add_issue_comment","resource":"org/r"
+    }))
+    .unwrap();
+    POLICY_TOKEN_POLICY_PARSES.with(|count| count.set(0));
+    for (action, action_digest, proof, error) in [
+        (None, None, false, PolicyTokenError::ActionRequired),
+        (None, None, true, PolicyTokenError::OnceApprovalUnavailable),
+        (
+            Some("comment".into()),
+            Some("0".repeat(64).into()),
+            true,
+            PolicyTokenError::ActionDigestUnsupported,
+        ),
+        (
+            Some("comment".into()),
+            Some(digest),
+            false,
+            PolicyTokenError::StoreError,
+        ),
+    ] {
+        request.action = action;
+        request.action_digest = action_digest;
+        request.approval_request_id = proof.then(|| "01ARZ3NDEKTSV4RRFFQ69G5FAV".into());
+        request.request_sha256 = proof.then(|| "a".repeat(64).into());
+        for version in [None, Some(2)] {
+            request.policy_version = version;
+            assert_eq!(
+                store
+                    .prepare_policy_token("aft", Some(&request), || 1)
+                    .err(),
+                Some(PolicyTokenFailure::new(
+                    error,
+                    Some(AuthorizationMode::Grants)
+                ))
+            );
+        }
+    }
+    assert!(
+        reads.lock().unwrap().is_empty(),
+        "unexpected reads: {reads:?}"
+    );
+    assert_eq!(POLICY_TOKEN_POLICY_PARSES.with(|count| count.get()), 0);
+}
+
+#[cfg(test)]
+#[test]
 fn policy_token_binding_accepts_500_and_refuses_501() {
     let resources: Vec<_> = (0..501).map(|i| format!("org/r{i:03}")).collect();
     assert_eq!(
@@ -557,10 +654,15 @@ fn prepare(
     if let Err(error) = request.check_action() {
         return Ok(Err(error));
     }
-    match mode {
-        AuthorizationMode::Policy => {}
-        // A vault configured for grant-based authorization must not consult signed policy.
-        AuthorizationMode::Grants => return Ok(Err(Error::StoreError)),
+    if mode == AuthorizationMode::Grants {
+        if proof.is_some() {
+            return Ok(Err(Error::OnceApprovalUnavailable));
+        }
+        if request.action.is_none() {
+            return Ok(Err(Error::ActionRequired));
+        }
+        // A supported action alone cannot authorize a mint; an in-effect fleet grant is also required.
+        return Ok(Err(Error::StoreError));
     }
     let Some(policy_version) = request.policy_version else {
         return Ok(Err(Error::VersionNotActive));

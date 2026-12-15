@@ -331,7 +331,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `open` | `credential.open` with a KEM key; the row (without identity) in `list_scoped` | the token, `sign` |
 | `list` | the row in `list_scoped` WITH its identity (`account_id`, `person_id`, `org_id`, `email`, `org_name` where present) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
-| `policy_token` | `credential.policy_token` and `policy.request_action` limited by the signed policy, and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
+| `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by signed policy or fleet grants according to mode, `policy.request_action` limited by signed policy, and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
 
 An operator can add or revoke `policy_token` with `ck auth grant` or
@@ -6735,61 +6735,83 @@ with `SHA256SUMS`. They come from the real query handler. Regenerate with
 ### Policy-narrowed GitHub token
 
 `credential.policy_token` is a Query, not a watch. It takes a closed object
-`{identity, service, kind, resource, policy_version, action?, action_digest?, approval_request_id?, request_sha256?}`.
-The version is an integer; the other members are strings. `identity` is a
-credential ID, not a handle.
-`kind` names one request kind, not an action. Only `reserved:plexus` and
-`reserved:aft` may call it. It serves on Single and Home vaults only and is never
-relayed. Other callers and non-serving vaults receive `not_found`/`permanent`.
-The vault advertises action-pair support as `policy-token-action/v1` in its manifest.
+`{identity, service, kind, resource, policy_version?, action?, action_digest?, approval_request_id?, request_sha256?}`.
+`identity` is a credential ID, not a handle. `kind` names one request kind, not
+an action. `policy_version`, if present, must be a signed 64-bit integer;
+`null` and other types get transport `invalid_params`. The other members are strings.
+Only `reserved:plexus` and `reserved:aft` may call it; other callers get
+`not_found`/`permanent` before parameter decoding. The Query is never relayed.
+
+The vault advertises `policy-token-mode/v1` in its manifest. The vault selects
+the mode from its `authorization.mode` setting, not from the request. An absent
+setting means `policy`. An unknown mode or a failed mode read gives transient
+`store_error` and no GitHub call; the vault does not fall back to `policy`. No
+operation, CLI verb or environment variable sets the mode.
+
+The manifest also advertises action-pair support as `policy-token-action/v1`.
 `action` names an action ID in the published GitHub vocabulary;
 `action_digest` is the action's exact `definition_digest` string from that vocabulary.
-Clients may omit both fields. A valid pair does not change the reply or replace
-the signed policy's authorization.
 
-Before using the cache or making any GitHub request, the vault checks, in order:
+Before using the cache or making any GitHub request, the vault reads the mode
+in its preparation transaction, then applies these checks in both modes:
 
-1. The attested caller has a persisted exact `policy_token` grant on `identity`.
-   A `read` grant does not suffice, and `policy_token` does not grant `read`.
-2. `service` is `github`.
+1. The vault must serve as Single or Home; other roles get `not_found`/`permanent`.
+   A request that does not decode (including unknown fields) gets transport
+   `invalid_params` on a serving vault.
+2. The attested caller must have a persisted exact `policy_token` grant on
+   `identity` and `service` must be `github`. Otherwise the vault returns
+   `not_found`/`permanent`. A `read` grant does not suffice, and `policy_token`
+   does not grant `read`.
 3. If either approval member is present, both must be present: the 26-character
-   uppercase request ID (ULID) returned by `policy.request_action` and the leg's
-   digest of 64 lowercase hexadecimal digits. A missing partner or a malformed
-   value, including explicit `null`, gets transport `invalid_params`.
+   uppercase request ID (ULID) returned by
+   [`policy.request_action`](#request-broker-action-approval) and the digest of
+   the individual request (leg) being sent, as 64 lowercase hexadecimal digits.
+   A missing partner or a malformed value, including explicit `null`, gets
+   transport `invalid_params`.
 4. If either action member is present, both fields must be strings and present together,
    or the request gets transport `invalid_params`. The vault accepts every carried
    GitHub vocabulary version until it is explicitly withdrawn. The action and digest
    must match exactly in a carried version, and `kind` must belong to that same
    version's definition. A v1 digest does not cover pre-reads added in v1.1. Any
    mismatch gets `action_digest_unsupported`/`permanent`.
-5. With an approval pair, a kind with approval other than `once` in the active
-   policy version gets `invalid_params` without looking up the approval.
-   Otherwise, the approval request must exist, be approved and unexpired, and
-   belong to the minting module. Its policy version must still be active. Its
-   identity and the next unissued leg's kind, resource and digest must match the call.
+
+#### `policy` mode
+
+Both action fields may be omitted. A valid pair does not change the reply or
+replace the signed policy's authorization. If `policy_version` is absent, the
+vault returns `policy_version_not_active`/`permanent`, the same code as for an
+inactive version. With a supplied version, the policy checks continue in order:
+
+1. With an approval pair, a kind with approval other than `once` in the active
+   policy version gets transport `invalid_params` without looking up the
+   approval. Otherwise, the approval request must exist, be approved and
+   unexpired, and belong to the minting module. Its policy version must still
+   be active. Its identity and the next unissued leg's kind, resource and
+   digest must match the call.
    This call carries no `stamp` member: unlike `policy.request_action`, it
    names no daemon-attested agent and scope. The vault checked the agent when it
    minted the approval request, and it binds the issue to the minting module and
-   identity under the same policy.
-6. `policy_version` equals the ready policy version from `policy.active`. If the
+   identity under the same policy. Omit both approval members for a kind that
+   does not require approval.
+2. `policy_version` equals the ready policy version from `policy.active`. If the
    newest stored manifest or any currently reported manifest has no paired policy,
    minting refuses with `policy_version_not_active`, even with a ready pair.
-7. The ready policy, every distinct currently reported pair, and the newest stored
+3. The ready policy, every distinct currently reported pair, and the newest stored
    pair bind that service and App identity to the same agent.
-8. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
+4. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
    class other than `denied`. The permission map keeps only names that all pairs
    allow, at the lowest allowed level (`read`, `write`, `admin`); an empty map
    refuses with `policy_token_scope_unavailable`.
-9. `resource` exactly matches a canonical lowercase repository in every binding.
+5. `resource` exactly matches a canonical lowercase repository in every binding.
    Only `node_repository` may instead use `"binding"`. It selects the intersection
    of the bindings' repository sets, which must contain 1–500 repositories.
-10. The local App credential exists and is active, and any attested agent matches
-    the binding. A remote copy does not count.
-11. If any pair requires `approval: once` and neither approval member was supplied, the
-     vault returns `approval_required`. Proofs remain bound to the ready policy:
-     a newly gated kind cannot release a token until the ready policy also
-     requires approval. An approval from the ready pair still works if a newer
-     pair allows the same step without approval.
+6. The local App credential exists and is active, and any attested agent matches
+   the binding. A remote copy does not count.
+7. If any pair requires `approval: once` and neither approval member was supplied, the
+   vault returns `approval_required`. Proofs remain bound to the ready policy:
+   a newly gated kind cannot release a token until the ready policy also
+   requires approval. An approval from the ready pair still works if a newer
+   pair allows the same step without approval.
 
 An offline computer with a valid older report delays new bindings, not tokens
 for unchanged ones. A removal, move or App identity change stops issuing tokens
@@ -6798,11 +6820,47 @@ intermediate report that removed a repository still excludes it even if the
 newest pair adds it back. A manual manifest ceremony pauses token issuance if
 it stores a manifest without a policy; complete it with `ck auth policy sign`.
 
-Success is `{token, expires_at_ms, repositories, permissions}`. `token` is a
-GitHub installation bearer token, `expires_at_ms` is a Unix timestamp in
-milliseconds, `repositories` is the sorted lowercase selected set, and
-`permissions` is the intersection of the kind's `credential.github_permissions`
-maps, or the same map unchanged if all pairs agree. The vault
+#### `grants` mode
+
+The vault ignores `policy_version` whether omitted or supplied as an integer.
+It reads no signed policy, policy roots or policy versions, and a non-matching
+grant never falls back to signed policy.
+
+After the common checks (role, exact caller grant and service, pair shapes,
+then the carried vocabulary), the vault checks in order:
+
+1. A well-formed `approval_request_id` and `request_sha256` pair gets
+   `once_approval_unavailable`/`permanent`. Only `policy` mode uses these proofs.
+2. If both `action` and `action_digest` are absent, return
+   `action_required`/`permanent`.
+3. Check for an in-effect fleet grant. The vault takes the App id and holder
+   from the bot credential named by `identity`, not from the caller. A bot with
+   no recorded holder cannot match. It constructs the exact row key
+   `agent:<holder>|bot:github_app:<app id>|repository:github:<owner>/<name>`,
+   lowercasing `resource` for the repository part. A grant must cover that row
+   key and the requested action with the exact stored `definition_digest`.
+   The effective set considers only the current fleet and applies removals,
+   replacement, expiry, holder and vocabulary checks, and local removals.
+   Any one qualifying grant suffices even if another grant shares the row key.
+   A paused fleet has no in-effect grants: return `grant_paused`/`transient`
+   only if ignoring the pause alone would allow the request. Otherwise a
+   non-match returns `grant_not_in_effect`/`permanent`, even while paused.
+4. Check the scope. It contains exactly `[request.resource]` and the request
+   kind's `credential.github_permissions` from the release rule set used to
+   build the carried vocabulary. Other repositories or actions in the grant
+   cannot widen the scope. The App credential must still be usable. No GitHub
+   call occurs before these local checks pass. If the GitHub App permission
+   check finds a required permission missing, the vault returns
+   `policy_token_scope_unavailable`.
+
+#### Replies and token handoff
+
+Success is `{token, expires_at_ms, repositories, permissions, mode}`. `token`
+is a GitHub installation bearer token, `expires_at_ms` is a Unix timestamp in
+milliseconds, and `repositories` is the sorted lowercase selected set. In
+`policy` mode, `permissions` is the intersection of the kind's
+`credential.github_permissions` maps (the same map if all pairs agree). In
+`grants` mode it is the requested kind's release-rule permission map. The vault
 checks the exchange reply against the requested repositories and permissions;
 unrequested `metadata: read` is allowed and omitted from the returned map. The
 token does not enforce the kind's individual request matcher; the caller does.
@@ -6815,14 +6873,20 @@ version, sealed-record digest, repository set and permissions can share one mint
 and can reuse the result until five minutes before expiry.
 The shared mint has 30 seconds for installation discovery and token exchange
 together. It returns `github_unavailable` if the deadline passes.
-Before handing out any token, the vault rechecks its role, the accepted caller's
-exact grant, any approval for the prepared leg, the ready policy version, the
-current intersection of repository and permission scopes, the credential row and
-token expiry. A candidate whose scope no longer matches is not released. The
-token-release transaction records the caller's first use of the credential, the
-same scoped first-use row a
-`credential.get_scoped` read writes. For an approved leg it also advances the issue count
-and appends one `broker_action_issue` audit row with the leg digest. Cached
+No writer transaction is held during the GitHub call. Before handing out any
+token, the vault reads the mode again in a writer transaction (`handoff`). It
+rechecks its role, the caller's exact grant, authorization and scope under that
+mode, the credential row and token expiry. In `policy` mode this includes the
+ready version, the scope intersection and any approval for the prepared leg;
+in `grants` mode it repeats the fleet grant check. The handoff commit decides
+whether to release the token. A signed or local grant removal or a fleet pause
+that commits before handoff and makes the request ineligible prevents both
+release and caching of the candidate. A removal committed after handoff does
+not affect that reply. A candidate whose scope no longer matches is not
+released. The handoff records the caller's first use of the credential, the
+same scoped first-use row a `credential.get_scoped` read writes. For an
+approved leg it also advances the issue count and appends one
+`broker_action_issue` audit row with the leg digest. Cached
 tokens go through the same checks. No refusal spends a leg. The write
 fails if this vault process no longer holds the store's single-writer lock (the
 lease that keeps the daemon and an offline `ck auth` from writing at once).
@@ -6831,12 +6895,16 @@ the new row once; an unusable row or a failed authorization is not retried.
 
 | Class | Code | Meaning |
 |---|---|---|
-| `permanent` | `not_found` | Caller, role, grant, service, binding, kind, or resource refused |
+| `permanent` | `not_found` | Caller, role, caller grant, or service refused, or `policy` mode refused a binding, kind, or resource |
 | `permanent` | `action_digest_unsupported` | No carried vocabulary version has the action with that exact definition digest and the requested kind in its definition |
+| `permanent` | `once_approval_unavailable` | `grants` mode does not accept a well-formed once-approval proof |
+| `permanent` | `action_required` | `grants` mode requires both action fields, but neither was supplied |
+| `permanent` | `grant_not_in_effect` | No matching fleet grant would authorize this request, even ignoring pause |
+| `transient` | `grant_paused` | The current fleet is paused and a grant would otherwise authorize this request |
 | `permanent` | `approval_required` | An otherwise eligible local request names a `once` kind but carries no approval; request one with `policy.request_action` and have the person approve it on an approving device |
 | `permanent` | `approval_invalid` | No live approved request matches this caller, identity, and next leg; check the approval status and leg order, and file a new card if the approval expired or was spent |
 | `permanent` | `approval_policy_changed` | The approval's policy is no longer active; request a new approval under the active policy |
-| `permanent` | `policy_version_not_active` | No policy is ready, the supplied version is not ready, or a reported/newest manifest is unpaired |
+| `permanent` | `policy_version_not_active` | `policy` mode: no version was supplied, no policy is ready, the supplied version is not ready, or a reported/newest manifest is unpaired |
 | `permanent` | `not_installed` | No local App credential |
 | `auth_required` | `needs_reauth` | Credential needs reauthentication or is retired |
 | `permanent` | `corrupt` | Credential is corrupt or its material cannot be decoded |
@@ -6846,15 +6914,19 @@ the new row once; an unusable row or a failed authorization is not retried.
 | `permanent` | `policy_token_scope_unavailable` | Empty intersection, selected set exceeds the binding limit, the prepared scope no longer matches, or GitHub cannot issue the requested scope |
 | `permanent` | `policy_token_scope_mismatch` | The GitHub reply does not confirm the exact scope |
 | `transient` | `github_unavailable` | GitHub is unavailable, the reply is unusable or expired, or the row changed again |
-| `transient` | `store_error` | A store check or release commit failed |
+| `transient` | `store_error` | The mode could not be read or was unknown, or a later store check or release commit failed |
 
-Application refusals use only `{"error":{"code","class"}}`. For transport
-`invalid_params`, correct the request shape; omit both approval members for a
-kind that does not require approval. No refusal returns a token, the caller's
-action digest, or a provider response body. An unreadable credential is not
-quarantined by this method, and mint failures do not change its state.
+`mode` is `"policy"` or `"grants"`. It appears in `result` on success and in
+`result.error` alongside `code` and `class` on application refusals after a
+successful mode read. If preparation and handoff read different modes, the
+handoff mode decides the outcome and is the one reported. Every `not_found`
+omits `mode`, even after a successful read. Transport errors (including
+`invalid_params`) and a `store_error` from an unknown mode or failed mode read
+also omit it. No refusal returns a token, the caller's action digest, or a
+provider response body. An unreadable credential is not quarantined by this
+method, and mint failures do not change its state.
 
-For a `once` kind, mint the statement with
+In `policy` mode, for a `once` kind, mint the statement with
 [`policy.request_action`](#request-broker-action-approval) and file it as a
 broker action card in Cingulate. An approving device calls
 [`policy.approve_action`](#approve-a-broker-action) before recording its allow
@@ -6862,6 +6934,9 @@ in Cingulate. A Cingulate answer alone cannot release a token. If the vault
 refuses the token, do not send the request. For a multi-leg action that stopped
 partway through, any retry after fresh reads needs a new card for the unsent
 legs only.
+
+See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
+for mints and refusals in both modes.
 
 ### GitHub App installation repositories
 
@@ -7902,9 +7977,9 @@ removal; grants issued before the earlier removal still cannot be newly verified
 The vault declares `role_declarations["fleet-guard/v1"]` as
 `{"kinds":["fleet-revoke/v1","fleet-grant/v1"]}`. This list tells Connected
 Devices to route revokes and grants, not settings, to the guard. A grant result
-such as `applied` describes guard state only; it does not authorize credential
-issuance or use. `credential.policy_token` still authorizes from signed policy,
-not the guard's effective set.
+such as `applied` describes guard state; it does not by itself authorize
+credential issuance or use. In `policy` mode, `credential.policy_token` still
+authorizes from signed policy, not the guard's effective set.
 
 Only the local Connected Devices module (`reserved:callosum`) can call the
 guard methods below. Other callers, including federated members and epoch

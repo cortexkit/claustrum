@@ -233,6 +233,132 @@ async fn permissions_row_groups_grants_and_selects_latest_then_greatest_primary(
 const TOKEN_BOT: &str = "github_app:demo";
 const JOB_LOG: &str = "github.actions.job_log";
 
+fn named_groups(n: u8, ids: &[&str]) -> GrantInput {
+    let mut input = grant_input(n);
+    input.rows[0].actions.clear();
+    input.rows[0].groups = ids.iter().map(|id| group_tests::group(id)).collect();
+    input
+}
+
+fn members(group: &str) -> Vec<Action> {
+    let group = group_tests::group(group);
+    DEFAULT_GITHUB_VOCABULARY
+        .group_actions(&group.id, &group.digest)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn permissions_list_named_groups_only_when_all_their_exact_pairs_survive() {
+    const READ: &str = "github.group.read";
+    const CHANGE: &str = "github.group.change";
+    const SEND: &str = "github.group.send";
+
+    let f = Fixture::new();
+    f.store.set_authorization_mode_for_test("grants").unwrap();
+    let migrated = f.accept(named_groups(1, &[READ, CHANGE, SEND]), 20).await;
+    let read = f.list(None, 20);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0]["id"], ROW_ID);
+    assert_eq!(read[0]["scope_label"], "Read, Change, Send");
+    let send = members(SEND);
+    let (removed, still_allowed) = send.split_first().unwrap();
+    let removal = revoke(
+        2,
+        21,
+        vec![Cancel::Grant {
+            grant_id: migrated.id,
+            row_key: Some(ROW_KEY.into()),
+            action_id: Some(removed.id.clone()),
+        }],
+    );
+    assert_eq!(f.deliver(&removal, None, 21).await, applied());
+    let partial = f.list(None, 21);
+    let expected = std::iter::once("Read, Change")
+        .chain(still_allowed.iter().map(|action| action.label.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_eq!(partial[0]["id"], ROW_ID);
+    assert_eq!(partial[0]["scope_label"], expected);
+
+    let mut explicit = grant_input(3);
+    explicit.rows[0].actions = vec![removed.clone()];
+    let mut sibling = explicit.rows[0].clone();
+    let changes = members(CHANGE);
+    sibling.actions = changes.clone();
+    sibling.resource.as_mut().unwrap().key = "github:example-org/sibling".into();
+    sibling.resource.as_mut().unwrap().label = "example-org/sibling".into();
+    explicit.rows.push(sibling);
+    let covering = f.accept(explicit, 22).await;
+    let complete = f.list(None, 22);
+    assert_eq!(complete.len(), 2);
+    assert_eq!(complete[0]["id"], ROW_ID);
+    assert_eq!(complete[0]["scope_label"], "Read, Change, Send");
+    assert_eq!(complete[0]["fleet"]["grant_id"], covering.id);
+    assert_eq!(complete[1]["id"], SIBLING_ID);
+    assert_eq!(
+        complete[1]["scope_label"],
+        changes
+            .iter()
+            .map(|action| action.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+#[tokio::test]
+async fn group_only_grants_authorize_exact_pairs_at_prepare_and_handoff() {
+    let f = token_fixture();
+    let key = f.accept(named_groups(1, &["github.group.read"]), 20).await;
+    let request = token_request(JOB_LOG, &action(JOB_LOG, "v1.1"), "Example-Org/DEMO");
+    let plan = assert_token_allowed(&f, &request, 20);
+    let v1 = token_request(JOB_LOG, &action(JOB_LOG, "v1"), &request.resource);
+    let absent = token_request(
+        "add_issue_comment",
+        &action("comment", "v1.1"),
+        &request.resource,
+    );
+    for denied in [&v1, &absent] {
+        assert_token_refused(&f, denied, 20, PolicyTokenError::GrantNotInEffect);
+    }
+    let handoff = |now| {
+        f.store.handoff_policy_token(
+            "aft",
+            &request,
+            PolicyTokenCandidate {
+                record_key: &plan.record.key,
+                expires_at_ms: 100,
+                approval_leg: plan.approval_leg,
+                repositories: &plan.repositories,
+                permissions: &plan.permissions,
+            },
+            || now,
+        )
+    };
+    assert!(matches!(
+        handoff(20),
+        Ok((PolicyTokenHandoff::Released, AuthorizationMode::Grants))
+    ));
+
+    let removal = revoke(
+        2,
+        21,
+        vec![Cancel::Grant {
+            grant_id: key.id,
+            row_key: Some(ROW_KEY.into()),
+            action_id: Some(JOB_LOG.into()),
+        }],
+    );
+    assert_eq!(f.deliver(&removal, None, 21).await, applied());
+    assert_token_refused(&f, &request, 21, PolicyTokenError::GrantNotInEffect);
+    assert_eq!(
+        handoff(21).err(),
+        Some(PolicyTokenFailure {
+            error: PolicyTokenError::GrantNotInEffect,
+            mode: Some(AuthorizationMode::Grants),
+        })
+    );
+}
+
 fn token_fixture() -> Fixture {
     let f = Fixture::new();
     f.store.set_authorization_mode_for_test("grants").unwrap();

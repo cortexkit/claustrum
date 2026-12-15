@@ -197,7 +197,11 @@ impl FleetRecordGuard {
     ) -> Result<EffectiveSet, StoreOpError> {
         let run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                let held = tx.held_records()?;
+                let held = if tx.grants_mode()? {
+                    tx.held_in_delivery_order()?
+                } else {
+                    tx.held_records()?
+                };
                 if !loaded && !env.fleet.is_empty() {
                     for row in held.iter().filter(|row| {
                         row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet

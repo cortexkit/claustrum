@@ -173,27 +173,31 @@ impl PolicyTokenFailure {
 
 pub type PolicyTokenDecision<T> = Result<(T, AuthorizationMode), PolicyTokenFailure>;
 
-fn with_authorization_mode<T>(
-    tx: &Transaction<'_>,
-    observed: &mut Option<AuthorizationMode>,
-    decide: impl FnOnce(AuthorizationMode) -> rusqlite::Result<Result<T, PolicyTokenError>>,
-) -> rusqlite::Result<PolicyTokenDecision<T>> {
-    let value: Option<String> = tx
+pub(super) fn authorization_mode(conn: &Connection) -> rusqlite::Result<Option<AuthorizationMode>> {
+    let value: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE name = ?1",
             [AUTHORIZATION_MODE_SETTING],
             |row| row.get(0),
         )
         .optional()?;
-    let mode = match value.as_deref() {
-        None | Some("policy") => AuthorizationMode::Policy,
-        Some("grants") => AuthorizationMode::Grants,
-        Some(_) => {
-            return Ok(Err(PolicyTokenFailure::new(
-                PolicyTokenError::StoreError,
-                None,
-            )))
-        }
+    Ok(match value.as_deref() {
+        None | Some("policy") => Some(AuthorizationMode::Policy),
+        Some("grants") => Some(AuthorizationMode::Grants),
+        Some(_) => None,
+    })
+}
+
+fn with_authorization_mode<T>(
+    tx: &Transaction<'_>,
+    observed: &mut Option<AuthorizationMode>,
+    decide: impl FnOnce(AuthorizationMode) -> rusqlite::Result<Result<T, PolicyTokenError>>,
+) -> rusqlite::Result<PolicyTokenDecision<T>> {
+    let Some(mode) = authorization_mode(tx)? else {
+        return Ok(Err(PolicyTokenFailure::new(
+            PolicyTokenError::StoreError,
+            None,
+        )));
     };
     // Keep the observed mode even if a later statement or the commit fails.
     *observed = Some(mode);

@@ -89,6 +89,27 @@ pub(super) fn agent_holder(row: &GrantRow) -> Option<&str> {
     row.holder.get("agent_id")?.as_str()
 }
 
+pub(super) fn repository(row: &GrantRow) -> rusqlite::Result<&str> {
+    row.resource
+        .get("key")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+pub(super) fn holder_refusal(
+    tx: &FleetRecordTransaction<'_, '_>,
+    row: &GrantRow,
+) -> rusqlite::Result<Option<&'static str>> {
+    let id = app_id(subject(row)?).ok_or(rusqlite::Error::InvalidQuery)?;
+    let Some(agent) = tx.active_app_agent(id)? else {
+        return Ok(Some("subject_unknown"));
+    };
+    Ok(agent
+        .as_deref()
+        .is_none_or(|agent| agent_holder(row) != Some(agent))
+        .then_some("holder_not_bound"))
+}
+
 pub(super) fn replacements(grants: &[AcceptedGrant]) -> BTreeMap<&str, (u64, &str)> {
     let mut superseded_by = BTreeMap::new();
     for grant in grants {
@@ -307,16 +328,8 @@ pub(super) fn visit_effective_pairs(
         if grant.expires_at_ms.is_some_and(|end| now >= end) {
             return Ok(answer("expired"));
         }
-        let id = app_id(subject(row)?).ok_or(rusqlite::Error::InvalidQuery)?;
-        let Some(agent) = tx.active_app_agent(id)? else {
-            first_reason.get_or_insert("subject_unknown");
-            continue;
-        };
-        if agent
-            .as_deref()
-            .is_none_or(|agent| agent_holder(row) != Some(agent))
-        {
-            first_reason.get_or_insert("holder_not_bound");
+        if let Some(reason) = holder_refusal(tx, row)? {
+            first_reason.get_or_insert(reason);
             continue;
         }
         for action in actions {

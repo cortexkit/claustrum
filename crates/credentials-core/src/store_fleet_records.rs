@@ -303,6 +303,14 @@ impl FleetRecordTransaction<'_, '_> {
             .unwrap_or_default())
     }
 
+    pub(crate) fn grants_mode(&self) -> rusqlite::Result<bool> {
+        use super::policy_token::{authorization_mode, AuthorizationMode};
+        Ok(
+            authorization_mode(self.tx)?.ok_or(rusqlite::Error::InvalidQuery)?
+                == AuthorizationMode::Grants,
+        )
+    }
+
     pub(crate) fn fleet_is_paused(&self, fleet: &str) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)",
@@ -356,6 +364,20 @@ impl FleetRecordTransaction<'_, '_> {
         let mut stmt = self
             .tx
             .prepare(&format!("{HELD_SELECT} ORDER BY record_id, record_digest"))?;
+        let rows = stmt.query_map([], read_held)?;
+        rows.collect()
+    }
+
+    pub(crate) fn held_in_delivery_order(&self) -> rusqlite::Result<Vec<HeldRecord>> {
+        // The first retained container already records receipt order durably,
+        // including deliveries with the same clock reading.
+        let mut stmt = self.tx.prepare(&format!(
+            "{HELD_SELECT} WHERE phase = 'held' ORDER BY (\
+                SELECT MIN(c.delivery_order) FROM fleet_record_containers c \
+                WHERE c.record_id = fleet_held_records.record_id \
+                  AND c.record_digest = fleet_held_records.record_digest\
+             )"
+        ))?;
         let rows = stmt.query_map([], read_held)?;
         rows.collect()
     }

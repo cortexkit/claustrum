@@ -27,7 +27,7 @@ fn published_group(id: &str) -> &Value {
         .unwrap()
 }
 
-fn group(id: &str) -> Group {
+pub(super) fn group(id: &str) -> Group {
     let entry = published_group(id);
     Group {
         id: id.into(),
@@ -36,6 +36,7 @@ fn group(id: &str) -> Group {
         effect: match entry["effect"].as_str().unwrap() {
             "read" => Effect::Read,
             "change" => Effect::Change,
+            "send" => Effect::Send,
             other => panic!("unexpected effect: {other}"),
         },
     }
@@ -266,7 +267,7 @@ async fn accepted_groups_keep_replacements_during_vocabulary_withdrawal_and_rest
 
 type Pairs = BTreeSet<(String, String)>;
 
-fn effective_pairs(
+fn inventory_pairs(
     store: &EncryptedStore,
     vocabulary: &Vocabulary,
     target: &RecordKey,
@@ -274,34 +275,29 @@ fn effective_pairs(
 ) -> BTreeMap<String, Pairs> {
     store
         .with_fleet_record_transaction(|tx| {
-            let mut grants = tx.accepted_grants(FLEET)?;
-            assert!(grants
-                .iter_mut()
-                .all(|grant| effect::expand_groups(grant, vocabulary)));
-            let surviving = effect::surviving_actions(tx, FLEET, &grants, now)?;
-            let grant = grants.iter().find(|grant| &grant.key == target).unwrap();
-            let mut pairs: BTreeMap<_, Pairs> = BTreeMap::new();
-            effect::visit_effective_pairs(
-                tx,
-                vocabulary,
-                now,
-                grant,
-                &surviving,
-                |row, action| {
-                    let added = pairs
-                        .entry(row.row_key.clone())
-                        .or_default()
-                        .insert((action.id.clone(), action.definition_digest.clone()));
-                    assert!(added, "duplicate effective pair: {action:?}");
-                },
-            )?;
-            Ok(pairs)
+            Ok(
+                inventory::inventory_with_vocabulary(tx, FLEET, now, vocabulary)?
+                    .into_iter()
+                    .filter(|pair| &pair.key == target)
+                    .map(|pair| {
+                        let n = pair.row.actions.len();
+                        let actions: Pairs = pair
+                            .row
+                            .actions
+                            .into_iter()
+                            .map(|action| (action.id, action.definition_digest))
+                            .collect();
+                        assert_eq!(n, actions.len(), "duplicate inventory pair");
+                        (pair.row.row_key, actions)
+                    })
+                    .collect(),
+            )
         })
         .unwrap()
 }
 
 #[tokio::test]
-async fn effective_pairs_union_and_filter_by_exact_digest_and_row() {
+async fn inventory_pairs_union_and_filter_by_exact_digest_and_row() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
@@ -351,12 +347,12 @@ async fn effective_pairs_union_and_filter_by_exact_digest_and_row() {
     assert!(!expected_current.contains(&v1_pair));
     let mut expected = expected_current.clone();
     expected.insert(v1_pair);
-    let all = effective_pairs(&store, guard.vocabulary, &target, 10);
+    let all = inventory_pairs(&store, guard.vocabulary, &target, 10);
     assert_eq!(all.len(), 2);
     assert!(all.values().all(|pairs| pairs == &expected));
 
     let v1_2_only = Vocabulary::new(&[V1_2]);
-    let suspended = effective_pairs(&store, &v1_2_only, &target, 10);
+    let suspended = inventory_pairs(&store, &v1_2_only, &target, 10);
     assert_eq!(suspended.len(), 2);
     assert!(suspended.values().all(|pairs| pairs == &expected_current));
 
@@ -378,7 +374,7 @@ async fn effective_pairs_union_and_filter_by_exact_digest_and_row() {
             applied()
         );
     }
-    let after = effective_pairs(&store, guard.vocabulary, &target, 14);
+    let after = inventory_pairs(&store, guard.vocabulary, &target, 14);
     assert_eq!(after[other], expected);
     expected.retain(|(id, _)| id != JOB_LOG && id != "github.actions.job.get");
     assert_eq!(after[&demo], expected);

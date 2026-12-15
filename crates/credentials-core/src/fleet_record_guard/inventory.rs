@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cortexkit_fleet_records::{Computers, EffectiveSet};
+use cingulate_grant::Effect;
+use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
-use super::{effect, DEFAULT_GITHUB_VOCABULARY};
+use super::{effect, Vocabulary, DEFAULT_GITHUB_VOCABULARY};
 use crate::store::fleet_records::{FleetRecordTransaction, GrantRow, RecordKey};
 
 #[derive(Debug)]
@@ -30,32 +31,53 @@ pub(crate) fn fleet_inventory_for(
     fleet: &str,
     now: u64,
 ) -> rusqlite::Result<Vec<FleetInventoryPair>> {
+    inventory_with_vocabulary(tx, fleet, now, &DEFAULT_GITHUB_VOCABULARY)
+}
+
+pub(super) fn inventory_with_vocabulary(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    now: u64,
+    vocabulary: &Vocabulary,
+) -> rusqlite::Result<Vec<FleetInventoryPair>> {
     if fleet.is_empty() {
         return Ok(Vec::new());
     }
-    let grants = tx.accepted_grants(fleet)?;
+    let mut grants = tx.accepted_grants(fleet)?;
+    let unresolved: BTreeSet<_> = grants
+        .iter_mut()
+        .filter_map(|grant| {
+            (!effect::expand_groups(grant, vocabulary)).then(|| grant.key.id.clone())
+        })
+        .collect();
     let survivors = effect::surviving_actions(tx, fleet, &grants, now)?;
     let replacements = effect::replacements(&grants);
-    let vocabulary = &DEFAULT_GITHUB_VOCABULARY;
-    let mut actions = EffectiveSet::default();
+    let removed: BTreeSet<_> = tx.local_removals(fleet)?.into_iter().collect();
+    let mut pairs = Vec::new();
     for grant in &grants {
         if replacements.contains_key(grant.key.id.as_str())
+            || unresolved.contains(&grant.key.id)
             || grant.display_mismatch
             || !effect::display_checks(grant, vocabulary, |_, _| Ok(()))?
         {
             continue;
         }
-        effect::collect_grant_actions(tx, vocabulary, now, grant, &survivors, &mut actions)?;
-    }
-    effect::subtract_local_removals(tx, fleet, &mut actions)?;
-
-    let mut pairs = Vec::new();
-    for grant in grants {
-        for mut row in grant.rows {
-            row.actions.retain(|action| {
-                effect::includes_action(&actions, &grant.key.id, &row.row_key, &action.id)
-            });
-            if !row.actions.is_empty() {
+        let mut actions_by_row = BTreeMap::<_, Vec<_>>::new();
+        // Signed removals cancel by action id. Keep the exact pairs that pass
+        // the vocabulary check, rather than recovering them from surviving ids.
+        effect::visit_effective_pairs(tx, vocabulary, now, grant, &survivors, |row, action| {
+            actions_by_row
+                .entry(row.row_key.clone())
+                .or_default()
+                .push(action.clone());
+        })?;
+        for row in &grant.rows {
+            if let Some(actions) = actions_by_row.remove(&row.row_key) {
+                if removed.contains(&(grant.key.id.clone(), row.row_key.clone())) {
+                    continue;
+                }
+                let mut row = row.clone();
+                row.actions = actions;
                 pairs.push(FleetInventoryPair {
                     key: grant.key.clone(),
                     row,
@@ -92,14 +114,22 @@ pub(crate) fn fleet_permission_rows(
             .or_insert_with(|| PermissionRow {
                 primary: pair,
                 actions: BTreeSet::new(),
+                groups: BTreeSet::new(),
             });
         let primary = row.primary;
         if (pair.accepted_at_ms, &pair.key.id) > (primary.accepted_at_ms, &primary.key.id) {
             row.primary = pair;
         }
         for action in &pair.row.actions {
-            row.actions
-                .insert((action.id.as_str(), action.label.as_str()));
+            row.actions.insert((
+                action.id.as_str(),
+                action.label.as_str(),
+                action.definition_digest.as_str(),
+            ));
+        }
+        for group in &pair.row.groups {
+            row.groups
+                .insert((group.id.as_str(), group.digest.as_str()));
         }
     }
     rows.into_values()
@@ -109,41 +139,72 @@ pub(crate) fn fleet_permission_rows(
 
 struct PermissionRow<'a> {
     primary: &'a FleetInventoryPair,
-    actions: BTreeSet<(&'a str, &'a str)>,
+    actions: BTreeSet<(&'a str, &'a str, &'a str)>,
+    groups: BTreeSet<(&'a str, &'a str)>,
 }
 
 impl PermissionRow<'_> {
+    fn scope_label(&self) -> String {
+        let mut covered = BTreeSet::new();
+        let mut labels = Vec::new();
+        if !self.groups.is_empty() {
+            let surviving: BTreeSet<_> = self
+                .actions
+                .iter()
+                .map(|&(id, _, digest)| (id, digest))
+                .collect();
+            let mut groups: Vec<_> = self
+                .groups
+                .iter()
+                .filter_map(|(id, digest)| DEFAULT_GITHUB_VOCABULARY.find_group(id, digest))
+                .collect();
+            groups.sort_by_key(|group| match group.effect {
+                Effect::Read => 0,
+                Effect::Change => 1,
+                Effect::Send => 2,
+            });
+            for group in groups {
+                let pairs = || {
+                    group
+                        .members
+                        .iter()
+                        .map(|m| (m.id, m.definition_digest.as_str()))
+                };
+                if pairs().all(|pair| surviving.contains(&pair)) {
+                    covered.extend(pairs());
+                    labels.push(group.label);
+                }
+            }
+        }
+        labels.extend(self.actions.iter().filter_map(|&(id, label, digest)| {
+            (!covered.contains(&(id, digest))).then_some(label)
+        }));
+        let mut seen = BTreeSet::new();
+        labels.retain(|label| seen.insert(*label));
+        labels.join(", ")
+    }
+
     fn render(self, filter: Option<&str>) -> rusqlite::Result<Option<Value>> {
         let primary = self.primary;
         let agent_id = effect::agent_holder(&primary.row).ok_or(rusqlite::Error::InvalidQuery)?;
         if filter.is_some_and(|id| id != agent_id) {
             return Ok(None);
         }
-        let subject_label = primary
-            .row
-            .resource
-            .get("key")
-            .and_then(Value::as_str)
-            .and_then(|key| key.strip_prefix("github:"))
+        let subject_label = effect::repository(&primary.row)?
+            .strip_prefix("github:")
             .ok_or(rusqlite::Error::InvalidQuery)?;
         let Computers::Listed(computers) = &primary.computers else {
             return Err(rusqlite::Error::InvalidQuery);
         };
         let mut computers = computers.clone();
         computers.sort_unstable();
-        let mut seen = BTreeSet::new();
-        let labels: Vec<_> = self
-            .actions
-            .into_iter()
-            .filter_map(|(_, label)| seen.insert(label).then_some(label))
-            .collect();
         let mut row = json!({
             "module": "claustrum",
             "id": fleet_permission_id(&primary.row.row_key),
             "holder": {"kind": "agent", "agent_id": agent_id},
             "agent_id": agent_id,
             "subject_label": subject_label,
-            "scope_label": labels.join(", "),
+            "scope_label": self.scope_label(),
             "scope": "fleet-grant",
             "granted_at_ms": primary.accepted_at_ms,
             "fleet": {

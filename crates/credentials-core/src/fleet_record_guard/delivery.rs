@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
 use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal, Signer};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{answer, applied, vocabulary_support, Vocabulary};
+use super::{answer, applied, effect, inventory, vocabulary_support, Evaluation, Vocabulary};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
@@ -268,7 +270,7 @@ pub(super) fn settle_held(
         });
         // For a late grant the verifier ran without its early window check,
         // so signature, time sanity and detached payload all passed first.
-        let settled = if unresolved_group {
+        let mut settled = if unresolved_group {
             answer("vocabulary_unknown")
         } else if late {
             answer("window_ended")
@@ -286,6 +288,14 @@ pub(super) fn settle_held(
                 let grant = accepted_grant(&header, g, payload, env)?;
                 if late {
                     tx.end_grant_window(&grant, hash, &verified.signer)?
+                } else if let Some(reason) = grants_mode_refusal(tx, env, &grant)? {
+                    settled = answer(reason);
+                    if reason == "bound_to_other_agent" {
+                        tx.finalize(key, hash, &settled)?
+                    } else {
+                        tx.update_answer(key, &settled)?;
+                        true
+                    }
                 } else {
                     tx.accept_grant(&grant, hash, &settled)?
                 }
@@ -320,11 +330,53 @@ pub(super) fn settle_held(
     })
 }
 
+fn grants_mode_refusal(
+    tx: &FleetRecordTransaction<'_, '_>,
+    env: &Evaluation<'_>,
+    grant: &AcceptedGrant,
+) -> rusqlite::Result<Option<&'static str>> {
+    if !tx.grants_mode()? {
+        return Ok(None);
+    }
+    // Reserve nothing until every row can participate in the holder check.
+    // Otherwise a row that is inactive now could become active after a conflicting grant.
+    for row in &grant.rows {
+        if let Some(reason) = effect::holder_refusal(tx, row)? {
+            return Ok(Some(reason));
+        }
+        if row.actions.iter().any(|action| !action.checked) {
+            return Ok(Some("vocabulary_unknown"));
+        }
+    }
+
+    let mut incoming = BTreeMap::new();
+    for row in &grant.rows {
+        let repo = effect::repository(row)?;
+        let holder = effect::agent_holder(row).ok_or(rusqlite::Error::InvalidQuery)?;
+        if incoming
+            .insert(repo, holder)
+            .is_some_and(|other| other != holder)
+        {
+            return Ok(Some("bound_to_other_agent"));
+        }
+    }
+    for pair in inventory::inventory_with_vocabulary(tx, env.fleet, env.now, env.vocabulary)? {
+        let repo = effect::repository(&pair.row)?;
+        if incoming
+            .get(repo)
+            .is_some_and(|holder| effect::agent_holder(&pair.row) != Some(*holder))
+        {
+            return Ok(Some("bound_to_other_agent"));
+        }
+    }
+    Ok(None)
+}
+
 fn accepted_grant(
     header: &RecordHeader,
     grant: records::Grant,
     payload: GrantPayload,
-    env: &super::Evaluation<'_>,
+    env: &Evaluation<'_>,
 ) -> rusqlite::Result<AcceptedGrant> {
     let rows = payload
         .rows()

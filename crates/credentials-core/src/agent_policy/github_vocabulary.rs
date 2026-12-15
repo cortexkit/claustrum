@@ -106,7 +106,7 @@ struct DigestInput<'a> {
 #[derive(Debug, Serialize)]
 pub(crate) struct GithubActionGroup<'a> {
     id: &'static str,
-    label: &'static str,
+    pub(crate) label: &'static str,
     pub(crate) effect: Effect,
     #[serde(serialize_with = "serialize_member_ids")]
     pub(crate) members: Vec<GithubGroupMember<'a>>,

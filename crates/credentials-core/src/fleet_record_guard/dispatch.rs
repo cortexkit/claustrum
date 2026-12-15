@@ -35,8 +35,10 @@ impl Dispatch {
                 .outstanding
                 .get(&row.header.key)
                 .is_some_and(|(_, failed)| *failed);
+            let refresh = matches!(trigger, Recheck::Startup | Recheck::Adopted)
+                && row.answer.reason.as_deref() != Some("bound_to_other_agent");
             if row.last_reported.as_ref() == Some(&report)
-                && !matches!(trigger, Recheck::Startup | Recheck::Adopted)
+                && !refresh
                 && !(trigger == Recheck::Retry && pending)
             {
                 continue;

@@ -7388,6 +7388,36 @@ derive explicitly selects a rules release:
 | `admin.agent_policy_export` | `version` | Retained envelope for that version, or `not_found` |
 | `admin.agent_policy_derive` | `manifest_version`, `identities`; `rules_release` (string, required for `v: 3`, omitted for `v: 2`) | Canonical policy text (unsigned) |
 
+#### Policy migration status
+
+`admin.agent_policy_migrate_status` takes only `v: 2`. The running vault requires
+a direct bind and the master-key challenge and MAC; no separate approval is
+needed. `ck auth policy migrate status` can also read the store offline, with
+the master key and offline lease.
+
+The result, also printed by `ck auth policy migrate status --json`, has exactly
+`phase` (`none`, `frozen` or `switched`), `policy_version`, `policy_sha256`,
+`grant_id`, `filing`, `card_state`, `delivery_state`, `withdrawals`, and
+`other_digests`. With no active batch, the six scalar fields after `phase` are
+`null`; lists are empty when there are no entries. Three tested samples are in
+[`policy_migration_status.json`](../crates/credentials-module/tests/fixtures/policy_migration_status.json).
+
+Delivery status follows the expected digest of the stored unsigned record.
+A final refusal is `received, refused: <code>`; a held record is
+`received, held: <reason>`. For `migration_held`, use that digest's stored
+migration reason; otherwise use the current guard code. An applied answer is
+`received, applied`. If none applies, an answered card reads
+`answered, waiting for the signed record`; otherwise it reads `not received`.
+Other digests under the active grant ID are listed by digest as
+`{digest, delivery_state}`, using their own held reasons or final codes.
+
+Each withdrawal is `{grant_id, card_id, drop_after_ms, retry_result}`. Only known
+card IDs are retried, within the live operation's best-effort budget. A retry
+failure does not fail the read. `retry_result` is `null` if not attempted
+(including offline reads or an unknown `card_id`), `withdrawn` if acknowledged
+and cleared, or `retry_failed` otherwise. The reply includes attempts made by
+that call even when they cleared a pending withdrawal.
+
 Only the operator's `ck auth github bindings` ceremony can remove or move a
 repository or change an agent's App identity. It uses the same master-key admin
 challenge and MAC, or the same offline lease, as manifest and policy signing:

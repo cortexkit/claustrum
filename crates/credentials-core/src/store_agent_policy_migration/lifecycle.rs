@@ -47,12 +47,16 @@ pub fn grant_card_record_id(record_bytes: &[u8]) -> Option<String> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct MigrationWithdrawal {
     pub grant_id: String,
     pub card_id: Option<String>,
     pub drop_after_ms: i64,
 }
+
+#[path = "status.rs"]
+mod status;
+pub use status::{MigrationStatus, MigrationWithdrawalRetry, MigrationWithdrawalStatus};
 
 pub enum MigrationCardAnswer<'a> {
     Answered {
@@ -356,20 +360,7 @@ impl EncryptedStore {
         now: i64,
     ) -> Result<Vec<MigrationWithdrawal>, StoreOpError> {
         self.store
-            .with_conn(|conn| {
-                let mut query = conn.prepare(
-                "SELECT grant_id, card_id, drop_after_ms FROM agent_policy_migration_withdrawals
-                 WHERE drop_after_ms >= ?1 ORDER BY drop_after_ms, grant_id",
-            )?;
-                let rows = query.query_map([now], |r| {
-                    Ok(MigrationWithdrawal {
-                        grant_id: r.get(0)?,
-                        card_id: r.get(1)?,
-                        drop_after_ms: r.get(2)?,
-                    })
-                })?;
-                rows.collect()
-            })
+            .with_conn(|conn| withdrawals(conn, now))
             .map_err(Into::into)
     }
 
@@ -386,6 +377,21 @@ impl EncryptedStore {
             Ok(())
         }).map_err(Into::into)
     }
+}
+
+fn withdrawals(conn: &Connection, now: i64) -> rusqlite::Result<Vec<MigrationWithdrawal>> {
+    let mut query = conn.prepare(
+        "SELECT grant_id, card_id, drop_after_ms FROM agent_policy_migration_withdrawals
+         WHERE drop_after_ms >= ?1 ORDER BY drop_after_ms, grant_id",
+    )?;
+    let rows = query.query_map([now], |r| {
+        Ok(MigrationWithdrawal {
+            grant_id: r.get(0)?,
+            card_id: r.get(1)?,
+            drop_after_ms: r.get(2)?,
+        })
+    })?;
+    rows.collect()
 }
 
 pub(in crate::store) fn migration_card_answer(

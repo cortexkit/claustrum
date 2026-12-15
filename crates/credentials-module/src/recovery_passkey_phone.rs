@@ -122,9 +122,11 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         store: &Arc<EncryptedStore>,
         outbound: Option<&OutboundClient>,
         only_grant_id: Option<&str>,
-    ) {
+        deadline: Option<tokio::time::Instant>,
+    ) -> Vec<credentials_core::store::MigrationWithdrawalStatus> {
         self.wake().notify_one();
-        crate::access_cingulate::withdraw_migration_cards(store, outbound, only_grant_id).await;
+        crate::access_cingulate::withdraw_migration_cards(store, outbound, only_grant_id, deadline)
+            .await
     }
 }
 

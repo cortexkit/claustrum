@@ -1932,7 +1932,8 @@ mod agent_policy_admin;
 mod agent_policy_migration;
 pub use agent_policy_migration::{
     grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
-    MigrationStart, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
+    MigrationStart, MigrationStatus, MigrationWithdrawal, MigrationWithdrawalRetry,
+    MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 
 #[path = "store_github_app.rs"]

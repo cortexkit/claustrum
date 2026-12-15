@@ -7,7 +7,8 @@ use credentials_core::{
     agent_secret::SecretError,
     store::{
         grant_card_record_id, AccessAnswer, AccessRequestFiling, EncryptedStore,
-        MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome, MigrationStart, StoreOpError,
+        MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome, MigrationStart,
+        MigrationWithdrawalRetry, MigrationWithdrawalStatus, StoreOpError,
         MIGRATION_DELIVERY_WINDOW_MS,
     },
 };
@@ -353,7 +354,7 @@ pub(crate) async fn start_policy_migration(
         let _start = phone.migration_start_lock.lock().await;
         start_batch(store, &cingulate, phone, machine).await
     };
-    withdraw_migration_cards(store, Some(outbound), None).await;
+    withdraw_migration_cards(store, Some(outbound), None, None).await;
     result.map(|summary| json!(summary))
 }
 
@@ -412,29 +413,58 @@ pub(crate) async fn withdraw_migration_cards(
     store: &Arc<EncryptedStore>,
     outbound: Option<&OutboundClient>,
     only_grant_id: Option<&str>,
-) {
-    let Some(outbound) = outbound else { return };
+    deadline: Option<Instant>,
+) -> Vec<MigrationWithdrawalStatus> {
+    let Some(outbound) = outbound else {
+        return Vec::new();
+    };
     let clock = broker_action_clock();
     let Ok(entries) =
         migration_store_call(store, move |store| store.migration_withdrawals(clock())).await
     else {
-        return;
+        return Vec::new();
     };
     let cingulate = Cingulate::new(outbound);
-    for entry in entries {
-        if only_grant_id.is_some_and(|id| id != entry.grant_id) {
+    let mut attempts = Vec::new();
+    for withdrawal in entries {
+        if only_grant_id.is_some_and(|id| id != withdrawal.grant_id) {
             continue;
         }
-        let Some(card_id) = entry.card_id else {
+        let Some(card_id) = withdrawal.card_id.as_deref() else {
             continue;
         };
-        if cingulate.withdraw(&card_id).await {
-            let _ = migration_store_call(store, move |store| {
-                store.confirm_migration_withdrawal(&entry.grant_id, &card_id)
-            })
-            .await;
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            break;
         }
+        let retry = async {
+            if !cingulate.withdraw(card_id).await {
+                return false;
+            }
+            let grant_id = withdrawal.grant_id.clone();
+            let card_id = card_id.to_owned();
+            migration_store_call(store, move |store| {
+                store.confirm_migration_withdrawal(&grant_id, &card_id)
+            })
+            .await
+            .is_ok()
+        };
+        let withdrawn = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, retry)
+                .await
+                .unwrap_or(false),
+            None => retry.await,
+        };
+        let retry_result = if withdrawn {
+            MigrationWithdrawalRetry::Withdrawn
+        } else {
+            MigrationWithdrawalRetry::RetryFailed
+        };
+        attempts.push(MigrationWithdrawalStatus {
+            withdrawal,
+            retry_result: Some(retry_result),
+        });
     }
+    attempts
 }
 
 // Only the store cursor is durable. A restarted task re-acks a nonzero stored

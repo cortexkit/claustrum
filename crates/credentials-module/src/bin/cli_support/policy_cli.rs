@@ -1,10 +1,13 @@
 //! Generate and publish agent policies through the master-key admin surface.
 use crate::{commit_admin, CliError, GlobalArgs};
 use credentials_core::admin_ops::{
-    AdminOpBody, AgentPolicyMigrateDryRunArgs, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+    AdminOpBody, AgentPolicyMigrateDryRunArgs, AgentPolicyMigrationArgs, ADMIN_OP_SCHEMA_V2,
+    ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::agent_policy::AgentPolicyEnvelope;
 use credentials_core::gh_manifest::ManifestValue;
+use credentials_core::store::{MigrationStatus, MigrationWithdrawalRetry};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use super::manifest_cli::{positive_version, publish_envelope, value, write_private_file};
@@ -30,8 +33,12 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
     };
     if verb == "migrate" {
         return match rest {
-            [dry_run] if dry_run == "dry-run" => Ok(()),
-            [dry_run, json] if dry_run == "dry-run" && json == "--json" => Ok(()),
+            [verb] if crate::command_paths::children("policy migrate").contains(&verb.as_str()) => {
+                Ok(())
+            }
+            [verb, json] if matches!(verb.as_str(), "dry-run" | "status") && json == "--json" => {
+                Ok(())
+            }
             _ => Err(CliError::Usage(help_text(Some("migrate")))),
         };
     }
@@ -78,7 +85,13 @@ pub fn cmd_policy(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
             approver: value(rest, "--approver"),
         },
         "list" => AdminOpBody::AgentPolicyList { v },
-        "migrate" => AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v }),
+        "migrate" => match rest[0].as_str() {
+            "dry-run" => AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v }),
+            "status" => AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v }),
+            "start" => AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v }),
+            "cancel" => AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v }),
+            _ => unreachable!(),
+        },
         "export" => AdminOpBody::AgentPolicyExport {
             v,
             version: positive_version(rest, "--version")?,
@@ -121,7 +134,13 @@ pub fn cmd_policy(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         _ => unreachable!(),
     };
     let result = commit_admin(global, op)?;
-    if verb == "migrate" {
+    if verb == "migrate" && rest[0] == "status" && rest.len() == 1 {
+        let status: MigrationStatus = serde_json::from_value(result)
+            .map_err(|error| CliError::Io(format!("invalid policy migration status: {error}")))?;
+        print!("{}", render_migration_status(&status));
+        return Ok(());
+    }
+    if verb == "migrate" && rest[0] == "dry-run" {
         let ready = result["ready"].as_bool().ok_or_else(|| {
             CliError::Io("policy migrate dry-run returned no readiness result".into())
         })?;
@@ -181,18 +200,59 @@ pub fn cmd_policy(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
     Ok(())
 }
 
+fn render_migration_status(status: &MigrationStatus) -> String {
+    let version = status.policy_version.map(|version| version.to_string());
+    let mut text = format!("phase: {}\n", status.phase);
+    for (field, value) in [
+        ("policy version", version.as_deref()),
+        ("policy sha256", status.policy_sha256.as_deref()),
+        ("grant id", status.grant_id.as_deref()),
+        ("filing", status.filing.as_deref()),
+        ("card state", status.card_state.as_deref()),
+        ("delivery state", status.delivery_state.as_deref()),
+    ] {
+        writeln!(text, "{field}: {}", value.unwrap_or("-")).expect("write to String");
+    }
+    writeln!(text, "withdrawals:").expect("write to String");
+    for entry in &status.withdrawals {
+        let w = &entry.withdrawal;
+        let result = match entry.retry_result {
+            Some(MigrationWithdrawalRetry::Withdrawn) => "withdrawn",
+            Some(MigrationWithdrawalRetry::RetryFailed) => "retry failed",
+            None => "not attempted",
+        };
+        writeln!(
+            text,
+            "  {}, card {}, drop after {} ms: {result}",
+            w.grant_id,
+            w.card_id.as_deref().unwrap_or("unknown"),
+            w.drop_after_ms
+        )
+        .expect("write to String");
+    }
+    writeln!(text, "other digests:").expect("write to String");
+    for entry in &status.other_digests {
+        writeln!(text, "  {}: {}", entry.digest, entry.delivery_state).expect("write to String");
+    }
+    text
+}
+
 fn read_text(path: &str) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(|error| CliError::Io(format!("{path}: {error}")))
 }
 
 pub fn help_text(verb: Option<&str>) -> String {
     let page = match verb {
-        Some("migrate" | "migrate dry-run") => return "ck auth policy migrate dry-run [--json]\n\n  --json  print the dry-run report as one JSON object\n\nNOTES\nCheck whether the signed policy fits grants without writing or filing a card.\nUse the master-key admin path. An offline run has no fleet machine identity.\nExit 0 if ready, or 1 if not ready.".into(),
+        Some("migrate") => return "ck auth policy migrate <verb>\n\n  dry-run [--json]  check whether the signed policy fits grants\n  start             freeze the signed policy and file its approval card\n  status [--json]   show the batch, delivery and pending withdrawals\n  cancel            retire a frozen batch and withdraw its card\n\nRun ck auth help policy migrate <verb> for that verb's page.".into(),
+        Some("migrate dry-run") => return "ck auth policy migrate dry-run [--json]\n\n  --json  print the dry-run report as one JSON object\n\nNOTES\nCheck whether the signed policy fits grants without writing or filing a card.\nUse the master-key admin path. An offline run has no fleet machine identity.\nExit 0 if ready, or 1 if not ready.".into(),
+        Some("migrate start") => return "ck auth policy migrate start\n\nFreeze the signed policy and file an approval card, or resume a frozen batch.\nRequires the running vault and the master key. Check the frozen version with\nck auth policy migrate status before approving. If the batch has closed,\ncancel it before starting again.".into(),
+        Some("migrate status") => return "ck auth policy migrate status [--json]\n\n  --json  print the migration status as one JSON object\n\nShow the frozen policy, card, signed record and withdrawal states.\nThe running vault retries withdrawal of known cards for cancelled batches.\nAn offline read shows the stored status without contacting the card service.\nBoth paths require the master key.".into(),
+        Some("migrate cancel") => return "ck auth policy migrate cancel\n\nRetire a frozen batch and try to withdraw its card. Cancel cannot undo a\ncompleted switch. Requires the running vault and the master key.".into(),
         Some("sign") => "ck auth policy sign --file <policy.json> --manifest-version <M>\n  --approver <name>\n\n  --file <policy.json>    exact canonical policy bytes to approve and sign\n  --manifest-version <M>  newest stored manifest (must be unpaired)\n  --approver <name>       approver recorded in the audit chain\n\nNOTES\nApproval, signing and retention commit before the envelope file is written.",
         Some("list") => "ck auth policy list\n\nNOTES\nPrint JSON policies in ascending order, with the head and active versions.\nThe active policy is paired with the ready manifest.",
         Some("export") => "ck auth policy export --version <P>\n\n  --version <P>  stored policy version whose envelope file is rewritten\n\nNOTES\nExport signs nothing and works for inactive versions.",
         Some("derive") => "ck auth policy derive --manifest-version <M> --identities <file>\n  --out <policy.json> [--rules-release <release>]\n\n  --manifest-version <M>     newest stored manifest (must be unpaired)\n  --identities <file>        JSON map of agent names to github_app:<slug> IDs\n  --out <policy.json>        write the unsigned canonical policy on success\n  --rules-release <release>  use all GitHub rules from an embedded release\n\nNOTES\nWithout this flag, derive keeps the head's rules or uses the default.\nDerive writes no vault or audit row.",
-        _ => "ck auth policy <verb> [flags]\n\n  --file <policy.json>    sign: exact canonical policy bytes\n  --manifest-version <M>  sign or derive: newest unpaired manifest\n  --approver <name>       sign: who approves those bytes\n  --version <P>           export: stored policy version to recover\n  --identities <file>     derive: JSON map of agent names to App IDs\n  --out <policy.json>     derive: output file\n  --rules-release <release>  derive: select an embedded GitHub rules release\n\nNOTES\nVerbs: sign, list, export, derive, migrate dry-run.\nRun ck auth help policy <verb> for that verb's page.",
+        _ => "ck auth policy <verb> [flags]\n\n  --file <policy.json>    sign: exact canonical policy bytes\n  --manifest-version <M>  sign or derive: newest unpaired manifest\n  --approver <name>       sign: who approves those bytes\n  --version <P>           export: stored policy version to recover\n  --identities <file>     derive: JSON map of agent names to App IDs\n  --out <policy.json>     derive: output file\n  --rules-release <release>  derive: select an embedded GitHub rules release\n\nNOTES\nVerbs: sign, list, export, derive, migrate.\nRun ck auth help policy <verb> for that verb's page.",
     };
-    format!("{page}\nAll commands use the master-key admin path, online or under the offline lease.\nSign and export write signed-policies/v<P>-envelope.json at mode 0600\nthrough a temporary file and rename. Recover a lost envelope with export.")
+    format!("{page}\nCommands use the master-key admin path. Migrate start and cancel need the\nrunning vault; other commands also work under the offline lease.\nSign and export write signed-policies/v<P>-envelope.json at mode 0600\nthrough a temporary file and rename. Recover a lost envelope with export.")
 }

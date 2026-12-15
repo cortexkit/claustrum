@@ -25,7 +25,8 @@ mod tests;
 pub(super) use lifecycle::{check_migration_batch, switch_migration_batch};
 pub use lifecycle::{
     grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
-    MigrationStart, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
+    MigrationStart, MigrationStatus, MigrationWithdrawal, MigrationWithdrawalRetry,
+    MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 pub(super) use lifecycle::{
     migration_card_answer, policy_edit_refusal, prune_migration_cards, require_policy_editable,

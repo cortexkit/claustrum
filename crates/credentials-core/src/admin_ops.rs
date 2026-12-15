@@ -288,6 +288,8 @@ pub enum AdminOpBody {
     AgentPolicyList { v: u32 },
     #[serde(rename = "admin.agent_policy_migrate_dry_run")]
     AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs),
+    #[serde(rename = "admin.agent_policy_migrate_status")]
+    AgentPolicyMigrateStatus(AgentPolicyMigrationArgs),
     #[serde(rename = "admin.agent_policy_migrate_start")]
     AgentPolicyMigrateStart(AgentPolicyMigrationArgs),
     #[serde(rename = "admin.agent_policy_migrate_cancel")]
@@ -865,6 +867,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .finish(),
             AdminOpBody::AgentPolicyList { v }
             | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
+            | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v }) => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
@@ -1406,6 +1409,7 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicySign { v, .. }
             | AdminOpBody::AgentPolicyList { v }
             | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
+            | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyExport { v, .. }
@@ -1508,6 +1512,7 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
+            | AdminOpBody::AgentPolicyMigrateStatus(_)
             | AdminOpBody::AgentPolicyMigrateStart(_)
             | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::AgentPolicyExport { .. }
@@ -1674,6 +1679,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppWebhookRotate { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
+            | AdminOpBody::AgentPolicyMigrateStatus(_)
             | AdminOpBody::AgentPolicyMigrateStart(_)
             | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::AgentPolicyExport { .. }
@@ -1790,6 +1796,7 @@ impl AdminOpBody {
             AdminOpBody::AgentPolicySign { .. } => "admin.agent_policy_sign",
             AdminOpBody::AgentPolicyList { .. } => "admin.agent_policy_list",
             AdminOpBody::AgentPolicyMigrateDryRun(_) => "admin.agent_policy_migrate_dry_run",
+            AdminOpBody::AgentPolicyMigrateStatus(_) => "admin.agent_policy_migrate_status",
             AdminOpBody::AgentPolicyMigrateStart(_) => "admin.agent_policy_migrate_start",
             AdminOpBody::AgentPolicyMigrateCancel(_) => "admin.agent_policy_migrate_cancel",
             AdminOpBody::AgentPolicyExport { .. } => "admin.agent_policy_export",
@@ -1892,6 +1899,7 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
+            | AdminOpBody::AgentPolicyMigrateStatus(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
@@ -2317,6 +2325,9 @@ fn apply_inner(
         AdminOpBody::AgentPolicyMigrateDryRun(_) => {
             store.agent_policy_migrate_dry_run_admin(machine)
         }
+        AdminOpBody::AgentPolicyMigrateStatus(_) => Ok(serde_json::json!(
+            store.migration_status(crate::store::now_ms())?
+        )),
         AdminOpBody::AgentPolicyExport { version, .. } => {
             serde_json::to_value(store.export_agent_policy_admin(version)?)
                 .map_err(|error| StoreOpError::Encode(error.to_string()))
@@ -4111,6 +4122,12 @@ mod admin_schema_v2_tests {
             (
                 "AgentPolicyMigrateDryRun",
                 AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v: v2 }),
+                v2,
+                None,
+            ),
+            (
+                "AgentPolicyMigrateStatus",
+                AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v: v2 }),
                 v2,
                 None,
             ),

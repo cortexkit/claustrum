@@ -1,0 +1,47 @@
+[
+  {
+    "phase": "none",
+    "policy_version": null,
+    "policy_sha256": null,
+    "grant_id": null,
+    "filing": null,
+    "card_state": null,
+    "delivery_state": null,
+    "withdrawals": [],
+    "other_digests": []
+  },
+  {
+    "phase": "frozen",
+    "policy_version": 8,
+    "policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "grant_id": "00000000000000000000000000000002",
+    "filing": "filed",
+    "card_state": "answered",
+    "delivery_state": "received, refused: window_ended",
+    "withdrawals": [
+      {
+        "grant_id": "00000000000000000000000000000001",
+        "card_id": null,
+        "drop_after_ms": 4102444800000,
+        "retry_result": null
+      }
+    ],
+    "other_digests": [
+      {
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "delivery_state": "received, held: record_bytes"
+      }
+    ]
+  },
+  {
+    "phase": "switched",
+    "policy_version": 8,
+    "policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "grant_id": "00000000000000000000000000000003",
+    "filing": "filed",
+    "card_state": "answered",
+    "delivery_state": "received, applied",
+    "withdrawals": [],
+    "other_digests": []
+  }
+]

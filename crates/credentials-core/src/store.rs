@@ -86,7 +86,7 @@ mod token_serving;
 pub use token_serving::{TokenKeyReadError, TokenKeyReadRequest, TokenKeyReply};
 #[path = "store_flow_entry_release.rs"]
 mod flow_entry_release;
-pub use flow_entry_release::EntryFlowUse;
+pub use flow_entry_release::{EntryFlowUse, EntryFlowUseSelector};
 
 #[cfg(test)]
 #[path = "store_condition_tests.rs"]

@@ -1,0 +1,79 @@
+{
+  "cases": {
+    "no_selector": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_request"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "method": "GET",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    },
+    "two_selectors": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_request"
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "credential": "apikey:openai:work",
+        "method": "GET",
+        "provider": "openai",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      }
+    }
+  },
+  "method": "secret.use"
+}

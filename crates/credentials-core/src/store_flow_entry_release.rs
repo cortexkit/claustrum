@@ -1,4 +1,4 @@
-//! A flow that asks by provider uses only entry grants, never agent-secret grants.
+//! A flow that asks by provider or exact credential id uses only entry grants.
 use super::flow_entries::{EntryFlowError, EntryPin, FlowProvider, TOKEN_SCOPE_MAX_ENTRY_BYTES};
 use super::store_agent_secrets::phone;
 use super::*;
@@ -9,8 +9,13 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 
+pub enum EntryFlowUseSelector {
+    Provider(String),
+    Credential(String),
+}
+
 pub struct EntryFlowUse {
-    pub provider: String,
+    pub selector: EntryFlowUseSelector,
     pub flow: FlowIdentity,
     pub scheme: String,
     pub host: String,
@@ -22,6 +27,7 @@ pub struct EntryFlowUse {
 
 struct Grant {
     id: String,
+    provider: String,
     host: String,
     prefix: String,
     methods: Vec<String>,
@@ -43,13 +49,18 @@ fn methods(raw: &str) -> rusqlite::Result<Vec<String>> {
 }
 
 fn entry_grant(conn: &Connection, call: &EntryFlowUse) -> rusqlite::Result<Option<Grant>> {
+    let (column, value) = match &call.selector {
+        EntryFlowUseSelector::Provider(key) => ("provider", key),
+        EntryFlowUseSelector::Credential(id) => ("credential_id", id),
+    };
     conn.query_row(
-        "SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released \
+        &format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider \
          FROM flow_entry_grants WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
-         AND flow_code_hash=?4 AND provider=?5",
-        params![call.flow.install_id, sql_i64(call.flow.version)?, call.flow.flow_id, call.flow.code_hash, call.provider],
+         AND flow_code_hash=?4 AND {column}=?5"),
+        params![call.flow.install_id, sql_i64(call.flow.version)?, call.flow.flow_id, call.flow.code_hash, value],
         |r| Ok(Grant {
             id: r.get(0)?,
+            provider: r.get(10)?,
             host: r.get(1)?,
             prefix: r.get(2)?,
             methods: methods(&r.get::<_, String>(3)?)?,
@@ -185,7 +196,7 @@ impl EncryptedStore {
                 if !grant.matches(call) {
                     return Ok(Err(not_found()));
                 }
-                let provider = FlowProvider::by_key(catalog, &call.provider).filter(|provider| {
+                let provider = FlowProvider::by_key(catalog, &grant.provider).filter(|provider| {
                     provider.allows_signed_use(&grant.host, &grant.location)
                         && grant.pin.as_ref().is_none_or(|pin| {
                             FlowProvider::for_entry(catalog, &pin.id, provider.kind)

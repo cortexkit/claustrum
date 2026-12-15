@@ -3870,9 +3870,10 @@ compact UTF-8 JSON with the present keys in bytewise order: `connect_ref`,
 or escapes are needed. Neither deposit operation can open the other's envelope.
 The plaintext is a JSON object mapping field names to strings. For a multi-field
 provider, the names and validation are those of `key.create`. A single-field
-provider takes only `{"key":"…"}`. The vault refuses a blank key (including one
-that becomes empty when trimmed) and runs local checks only, not a network
-probe; it stores the UTF-8 key bytes without trimming them.
+provider takes only `{"key":"…"}`. The phone can seal the key as pasted; the vault
+trims surrounding whitespace before storing it, just as `key.create` does. The
+vault refuses a blank key (including one that becomes empty when trimmed) and
+runs local checks only, not a network probe.
 
 | Step | Check | Refusal or outcome |
 |---|---|---|
@@ -3894,6 +3895,10 @@ and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
 group; add it in Settings.
+
+The [key-deposit-v1 vectors](../crates/credentials-module/tests/vectors/key-deposit-v1/README.md)
+pin the HPKE inputs, encrypted requests and handler replies for single-field and
+multi-field providers.
 
 #### `connect.describe`
 
@@ -3944,7 +3949,14 @@ malformed `card_ref`, 65 bytes included, is `invalid_params`.
 Reply `{results: [{request_id, outcome: "granted"} | {request_id, outcome: "refused",
 code}]}`, one entry per envelope item in envelope order. A local-program item is refused
 with `secret_local_programs_disabled` when `secret.local_programs` is off or unreadable.
-Other item refusals use `approval_invalid` and do not identify the failed check.
+Ordinary secret items otherwise use `approval_invalid` and do not identify the failed
+check. A paired desktop or phone can sign one `version` envelope containing `cred`,
+`connect`, and ordinary flow secret requests together. The vault checks and applies
+each item in envelope order in one transaction. In a multi-item envelope an entry
+refusal is reported on that item, with the entry error code (for example,
+`grant_conflict`, `credential_replaced`, or `approval_invalid`). It does not prevent
+other valid items from granting. A single entry still returns `approval_invalid`
+as an item refusal and other entry errors as a whole-reply `error`.
 
 <!-- golden:approve.result -->
 ```json
@@ -3958,10 +3970,10 @@ key registered under the current pairing) answers one `approval_invalid` result 
 instead of `results`.
 
 An exact resend is answered, not refused. The vault keeps each accepted envelope's reply,
-keyed by the SHA-256 of the envelope bytes and scoped to the phone that sent it, until
+keyed by the SHA-256 of the envelope bytes and scoped to the paired approver that sent it, until
 `issued_at_ms + 120000` — the same skew limit the envelope is checked against. A
-byte-identical envelope sent again by that phone in that window, signed again or not,
-gets its first `results` back and grants nothing a second time. So a phone whose reply was
+byte-identical envelope sent again by that approver in that window, signed again or not,
+gets its first `results` back and grants nothing a second time. So an approver whose reply was
 lost learns the outcome by resending the exact bytes. This is not a licence to re-sign:
 a different envelope naming an already-consumed request is refused `approval_invalid`, and
 so is an exact resend after the window, when it is handled as the ordinary duplicate-item
@@ -4153,7 +4165,7 @@ there is no query. If present, it must be a string of 1–2,048 printable ASCII 
 invalid value, or a query on a login or local-program target is `invalid_params`.
 The query does not participate in secret coverage, approval or grant matching.
 The vault advertises `secret-use-query/v1` in its manifest to declare this support
-for HTTP `secret.use` targets, including the flow-run provider form.
+for HTTP `secret.use` targets, including both flow-run entry selectors.
 
 <!-- golden:use.request.api_key -->
 ```json
@@ -4332,7 +4344,7 @@ The selector form does not look up an agent secret. Its checks are ordered:
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
 | 5 | For `provider`, use a live binding first; otherwise choose among its local, active, flow-usable entries | A live binding or a usable exact `credential` makes a `cred` request. Without a live binding: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
-| 6 | Check the current live grant for this flow identity and provider | `grant_conflict` for a different source or name, except a `cred` may replace a same-named unbound `connect` |
+| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
 | 9 | Otherwise | `approval_required` with a new request, expiring in 24 hours |
@@ -4344,6 +4356,7 @@ prefix and sorted methods. For `cred`, the selector includes the id and
 incarnation, and the request also pins the material fingerprint privately. A
 `connect` selector includes the provider and connection reference. Changes to a
 signed catalog location require a fresh request.
+See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
 A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
 `credential` object `{id,incarnation,name}`; a `connect` statement
@@ -4352,7 +4365,12 @@ A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
 `use:{host,location,methods,path_prefix}` for the single requested host. The
 fingerprint is not signed. The approval envelope must name the request id and
 hash of those exact bytes. These two tags are reserved as flow ids only on
-selector-form requests.
+selector-form requests. At run time, `secret.use` can select an entry grant by
+its pinned credential id, whether the approval request used `provider` or `credential`.
+A paired phone or desktop can include both statement types and ordinary flow secret
+statements in one signed `secret.approve` envelope. A refusal in a multi-item
+envelope uses the entry's error code in the item's result and does not stop
+approval of other valid items.
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when agent secrets live on another member. Approval checks
@@ -4402,16 +4420,19 @@ nonzero count in plain language. See the [replacement samples](../crates/credent
 
 #### `secret.use` from a flow run
 
-Basal's `secret.use` accepts either `{name, stamp, target, method?}` for an agent secret or
-`{provider, stamp, target, method}` for a credential entry. After admission, an object
-with both selectors or neither (including `{}`) returns a permanent `invalid_request`
-result before other parameters are parsed. An explicit `coverage`, or `connect_ref` on a
-provider call, is `invalid_params`. A method is required for an HTTP target and forbidden
-for a site-login target. The stamp is the flow-run `ScopeStamp` relayed exactly as subc
-delivered it. The four `flow_*` attributes come from `stamp.attributes`, not from the
-vault's own route binding. A request whose stamp carries no `flow_id`, or whose four
-attributes are not all present, returns the uniform `not_found` and records the
-`flow_identity` refusal detail.
+Basal's `secret.use` accepts `{name, stamp, target, method?}` for an agent secret,
+`{provider, stamp, target, method}` for a catalog provider, or
+`{credential, stamp, target, method}` for an exact credential id. The vault advertises
+`secret-use-credential/v1` in its manifest to declare support for the exact id. After
+admission, an object with no selector (including `{}`) or more than one of `name`,
+`provider` and `credential` returns a permanent `invalid_request` result before other
+parameters are parsed. An explicit `coverage` or `connect_ref` is `invalid_params`.
+Both entry selectors require an HTTP target and a method. For `name`, a method is required
+for an HTTP target and forbidden for a site-login target. Basal relays the flow-run
+`ScopeStamp` unchanged from the Subconscious runtime. The four `flow_*` attributes come
+from `stamp.attributes`, not from the vault's own route binding. A request whose stamp
+carries no `flow_id`, or whose four attributes are not all present, returns the uniform
+`not_found` and records the `flow_identity` refusal detail.
 
 <!-- golden:use.request.flow.api_key -->
 ```json
@@ -4425,25 +4446,26 @@ A flow run serving a site login, which carries no `method`:
 {"name":"login","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7,"kind":"head","attributes":{"agent_id":"agent-A","flow_code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","flow_id":"daily-fetch","flow_install_id":"install-A","flow_version":7},"owner_authorized":true},"target":{"origin":"https://x.test"}}
 ```
 
-It releases only when a live flow grant for the secret's current incarnation matches all
-four attributes exactly, the target passes the usual scope check, and, for an API key, the
-`method` is in the grant's `methods`. The reply is the same three success shapes as an agent
-call, and so is every refusal: `not_found` covers an unknown secret, a wrong kind, no grant,
-a wrong target and an undeclared method alike. A flow run never creates a pending request
-and never gets `approval_required`; only `secret.request_flow_approval` does.
+The `name` form releases only when a live flow grant for the secret's current incarnation
+matches all four attributes exactly, the target passes the usual scope check, and, for an
+API key, the `method` is in the grant's `methods`. The reply is the same three success shapes
+as an agent call, and so is every refusal: `not_found` covers an unknown secret, a wrong
+kind, no grant, a wrong target and an undeclared method alike. A flow run never creates a
+pending request and never gets `approval_required`; only `secret.request_flow_approval` does.
 
-The provider form runs on the calling vault, regardless of its secret home. A forwarded
-provider call is `not_found`. The local vault selects the entry grant by provider and all
-four stamped flow attributes, never by an agent-secret name. It requires the signed host,
-HTTPS on port 443, one of the signed methods, and a path equal to the signed prefix or
-starting with that prefix followed by `/`. Prefix `/` matches every valid path. A missing
-grant or target mismatch is `not_found`. If the provider is no longer listed, no longer
-allows the signed host, or no longer maps its auth descriptor to the signed `location`, the
-result is `provider_not_flow_usable`. An unbound grant is `needs_connect`; a replaced entry
-is `credential_replaced` (all permanent). An unreplaced but inactive entry is
-`credential_unavailable` (transient).
+Both entry forms run on the calling vault, regardless of its secret home. A forwarded
+entry call is `not_found`. After the grammar and stamp checks above, the local vault
+checks entry calls in this order:
 
-Both forms accept `target.query` on HTTP targets with the grammar above. Matching still
+| Step | Check | Refusal or outcome |
+|---|---|---|
+| 1 | Find the grant matching all four stamped flow attributes and the selector. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
+| 2 | Require the signed host, HTTPS on port 443, a signed method and a path equal to the signed prefix or starting with that prefix followed by `/`. Prefix `/` matches every valid path. | `not_found` on mismatch |
+| 3 | Resolve the provider stored in the grant. It must still be listed, allow the signed host, and match the signed `location` and the pinned entry's catalog provider, if pinned. | `provider_not_flow_usable` (permanent) |
+| 4 | Check that the grant is bound and the credential pin still matches. | `needs_connect` for an unbound grant (only reachable by `provider`); `credential_replaced` for a stale pin (both permanent) |
+| 5 | Check that the unreplaced entry is active. | `credential_unavailable` (transient) if inactive; otherwise release as below |
+
+All three forms accept `target.query` on HTTP targets with the grammar above. Matching still
 uses the host, port, path and method, never the query. The query is not stored with the grant
 or written to the audit log. A static API-key release ignores it, and a named call removes
 it when forwarded. A token-key release narrows the JWT to
@@ -4456,6 +4478,8 @@ the full scope, so a different query does not reuse that token. The mint limit i
 release updates last use, and the first one audits `SecretFirstRelease` under the entry id.
 See [the query release fixtures](../crates/credentials-module/tests/fixtures/connect-flow-v1/secret-use-query.json)
 for an agent API-key release and a token-key release with its decoded JWT scope.
+See [the exact credential release fixtures](../crates/credentials-module/tests/fixtures/secret-use-credential-v1/README.md)
+for releases and refusals from the flow-run handler.
 
 **Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,

@@ -1,0 +1,84 @@
+{
+  "secret.request_flow_approval": {
+    "first": {
+      "params": {
+        "credential": "apikey:openai",
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "expires_at_ms": 1700086400000,
+        "request_id": "<request_id>",
+        "statement_b64url": "<statement_b64url>",
+        "status": "approval_required"
+      },
+      "statement": {
+        "credential": {
+          "id": "apikey:openai",
+          "incarnation": "<incarnation>",
+          "name": "key"
+        },
+        "durations": [
+          "version"
+        ],
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "request_expires_at_ms": 1700086400000,
+        "request_id": "<request_id>",
+        "use": {
+          "host": "api.openai.com",
+          "location": "authorization_bearer",
+          "methods": [
+            "GET"
+          ],
+          "path_prefix": "/apps"
+        },
+        "v": "ck-secret-flow-credential-statement/v1"
+      }
+    },
+    "second": {
+      "params": {
+        "credential": "apikey:openai:work",
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "key",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "grant_conflict"
+        }
+      }
+    }
+  }
+}

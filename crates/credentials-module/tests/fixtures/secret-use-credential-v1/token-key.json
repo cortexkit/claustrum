@@ -1,0 +1,46 @@
+{
+  "cases": {
+    "released": {
+      "body": {
+        "result": {
+          "key_b64url": "<jwt_b64url>",
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "status": "released"
+        }
+      },
+      "frame": "Response",
+      "jwt_scope": [
+        "GET /apps?sort=%2F&limit=1"
+      ],
+      "params": {
+        "credential": "tokenkey:appstoreconnect",
+        "method": "GET",
+        "stamp": {
+          "attributes": {
+            "agent_id": "agent-A",
+            "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "flow_install_id": "install-A",
+            "flow_version": 7
+          },
+          "kind": "head",
+          "owner": {
+            "kind": "reserved",
+            "module_id": "prefrontal-core"
+          },
+          "owner_authorized": true,
+          "ref": "H",
+          "scope_epoch": 7
+        },
+        "target": {
+          "host": "api.appstoreconnect.apple.com",
+          "path": "/apps",
+          "query": "sort=%2F&limit=1",
+          "scheme": "https"
+        }
+      }
+    }
+  },
+  "method": "secret.use"
+}

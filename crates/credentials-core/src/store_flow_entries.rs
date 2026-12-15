@@ -543,33 +543,88 @@ impl EncryptedStore {
                     flow.code_hash,
                     provider
                 ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        EntryPin::read_optional(row, 2)?,
-                    ))
-                },
+                ExistingEntrySource::read,
             )
             .optional()?;
-        let Some((old_name, old_ref, old_pin)) = existing else {
+        let Some(existing) = existing else {
             return Ok(false);
         };
-        if let Some(pin) = old_pin.as_ref() {
+        self.entry_source_conflicts(conn, &existing, name, &source)
+    }
+
+    pub(in crate::store) fn check_pending_entry_conflict(
+        &self,
+        conn: &Connection,
+        flow: &FlowIdentity,
+        provider: &str,
+        name: &str,
+        source: GrantSource<'_>,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(
+            "SELECT name, connect_ref, credential_id, incarnation, fingerprint, replaced \
+             FROM flow_entry_requests WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
+             AND flow_code_hash=?4 AND provider=?5 AND consumed=0 AND request_expires_at_ms>?6",
+        )?;
+        let existing = stmt.query_map(
+            params![
+                flow.install_id,
+                sql_i64(flow.version)?,
+                flow.flow_id,
+                flow.code_hash,
+                provider,
+                now
+            ],
+            ExistingEntrySource::read,
+        )?;
+        for row in existing {
+            if self.entry_source_conflicts(conn, &row?, name, &source)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn entry_source_conflicts(
+        &self,
+        conn: &Connection,
+        existing: &ExistingEntrySource,
+        name: &str,
+        source: &GrantSource<'_>,
+    ) -> rusqlite::Result<bool> {
+        if let Some(pin) = existing.pin.as_ref() {
             if self.flow_pin_is_replaced(conn, pin)? {
                 return Ok(false);
             }
         }
-        if old_name != name {
+        if existing.name != name {
             return Ok(true);
         }
-        Ok(match (source, old_pin.as_ref()) {
+        Ok(match (source, existing.pin.as_ref()) {
             (GrantSource::BoundConnect(pin) | GrantSource::Credential(pin), Some(old)) => {
                 pin.id != old.id || pin.incarnation != old.incarnation
             }
             (GrantSource::Credential(_), None) => false,
-            (GrantSource::Connect(reference), None) => old_ref.as_deref() != Some(reference),
+            (GrantSource::Connect(reference), None) => {
+                existing.connect_ref.as_deref() != Some(*reference)
+            }
             (GrantSource::Connect(_), Some(_)) | (GrantSource::BoundConnect(_), None) => true,
+        })
+    }
+}
+
+struct ExistingEntrySource {
+    name: String,
+    connect_ref: Option<String>,
+    pin: Option<EntryPin>,
+}
+
+impl ExistingEntrySource {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            name: row.get(0)?,
+            connect_ref: row.get(1)?,
+            pin: EntryPin::read_optional(row, 2)?,
         })
     }
 }

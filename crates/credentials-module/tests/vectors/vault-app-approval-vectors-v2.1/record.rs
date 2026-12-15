@@ -277,7 +277,27 @@ async fn approve(f: &Fixture, approver: Approver, requests: &[Value], conflict: 
 
 async fn record_case(approver: Approver, name: &str, items: &[Item]) -> Value {
     let f = approver.fixture().await;
-    let requests: Vec<_> = items.iter().map(|item| item.request(&f)).collect();
+    let requests: Vec<_> = if matches!(items, [Item::Credential, Item::OtherCredential]) {
+        // The vault refuses a second request for one provider while the first is
+        // pending. Hide the first from that check to model two requests recorded
+        // before it existed, which approval must still refuse.
+        let first = Item::Credential.request(&f);
+        let shift = |by: i64| {
+            let id = Item::Credential.request_id();
+            let sql =
+                "UPDATE flow_entry_requests SET flow_version=flow_version+?1 WHERE request_id=?2";
+            assert_eq!(
+                f.rig.db().execute(sql, rusqlite::params![by, id]).unwrap(),
+                1
+            );
+        };
+        shift(1);
+        let second = Item::OtherCredential.request(&f);
+        shift(-1);
+        vec![first, second]
+    } else {
+        items.iter().map(|item| item.request(&f)).collect()
+    };
     let approvals = if matches!(items, [Item::Credential, Item::OtherCredential]) {
         // Both keys must be pending before a grant exists, or the second
         // request is rejected before there is an approval to record.

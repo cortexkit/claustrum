@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.3
+
+- The `consumer` feature accepts `subc-client-rs` 0.51 and 0.52 as well
+  (`>=0.47.3, <0.53`), so a module on the 0.52 SDK keeps one copy of it.
+  No API change.
+
 ## 0.22.2
 
 - `CredentialResolverError::retry_after_ms()` exposes the vault's backoff hint

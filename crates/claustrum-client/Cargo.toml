@@ -1,6 +1,6 @@
 [package]
 name = "cortexkit-claustrum-client"
-version = "0.22.2"
+version = "0.22.3"
 edition = "2021"
 license = "MIT"
 description = "Rust credential vault client for subc-supervised CortexKit modules."
@@ -27,7 +27,7 @@ zeroize = { workspace = true }
 subc-protocol = { version = ">=0.39.3, <0.41" }
 subc-transport = { version = ">=0.19.0, <0.21", optional = true }
 subc-os = { workspace = true, optional = true }
-subc-client-rs = { version = ">=0.47.3, <0.51", optional = true }
+subc-client-rs = { version = ">=0.47.3, <0.53", optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]

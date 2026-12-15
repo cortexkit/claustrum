@@ -12,6 +12,7 @@ const STATIC_KEY: &str = " \tfixture-api-key\n ";
 const CARD: &str = "install-card:01";
 const SHARED_FLOW_CHANNEL: u16 = 215;
 const SHARED_BOUND_ID: &str = "apikey:openai:work";
+const EXACT_FLOW_SAMPLES: &str = "secret-use-credential-v1";
 
 async fn phone(rig: &Rig, method: &str, params: &Value, lookup: Option<Value>, now: i64) -> Frame {
     use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
@@ -527,6 +528,185 @@ async fn release_shared_flow_sample(rig: &Rig, ask: &Value) -> Value {
     assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
     reply["key_b64url"] = json!("<key_b64url>");
     json!({"params":params,"result":reply})
+}
+
+async fn approve_exact_flow_credential(rig: &Rig, ask: &Value, id: &str) {
+    let mut ask = ask.clone();
+    let fields = ask.as_object_mut().unwrap();
+    fields.remove("provider");
+    fields.remove("connect_ref");
+    ask["credential"] = json!(id);
+    let reply = request_shared_flow(rig, &ask);
+    let (bytes, statement) = shared_flow_statement(&ask, &reply);
+    assert_eq!(statement["credential"]["id"], id);
+    approve_shared_flow(rig, &reply, &bytes).await;
+}
+
+fn exact_flow_use_params(ask: &Value, id: &str) -> Value {
+    let mut params = shared_flow_release_params(ask);
+    params.as_object_mut().unwrap().remove("provider");
+    params["credential"] = json!(id);
+    params
+}
+
+#[tokio::test]
+async fn secret_use_credential_samples_release_only_the_granted_entry() {
+    use credentials_core::record::CredentialKind;
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_shared_flow_route(&rig).await;
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let record = |bytes: &str| {
+        VaultRecord::new_static(CredentialKind::ApiKey, "fixture", bytes.as_bytes().to_vec(), None)
+    };
+    let other_key = "other-fixture-api-key";
+    rig.store.create(SHARED_BOUND_ID, &record(STATIC_KEY)).unwrap();
+    rig.store.create(row.default_id, &record(other_key)).unwrap();
+    let (ask, _) = shared_flow_requests();
+    approve_exact_flow_credential(&rig, &ask, SHARED_BOUND_ID).await;
+
+    let wrong = exact_flow_use_params(&ask, row.default_id);
+    let ungranted = rig.route(SHARED_FLOW_CHANNEL, "secret.use", wrong.clone()).await;
+    assert!(result(&ungranted) == permanent("not_found"), "an ungranted id must not release a key from the same provider");
+
+    let mut other_flow = ask.clone();
+    other_flow["flow"]["install_id"] = json!("install-B");
+    approve_exact_flow_credential(&rig, &other_flow, row.default_id).await;
+    let foreign_grant = rig.route(SHARED_FLOW_CHANNEL, "secret.use", wrong.clone()).await;
+    assert!(result(&foreign_grant) == permanent("not_found"), "another install's grant must not release a key");
+    let other_params = exact_flow_use_params(&other_flow, row.default_id);
+    let other_release = rig.route(SHARED_FLOW_CHANNEL, "secret.use", other_params).await;
+    assert!(sc_unb64(result(&other_release)["key_b64url"].as_str().unwrap()) == other_key.as_bytes());
+
+    let mut params = exact_flow_use_params(&ask, SHARED_BOUND_ID);
+    params["target"]["query"] = json!("limit=1");
+    let released = rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await;
+    let reply = result(&released);
+    assert_eq!(reply["status"], "released");
+    assert_eq!(reply["kind"], "agent_api_key");
+    assert_eq!(reply["location"], "authorization_bearer");
+    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    let mut sample = record_sample(&params, &released);
+    sample["body"]["result"]["key_b64url"] = json!("<key_b64url>");
+
+    rig.store
+        .overwrite_unconditional_audited(
+            SHARED_BOUND_ID, &record("replacement-fixture-key"), AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+    let replaced = rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await;
+    assert!(result(&replaced) == permanent("credential_replaced"));
+
+    pin_sample(EXACT_FLOW_SAMPLES, "api-key.json", json!({
+        "method": "secret.use",
+        "cases": {
+            "released": sample,
+            "not_found": record_sample(&wrong, &foreign_grant),
+            "credential_replaced": record_sample(&params, &replaced),
+        }
+    }));
+}
+
+#[tokio::test]
+async fn secret_use_credential_samples_check_selector_and_target_grammar() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_shared_flow_route(&rig).await;
+    let (ask, _) = shared_flow_requests();
+    let params = exact_flow_use_params(&ask, SHARED_BOUND_ID);
+    let mut none = params.clone();
+    none.as_object_mut().unwrap().remove("credential");
+    let no_selector = rig.route(SHARED_FLOW_CHANNEL, "secret.use", none.clone()).await;
+    assert_eq!(result(&no_selector), permanent("invalid_request"));
+
+    let mut both = params.clone();
+    both["provider"] = json!("openai");
+    let two_selectors = rig.route(SHARED_FLOW_CHANNEL, "secret.use", both.clone()).await;
+    assert_eq!(result(&two_selectors), permanent("invalid_request"));
+    let mut name_and_credential = params.clone();
+    name_and_credential["name"] = Value::Null;
+    let mut all = both.clone();
+    all["name"] = json!("key");
+    for malformed in [name_and_credential, all] {
+        let frame = rig.route(SHARED_FLOW_CHANNEL, "secret.use", malformed).await;
+        assert_eq!(result(&frame), permanent("invalid_request"));
+    }
+
+    let mut invalid_id = params.clone();
+    invalid_id["credential"] = Value::Null;
+    let mut no_method = params.clone();
+    no_method.as_object_mut().unwrap().remove("method");
+    let mut login = no_method.clone();
+    let host = ask["target"]["host"].as_str().unwrap();
+    login["target"] = json!({"origin":format!("https://{host}")});
+    let mut invalid_query = params;
+    invalid_query["target"]["query"] = json!("?limit=1");
+    for malformed in [invalid_id, no_method, login, invalid_query] {
+        let frame = rig.route(SHARED_FLOW_CHANNEL, "secret.use", malformed).await;
+        transport(&frame, "invalid_params");
+    }
+
+    pin_sample(EXACT_FLOW_SAMPLES, "grammar.json", json!({
+        "method": "secret.use",
+        "cases": {
+            "no_selector": record_sample(&none, &no_selector),
+            "two_selectors": record_sample(&both, &two_selectors),
+        }
+    }));
+}
+
+#[tokio::test]
+async fn secret_use_credential_samples_release_a_token_with_its_exact_query_scope() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_shared_flow_route(&rig).await;
+    let row = PROVIDER_CATALOG.token_key_provider("appstoreconnect").unwrap();
+    let signer = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
+    let pem = signer.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let created = route(&rig, "key.create", json!({"provider":row.key,"fields":{
+        "issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":"FIXTURE001", "private_key":pem.as_str(),
+    }})).await;
+    assert_eq!(result(&created)["id"], row.default_id);
+    let mut ask = secret_golden("request_flow_approval.request.api_key");
+    ask["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    approve_exact_flow_credential(&rig, &ask, row.default_id).await;
+    let mut params = exact_flow_use_params(&ask, row.default_id);
+    params["target"]["query"] = json!("sort=%2F&limit=1");
+
+    let released = rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await;
+    let reply = result(&released);
+    assert_eq!(reply["status"], "released");
+    assert_eq!(reply["kind"], "agent_api_key");
+    assert_eq!(reply["location"], "authorization_bearer");
+    let jwt = sc_unb64(reply["key_b64url"].as_str().unwrap());
+    let (signed, sig) = std::str::from_utf8(&jwt).unwrap().rsplit_once('.').unwrap();
+    let public = signer.verifying_key().to_encoded_point(false);
+    assert!(ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ECDSA_P256_SHA256_FIXED, public.as_bytes(),
+    ).verify(signed.as_bytes(), &sc_unb64(sig)).is_ok());
+    let claims: Value = serde_json::from_slice(&sc_unb64(signed.split_once('.').unwrap().1)).unwrap();
+    assert!(claims["scope"] == json!(["GET /apps?sort=%2F&limit=1"]));
+
+    let mut sample = record_sample(&params, &released);
+    sample["body"]["result"]["key_b64url"] = json!("<jwt_b64url>");
+    sample["jwt_scope"] = claims["scope"].clone();
+    pin_sample(EXACT_FLOW_SAMPLES, "token-key.json", json!({
+        "method": "secret.use",
+        "cases": {"released": sample},
+    }));
+}
+
+#[test]
+fn secret_use_credential_sample_checksums_match_the_published_files() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(EXACT_FLOW_SAMPLES);
+    let expected = ["README.md", "api-key.json", "grammar.json", "token-key.json"]
+        .into_iter()
+        .map(|file| {
+            let bytes = std::fs::read(dir.join(file)).unwrap();
+            format!("{}  {file}\n", sc_sha256_hex(&bytes))
+        })
+        .collect::<String>();
+    assert_eq!(std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), expected);
 }
 
 async fn deposit_shared_flow_key(rig: &Rig, keys: &(String, Vec<u8>), bind: bool) -> (Value, Frame) {

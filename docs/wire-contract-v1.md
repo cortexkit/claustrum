@@ -4142,7 +4142,7 @@ there is no query. If present, it must be a string of 1–2,048 printable ASCII 
 invalid value, or a query on a login or local-program target is `invalid_params`.
 The query does not participate in secret coverage, approval or grant matching.
 The vault advertises `secret-use-query/v1` in its manifest to declare this support
-for HTTP `secret.use` targets, including the flow-run provider form.
+for HTTP `secret.use` targets, including both flow-run entry selectors.
 
 <!-- golden:use.request.api_key -->
 ```json
@@ -4341,7 +4341,8 @@ A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
 `use:{host,location,methods,path_prefix}` for the single requested host. The
 fingerprint is not signed. The approval envelope must name the request id and
 hash of those exact bytes. These two tags are reserved as flow ids only on
-selector-form requests.
+selector-form requests. At run time, `secret.use` can select an entry grant by
+its pinned credential id, whether the approval request used `provider` or `credential`.
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when agent secrets live on another member. Approval checks
@@ -4386,16 +4387,19 @@ nonzero count in plain language. See the [replacement samples](../crates/credent
 
 #### `secret.use` from a flow run
 
-Basal's `secret.use` accepts either `{name, stamp, target, method?}` for an agent secret or
-`{provider, stamp, target, method}` for a credential entry. After admission, an object
-with both selectors or neither (including `{}`) returns a permanent `invalid_request`
-result before other parameters are parsed. An explicit `coverage`, or `connect_ref` on a
-provider call, is `invalid_params`. A method is required for an HTTP target and forbidden
-for a site-login target. The stamp is the flow-run `ScopeStamp` relayed exactly as subc
-delivered it. The four `flow_*` attributes come from `stamp.attributes`, not from the
-vault's own route binding. A request whose stamp carries no `flow_id`, or whose four
-attributes are not all present, returns the uniform `not_found` and records the
-`flow_identity` refusal detail.
+Basal's `secret.use` accepts `{name, stamp, target, method?}` for an agent secret,
+`{provider, stamp, target, method}` for a catalog provider, or
+`{credential, stamp, target, method}` for an exact credential id. The vault advertises
+`secret-use-credential/v1` in its manifest to declare support for the exact id. After
+admission, an object with no selector (including `{}`) or more than one of `name`,
+`provider` and `credential` returns a permanent `invalid_request` result before other
+parameters are parsed. An explicit `coverage` or `connect_ref` is `invalid_params`.
+Both entry selectors require an HTTP target and a method. For `name`, a method is required
+for an HTTP target and forbidden for a site-login target. Basal relays the flow-run
+`ScopeStamp` unchanged from the Subconscious runtime. The four `flow_*` attributes come
+from `stamp.attributes`, not from the vault's own route binding. A request whose stamp
+carries no `flow_id`, or whose four attributes are not all present, returns the uniform
+`not_found` and records the `flow_identity` refusal detail.
 
 <!-- golden:use.request.flow.api_key -->
 ```json
@@ -4409,25 +4413,26 @@ A flow run serving a site login, which carries no `method`:
 {"name":"login","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7,"kind":"head","attributes":{"agent_id":"agent-A","flow_code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","flow_id":"daily-fetch","flow_install_id":"install-A","flow_version":7},"owner_authorized":true},"target":{"origin":"https://x.test"}}
 ```
 
-It releases only when a live flow grant for the secret's current incarnation matches all
-four attributes exactly, the target passes the usual scope check, and, for an API key, the
-`method` is in the grant's `methods`. The reply is the same three success shapes as an agent
-call, and so is every refusal: `not_found` covers an unknown secret, a wrong kind, no grant,
-a wrong target and an undeclared method alike. A flow run never creates a pending request
-and never gets `approval_required`; only `secret.request_flow_approval` does.
+The `name` form releases only when a live flow grant for the secret's current incarnation
+matches all four attributes exactly, the target passes the usual scope check, and, for an
+API key, the `method` is in the grant's `methods`. The reply is the same three success shapes
+as an agent call, and so is every refusal: `not_found` covers an unknown secret, a wrong
+kind, no grant, a wrong target and an undeclared method alike. A flow run never creates a
+pending request and never gets `approval_required`; only `secret.request_flow_approval` does.
 
-The provider form runs on the calling vault, regardless of its secret home. A forwarded
-provider call is `not_found`. The local vault selects the entry grant by provider and all
-four stamped flow attributes, never by an agent-secret name. It requires the signed host,
-HTTPS on port 443, one of the signed methods, and a path equal to the signed prefix or
-starting with that prefix followed by `/`. Prefix `/` matches every valid path. A missing
-grant or target mismatch is `not_found`. If the provider is no longer listed, no longer
-allows the signed host, or no longer maps its auth descriptor to the signed `location`, the
-result is `provider_not_flow_usable`. An unbound grant is `needs_connect`; a replaced entry
-is `credential_replaced` (all permanent). An unreplaced but inactive entry is
-`credential_unavailable` (transient).
+Both entry forms run on the calling vault, regardless of its secret home. A forwarded
+entry call is `not_found`. After the grammar and stamp checks above, the local vault
+checks entry calls in this order:
 
-Both forms accept `target.query` on HTTP targets with the grammar above. Matching still
+| Step | Check | Refusal or outcome |
+|---|---|---|
+| 1 | Find the grant matching all four stamped flow attributes and the selector. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
+| 2 | Require the signed host, HTTPS on port 443, a signed method and a path equal to the signed prefix or starting with that prefix followed by `/`. Prefix `/` matches every valid path. | `not_found` on mismatch |
+| 3 | Resolve the provider stored in the grant. It must still be listed, allow the signed host, and match the signed `location` and the pinned entry's catalog provider, if pinned. | `provider_not_flow_usable` (permanent) |
+| 4 | Check that the grant is bound and the credential pin still matches. | `needs_connect` for an unbound grant (only reachable by `provider`); `credential_replaced` for a stale pin (both permanent) |
+| 5 | Check that the unreplaced entry is active. | `credential_unavailable` (transient) if inactive; otherwise release as below |
+
+All three forms accept `target.query` on HTTP targets with the grammar above. Matching still
 uses the host, port, path and method, never the query. The query is not stored with the grant
 or written to the audit log. A static API-key release ignores it, and a named call removes
 it when forwarded. A token-key release narrows the JWT to
@@ -4440,6 +4445,8 @@ the full scope, so a different query does not reuse that token. The mint limit i
 release updates last use, and the first one audits `SecretFirstRelease` under the entry id.
 See [the query release fixtures](../crates/credentials-module/tests/fixtures/connect-flow-v1/secret-use-query.json)
 for an agent API-key release and a token-key release with its decoded JWT scope.
+See [the exact credential release fixtures](../crates/credentials-module/tests/fixtures/secret-use-credential-v1/README.md)
+for releases and refusals from the flow-run handler.
 
 **Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,

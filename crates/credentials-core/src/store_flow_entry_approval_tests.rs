@@ -348,7 +348,7 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
 
 fn release_call(approval: &SecretFlowApproval, key: &str, path: &str) -> EntryFlowUse {
     EntryFlowUse {
-        provider: key.into(),
+        selector: EntryFlowUseSelector::Provider(key.into()),
         flow: approval.flow.clone(),
         scheme: "https".into(),
         host: row(key).hosts[0].into(),
@@ -498,6 +498,43 @@ async fn flow_entry_release_static_binding_checks_target_and_pin_and_records_use
             .await,
         Err(SecretError::NotFound.into())
     );
+}
+
+#[tokio::test]
+async fn flow_entry_release_provider_approval_uses_the_same_grant_with_either_selector() {
+    let (_root, store) = setup("flow-entry-credential-selector");
+    let key = "openai";
+    let id = row(key).default_id;
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let approval = call(key, "/apps");
+    approve(&store, &request(&store, &approval, &provider(key, None)));
+
+    let mut use_call = release_call(&approval, key, "/apps");
+    let expected = json!({
+        "status":"released", "kind":"agent_api_key", "key_b64url":"Zml4dHVyZQ",
+        "location":"authorization_bearer"
+    });
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Ok(expected.clone())
+    );
+    use_call.selector = EntryFlowUseSelector::Credential(id.into());
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 1)
+            .await,
+        Ok(expected)
+    );
+    let grants = store.secret_permissions_list(None, NOW + 1).unwrap();
+    assert_eq!(grants["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(grants["grants"][0]["last_use_ms"], NOW + 1);
+    let first = release_audit(&store, AuditOp::SecretFirstRelease);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].credential_id.as_deref(), Some(id));
 }
 
 fn create_release_token_key(store: &EncryptedStore) -> (p256::ecdsa::SigningKey, String) {

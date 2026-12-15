@@ -3,7 +3,8 @@ use super::*;
 use credentials_core::agent_secret;
 use credentials_core::catalog::PROVIDER_CATALOG;
 use credentials_core::store::{
-    flow_entries::EntryFlowError, EntryApprovalSelector, EntryFlowUse, SecretUseOutcome,
+    flow_entries::EntryFlowError, EntryApprovalSelector, EntryFlowUse, EntryFlowUseSelector,
+    SecretUseOutcome,
 };
 use serde_json::json;
 
@@ -29,6 +30,8 @@ struct UseParams {
     name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     provider: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    credential: Option<String>,
     stamp: Value,
     target: ReleaseTarget,
     method: Option<String>,
@@ -213,14 +216,18 @@ pub(crate) fn is_local_entry_call(call: &crate::federation::remote_read::SecretC
         SecretCall::Use {
             sender: SecretSender::Basal,
             call,
-        } => call.get("provider").is_some() || call.get("name").is_none(),
+        } => has_entry_use_selector(call) || call.get("name").is_none(),
         _ => false,
     }
 }
 
+fn has_entry_use_selector(params: &Value) -> bool {
+    params.get("provider").is_some() || params.get("credential").is_some()
+}
+
 /// A name grant does not match the query, so the receiving vault need not understand it.
 pub(crate) fn strip_forwarded_name_query(params: &Value) -> Result<Option<Value>, ()> {
-    if params.get("name").is_none() || params.get("provider").is_some() {
+    if params.get("name").is_none() || has_entry_use_selector(params) {
         return Ok(None);
     }
     let Some(query) = params.get("target").and_then(|target| target.get("query")) else {
@@ -284,7 +291,13 @@ pub(super) fn serve_use_forwarded<E>(
 }
 
 fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswer> {
-    if params.is_object() && params.get("name").is_some() == params.get("provider").is_some() {
+    if params.as_object().is_some_and(|object| {
+        ["name", "provider", "credential"]
+            .iter()
+            .filter(|&&key| object.contains_key(key))
+            .count()
+            != 1
+    }) {
         store.record_secret_use_refusal(SecretSender::Basal, None, "invalid_request");
         return Err(UseAnswer::Reply(EntryFlowError::InvalidRequest.body()));
     }
@@ -292,6 +305,10 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswe
         Ok(p) => p,
         Err(_) => return Err(invalid(store, ValidationError::InvalidParams)),
     };
+    let selector = parsed
+        .provider
+        .map(EntryFlowUseSelector::Provider)
+        .or_else(|| parsed.credential.map(EntryFlowUseSelector::Credential));
     let target = match parsed.target {
         ReleaseTarget::Http(t) => t.into_use_target(),
         ReleaseTarget::Login(t) => UseTarget::SiteLogin { origin: t.origin },
@@ -300,7 +317,7 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswe
         if let Some(name) = &parsed.name {
             validate_name(name)?;
         }
-        if parsed.provider.is_some()
+        if selector.is_some()
             && (!matches!(target, UseTarget::ApiKey { .. }) || parsed.method.is_none())
         {
             return Err(ValidationError::InvalidParams);
@@ -360,9 +377,9 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswe
             method: parsed.method,
         }));
     }
-    match (parsed.provider, target, parsed.method) {
+    match (selector, target, parsed.method) {
         (
-            Some(provider),
+            Some(selector),
             UseTarget::ApiKey {
                 scheme,
                 host,
@@ -372,7 +389,7 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswe
             },
             Some(method),
         ) => Ok(FlowUse::Entry(EntryFlowUse {
-            provider,
+            selector,
             flow,
             scheme,
             host,

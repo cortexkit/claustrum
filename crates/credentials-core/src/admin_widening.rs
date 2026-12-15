@@ -219,6 +219,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | ManifestOneTapStatus { .. }
         | PolicyRootShow { .. }
         | AgentPolicyList { .. }
+        | AgentPolicyMigrateDryRun(_)
         | AgentPolicyExport { .. }
         | AgentPolicyDerive { .. }
         | GitHubBindingPreview { .. }
@@ -475,6 +476,7 @@ impl AdminOpBody {
             | ManifestOneTapStatus { .. }
             | PolicyRootShow { .. }
             | AgentPolicyList { .. }
+            | AgentPolicyMigrateDryRun(_)
             | AgentPolicyExport { .. }
             | AgentPolicyDerive { .. }
             | GitHubBindingPreview { .. }

@@ -225,7 +225,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             Some((code, _)) => (code, "permanent"),
             None => ("store_error", "transient"),
         },
-        E::Store(_) | E::CorruptVault(_) => ("store_error", "transient"),
+        E::Store(_) | E::CorruptVault(_) | E::PolicyMigrationStoreUnavailable => {
+            ("store_error", "transient")
+        }
         E::NotFound => ("not_found", "permanent"),
         E::AlreadyExists => ("exists", "permanent"),
         E::McpIdInUse => ("id_in_use", "permanent"),
@@ -680,6 +682,7 @@ mod tests {
             ),
             (E::Encode(detail()), "store_error", T, STORE),
             (E::CorruptVault(detail()), "store_error", T, STORE),
+            (E::PolicyMigrationStoreUnavailable, "store_error", T, STORE),
             (E::Store(detail()), "store_error", T, STORE),
         ];
         for (error, code, class, message) in cases {

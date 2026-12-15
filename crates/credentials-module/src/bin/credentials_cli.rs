@@ -199,6 +199,7 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
 fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::PolicyMigrationNotReady) => ExitCode::FAILURE,
         Err(CliError::WithHint { error, hint }) => {
             let status = finish_with(Err(*error), print);
             print(&hint);
@@ -263,6 +264,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 /// "daemon is running" (try again later) from a usage/IO error.
 #[derive(Debug)]
 enum CliError {
+    PolicyMigrationNotReady,
     Usage(String),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
     /// the refused verb, because the remedy differs and a wrong one is worse than
@@ -474,6 +476,7 @@ impl CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
             // NAME THE FIX, not just the cause. This refusal is the one moment a
@@ -1111,6 +1114,11 @@ fn scan_verb_args(
     while let Some(arg) = input.next() {
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = verb_flags(&command, subcommand);
+        let bool_flags = if path == "policy migrate dry-run" {
+            &["--json"][..]
+        } else {
+            bool_flags
+        };
         if GLOBAL_FLAGS.contains(&arg.as_str()) {
             let value = flag_value(&arg, &mut input, |next| {
                 next.starts_with("--") || HELP_FLAGS.contains(&next)
@@ -1244,7 +1252,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        categories          which categories exist and what they cover\n\
        approve             record a master-key approval before a signing window\n\
         manifest            import, sign and track GitHub routing manifests\n\
-          policy              derive (optionally select rules), sign, list and export\n\
+          policy              derive, sign, list, export or migrate dry-run\n\
          policy-root         initialize or show the policy signing root\n\
             put                 store or generate a secret; enroll gateway keys\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
@@ -4164,6 +4172,33 @@ mod deposit_cli_tests {
                 ),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn policy_migration_dry_run_parses_only_the_documented_path_and_json_flag() {
+        let parse =
+            |args: &[&str]| parse_invocation(args.iter().map(|arg| (*arg).into()).collect());
+        assert!(parse(&["policy", "migrate", "dry-run"]).is_ok());
+        let invocation = parse(&["policy", "migrate", "dry-run", "--json"]).unwrap();
+        assert!(invocation.options.has_flag("--json"));
+        for args in [
+            &["policy", "migrate"][..],
+            &["policy", "migrate", "start"],
+            &["policy", "migrate", "--json", "dry-run"],
+            &["policy", "migrate", "dry-run", "--machine-id", "extra"],
+            &["policy", "migrate", "dry-run", "--json", "--json"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let help = help_verb("policy migrate dry-run");
+        assert!(help.contains("ck auth policy migrate dry-run [--json]"));
+        assert!(help.lines().all(|line| line.chars().count() <= 80));
+        assert_eq!(
+            finish_with(Err(CliError::PolicyMigrationNotReady), &mut |_| panic!(
+                "report is already printed"
+            )),
+            ExitCode::FAILURE
+        );
     }
 
     #[test]

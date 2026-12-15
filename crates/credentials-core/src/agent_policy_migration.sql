@@ -1,0 +1,77 @@
+ALTER TABLE fleet_grant_rows ADD COLUMN groups TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE agent_policy_migration (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    phase TEXT NOT NULL CHECK (phase IN ('frozen', 'switched')),
+    policy_version INTEGER NOT NULL,
+    policy_sha256 TEXT NOT NULL CHECK (typeof(policy_sha256) = 'text' AND length(policy_sha256) = 64
+        AND length(CAST(policy_sha256 AS BLOB)) = 64 AND policy_sha256 NOT GLOB '*[^0-9a-f]*'),
+    grant_id TEXT NOT NULL UNIQUE,
+    record_bytes BLOB NOT NULL,
+    payload_bytes BLOB NOT NULL,
+    deliver_until_ms INTEGER NOT NULL,
+    filing TEXT CHECK (filing IN ('pending', 'filed', 'unknown', 'failed')),
+    card_id TEXT,
+    last_attempt_ms INTEGER,
+    last_filing_error TEXT,
+    card_state TEXT CHECK (card_state IN ('none', 'open', 'declined', 'expired', 'withdrawn', 'answered')),
+    frozen_at_ms INTEGER NOT NULL,
+    switched_at_ms INTEGER,
+    CHECK ((phase = 'switched') = (switched_at_ms IS NOT NULL))
+);
+
+CREATE TRIGGER agent_policy_migration_no_unfreeze
+BEFORE UPDATE OF phase ON agent_policy_migration
+WHEN OLD.phase = 'switched' AND NEW.phase <> OLD.phase
+BEGIN
+    SELECT RAISE(ABORT, 'cannot unfreeze a switched policy migration');
+END;
+
+CREATE TRIGGER agent_policy_migration_no_delete_switched
+BEFORE DELETE ON agent_policy_migration
+WHEN OLD.phase = 'switched'
+BEGIN
+    SELECT RAISE(ABORT, 'cannot delete a switched policy migration');
+END;
+
+-- REPLACE can delete the old row without invoking DELETE triggers.
+CREATE TRIGGER agent_policy_migration_no_replace_switched
+BEFORE INSERT ON agent_policy_migration
+WHEN EXISTS (SELECT 1 FROM agent_policy_migration WHERE phase = 'switched')
+BEGIN
+    SELECT RAISE(ABORT, 'cannot replace a switched policy migration');
+END;
+
+CREATE TRIGGER agent_policy_migration_no_reopen_card
+BEFORE UPDATE OF card_state ON agent_policy_migration
+WHEN OLD.card_state IN ('declined', 'expired', 'withdrawn', 'answered')
+    AND (NEW.card_state IS NULL OR NEW.card_state IN ('none', 'open'))
+BEGIN
+    SELECT RAISE(ABORT, 'cannot reopen a settled migration card');
+END;
+
+CREATE TABLE agent_policy_migration_bots (
+    grant_id TEXT NOT NULL REFERENCES agent_policy_migration(grant_id) ON DELETE CASCADE,
+    credential_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    github_app_id TEXT NOT NULL,
+    github_app_agent TEXT NOT NULL,
+    PRIMARY KEY (grant_id, credential_id)
+);
+
+CREATE TABLE agent_policy_migration_refusals (
+    grant_id TEXT NOT NULL REFERENCES agent_policy_migration(grant_id) ON DELETE CASCADE,
+    record_digest TEXT NOT NULL,
+    code TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    refused_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (grant_id, record_digest)
+);
+
+-- Deleting the active migration batch does not delete cancelled batches' withdrawals.
+-- Each entry retains its original card deadline.
+CREATE TABLE agent_policy_migration_withdrawals (
+    grant_id TEXT NOT NULL PRIMARY KEY,
+    card_id TEXT,
+    drop_after_ms INTEGER NOT NULL
+);

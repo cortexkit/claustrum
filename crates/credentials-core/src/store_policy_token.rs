@@ -749,8 +749,7 @@ fn grants_plan(
     let Some((Some(app_id), Some(holder))) = bot else {
         return Ok(Err(Error::GrantNotInEffect));
     };
-    let resource = request.resource.to_ascii_lowercase();
-    let row_key = format!("agent:{holder}|bot:github_app:{app_id}|repository:github:{resource}");
+    let row_key = bot_grant_row_key(&holder, &app_id, &request.resource);
     let records = FleetRecordTransaction::for_read(tx, store);
     let fleet = records.current_fleet()?;
     let now = u64::try_from(clock()).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -849,7 +848,12 @@ fn request_binding<'a>(
         .find(|binding| binding.service == request.service && binding.identity == request.identity)
 }
 
-fn kind_permissions(kind: &Kind) -> Option<&BTreeMap<String, String>> {
+pub(super) fn bot_grant_row_key(holder: &str, app_id: &str, resource: &str) -> String {
+    let resource = resource.to_ascii_lowercase();
+    format!("agent:{holder}|bot:github_app:{app_id}|repository:github:{resource}")
+}
+
+pub(super) fn kind_permissions(kind: &Kind) -> Option<&BTreeMap<String, String>> {
     if kind.class == Class::Denied || kind.identity != Identity::Agent {
         return None;
     }

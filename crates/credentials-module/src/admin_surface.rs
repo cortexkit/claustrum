@@ -1463,6 +1463,10 @@ impl AdminSurface {
         };
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
+        let machine = match (&op, &self.fleet_revokes) {
+            (AdminOpBody::AgentPolicyMigrateDryRun(_), Some((machine, _))) => Some(machine.clone()),
+            _ => None,
+        };
         let spawn = move |effects: Option<WideningEffects>, flow_pins: Option<FlowPinCarryPlan>| {
             tokio::task::spawn_blocking(move || {
                 // The worker owns the admission guard: a dropped reply cannot unlock
@@ -1478,6 +1482,11 @@ impl AdminSurface {
                             Some(flow_pins),
                         )
                         .map(|(result, _)| result)
+                    } else if let Some(machine) = machine.as_deref() {
+                        credentials_core::admin_ops::apply_on_machine(
+                            &store, op, actor, context, machine,
+                        )
+                        .map_err(AdminApplyError::Store)
                     } else {
                         apply_unlocked(&store, op, actor, context)
                     }
@@ -2048,6 +2057,7 @@ pub(crate) fn encoded_refusal(message: &str) -> Option<(&'static str, &str)> {
         "agent_invalid",
         "github_app_agent_exists",
         "policy_identity_agent_mismatch",
+        "policy_not_converged",
         "policy_identity_not_active_github_app",
         "policy_binding_conflict",
         "rules_release_unknown",
@@ -4203,6 +4213,35 @@ mod tests {
             AdminOutcome::Refused(message) if message.contains("unknown-provider")
         ));
         assert_eq!(r.store.registered_providers().unwrap(), before);
+        assert_eq!(r.store.audit_tip().unwrap(), tip);
+    }
+
+    #[tokio::test]
+    async fn policy_migration_dry_run_uses_both_admin_gates_and_accepts_no_machine_argument() {
+        let r = rig(229);
+        r.admin.record_bind(5, Principal::Direct);
+        r.admin.record_bind(
+            6,
+            Principal::Reserved {
+                module_id: "test".into(),
+            },
+        );
+        let body = br#"{"op":"admin.agent_policy_migrate_dry_run","v":2}"#;
+        let extra = r#"{"op":"admin.agent_policy_migrate_dry_run","v":2,"machine_id":"not-from-the-daemon"}"#;
+        let tip = r.store.audit_tip().unwrap();
+        let (tag, _) = challenge_and_sign(&r, 5, extra);
+        assert!(matches!(r.admin.execute(6, extra.as_bytes(), &tag).await,
+            AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
+        assert!(
+            matches!(r.admin.execute(5, extra.as_bytes(), &"00".repeat(tag.len() / 2)).await,
+            AdminOutcome::Refused(message) if message == "auth failed")
+        );
+        let (tag, _) = challenge_and_sign(&r, 5, extra);
+        assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
+            AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
+        let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(body).unwrap());
+        assert!(matches!(r.admin.execute(5, body, &tag).await,
+            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored agent policy"));
         assert_eq!(r.store.audit_tip().unwrap(), tip);
     }
 

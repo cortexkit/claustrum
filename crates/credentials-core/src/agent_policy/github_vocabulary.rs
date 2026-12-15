@@ -6,7 +6,7 @@ use std::error::Error;
 use std::sync::LazyLock;
 
 use cingulate_grant::Action;
-use cingulate_grant::Effect;
+use cingulate_grant::{Effect, Group};
 use serde::{Serialize, Serializer};
 
 use super::{
@@ -106,6 +106,8 @@ struct DigestInput<'a> {
 #[derive(Debug, Serialize)]
 pub(crate) struct GithubActionGroup<'a> {
     id: &'static str,
+    #[serde(skip)]
+    version: &'static str,
     pub(crate) label: &'static str,
     pub(crate) effect: Effect,
     #[serde(serialize_with = "serialize_member_ids")]
@@ -195,6 +197,16 @@ impl CarriedGithubVocabulary {
 }
 
 impl CarriedGithubVocabulary {
+    pub(crate) fn migration_groups(&self) -> impl Iterator<Item = &GithubActionGroup<'static>> {
+        self.groups
+            .iter()
+            .filter(|group| group.version == V1_2.kind)
+    }
+
+    pub(crate) fn member_kinds(&self, member: &GithubGroupMember<'_>) -> Option<&BTreeSet<&str>> {
+        Some(&self.find(member.id, &member.definition_digest)?.definition)
+    }
+
     pub(crate) fn find_group(&self, id: &str, digest: &str) -> Option<&GithubActionGroup<'static>> {
         self.groups.iter().find(|group| {
             group.id == id
@@ -249,6 +261,17 @@ impl CarriedGithubVocabulary {
                     member.id == action_id && member.definition_digest == action_digest
                 })
             })
+    }
+}
+
+impl GithubActionGroup<'_> {
+    pub(crate) fn grant_group(&self) -> Group {
+        Group {
+            id: self.id.into(),
+            digest: self.digest.clone(),
+            label: self.label.into(),
+            effect: self.effect,
+        }
     }
 }
 
@@ -329,7 +352,7 @@ fn vocabulary<'a>(
     let groups = if version.groups.is_empty() {
         Vec::new()
     } else {
-        compile_groups(&actions, version.groups)?
+        compile_groups(&actions, version)?
     };
     Ok(Vocabulary {
         kind: version.kind,
@@ -345,8 +368,9 @@ fn vocabulary<'a>(
 
 fn compile_groups<'a>(
     actions: &[VocabularyAction<'a>],
-    display: &[DisplayEntry],
+    version: &Version<'_>,
 ) -> Result<Vec<GithubActionGroup<'a>>, Box<dyn Error>> {
+    let display = version.groups;
     for action in actions {
         if !display.iter().any(|entry| entry.2 == action.effect) {
             return Err(format!(
@@ -374,6 +398,7 @@ fn compile_groups<'a>(
         let digest = group_digest(id, &members)?;
         groups.push(GithubActionGroup {
             id,
+            version: version.kind,
             label,
             effect,
             members,

@@ -1549,6 +1549,10 @@ type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
 fn remove_fleet_record_additions(tables: &mut TableRows) {
     for table in [
+        "agent_policy_migration",
+        "agent_policy_migration_bots",
+        "agent_policy_migration_refusals",
+        "agent_policy_migration_withdrawals",
         "fleet_accepted_grants",
         "fleet_approver_key_removals",
         "fleet_counted_device_keys",

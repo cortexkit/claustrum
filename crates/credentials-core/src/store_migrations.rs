@@ -1216,7 +1216,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 70,
-        statements: "ALTER TABLE fleet_grant_rows ADD COLUMN groups TEXT NOT NULL DEFAULT '[]';",
+        statements: include_str!("agent_policy_migration.sql"),
     },
 ];
 

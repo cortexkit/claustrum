@@ -81,6 +81,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"policy_bytes":"","manifest_version":1,"approver":"fixture"}),
         ),
         ("agent_policy_list", json!({})),
+        ("agent_policy_migrate_dry_run", json!({})),
         ("agent_policy_export", json!({"version":1})),
         (
             "agent_policy_derive",

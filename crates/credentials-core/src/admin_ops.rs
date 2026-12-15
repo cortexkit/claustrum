@@ -137,6 +137,12 @@ pub struct GitHubBindingPreview {
     pub new: Vec<Binding>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPolicyMigrateDryRunArgs {
+    pub v: u32,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -274,6 +280,8 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "admin.agent_policy_list")]
     AgentPolicyList { v: u32 },
+    #[serde(rename = "admin.agent_policy_migrate_dry_run")]
+    AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs),
     #[serde(rename = "admin.agent_policy_export")]
     AgentPolicyExport { v: u32, version: i64 },
     #[serde(rename = "admin.agent_policy_derive")]
@@ -845,7 +853,8 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("manifest_version", manifest_version)
                 .finish(),
-            AdminOpBody::AgentPolicyList { v } => {
+            AdminOpBody::AgentPolicyList { v }
+            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v }) => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
             AdminOpBody::AgentPolicyExport { v, version } => f
@@ -1384,6 +1393,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
             | AdminOpBody::AgentPolicySign { v, .. }
             | AdminOpBody::AgentPolicyList { v }
+            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
             | AdminOpBody::AgentPolicyExport { v, .. }
             | AdminOpBody::AgentPolicyDerive { v, .. }
             | AdminOpBody::StoreWithIdentityPolicy { v, .. }
@@ -1483,6 +1493,7 @@ impl AdminOpBody {
             | AdminOpBody::ManifestOneTapStatus { .. }
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
+            | AdminOpBody::AgentPolicyMigrateDryRun(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
@@ -1646,6 +1657,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
             | AdminOpBody::AgentPolicyList { .. }
+            | AdminOpBody::AgentPolicyMigrateDryRun(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::ProviderSet { .. }
@@ -1759,6 +1771,7 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
             AdminOpBody::AgentPolicySign { .. } => "admin.agent_policy_sign",
             AdminOpBody::AgentPolicyList { .. } => "admin.agent_policy_list",
+            AdminOpBody::AgentPolicyMigrateDryRun(_) => "admin.agent_policy_migrate_dry_run",
             AdminOpBody::AgentPolicyExport { .. } => "admin.agent_policy_export",
             AdminOpBody::AgentPolicyDerive { .. } => "admin.agent_policy_derive",
             AdminOpBody::ProviderSet { .. } => "admin.provider_set",
@@ -1858,6 +1871,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
+            | AdminOpBody::AgentPolicyMigrateDryRun(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
@@ -2047,8 +2061,21 @@ pub fn apply_with_deposit_identity_and_flow_pins(
         context,
         confirmed_flow_pins,
         &mut identity,
+        None,
     )?;
     Ok((result, identity))
+}
+
+/// Apply an admin operation with the daemon's local fleet machine identity.
+/// The machine id is runtime context, not part of the authenticated request body.
+pub fn apply_on_machine(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    machine: &str,
+) -> Result<serde_json::Value, StoreOpError> {
+    apply_inner(store, op, actor, context, None, &mut None, Some(machine))
 }
 
 impl AdminOpBody {
@@ -2158,6 +2185,7 @@ fn apply_inner(
     context: ApprovalContext<'_>,
     confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
+    machine: Option<&str>,
 ) -> Result<serde_json::Value, StoreOpError> {
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
@@ -2264,6 +2292,9 @@ fn apply_inner(
             approval,
         ),
         AdminOpBody::AgentPolicyList { .. } => store.list_agent_policies_admin(),
+        AdminOpBody::AgentPolicyMigrateDryRun(_) => {
+            store.agent_policy_migrate_dry_run_admin(machine)
+        }
         AdminOpBody::AgentPolicyExport { version, .. } => {
             serde_json::to_value(store.export_agent_policy_admin(version)?)
                 .map_err(|error| StoreOpError::Encode(error.to_string()))
@@ -4050,6 +4081,12 @@ mod admin_schema_v2_tests {
             (
                 "AgentPolicyList",
                 AdminOpBody::AgentPolicyList { v: v2 },
+                v2,
+                None,
+            ),
+            (
+                "AgentPolicyMigrateDryRun",
+                AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v: v2 }),
                 v2,
                 None,
             ),

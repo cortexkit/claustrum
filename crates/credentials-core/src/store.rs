@@ -1085,6 +1085,7 @@ pub enum StoreOpError {
     /// unverifiable).
     CorruptVault(String),
     /// An underlying storage/backend error.
+    PolicyMigrationStoreUnavailable,
     Store(String),
 }
 
@@ -1260,6 +1261,9 @@ impl std::fmt::Display for StoreOpError {
             ),
             StoreOpError::Encode(m) => write!(f, "record encode failed: {m}"),
             StoreOpError::CorruptVault(m) => write!(f, "vault corrupt: {m}"),
+            StoreOpError::PolicyMigrationStoreUnavailable => {
+                f.write_str("store_error/transient: could not read policy migration inputs")
+            }
             StoreOpError::Store(m) => write!(f, "storage error: {m}"),
         }
     }
@@ -1273,6 +1277,7 @@ impl StoreOpError {
         match self {
             Self::ApprovalStale => Some("approval_stale"),
             Self::ApprovalRequiresVault => Some("approval_requires_vault"),
+            Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh => Some("invalid_params"),
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
@@ -1323,7 +1328,7 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
-            Self::ApprovalStale => Some("transient"),
+            Self::ApprovalStale | Self::PolicyMigrationStoreUnavailable => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }
@@ -1905,6 +1910,8 @@ mod agent_policy;
 
 #[path = "store_agent_policy_admin.rs"]
 mod agent_policy_admin;
+#[path = "store_agent_policy_migration.rs"]
+mod agent_policy_migration;
 
 #[path = "store_github_app.rs"]
 mod github_app_store;

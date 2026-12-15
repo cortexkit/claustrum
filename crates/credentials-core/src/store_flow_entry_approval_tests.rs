@@ -65,6 +65,31 @@ fn request(
         .unwrap()
 }
 
+fn request_with_legacy_conflict(
+    store: &EncryptedStore,
+    first: &Value,
+    call: &SecretFlowApproval,
+    selector: &EntryApprovalSelector,
+) -> Value {
+    // Hide the first row from request admission, then put it back unchanged to
+    // model conflicting requests recorded before the vault checked pending rows.
+    let set_version = |version| {
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE flow_entry_requests SET flow_version=?1 WHERE request_id=?2",
+                    params![version, first["request_id"].as_str().unwrap()],
+                )
+            })
+            .unwrap();
+    };
+    let version = sql_i64(call.flow.version).unwrap();
+    set_version(version + 1);
+    let second = request(store, call, selector);
+    set_version(version);
+    second
+}
+
 fn record(kind: CredentialKind, bytes: &[u8]) -> VaultRecord {
     VaultRecord::new_static(kind, "operator", bytes.to_vec(), None)
 }
@@ -386,7 +411,12 @@ fn paired_mixed_approval_refuses_the_conflict_and_grants_the_other_items() {
     }
     let cred = call(key, "/apps");
     let first = request(&store, &cred, &EntryApprovalSelector::Credential(id.into()));
-    let conflict = request(&store, &cred, &EntryApprovalSelector::Credential(other));
+    let conflict = request_with_legacy_conflict(
+        &store,
+        &first,
+        &cred,
+        &EntryApprovalSelector::Credential(other),
+    );
     let connect = request(
         &store,
         &call("anthropic", "/v1"),
@@ -978,6 +1008,182 @@ fn flow_entry_approval_provider_resolves_before_target_then_chooses_every_active
 }
 
 #[test]
+fn pending_entry_refuses_a_second_credential_for_one_provider_without_writing() {
+    let (_root, store) = setup("pending-entry-second-credential");
+    let key = "openai";
+    let id = row(key).default_id;
+    let other = format!("{id}:other");
+    for (id, material) in [(id, b"fixture one"), (other.as_str(), b"fixture two")] {
+        store
+            .create(id, &record(CredentialKind::ApiKey, material))
+            .unwrap();
+    }
+    let call = call(key, "/apps");
+    let first = EntryApprovalSelector::Credential(id.into());
+    let pending = request(&store, &call, &first);
+    let audit_before = store.read_audit(None).unwrap();
+    assert_eq!(
+        store.request_entry_flow_approval(
+            &call,
+            &EntryApprovalSelector::Credential(other),
+            PROVIDER_CATALOG,
+            || NOW
+        ),
+        Err(EntryFlowError::GrantConflict)
+    );
+    assert_eq!(store.read_audit(None).unwrap(), audit_before);
+    assert_eq!(
+        store.secret_permissions_list(None, NOW).unwrap(),
+        json!({"grants":[]})
+    );
+    assert_eq!(
+        store
+            .store
+            .with_conn(
+                |conn| conn.query_row("SELECT count(*) FROM flow_entry_requests", [], |r| r
+                    .get::<_, i64>(0))
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(request(&store, &call, &first), pending);
+}
+
+#[test]
+fn pending_entry_refuses_provider_under_a_different_name() {
+    let (_root, store) = setup("pending-entry-provider-name");
+    let key = "openai";
+    let id = row(key).default_id;
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let mut call = call(key, "/apps");
+    request(&store, &call, &EntryApprovalSelector::Credential(id.into()));
+    call.name = "other-name".into();
+    assert_eq!(
+        store.request_entry_flow_approval(&call, &provider(key, None), PROVIDER_CATALOG, || NOW),
+        Err(EntryFlowError::GrantConflict)
+    );
+}
+
+#[test]
+fn pending_entry_reuses_an_identical_request_even_with_a_legacy_conflict() {
+    let (_root, store) = setup("pending-entry-reuse");
+    let key = "openai";
+    let call = call(key, "/apps");
+    let first = provider(key, Some("card1"));
+    let pending = request(&store, &call, &first);
+    let other = provider(key, Some("card2"));
+    let legacy = request_with_legacy_conflict(&store, &pending, &call, &other);
+    assert_ne!(pending["request_id"], legacy["request_id"]);
+    assert_eq!(request(&store, &call, &first), pending);
+}
+
+#[test]
+fn pending_entry_allows_request_after_replacement() {
+    let (_root, store) = setup("pending-entry-replacement");
+    let key = "openai";
+    let id = row(key).default_id;
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let selector = EntryApprovalSelector::Credential(id.into());
+    let mut call = call(key, "/apps");
+    let before = request(&store, &call, &selector);
+    store
+        .overwrite_unconditional_audited(
+            id,
+            &record(CredentialKind::ApiKey, b"replacement"),
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+    call.name = "new-name".into();
+    let after = request(&store, &call, &selector);
+    assert_ne!(after["request_id"], before["request_id"]);
+    assert_eq!(after["status"], "approval_required");
+    approve(&store, &after);
+}
+
+#[test]
+fn pending_entry_refuses_a_different_connect_ref_but_allows_a_same_named_cred() {
+    let (_root, store) = setup("pending-entry-connect");
+    let key = "openai";
+    let call = call(key, "/apps");
+    let pending = request(&store, &call, &provider(key, Some("card1")));
+    assert_eq!(
+        store.request_entry_flow_approval(
+            &call,
+            &provider(key, Some("card2")),
+            PROVIDER_CATALOG,
+            || NOW
+        ),
+        Err(EntryFlowError::GrantConflict)
+    );
+    let id = row(key).default_id;
+    store
+        .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+        .unwrap();
+    let cred = request(&store, &call, &EntryApprovalSelector::Credential(id.into()));
+    assert_eq!(cred["status"], "approval_required");
+    assert_ne!(pending["request_id"], cred["request_id"]);
+}
+
+#[test]
+fn pending_entry_stops_conflicting_at_expiry() {
+    let (_root, store) = setup("pending-entry-expiry");
+    let key = "openai";
+    let call = call(key, "/apps");
+    let first = request(&store, &call, &provider(key, Some("card1")));
+    let expiry = first["expires_at_ms"].as_i64().unwrap();
+    let request_at = |now| {
+        store.request_entry_flow_approval(
+            &call,
+            &provider(key, Some("card2")),
+            PROVIDER_CATALOG,
+            || now,
+        )
+    };
+    assert_eq!(request_at(expiry - 1), Err(EntryFlowError::GrantConflict));
+    let second = request_at(expiry).unwrap();
+    assert_eq!(second["status"], "approval_required");
+    assert_ne!(first["request_id"], second["request_id"]);
+}
+
+#[test]
+fn pending_entry_does_not_conflict_across_providers_or_flow_identities() {
+    let (_root, store) = setup("pending-entry-scope");
+    let key = "openai";
+    let id = row(key).default_id;
+    let other = format!("{id}:other");
+    let anthropic = row("anthropic").default_id;
+    for id in [id, &other, anthropic] {
+        store
+            .create(id, &record(CredentialKind::ApiKey, b"fixture"))
+            .unwrap();
+    }
+    let mut original = call(key, "/apps");
+    let first = request(
+        &store,
+        &original,
+        &EntryApprovalSelector::Credential(id.into()),
+    );
+    let second = request(
+        &store,
+        &call("anthropic", "/v1"),
+        &EntryApprovalSelector::Credential(anthropic.into()),
+    );
+    assert_ne!(first["request_id"], second["request_id"]);
+    let other = EntryApprovalSelector::Credential(other);
+    original.flow.version += 1;
+    let different_version = request(&store, &original, &other);
+    original.flow.version -= 1;
+    original.flow.code_hash = "ab".repeat(32);
+    let different_code = request(&store, &original, &other);
+    assert_ne!(first["request_id"], different_version["request_id"]);
+    assert_ne!(first["request_id"], different_code["request_id"]);
+}
+
+#[test]
 fn flow_entry_approval_reuses_identity_and_refuses_catalog_drift_until_requested_again() {
     let (_root, store) = setup("flow-entry-drift");
     let key = "openai";
@@ -1261,7 +1467,8 @@ fn flow_entry_approval_source_conflicts_and_explicit_credential_overrides_unboun
     let id = row(key).default_id;
     let mut call = call(key, "/apps");
     let connect = request(&store, &call, &provider(key, Some("card1")));
-    let conflict = request(&store, &call, &provider(key, Some("card2")));
+    let conflict =
+        request_with_legacy_conflict(&store, &connect, &call, &provider(key, Some("card2")));
     assert_ne!(connect["request_id"], conflict["request_id"]);
     assert_eq!(
         plan(&store, &connect).summary(),
@@ -1346,6 +1553,14 @@ fn flow_entry_approval_bound_pair_keeps_its_source_during_reapproval() {
     assert!(bind_audits(&store).is_empty());
     approve(&store, &before_connect);
     assert_eq!(bind_audits(&store).len(), 1);
+    assert!(store
+        .store
+        .with_conn(|conn| conn.query_row(
+            "SELECT consumed FROM flow_entry_requests WHERE request_id=?1",
+            [before_connect["request_id"].as_str().unwrap()],
+            |r| r.get::<_, bool>(0)
+        ))
+        .unwrap());
     if let UseTarget::ApiKey { path, .. } = &mut call.target {
         *path = "/new".into();
     }

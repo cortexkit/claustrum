@@ -261,7 +261,7 @@ impl EncryptedStore {
             )? {
                 return Ok(Err(EntryFlowError::GrantConflict));
             }
-            entry_pending(tx, &request, clock())
+            entry_pending(self, tx, &request, binding.as_ref(), clock())
         })
         .map_err(|_| SecretError::StoreError)?
     }
@@ -303,13 +303,17 @@ impl EncryptedStore {
     }
 }
 
-fn entry_pending(tx: &Transaction<'_>, request: &EntryRequest, now: i64) -> EntryResult<Value> {
-    let member = match phone::self_member(tx) {
-        Ok(member) => member,
-        Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
-        Err(error) => return Ok(Err(error.into())),
-    };
-    clean_flow_requests(tx, &member, now)?;
+fn entry_pending(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    request: &EntryRequest,
+    binding: Option<&EntryPin>,
+    now: i64,
+) -> EntryResult<Value> {
+    let member = phone::self_member(tx);
+    if matches!(member, Err(SecretError::StoreError)) {
+        return Err(rusqlite_err("member lookup failed"));
+    }
     let methods = serde_json::to_string(&request.methods)
         .map_err(|_| rusqlite_err("flow methods encoding failed"))?;
     let pin = request.source.pin();
@@ -318,18 +322,38 @@ fn entry_pending(tx: &Transaction<'_>, request: &EntryRequest, now: i64) -> Entr
         "SELECT request_id, statement_bytes, request_expires_at_ms, location FROM flow_entry_requests \
          WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 AND flow_code_hash=?4 AND provider=?5 \
          AND name=?6 AND host=?7 AND path_prefix=?8 AND methods=?9 AND connect_ref IS ?10 \
-         AND credential_id IS ?11 AND incarnation IS ?12 AND fingerprint IS ?13 AND replaced=0",
+         AND credential_id IS ?11 AND incarnation IS ?12 AND fingerprint IS ?13 AND replaced=0 \
+         AND consumed=0 AND request_expires_at_ms>?14 AND member_id=?15",
         params![request.flow.install_id, version, request.flow.flow_id, request.flow.code_hash,
             request.provider, request.name, request.host, request.path_prefix, methods, request.source.connect_ref(),
-            pin.map(|pin| &pin.id), pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint)],
+            pin.map(|pin| &pin.id), pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint),
+            now, member.as_ref().ok()],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)),
     ).optional()?;
-    if let Some((id, bytes, expiry, location)) = prior {
-        if location == request.location
-            && request.statement(&id, &member, expiry).as_ref() == Ok(&bytes)
+    if let (Some((id, bytes, expiry, location)), Ok(member)) = (&prior, &member) {
+        if location == &request.location
+            && request.statement(id, member, *expiry).as_ref() == Ok(bytes)
         {
-            return Ok(Ok(approval_required(&id, &bytes, expiry)));
+            clean_flow_requests(tx, member, now)?;
+            return Ok(Ok(approval_required(id, bytes, *expiry)));
         }
+    }
+    if store.check_pending_entry_conflict(
+        tx,
+        &request.flow,
+        &request.provider,
+        &request.name,
+        request.source.grant_source(binding),
+        now,
+    )? {
+        return Ok(Err(EntryFlowError::GrantConflict));
+    }
+    let member = match member {
+        Ok(member) => member,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    clean_flow_requests(tx, &member, now)?;
+    if let Some((id, ..)) = prior {
         tx.execute("DELETE FROM flow_entry_requests WHERE request_id=?1", [&id])?;
     }
     if flow_request_limit_reached(tx, &request.flow.install_id, "")? {

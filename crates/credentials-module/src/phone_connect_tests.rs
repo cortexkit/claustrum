@@ -162,6 +162,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1",
         "connect-flow-v1.1",
         "connect-flow-v1.2",
+        "connect-flow-v1.3",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -900,6 +901,40 @@ fn shared_approval_sample(ask: &Value, mut reply: Value, mut statement: Value) -
     reply["statement_b64url"] = json!("<statement_b64url>");
     statement["request_id"] = json!("<request_id>");
     json!({"params":ask,"result":reply,"statement":statement})
+}
+
+#[tokio::test]
+async fn connect_flow_pending_grant_conflict_sample() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let default_id = PROVIDER_CATALOG.api_key_provider("openai").unwrap().default_id;
+    for (id, material) in [(default_id, b"fixture one"), (SHARED_BOUND_ID, b"fixture two")] {
+        rig.store.create(id, &VaultRecord::new_static(
+            credentials_core::record::CredentialKind::ApiKey, "fixture", material.to_vec(), None,
+        )).unwrap();
+    }
+    let (mut first, _) = shared_flow_requests();
+    let fields = first.as_object_mut().unwrap();
+    fields.remove("connect_ref");
+    fields.remove("provider");
+    first["credential"] = json!(default_id);
+    let mut second = first.clone();
+    second["credential"] = json!(SHARED_BOUND_ID);
+
+    let reply = request_shared_flow(&rig, &first);
+    let (_, mut statement) = shared_flow_statement(&first, &reply);
+    assert_eq!(statement["credential"]["id"], default_id);
+    statement["credential"]["incarnation"] = json!("<incarnation>");
+    let refused = request_shared_flow(&rig, &second);
+    assert_eq!(refused, permanent("grant_conflict"));
+    assert_eq!(table_count(&db(&rig), "flow_entry_requests"), 1);
+    assert_eq!(table_count(&db(&rig), "flow_entry_grants"), 0);
+
+    pin_sample("connect-flow-v1.3", "pending-grant-conflict.json", json!({
+        "secret.request_flow_approval": {
+            "first":shared_approval_sample(&first, reply, statement),
+            "second":{"params":second,"result":refused},
+        }
+    }));
 }
 
 #[tokio::test]

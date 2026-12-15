@@ -4333,7 +4333,7 @@ The selector form does not look up an agent secret. Its checks are ordered:
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
 | 5 | For `provider`, use a live binding first; otherwise choose among its local, active, flow-usable entries | A live binding or a usable exact `credential` makes a `cred` request. Without a live binding: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
-| 6 | Check the current live grant for this flow identity and provider | `grant_conflict` for a different source or name, except a `cred` may replace a same-named unbound `connect` |
+| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
 | 9 | Otherwise | `approval_required` with a new request, expiring in 24 hours |
@@ -4345,6 +4345,7 @@ prefix and sorted methods. For `cred`, the selector includes the id and
 incarnation, and the request also pins the material fingerprint privately. A
 `connect` selector includes the provider and connection reference. Changes to a
 signed catalog location require a fresh request.
+See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
 A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
 `credential` object `{id,incarnation,name}`; a `connect` statement

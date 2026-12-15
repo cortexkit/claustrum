@@ -3884,6 +3884,10 @@ multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
 group; add it in Settings.
 
+The [key-deposit-v1 vectors](../crates/credentials-module/tests/vectors/key-deposit-v1/README.md)
+pin the HPKE inputs, encrypted requests and handler replies for single-field and
+multi-field providers.
+
 #### `connect.describe`
 
 Send the closed object `{providers, resources?}` on a registered `fed-phone:` or `fed-app:` route or the

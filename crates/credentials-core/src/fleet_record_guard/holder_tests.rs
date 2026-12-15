@@ -40,6 +40,111 @@ fn grant_ids(store: &EncryptedStore, now: u64) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn accepted_row_reserves_repository_while_its_holder_is_unbound() {
+    let (_dir, _, store) = rig();
+    store.set_authorization_mode_for_test("grants").unwrap();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    app(&store, "other", "20419", Some(AGENT_B));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let reports = Reports::default();
+    let (a, first) = fixtures::device_grant(grant_input(9), FLEET, 10, 100, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &first, 10, &book, &reports).await,
+        applied()
+    );
+
+    app(&store, "demo", "20418", None);
+    assert!(grant_ids(&store, 11).is_empty());
+    let (b, second) = fixtures::device_grant(other_holder(1), FLEET, 11, 100, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &second, 11, &book, &reports).await,
+        answer(CONFLICT)
+    );
+    assert_eq!(
+        store.fleet_held_record(&b).unwrap().unwrap().phase,
+        RecordPhase::Final
+    );
+    assert!(grant_ids(&store, 11).is_empty());
+
+    app(&store, "demo", "20418", Some(AGENT));
+    assert_eq!(
+        guard
+            .deliver(&store, &first, || 12, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        applied()
+    );
+    assert_eq!(grant_ids(&store, 12), [a.id]);
+}
+
+#[tokio::test]
+async fn accepted_group_reserves_repository_under_vocabulary_withdrawal() {
+    let (_dir, descriptor, store) = rig();
+    store.set_authorization_mode_for_test("grants").unwrap();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    app(&store, "other", "20419", Some(AGENT_B));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let reports = Reports::default();
+    let mut group = grant_input(9);
+    group_only(&mut group, &["github.group.read"]);
+    let (a, first) = fixtures::device_grant(group, FLEET, 10, 100, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &first, 10, &book, &reports).await,
+        applied()
+    );
+    drop(store);
+
+    let store = reopen(&descriptor);
+    let withdrawn = group_tests::guard_without_groups();
+    assert_eq!(
+        withdrawn
+            .deliver(&store, &first, || 11, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        answer("vocabulary_unknown")
+    );
+    assert!(store
+        .with_fleet_record_transaction(|tx| inventory::inventory_with_vocabulary(
+            tx,
+            FLEET,
+            11,
+            withdrawn.vocabulary
+        ))
+        .unwrap()
+        .is_empty());
+    let (b, second) = fixtures::device_grant(other_holder(1), FLEET, 11, 100, &secret);
+    assert_eq!(
+        deliver(&withdrawn, &store, &second, 11, &book, &reports).await,
+        answer(CONFLICT)
+    );
+    assert_eq!(
+        store.fleet_held_record(&b).unwrap().unwrap().phase,
+        RecordPhase::Final
+    );
+
+    assert_eq!(
+        guard
+            .deliver(&store, &first, || 12, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        applied()
+    );
+    assert_eq!(grant_ids(&store, 12), [a.id]);
+}
+
+#[tokio::test]
 async fn holder_conflict_is_final_for_v1_and_mixed_records_even_while_paused() {
     for mode in ["policy", "grants"] {
         for paused in [false, true] {

@@ -6,7 +6,7 @@ use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal,
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{answer, applied, effect, inventory, vocabulary_support, Evaluation, Vocabulary};
+use super::{answer, applied, effect, vocabulary_support, Evaluation, Vocabulary};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
@@ -360,16 +360,10 @@ fn grants_mode_refusal(
             return Ok(Some("bound_to_other_agent"));
         }
     }
-    for pair in inventory::inventory_with_vocabulary(tx, env.fleet, env.now, env.vocabulary)? {
-        let repo = effect::repository(&pair.row)?;
-        if incoming
-            .get(repo)
-            .is_some_and(|holder| effect::agent_holder(&pair.row) != Some(*holder))
-        {
-            return Ok(Some("bound_to_other_agent"));
-        }
-    }
-    Ok(None)
+    Ok(
+        effect::has_holder_conflict(tx, env.fleet, env.now, &incoming)?
+            .then_some("bound_to_other_agent"),
+    )
 }
 
 fn accepted_grant(

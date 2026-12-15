@@ -56,7 +56,7 @@ fn add_repository(input: &mut GrantInput) {
     input.rows.push(row);
 }
 
-fn guard_without_groups() -> FleetRecordGuard {
+pub(super) fn guard_without_groups() -> FleetRecordGuard {
     FleetRecordGuard {
         vocabulary: &WITHOUT_GROUPS,
         ..FleetRecordGuard::new(MACHINE.into())

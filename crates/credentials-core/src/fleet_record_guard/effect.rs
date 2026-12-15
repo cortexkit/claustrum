@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use cortexkit_fleet_records::{effective, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts};
 
 use super::{answer, applied, delivery::app_id, vocabulary_support, Evaluation, Vocabulary};
-use crate::agent_policy::github_vocabulary::GithubActionSupport;
+use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1_2};
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
 };
@@ -162,9 +165,19 @@ pub(super) fn surviving_actions(
     grants: &[AcceptedGrant],
     now: u64,
 ) -> rusqlite::Result<EffectiveSet> {
+    surviving_actions_with(tx, fleet, grants, now, action_ids)
+}
+
+fn surviving_actions_with(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    grants: &[AcceptedGrant],
+    now: u64,
+    actions: impl Fn(&GrantRow) -> BTreeSet<String>,
+) -> rusqlite::Result<EffectiveSet> {
     let facts = grants
         .iter()
-        .map(grant_facts)
+        .map(|grant| grant_facts(grant, &actions))
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let removals = tx
         .removals(fleet)?
@@ -176,6 +189,62 @@ pub(super) fn surviving_actions(
         })
         .collect::<Vec<_>>();
     Ok(effective(&facts, &removals, now))
+}
+
+pub(super) fn has_holder_conflict(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    now: u64,
+    incoming: &BTreeMap<&str, &str>,
+) -> rusqlite::Result<bool> {
+    let grants = tx.accepted_grants(fleet)?;
+    let replaced = replacements(&grants);
+    let mut reserved = surviving_actions_with(tx, fleet, &grants, now, reservation_action_ids)?;
+    subtract_local_removals(tx, fleet, &mut reserved)?;
+    for grant in &grants {
+        if grant.expires_at_ms.is_some_and(|end| now >= end)
+            || replaced.contains_key(grant.key.id.as_str())
+        {
+            continue;
+        }
+        for row in &grant.rows {
+            let repo = repository(row)?;
+            // An accepted row reserves its repository even if a holder or
+            // vocabulary change has temporarily taken the row out of effect.
+            if incoming
+                .get(repo)
+                .is_some_and(|holder| agent_holder(row) != Some(*holder))
+                && reserved
+                    .0
+                    .get(&row.row_key)
+                    .is_some_and(|actions| actions.values().any(|ids| ids.contains(&grant.key.id)))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn action_ids(row: &GrantRow) -> BTreeSet<String> {
+    row.actions.iter().map(|action| action.id.clone()).collect()
+}
+
+fn reservation_action_ids(row: &GrantRow) -> BTreeSet<String> {
+    // Keep retired group definitions here so a signed action cancellation can
+    // still release a reservation once it removes the group's last member.
+    static HISTORICAL_GROUPS: LazyLock<Vocabulary> = LazyLock::new(|| Vocabulary::new(&[V1_2]));
+    let mut actions = action_ids(row);
+    for group in &row.groups {
+        if let Some(group) = HISTORICAL_GROUPS.find_group(&group.id, &group.digest) {
+            actions.extend(group.members.iter().map(|member| member.id.to_owned()));
+        } else {
+            // A whole-row or whole-grant removal can still clear an unknown group.
+            // No valid action id is empty, so a per-action removal cannot clear it.
+            actions.insert(String::new());
+        }
+    }
+    actions
 }
 
 pub(super) fn subtract_local_removals(
@@ -210,7 +279,10 @@ pub(super) fn includes_action(
         .is_some_and(|ids| ids.contains(grant))
 }
 
-fn grant_facts(grant: &AcceptedGrant) -> rusqlite::Result<GrantFacts> {
+fn grant_facts(
+    grant: &AcceptedGrant,
+    actions: impl Fn(&GrantRow) -> BTreeSet<String>,
+) -> rusqlite::Result<GrantFacts> {
     Ok(GrantFacts {
         grant_id: grant.key.id.clone(),
         issued_at_ms: grant.issued_at_ms,
@@ -225,11 +297,7 @@ fn grant_facts(grant: &AcceptedGrant) -> rusqlite::Result<GrantFacts> {
                 Ok(RowFacts {
                     row_key: row.row_key.clone(),
                     subject: format!("bot:{}", subject(row)?),
-                    actions: row
-                        .actions
-                        .iter()
-                        .map(|a| a.id.clone())
-                        .collect::<BTreeSet<_>>(),
+                    actions: actions(row),
                 })
             })
             .collect::<rusqlite::Result<_>>()?,

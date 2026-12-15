@@ -61,6 +61,7 @@ pub fn grant_input(grant_id: String, machine: &str) -> GrantInput {
                 label: "example-org/demo".into(),
             }),
             actions: vec![action("github.actions.job_log", "v1")],
+            groups: Vec::new(),
         }],
         computers: vec![machine.into()],
         expires_at_ms: None,

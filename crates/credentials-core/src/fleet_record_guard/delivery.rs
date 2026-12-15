@@ -8,7 +8,7 @@ use super::{answer, applied, vocabulary_support, Vocabulary};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
-    RecordPhase, StoredAction,
+    RecordPhase, StoredAction, StoredGroup,
 };
 
 // Match the envelope limit in the private decoder used by `cortexkit_fleet_records::verify`.
@@ -168,6 +168,10 @@ impl<'a> Delivery<'a> {
                 vocabulary.check_display(&a.id, &a.definition_digest, &a.label, a.effect.as_str())
                     == GithubActionSupport::DisplayMismatch
             })
+            || payload.rows().iter().flat_map(|row| row.groups()).any(|g| {
+                vocabulary.check_group_display(&g.id, &g.digest, &g.label, g.effect.as_str())
+                    == GithubActionSupport::DisplayMismatch
+            })
         {
             return Err("display_mismatch");
         }
@@ -255,14 +259,29 @@ pub(super) fn settle_held(
         earliest.get_or_insert_with(|| answer(waiting));
     }
     let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
+        let unresolved_group = payload.as_ref().is_some_and(|payload| {
+            payload
+                .rows()
+                .iter()
+                .flat_map(|row| row.groups())
+                .any(|g| env.vocabulary.find_group(&g.id, &g.digest).is_none())
+        });
         // For a late grant the verifier ran without its early window check,
         // so signature, time sanity and detached payload all passed first.
-        let settled = if late {
+        let settled = if unresolved_group {
+            answer("vocabulary_unknown")
+        } else if late {
             answer("window_ended")
         } else {
             applied()
         };
         let changed = match (verified.record, payload) {
+            // Neither accepting a grant nor ending its delivery window may apply
+            // replacements until all its groups resolve.
+            (Record::Grant(_), Some(_)) if unresolved_group => {
+                tx.update_answer(key, &settled)?;
+                true
+            }
             (Record::Grant(g), Some(payload)) => {
                 let grant = accepted_grant(&header, g, payload, env)?;
                 if late {
@@ -331,6 +350,14 @@ fn accepted_grant(
             Ok(GrantRow {
                 row_key: row.row_key().into(),
                 actions,
+                groups: row
+                    .groups()
+                    .iter()
+                    .map(|group| StoredGroup {
+                        id: group.id.clone(),
+                        digest: group.digest.clone(),
+                    })
+                    .collect(),
                 holder: serde_json::to_value(row.holder()).map_err(encode_error)?,
                 subject: serde_json::to_value(row.subject()).map_err(encode_error)?,
                 resource: serde_json::to_value(row.resource()).map_err(encode_error)?,

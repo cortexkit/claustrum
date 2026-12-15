@@ -91,6 +91,7 @@ fn grant(header: &RecordHeader, replaces: &[&str]) -> AcceptedGrant {
                 effect: "read".into(),
                 checked: false,
             }],
+            groups: Vec::new(),
         }],
     }
 }
@@ -950,6 +951,48 @@ fn migration_69_adds_local_revoke_state_without_pausing_existing_fleets() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn migration_70_preserves_v1_grant_rows_and_defaults_groups_to_empty() {
+    let dir = TestTempDir::new("fleet-grant-groups-schema");
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir.join("store.db").to_str().unwrap().into(),
+        },
+    };
+    let sqlite = open_sqlite(&descriptor).unwrap();
+    crate::store::migrate_through_for_test(&sqlite, 69).unwrap();
+    sqlite.with_conn(|conn| {
+        conn.execute_batch(
+            "INSERT INTO fleet_accepted_grants \
+             (grant_id, record_digest, issuer, fleet_id, computers, issued_at_ms, deliver_until_ms, replaces, accepted_at_ms) \
+             VALUES ('grant', 'digest', 'claustrum', 'fleet', '[]', 1, 3, '[]', 2); \
+             INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions) \
+             VALUES ('grant', 'row', '{}', '{}', '{}', '[{\"id\":\"read\"}]');",
+        )
+    }).unwrap();
+
+    crate::store::migrate_through_for_test(&sqlite, 70).unwrap();
+    sqlite.with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('fleet_grant_rows') ORDER BY cid")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(columns, ["grant_id", "row_key", "holder", "subject", "resource", "actions", "groups"]);
+        let (actions, groups): (String, String) = conn.query_row(
+            "SELECT actions, groups FROM fleet_grant_rows WHERE grant_id = 'grant' AND row_key = 'row'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(actions, r#"[{"id":"read"}]"#);
+        assert_eq!(groups, "[]");
+        assert!(conn.execute("UPDATE fleet_grant_rows SET groups = NULL", []).is_err());
+        Ok(())
+    }).unwrap();
 }
 
 #[test]

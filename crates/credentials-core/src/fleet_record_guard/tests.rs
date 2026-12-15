@@ -164,6 +164,8 @@ use fixtures::{action, signed};
 
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
+#[path = "group_tests.rs"]
+mod group_tests;
 #[path = "inventory_tests.rs"]
 mod inventory_tests;
 #[path = "record_sign_tests.rs"]

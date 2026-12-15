@@ -16,7 +16,7 @@ mod grants;
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
-pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction};
+pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,

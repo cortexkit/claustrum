@@ -54,6 +54,25 @@ fn member_with_wrong_effect<'a>(
 }
 
 #[test]
+fn group_resolution_recomputes_the_digest_even_when_the_advertised_digest_is_unchanged() {
+    let mut carried = CarriedGithubVocabulary::new(&[V1_2]);
+    let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
+    let published = document["groups"].as_array().unwrap().first().unwrap();
+    let id = published["id"].as_str().unwrap();
+    let digest = published["digest"].as_str().unwrap();
+    assert!(carried.find_group(id, digest).is_some());
+
+    let group = carried
+        .groups
+        .iter_mut()
+        .find(|group| group.id == id)
+        .unwrap();
+    group.members.pop().unwrap();
+    assert_eq!(group.digest, digest);
+    assert!(carried.find_group(id, digest).is_none());
+}
+
+#[test]
 fn published_groups_partition_actions_by_effect() {
     let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
     let groups = document["groups"].as_array().unwrap();

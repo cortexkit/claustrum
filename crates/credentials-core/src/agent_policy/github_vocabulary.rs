@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::LazyLock;
 
-#[cfg(test)]
 use cingulate_grant::Action;
 use cingulate_grant::Effect;
 use serde::{Serialize, Serializer};
@@ -195,12 +194,13 @@ impl CarriedGithubVocabulary {
     }
 }
 
-#[allow(dead_code, reason = "Group lookups are not yet wired into grants")]
 impl CarriedGithubVocabulary {
     pub(crate) fn find_group(&self, id: &str, digest: &str) -> Option<&GithubActionGroup<'static>> {
-        self.groups
-            .iter()
-            .find(|group| group.id == id && group.digest == digest)
+        self.groups.iter().find(|group| {
+            group.id == id
+                && group.digest == digest
+                && group_digest(group.id, &group.members).is_ok_and(|actual| actual == digest)
+        })
     }
 
     pub(crate) fn check_group_display(
@@ -219,6 +219,23 @@ impl CarriedGithubVocabulary {
         }
     }
 
+    pub(crate) fn group_actions(&self, id: &str, digest: &str) -> Option<Vec<Action>> {
+        self.find_group(id, digest)?
+            .members
+            .iter()
+            .map(|member| {
+                let action = self.find(member.id, &member.definition_digest)?;
+                Some(Action {
+                    id: action.id.into(),
+                    definition_digest: action.definition_digest.clone(),
+                    label: action.label.into(),
+                    effect: action.effect,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn group_contains_action(
         &self,
         group_id: &str,
@@ -354,12 +371,7 @@ fn compile_groups<'a>(
             return Err(format!("group {id} has no members").into());
         }
         members.sort_unstable_by_key(|member| member.id);
-        let input = GroupDigestInput {
-            group: id,
-            kind: "github-action-group/v1",
-            members: &members,
-        };
-        let digest = policy_sha256(&encode_jcs(&input)?);
+        let digest = group_digest(id, &members)?;
         groups.push(GithubActionGroup {
             id,
             label,
@@ -370,6 +382,18 @@ fn compile_groups<'a>(
     }
     groups.sort_unstable_by_key(|group| group.id);
     Ok(groups)
+}
+
+fn group_digest(
+    id: &'static str,
+    members: &[GithubGroupMember<'_>],
+) -> Result<String, Box<dyn Error>> {
+    let input = GroupDigestInput {
+        group: id,
+        kind: "github-action-group/v1",
+        members,
+    };
+    Ok(policy_sha256(&encode_jcs(&input)?))
 }
 
 fn require_read_effect_for_equivalent_kinds(

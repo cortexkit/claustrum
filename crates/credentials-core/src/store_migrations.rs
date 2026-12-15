@@ -1214,6 +1214,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: FLEET_LOCAL_REVOKE_SCHEMA_VERSION,
         statements: include_str!("fleet_local_revokes.sql"),
     },
+    Migration {
+        version: 70,
+        statements: "ALTER TABLE fleet_grant_rows ADD COLUMN groups TEXT NOT NULL DEFAULT '[]';",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

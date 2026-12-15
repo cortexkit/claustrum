@@ -37,7 +37,13 @@ pub(super) fn accepted_answers(
         }
     }
     for fleet in by_fleet {
-        let grants = tx.accepted_grants(&fleet)?;
+        let mut grants = tx.accepted_grants(&fleet)?;
+        let mut unresolved = BTreeSet::new();
+        for grant in &mut grants {
+            if !expand_groups(grant, env.vocabulary) {
+                unresolved.insert(grant.key.id.clone());
+            }
+        }
         let (survivors, superseded_by, gate) = if let Some(code) = fleet_gate(env.fleet, &fleet) {
             (EffectiveSet::default(), BTreeMap::new(), Some(code))
         } else {
@@ -55,7 +61,7 @@ pub(super) fn accepted_answers(
                 grant,
                 gate,
                 replacement,
-                &survivors,
+                (!unresolved.contains(&grant.key.id)).then_some(&survivors),
                 &mut in_effect,
             )?;
             tx.update_answer(&grant.key, &result)?;
@@ -93,6 +99,40 @@ pub(super) fn replacements(grants: &[AcceptedGrant]) -> BTreeMap<&str, (u64, &st
         }
     }
     superseded_by
+}
+
+pub(super) fn expand_groups(grant: &mut AcceptedGrant, vocabulary: &Vocabulary) -> bool {
+    // Resolve the whole record before expanding any row. An unresolved group
+    // prevents effect, but does not undo an accepted grant's replacements.
+    let mut expanded = Vec::new();
+    for (index, row) in grant.rows.iter().enumerate() {
+        if row.groups.is_empty() {
+            continue;
+        }
+        let mut members = Vec::new();
+        for group in &row.groups {
+            let Some(actions) = vocabulary.group_actions(&group.id, &group.digest) else {
+                return false;
+            };
+            members.extend(actions.into_iter().map(|action| StoredAction {
+                id: action.id,
+                definition_digest: action.definition_digest,
+                label: action.label,
+                effect: action.effect.as_str().into(),
+                checked: true,
+            }));
+        }
+        expanded.push((index, members));
+    }
+    for (index, members) in expanded {
+        let row = &mut grant.rows[index];
+        row.actions.extend(members);
+        row.actions
+            .sort_by(|a, b| (&a.id, &a.definition_digest).cmp(&(&b.id, &b.definition_digest)));
+        row.actions
+            .dedup_by(|a, b| a.id == b.id && a.definition_digest == b.definition_digest);
+    }
+    true
 }
 
 pub(super) fn surviving_actions(
@@ -181,7 +221,7 @@ fn evaluate_grant(
     grant: &AcceptedGrant,
     gate: Option<&str>,
     replacement: Option<&str>,
-    surviving: &EffectiveSet,
+    surviving: Option<&EffectiveSet>,
     in_effect: &mut EffectiveSet,
 ) -> rusqlite::Result<RecordAnswer> {
     if grant.display_mismatch {
@@ -202,6 +242,9 @@ fn evaluate_grant(
             ..answer("replaced")
         });
     }
+    let Some(surviving) = surviving else {
+        return Ok(answer("vocabulary_unknown"));
+    };
 
     collect_grant_actions(tx, env.vocabulary, env.now, grant, surviving, in_effect)
 }
@@ -230,6 +273,25 @@ pub(super) fn collect_grant_actions(
     grant: &AcceptedGrant,
     surviving: &EffectiveSet,
     in_effect: &mut EffectiveSet,
+) -> rusqlite::Result<RecordAnswer> {
+    visit_effective_pairs(tx, vocabulary, now, grant, surviving, |row, action| {
+        in_effect
+            .0
+            .entry(row.row_key.clone())
+            .or_default()
+            .entry(action.id.clone())
+            .or_default()
+            .insert(grant.key.id.clone());
+    })
+}
+
+pub(super) fn visit_effective_pairs(
+    tx: &FleetRecordTransaction<'_, '_>,
+    vocabulary: &Vocabulary,
+    now: u64,
+    grant: &AcceptedGrant,
+    surviving: &EffectiveSet,
+    mut add_pair: impl FnMut(&GrantRow, &StoredAction),
 ) -> rusqlite::Result<RecordAnswer> {
     let mut first_reason = None;
     let mut applied_action = false;
@@ -263,13 +325,7 @@ pub(super) fn collect_grant_actions(
                 continue;
             }
             applied_action = true;
-            in_effect
-                .0
-                .entry(row.row_key.clone())
-                .or_default()
-                .entry(action.id.clone())
-                .or_default()
-                .insert(grant.key.id.clone());
+            add_pair(row, action);
         }
     }
     Ok(if applied_action {

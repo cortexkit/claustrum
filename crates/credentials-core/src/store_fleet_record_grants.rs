@@ -31,6 +31,7 @@ pub struct GrantRow {
     pub subject: Value,
     pub resource: Value,
     pub actions: Vec<StoredAction>,
+    pub groups: Vec<StoredGroup>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -40,6 +41,12 @@ pub struct StoredAction {
     pub label: String,
     pub effect: String,
     pub checked: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StoredGroup {
+    pub id: String,
+    pub digest: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,10 +83,10 @@ impl FleetRecordTransaction<'_, '_> {
         )?;
         for row in &grant.rows {
             self.tx.execute(
-                "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions, groups) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![key.id, row.row_key, encode(&row.holder)?, encode(&row.subject)?,
-                        encode(&row.resource)?, encode(&row.actions)?],
+                        encode(&row.resource)?, encode(&row.actions)?, encode(&row.groups)?],
             )?;
         }
         self.discard_other_digests(key)?;
@@ -204,7 +211,7 @@ impl FleetRecordTransaction<'_, '_> {
             })
         })?;
         let mut read_rows = self.tx.prepare(
-            "SELECT row_key, holder, subject, resource, actions FROM fleet_grant_rows WHERE grant_id = ?1 ORDER BY row_key",
+            "SELECT row_key, holder, subject, resource, actions, groups FROM fleet_grant_rows WHERE grant_id = ?1 ORDER BY row_key",
         )?;
         grants
             .map(|grant| {
@@ -217,6 +224,7 @@ impl FleetRecordTransaction<'_, '_> {
                             subject: decode(row, 2)?,
                             resource: decode(row, 3)?,
                             actions: decode(row, 4)?,
+                            groups: decode(row, 5)?,
                         })
                     })?
                     .collect::<rusqlite::Result<_>>()?;

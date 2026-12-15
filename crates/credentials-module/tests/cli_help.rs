@@ -262,6 +262,31 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     assert_eq!(json["status"], "ok");
                 }
             }
+            "policy migrate dry-run" | "policy migrate status" => {
+                // Both take --json and read the store offline with the master key.
+                // A fresh vault has no signed policy, so dry-run refuses on that,
+                // never on the flag; a successful reply is one JSON object.
+                let vault = Home::new();
+                let globals = ["--data-dir", "vault", "--key-path", "master.key"];
+                let boot = vault.run(AUTH, &[globals.as_slice(), &["bootstrap"]].concat());
+                assert!(boot.status.success(), "bootstrap test vault: {boot:?}");
+                let output = vault.run(AUTH, &[globals.as_slice(), &args].concat());
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+                if output.status.success() {
+                    let json = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+                        .unwrap_or_else(|_| panic!("{path} --json printed no JSON: {output:?}"));
+                    assert!(json.is_object(), "{path}: {json}");
+                } else {
+                    assert!(
+                        stderr.contains("policy_not_converged"),
+                        "{path}: {output:?}"
+                    );
+                }
+            }
             _ => {
                 let help = format!("{} --help", format!("ck auth {path}").trim_end());
                 check_refusal(home.run(AUTH, &args), &args, "--json", &help);

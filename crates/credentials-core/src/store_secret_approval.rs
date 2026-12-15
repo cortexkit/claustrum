@@ -161,9 +161,10 @@ impl EncryptedStore {
     ) -> Result<Value, SecretError> {
         if crate::fleet_record_guard::is_fleet_permission_id(id) {
             let removed = self
-                .with_fleet_record_transaction(|tx| {
-                    tx.revoke_local_fleet_row(id, machine, u64::try_from(now).unwrap_or_default())
-                })
+                .with_fleet_record_transaction_at(
+                    || u64::try_from(now).unwrap_or_default(),
+                    |tx, now| tx.revoke_local_fleet_row(id, machine, now),
+                )
                 .map_err(|_| SecretError::StoreError)?;
             return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
         }

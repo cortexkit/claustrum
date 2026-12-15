@@ -1889,8 +1889,11 @@ pub mod flow_entries;
 #[path = "store_module_secrets.rs"]
 pub mod module_secrets;
 
+#[path = "store_bot_grants_view.rs"]
+mod bot_grants_view;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+pub use bot_grants_view::BotGrantsSnapshot;
 #[path = "store_fleet.rs"]
 mod fleet_store;
 
@@ -2274,6 +2277,11 @@ impl EncryptedStore {
                 // lease claim the store may have written before calling this closure.
                 let before = tx.total_changes();
                 let value = f(tx)?;
+                if tx.total_changes() != before {
+                    self.refresh_dirty_bot_grants(tx, || {
+                        u64::try_from(now_ms()).unwrap_or_default()
+                    })?;
+                }
                 Ok((value, tx.total_changes() != before))
             },
             after_commit,

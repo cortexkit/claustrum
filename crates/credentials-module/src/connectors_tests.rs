@@ -1299,6 +1299,8 @@ mod connectors_contract {
                 | "manifest.active_status"
                 | "policy.active"
                 | "policy.watch"
+                | "bot_grants.active"
+                | "bot_grants.watch"
                 | "federation.manifest_latest"
                 | "federation.manifest_watch"
                 | "secret.request_flow_approval"

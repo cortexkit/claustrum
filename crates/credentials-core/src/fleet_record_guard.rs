@@ -256,7 +256,7 @@ impl FleetRecordGuard {
         ) -> rusqlite::Result<Step<T>>,
     ) -> Result<Option<T>, StoreOpError> {
         let mut dispatch = self.lock()?;
-        let step = store.with_fleet_record_transaction(|tx| {
+        let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
             let migration_id = tx.frozen_migration_id()?;
             evaluate(
                 tx,
@@ -264,7 +264,7 @@ impl FleetRecordGuard {
                     machine: &self.machine,
                     fleet: &tx.current_fleet()?,
                     migration_id: migration_id.as_deref(),
-                    now: now_ms(),
+                    now,
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,
                 },

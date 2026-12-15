@@ -194,6 +194,97 @@ fn unrelated(batch: &Batch, id: &str) -> (RecordKey, Vec<u8>) {
 }
 
 #[tokio::test]
+async fn bot_grants_generation_is_current_after_each_writer_commit() {
+    use crate::audit::{AuditCtx, AuditOp};
+
+    let (_dir, store) = taxonomy_tests::rig("bot-grants-writer-coverage", 93);
+    let policy = setup(&store, release(), bindings(2, 2));
+    let batch = Batch::start(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    // Inspect durable state before an active read has a chance to repair it.
+    let stored = |generation, expected: Option<&[Binding]>| {
+        let state: (i64, Option<String>, bool) = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT generation, digest, dirty FROM bot_grants_view",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })
+            .unwrap();
+        let digest = expected.map(|bindings| policy_sha256(&serde_json::to_vec(bindings).unwrap()));
+        assert_eq!(state, (generation, digest, false));
+    };
+    stored(0, None);
+    assert_eq!(
+        deliver(&guard, &store, &batch.signed(), &reports)
+            .await
+            .state,
+        ResultState::Applied
+    );
+    stored(1, Some(&policy.bindings));
+
+    let bot = &policy.bindings[0];
+    let other = &policy.bindings[1..];
+    store
+        .retire_and_revoke_all_audited(&bot.identity, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    stored(2, Some(other));
+    assert!(store
+        .reactivate_audited(&bot.identity, AuditCtx::admin(AuditOp::Reactivate))
+        .unwrap());
+    stored(3, Some(&policy.bindings));
+
+    let mut additional = policy.bindings.clone();
+    additional[0].resources.push("example-org/new-repo".into());
+    let id = "ab".repeat(16);
+    let mut input = fixtures::grant_input(id.clone(), MACHINE);
+    input.rows[0].holder = Holder::Agent {
+        agent_id: bot.agent.clone(),
+    };
+    input.rows[0].subject.id = "github_app:100".into();
+    input.rows[0].resource.as_mut().unwrap().key = "github:example-org/new-repo".into();
+    input.rows[0].resource.as_mut().unwrap().label = "example-org/new-repo".into();
+    let (_, signed) = fixtures::device_grant(input, FLEET, NOW, NOW + 100, &signing_key());
+    assert_eq!(
+        deliver(&guard, &store, &signed, &reports).await.state,
+        ResultState::Applied
+    );
+    stored(4, Some(&additional));
+    let revoke = fixtures::device_revoke("cd".repeat(16), FLEET, id, NOW, &signing_key());
+    assert_eq!(
+        deliver(&guard, &store, &revoke, &reports).await.state,
+        ResultState::Applied
+    );
+    stored(5, Some(&policy.bindings));
+
+    let row_id = "fleet:agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00";
+    assert_eq!(
+        store
+            .secret_permissions_revoke_on_machine(row_id, "test", NOW as i64, Some(OTHER_MACHINE))
+            .unwrap()["outcome"],
+        "revoked"
+    );
+    stored(6, Some(other));
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    stored(7, Some(&policy.bindings));
+
+    let replacement = store.get(&bot.identity).unwrap();
+    store
+        .overwrite_unconditional_audited(
+            &bot.identity,
+            &replacement,
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+    stored(8, Some(other));
+    let view = store.bot_grants_snapshot(|| NOW).unwrap();
+    assert_eq!(view.generation, Some(8));
+    assert_eq!(view.bindings.as_deref(), Some(other));
+}
+
+#[tokio::test]
 async fn migration_gate_checks_phase_and_grant_id_before_reading_keys() {
     let (_dir, store) = taxonomy_tests::rig("migration-apply-gate", 81);
     setup(&store, release(), bindings(1, 1));

@@ -121,13 +121,28 @@ impl EncryptedStore {
         &self,
         f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
+        self.with_fleet_record_transaction_at(
+            || u64::try_from(super::now_ms()).unwrap_or_default(),
+            |tx, _| f(tx),
+        )
+    }
+
+    pub(crate) fn with_fleet_record_transaction_at<T>(
+        &self,
+        clock: impl FnOnce() -> u64,
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>, u64) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
         self.fenced_write_with_change_count(
             |tx| {
                 let before = tx.total_changes();
                 let tx = FleetRecordTransaction::for_read(tx, self);
-                let value = f(&tx)?;
+                let now = clock();
+                let value = f(&tx, now)?;
                 // SQLite counts even the writes rolled back by the inventory savepoint.
                 let changed = tx.tx.total_changes() - before > tx.rolled_back_changes.get();
+                if changed {
+                    self.refresh_dirty_bot_grants(tx.tx, || now)?;
+                }
                 Ok((value, changed))
             },
             |_| {},

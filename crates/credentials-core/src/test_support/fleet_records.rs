@@ -95,6 +95,16 @@ pub fn signed(
     records::encode_container(record, signer, signature.to_der().as_bytes(), payload).unwrap()
 }
 
+/// Sign the exact unsigned record and payload stored for a filed grant card.
+pub fn sign_filed_grant(record_bytes: &[u8], payload: &[u8], key: &SigningKey) -> Vec<u8> {
+    let record = Record::decode(record_bytes).unwrap();
+    assert!(matches!(record, Record::Grant(_)));
+    let signer = Signer::Device {
+        fingerprint: records::fingerprint(key.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    signed(&record, Some(payload), &signer, key)
+}
+
 pub fn device_grant(
     input: GrantInput,
     fleet: &str,

@@ -418,6 +418,11 @@ fn install_bot(store: &EncryptedStore, path: &Path) {
     );
 }
 
+fn phone_observation(device: &str, bytes: &[u8]) -> Value {
+    json!({"fingerprint":device,"pairing_id":"fixture-pairing","class":"phone","approval_key_source":"self",
+        "approval_key_fingerprint":fingerprint(bytes),"fleet_records":true,"fleet_since_ms":1})
+}
+
 fn phone_row(path: &Path, fingerprint_id: u8, key: &SigningKey) -> Value {
     let device = format!("{fingerprint_id:032x}");
     let public = key.verifying_key().to_encoded_point(false);
@@ -428,8 +433,7 @@ fn phone_row(path: &Path, fingerprint_id: u8, key: &SigningKey) -> Value {
          VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
         rusqlite::params![device, bytes],
     ).unwrap();
-    json!({"fingerprint":device,"pairing_id":"fixture-pairing","class":"phone","approval_key_source":"self",
-        "approval_key_fingerprint":fingerprint(bytes),"fleet_records":true,"fleet_since_ms":1})
+    phone_observation(&device, bytes)
 }
 
 fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
@@ -1026,6 +1030,168 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
         0,
         "a paired registration cannot stand in for the local one"
     );
+}
+
+#[test]
+fn fleet_guard_keybook_rejects_malformed_phone_consent_keys() {
+    let consent = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = consent.verifying_key().to_encoded_point(false);
+    let bytes = public.as_bytes();
+    let phone = phone_observation(&"1".repeat(32), bytes);
+    let encoded = URL_SAFE_NO_PAD.encode(bytes);
+    let mut bad_tail = encoded.as_bytes().to_vec();
+    let last = bad_tail.last_mut().unwrap();
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    *last = alphabet[alphabet.iter().position(|byte| *byte == *last).unwrap() + 1];
+    let mut off_curve = vec![0; bytes.len()];
+    off_curve[0] = 4;
+    let mut bad_tag = bytes.to_vec();
+    bad_tag[0] = 6;
+    let mut too_long = bytes.to_vec();
+    too_long.push(0);
+    for (case, value) in [
+        ("invalid base64url", json!("not base64url!")),
+        ("padding", json!(format!("{encoded}="))),
+        (
+            "nonzero trailing bits",
+            json!(String::from_utf8(bad_tail).unwrap()),
+        ),
+        ("64 bytes", json!(URL_SAFE_NO_PAD.encode(&bytes[..64]))),
+        ("66 bytes", json!(URL_SAFE_NO_PAD.encode(too_long))),
+        ("off curve", json!(URL_SAFE_NO_PAD.encode(off_curve))),
+        (
+            "not uncompressed SEC1",
+            json!(URL_SAFE_NO_PAD.encode(bad_tag)),
+        ),
+        ("present but null", Value::Null),
+    ] {
+        let mut malformed = phone.clone();
+        malformed["approval_public_key_b64url"] = value;
+        assert!(
+            keybook::decode_devices(&json!({"devices":[malformed]})).is_none(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn fleet_guard_keybook_rejects_consent_key_outside_phone_approval_rows() {
+    let consent = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = consent.verifying_key().to_encoded_point(false);
+    let key = json!(URL_SAFE_NO_PAD.encode(public.as_bytes()));
+    let mut app = phone_observation(&"1".repeat(32), public.as_bytes());
+    app["class"] = json!("app");
+    app["approval_key_source"] = json!("vouched");
+    assert!(keybook::decode_devices(&json!({"devices":[app]})).is_some());
+    app["approval_public_key_b64url"] = key.clone();
+    assert!(keybook::decode_devices(&json!({"devices":[app]})).is_none());
+
+    let mut local = desktop_snapshot(&json!(fingerprint(public.as_bytes())), 1);
+    assert!(keybook::decode_devices(&local).is_some());
+    local["self_app"]["approval_public_key_b64url"] = key.clone();
+    assert!(keybook::decode_devices(&local).is_none());
+
+    let mut bare_phone =
+        json!({"fingerprint":"1".repeat(32),"pairing_id":"fixture-pairing","class":"phone"});
+    assert!(keybook::decode_devices(&json!({"devices":[bare_phone]})).is_some());
+    bare_phone["approval_public_key_b64url"] = key;
+    assert!(keybook::decode_devices(&json!({"devices":[bare_phone]})).is_none());
+}
+
+#[tokio::test]
+async fn fleet_guard_verifies_phone_consent_grant_without_vault_registration() {
+    TEST_NOW_MS
+        .scope(Arc::new(100.into()), async {
+            let (surface, _, store, db, _root) = scoped_rig_with_db(233);
+            let surface = ready_surface(surface);
+            store.fleet_name_current(FLEET).unwrap();
+            install_bot(&store, &db);
+            let consent = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+            let public = consent.verifying_key().to_encoded_point(false);
+            let mut phone = phone_observation(&"1".repeat(32), public.as_bytes());
+            phone["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(public.as_bytes()));
+            let mut carrier = CarrierStub::attach(
+                &surface,
+                json!({"devices":[phone]}),
+                json!({"peers":[]}),
+                false,
+            );
+            let (grant, bytes) = fixtures::device_grant(
+                fixtures::grant_input("1".repeat(32), MACHINE),
+                FLEET,
+                90,
+                150,
+                &consent,
+            );
+            deliver(&surface, &params(&bytes)).await;
+            carrier.report(&grant, 1, "applied", None).await;
+            let registrations: i64 = rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row("SELECT count(*) FROM secret_phone_keys", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(registrations, 0);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn fleet_guard_mismatched_phone_consent_key_does_not_count_or_fall_back() {
+    TEST_NOW_MS
+        .scope(Arc::new(100.into()), async {
+            let (surface, _, store, db, _root) = scoped_rig_with_db(233);
+            let surface = ready_surface(surface);
+            store.fleet_name_current(FLEET).unwrap();
+            install_bot(&store, &db);
+            let vault_key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+            let consent = SigningKey::from_bytes((&[6; 32]).into()).unwrap();
+            let legacy = phone_row(&db, 1, &vault_key);
+            let public = consent.verifying_key().to_encoded_point(false);
+            let advertised = legacy["approval_key_fingerprint"].as_str().unwrap();
+            let actual = fingerprint(public.as_bytes());
+            assert_ne!(advertised, actual);
+            let mut phone = legacy.clone();
+            phone["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(public.as_bytes()));
+            let devices = json!({"devices":[phone]});
+            let peers = json!({"peers":[]});
+            let guard = surface.fleet_record_guard().unwrap();
+            let book = keybook::reconcile(guard, &store, &devices, &peers, now_ms()).unwrap();
+            assert_eq!(
+                fixtures::device_history(&book, advertised),
+                None,
+                "no vault fallback"
+            );
+            assert_eq!(
+                fixtures::device_history(&book, &actual),
+                None,
+                "no key under its actual fingerprint"
+            );
+
+            let mut carrier = CarrierStub::attach(&surface, devices, peers.clone(), false);
+            let (grant, bytes) = fixtures::device_grant(
+                fixtures::grant_input("1".repeat(32), MACHINE),
+                FLEET,
+                90,
+                150,
+                &consent,
+            );
+            deliver(&surface, &params(&bytes)).await;
+            carrier
+                .report(&grant, 1, "waiting", Some("signer_unknown"))
+                .await;
+
+            let book = keybook::reconcile(
+                guard,
+                &store,
+                &json!({"devices":[legacy]}),
+                &peers,
+                now_ms(),
+            )
+            .unwrap();
+            assert_eq!(fixtures::device_history(&book, advertised), Some((1, None)));
+        })
+        .await;
 }
 
 #[tokio::test]

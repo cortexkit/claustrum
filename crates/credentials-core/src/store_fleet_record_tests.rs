@@ -595,6 +595,7 @@ fn restored_phone_and_fed_app_rows_wait_for_vault_registration_without_a_removal
                 device_fingerprint: format!("device-{pairing}"),
                 pairing_id: pairing.into(),
                 approval_key_fingerprint: fingerprint(key),
+                approval_public_key: None,
                 fleet_records: true,
                 fleet_since_ms: 15,
             })
@@ -694,6 +695,7 @@ fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key
             device_fingerprint: "phone".into(),
             pairing_id: "pair".into(),
             approval_key_fingerprint: id.clone(),
+            approval_public_key: None,
             fleet_records: false,
             fleet_since_ms: 10,
         }],
@@ -743,6 +745,7 @@ fn a_listed_removed_key_only_counts_after_the_latest_removal_time() {
             device_fingerprint: "phone".into(),
             pairing_id: "pair".into(),
             approval_key_fingerprint: id.clone(),
+            approval_public_key: None,
             fleet_records: true,
             fleet_since_ms: 10,
         }],

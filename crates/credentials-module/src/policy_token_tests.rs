@@ -619,6 +619,7 @@ impl FleetGrantFixture {
                         device_fingerprint: device.into(),
                         pairing_id: "fixture-pairing".into(),
                         approval_key_fingerprint: policy_sha256(public.as_bytes()),
+                        approval_public_key: None,
                         fleet_records: true,
                         fleet_since_ms: 1,
                     }],

@@ -8086,7 +8086,13 @@ For verification, startup, a key change and a retry, the vault calls
 first supplies `devices` rows identified by `class`, `fingerprint` and
 `pairing_id`; approval-key rows carry `approval_key_fingerprint`,
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
-`vouched_by`. The vault intersects these with its registered approval keys.
+`vouched_by`. Only a `phone` row with approval metadata may also carry
+`approval_public_key_b64url`, the Connected Devices consent key as strict
+unpadded base64url of a 65-byte, uncompressed, on-curve SEC1 P-256 point.
+When present, the vault uses those bytes only if their SHA-256 matches
+`approval_key_fingerprint` and never consults the vault registration for that row.
+For `phone` rows without the member and for `app` rows, the vault still requires
+a vault-registered approval key with a matching fingerprint.
 The local desktop appears as a separate optional `self_app`, with an approval
 fingerprint, source `self`, `fleet_records: true` and a `fleet_since_ms`. The
 second supplies `peers`; computer rows with a `machine_id` can announce a

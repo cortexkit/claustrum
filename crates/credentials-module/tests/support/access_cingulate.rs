@@ -17,7 +17,7 @@ use credentials_core::{
     admin_ops::ADMIN_OP_SCHEMA_V2,
     audit::{AuditCtx, AuditOp},
     recovery::passkey_phone::Statement as PhoneStatement,
-    store::{AccessRequestOutcome, SecretHomeRole},
+    store::{AccessRequestOutcome, SecretHomeRole, MIGRATION_DELIVERY_WINDOW_MS},
 };
 use tokio::sync::Barrier;
 
@@ -316,9 +316,7 @@ async fn migration_retry_claim_is_durable_during_cingulate_call_and_cancel_ignor
     assert_eq!(filed[0]["grant"], grant);
     assert_eq!(filed[0]["dedup_key"], id);
     assert_eq!(filed[0]["kind"], "grant");
-    assert!(filed[0]["expires_in_ms"]
-        .as_i64()
-        .is_some_and(|ms| ms > 0 && ms <= MIGRATION_DELIVERY_WINDOW_MS));
+    assert!(filed[0].get("expires_in_ms").is_none());
     let claimed: i64 = f
         .rig
         .db()

@@ -8,7 +8,6 @@ use credentials_core::{
     store::{
         grant_card_record_id, AccessAnswer, AccessRequestFiling, EncryptedStore,
         MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome, MigrationStart, StoreOpError,
-        MIGRATION_DELIVERY_WINDOW_MS,
     },
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -59,23 +58,19 @@ impl<'a> Cingulate<'a> {
     }
 
     async fn file_migration(&self, id: &str, filing: MigrationFiling) -> GrantFilingReply {
-        let mut params = json!({
+        let params = json!({
             "kind": "grant", "dedup_key": id,
             "grant": {
                 "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.record_bytes),
                 "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.payload_bytes),
             },
         });
-        if filing.retry {
-            // Cingulate needs the explicit TTL to refresh a pending card. The
-            // remaining window, not the original TTL, bounds the refresh.
-            let remaining = filing
-                .deliver_until_ms
-                .saturating_sub(broker_action_clock()());
-            if remaining <= 0 {
-                return GrantFilingReply::Failed;
-            }
-            params["expires_in_ms"] = json!(remaining.min(MIGRATION_DELIVERY_WINDOW_MS));
+        // No `expires_in_ms`, on a first filing or a refresh: Approvals then expires
+        // the card at the record's `deliver_until_ms` and keeps it on refresh. A
+        // lifetime computed on this clock could land past that deadline on
+        // Approvals' clock, and Approvals refuses such a card.
+        if filing.retry && filing.deliver_until_ms <= broker_action_clock()() {
+            return GrantFilingReply::Failed;
         }
         match self.call_raw("consent.request", params).await {
             Ok(body) if body.get("error").is_some() => GrantFilingReply::Failed,

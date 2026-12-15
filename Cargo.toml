@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client"]
+# Integration branch only: cingulate-grant 0.2.0 is not on crates.io yet. Remove this
+# exclude, the patch below and vendor/ before this branch lands on master.
+exclude = ["vendor"]
 
 [workspace.metadata.release]
 requires_core = "0.24.123"
@@ -132,3 +135,7 @@ hpke = "0.13"
 # 13.6 s and drops to about 1 s with this. Release builds are already optimised.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Integration branch only (see the workspace exclude above).
+[patch.crates-io]
+cingulate-grant = { path = "vendor/cingulate-grant-0.2.0" }

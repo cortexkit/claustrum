@@ -111,6 +111,31 @@ pub fn device_grant(
     (RecordKey { id, digest }, bytes)
 }
 
+pub fn device_revoke(
+    id: String,
+    fleet: &str,
+    grant_id: String,
+    issued_at_ms: u64,
+    key: &SigningKey,
+) -> Vec<u8> {
+    let record = Record::Revoke(records::Revoke {
+        id,
+        fleet_id: fleet.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        issued_at_ms,
+        cancels: vec![Cancel::Grant {
+            grant_id,
+            row_key: None,
+            action_id: None,
+        }],
+    });
+    let signer = Signer::Device {
+        fingerprint: records::fingerprint(key.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    signed(&record, None, &signer, key)
+}
+
 pub fn signed_peer_revoke(
     id: String,
     fleet_id: &str,

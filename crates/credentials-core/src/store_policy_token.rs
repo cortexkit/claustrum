@@ -88,6 +88,12 @@ struct ApprovalProof<'a> {
 }
 
 impl PolicyTokenRequest {
+    fn checked_approval_proof(&self) -> Result<Option<ApprovalProof<'_>>, PolicyTokenError> {
+        let proof = self.approval_proof()?;
+        self.check_action()?;
+        Ok(proof)
+    }
+
     fn check_action(&self) -> Result<(), PolicyTokenError> {
         match (&self.action, &self.action_digest) {
             (None, None) => Ok(()),
@@ -341,7 +347,7 @@ impl EncryptedStore {
         self.handoff_policy_token_with_probe(module_id, request, candidate, clock, || {})
     }
 
-    pub(super) fn handoff_policy_token_with_probe(
+    pub(crate) fn handoff_policy_token_with_probe(
         &self,
         module_id: &str,
         request: &PolicyTokenRequest,
@@ -355,7 +361,9 @@ impl EncryptedStore {
                 if let Err(error) = serving_role(tx) {
                     return Ok(Err(error));
                 }
-                if !has_exact_grant(tx, module_id, &request.identity)? {
+                if !has_exact_grant(tx, module_id, &request.identity)?
+                    || request.service != "github"
+                {
                     return Ok(Err(PolicyTokenError::NotFound));
                 }
                 after_grant();
@@ -363,7 +371,9 @@ impl EncryptedStore {
                     AuthorizationMode::Policy => {
                         handoff(tx, self, module_id, request, candidate, clock)
                     }
-                    AuthorizationMode::Grants => Ok(Err(PolicyTokenError::StoreError)),
+                    AuthorizationMode::Grants => {
+                        handoff_grants(tx, self, module_id, request, candidate, clock)
+                    }
                 }
             })
         })
@@ -644,18 +654,12 @@ fn prepare(
     if !has_exact_grant(conn, module_id, &request.identity)? || request.service != "github" {
         return Ok(Err(Error::NotFound));
     }
-    let proof = match request.approval_proof() {
+    let proof = match request.checked_approval_proof() {
         Ok(proof) => proof,
         Err(error) => return Ok(Err(error)),
     };
-    if let Err(error) = request.check_action() {
-        return Ok(Err(error));
-    }
     if mode == AuthorizationMode::Grants {
-        if proof.is_some() {
-            return Ok(Err(Error::OnceApprovalUnavailable));
-        }
-        return prepare_grants(conn, store, request, clock);
+        return grants_plan(conn, store, request, proof, clock);
     }
     let Some(policy_version) = request.policy_version else {
         return Ok(Err(Error::VersionNotActive));
@@ -715,13 +719,17 @@ fn prepare(
     }))
 }
 
-fn prepare_grants(
+fn grants_plan(
     tx: &Transaction<'_>,
     store: &EncryptedStore,
     request: &PolicyTokenRequest,
+    proof: Option<ApprovalProof<'_>>,
     clock: impl FnOnce() -> i64,
 ) -> rusqlite::Result<Result<PolicyTokenPlan, PolicyTokenError>> {
     use PolicyTokenError as Error;
+    if proof.is_some() {
+        return Ok(Err(Error::OnceApprovalUnavailable));
+    }
     let (Some(Value::String(action)), Some(Value::String(digest))) =
         (&request.action, &request.action_digest)
     else {
@@ -1025,6 +1033,37 @@ fn check_approval(
     Ok(Ok(issued_legs))
 }
 
+fn handoff_grants(
+    tx: &Transaction<'_>,
+    store: &EncryptedStore,
+    module_id: &str,
+    request: &PolicyTokenRequest,
+    candidate: PolicyTokenCandidate<'_>,
+    clock: impl Fn() -> i64,
+) -> rusqlite::Result<Result<PolicyTokenHandoff, PolicyTokenError>> {
+    use PolicyTokenError as Error;
+    let proof = match request.checked_approval_proof() {
+        Ok(proof) => proof,
+        Err(error) => return Ok(Err(error)),
+    };
+    let plan = match grants_plan(tx, store, request, proof, &clock)? {
+        Ok(plan) => plan,
+        Err(error) => return Ok(Err(error)),
+    };
+    let same_record = plan.record.key == *candidate.record_key;
+    if same_record && candidate.expires_at_ms <= clock() {
+        return Ok(Err(Error::Expired));
+    }
+    // A token prepared in policy mode can carry a wider scope than the grant allows.
+    if plan.repositories != candidate.repositories || plan.permissions != *candidate.permissions {
+        return Ok(Err(Error::ScopeUnavailable));
+    }
+    if !same_record {
+        return Ok(Ok(PolicyTokenHandoff::RecordChanged(plan.record)));
+    }
+    release_token(tx, module_id, &request.identity)
+}
+
 fn handoff(
     tx: &Transaction<'_>,
     store: &EncryptedStore,
@@ -1105,9 +1144,17 @@ fn handoff(
             },
         )?;
     }
+    release_token(tx, module_id, &request.identity)
+}
+
+fn release_token(
+    tx: &Transaction<'_>,
+    module_id: &str,
+    identity: &str,
+) -> rusqlite::Result<Result<PolicyTokenHandoff, PolicyTokenError>> {
     record_scoped_first_use_tx(
         tx,
-        &request.identity,
+        identity,
         "reserved",
         Some(module_id),
         GrantOperation::PolicyToken.as_str(),

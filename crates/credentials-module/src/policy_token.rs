@@ -165,6 +165,8 @@ type Mint = Result<Arc<Token>, Refusal>;
 type Flight = watch::Receiver<Option<Mint>>;
 #[cfg(test)]
 type TestClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+#[cfg(test)]
+type AfterHandoff = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct Entry {
@@ -182,6 +184,8 @@ pub(crate) struct PolicyTokens {
     pub(crate) clock: Mutex<Option<TestClock>>,
     #[cfg(test)]
     pub(crate) joined: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(crate) after_handoff: Mutex<Option<AfterHandoff>>,
 }
 
 impl PolicyTokens {
@@ -383,6 +387,10 @@ impl PolicyTokens {
             mode = handoff_mode;
             match decision {
                 PolicyTokenHandoff::Released => {
+                    #[cfg(test)]
+                    if let Some(probe) = self.after_handoff.lock().unwrap().take() {
+                        probe();
+                    }
                     if let Some(flight) = flight.filter(|_| token.cacheable(self.now())) {
                         let mut entries = self.entries.lock().unwrap();
                         if let Some(entry) = entries

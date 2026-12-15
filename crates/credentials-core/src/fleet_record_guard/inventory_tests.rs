@@ -1,8 +1,8 @@
 use super::*;
 use crate::store::{
     fleet_records::{LocalRevokeSubmission, PendingLocalRevoke},
-    AuthorizationMode, GrantOperation, PolicyTokenDecision, PolicyTokenError, PolicyTokenFailure,
-    PolicyTokenPlan, PolicyTokenRequest, SelectorKind,
+    AuthorizationMode, GrantOperation, PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError,
+    PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRequest, SelectorKind,
 };
 use serde_json::json;
 
@@ -427,6 +427,63 @@ async fn policy_token_grants_pause_only_refuses_an_otherwise_allowed_request() {
     for request in [&local, &signed] {
         assert_token_refused(&f, request, 25, GrantNotInEffect);
     }
+}
+
+#[tokio::test]
+async fn policy_token_grants_handoff_checks_scope_and_fences_writers() {
+    let f = token_fixture();
+    f.accept(grant_input(1), 20).await;
+    let request = token_request(JOB_LOG, &action(JOB_LOG, "v1"), "example-org/demo");
+    let plan = assert_token_allowed(&f, &request, 21);
+    let candidate = || PolicyTokenCandidate {
+        record_key: &plan.record.key,
+        expires_at_ms: 100,
+        approval_leg: plan.approval_leg,
+        repositories: &plan.repositories,
+        permissions: &plan.permissions,
+    };
+    let wider = [request.resource.clone(), "example-org/sibling".into()];
+    assert_eq!(
+        f.store
+            .handoff_policy_token(
+                "aft",
+                &request,
+                PolicyTokenCandidate {
+                    repositories: &wider,
+                    ..candidate()
+                },
+                || 21
+            )
+            .err(),
+        Some(PolicyTokenFailure {
+            error: PolicyTokenError::ScopeUnavailable,
+            mode: Some(AuthorizationMode::Grants),
+        })
+    );
+
+    let mut writer = f.intent_db();
+    writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let result = f.store.handoff_policy_token_with_probe(
+        "aft",
+        &request,
+        candidate(),
+        || 21,
+        || {
+            // A competing writer cannot change the bot or fleet between the caller
+            // grant check and the fleet grant decision in handoff.
+            let error = writer
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .err();
+            assert_eq!(
+                error.and_then(|error| error.sqlite_error_code()),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+        },
+    );
+    assert!(matches!(
+        result,
+        Ok((PolicyTokenHandoff::Released, AuthorizationMode::Grants))
+    ));
 }
 
 #[tokio::test]

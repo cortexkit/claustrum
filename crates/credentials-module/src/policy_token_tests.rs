@@ -3,12 +3,20 @@ use crate::policy_token::OP_POLICY_TOKEN;
 use async_trait::async_trait;
 use credentials_core::{
     admin_ops::GitHubBindingChange,
-    agent_policy::{github_default_rule_set, AgentPolicy, Approval, Class, Identity, Kind},
+    agent_policy::{
+        github_default_rule_set, policy_sha256, AgentPolicy, Approval, Class, Identity, Kind,
+    },
     federation::NewRemoteRecord,
+    fleet_record_guard::{FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState},
     oauth::OAuthCredential,
     refresh_adapters::{github_app::INSTALLATIONS_URL, HttpResponse, HttpTransport, RefreshError},
-    store::{GitHubAppCreation, GrantOperation, SelectorKind},
+    store::{
+        fleet_records::{DeviceObservation, DeviceSnapshot},
+        GitHubAppCreation, GrantOperation, SelectorKind,
+    },
+    test_support::fleet_records as fixtures,
 };
+use p256::ecdsa::SigningKey;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicI64, AtomicUsize, Ordering},
@@ -570,98 +578,126 @@ async fn policy_token_grants_ignores_policy_version() {
     github.counts(0, 0);
 }
 
-#[tokio::test]
-async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_app_permission() {
-    use credentials_core::{
-        agent_policy::policy_sha256,
-        fleet_record_guard::{FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState},
-        store::fleet_records::{DeviceObservation, DeviceSnapshot},
-        test_support::fleet_records as fixtures,
-    };
-    use p256::ecdsa::SigningKey;
+const GRANT_FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const GRANT_MACHINE: &str = "deadbeef100000000000000000000000";
+const GRANT_ROW: &str = "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:org/r";
 
-    struct IgnoreReports;
-    impl ReportSink for IgnoreReports {
-        fn enqueue(&self, _: credentials_core::fleet_record_guard::FleetReport) {}
-    }
+struct IgnoreReports;
+impl ReportSink for IgnoreReports {
+    fn enqueue(&self, _: credentials_core::fleet_record_guard::FleetReport) {}
+}
 
-    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const MACHINE: &str = "deadbeef100000000000000000000000";
-    let mut rig = Rig::new();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
-    rig.store.fleet_name_current(FLEET).unwrap();
-    rig.store.create(APP, &app_record(None)).unwrap();
-    grant(&rig, "aft", APP, GrantOperation::PolicyToken);
-    rig.sql(&format!(
-        "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
-         github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"
-    ));
+struct FleetGrantFixture {
+    guard: FleetRecordGuard,
+    key: SigningKey,
+    keys: KeyBookSnapshot,
+}
 
-    let device = "00000000000000000000000000000001";
-    let key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
-    let public = key.verifying_key().to_encoded_point(false);
-    Connection::open(&rig.path).unwrap().execute(
+impl FleetGrantFixture {
+    fn new(rig: &Rig) -> Self {
+        rig.store.fleet_name_current(GRANT_FLEET).unwrap();
+        rig.sql(&format!(
+            "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
+             github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"
+        ));
+        let device = "00000000000000000000000000000001";
+        let key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+        let public = key.verifying_key().to_encoded_point(false);
+        Connection::open(&rig.path).unwrap().execute(
         "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
          VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
         rusqlite::params![device, public.as_bytes()],
-    ).unwrap();
-    let guard = FleetRecordGuard::new(MACHINE.into());
-    let keys = KeyBookSnapshot {
-        devices: DeviceSnapshot {
-            devices: vec![DeviceObservation {
-                device_fingerprint: device.into(),
-                pairing_id: "fixture-pairing".into(),
-                approval_key_fingerprint: policy_sha256(public.as_bytes()),
-                fleet_records: true,
-                fleet_since_ms: 1,
-            }],
-            self_app: None,
-        },
-        paired_boxes: Default::default(),
-        peer_versions: vec![],
-        observed_at_ms: 20,
+        ).unwrap();
+        Self {
+            guard: FleetRecordGuard::new(GRANT_MACHINE.into()),
+            key,
+            keys: KeyBookSnapshot {
+                devices: DeviceSnapshot {
+                    devices: vec![DeviceObservation {
+                        device_fingerprint: device.into(),
+                        pairing_id: "fixture-pairing".into(),
+                        approval_key_fingerprint: policy_sha256(public.as_bytes()),
+                        fleet_records: true,
+                        fleet_since_ms: 1,
+                    }],
+                    self_app: None,
+                },
+                paired_boxes: Default::default(),
+                peer_versions: vec![],
+                observed_at_ms: 20,
+            },
+        }
     }
-    .reconcile(&rig.store, &guard)
-    .unwrap();
-    let mut input = fixtures::grant_input("01".repeat(16), MACHINE);
-    input.rows[0]
-        .actions
-        .push(fixtures::action("comment", "v1"));
-    let mut sibling = input.rows[0].clone();
-    for (row, repo) in [(&mut input.rows[0], "org/r"), (&mut sibling, "org/s")] {
-        let resource = row.resource.as_mut().unwrap();
-        resource.key = format!("github:{repo}");
-        resource.label = repo.into();
-    }
-    input.rows.push(sibling);
-    let (_, bytes) = fixtures::device_grant(input, FLEET, 10, 100, &key);
-    let answer = guard
-        .deliver(
-            &rig.store,
-            &bytes,
-            || 20,
-            std::future::ready(Some(keys)),
-            &IgnoreReports,
-        )
-        .await
-        .unwrap();
-    assert_eq!(answer.state, ResultState::Applied, "{answer:?}");
 
+    async fn deliver(&self, rig: &Rig, bytes: &[u8]) {
+        let keys = self.keys.reconcile(&rig.store, &self.guard).unwrap();
+        let answer = self
+            .guard
+            .deliver(
+                &rig.store,
+                bytes,
+                || 20,
+                std::future::ready(Some(keys)),
+                &IgnoreReports,
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.state, ResultState::Applied, "{answer:?}");
+    }
+
+    async fn allow(&self, rig: &Rig, id: &str) {
+        let mut input = fixtures::grant_input(id.repeat(16), GRANT_MACHINE);
+        input.rows[0]
+            .actions
+            .push(fixtures::action("comment", "v1"));
+        let mut sibling = input.rows[0].clone();
+        for (row, repo) in [(&mut input.rows[0], "org/r"), (&mut sibling, "org/s")] {
+            let resource = row.resource.as_mut().unwrap();
+            resource.key = format!("github:{repo}");
+            resource.label = repo.into();
+        }
+        input.rows.push(sibling);
+        let (_, bytes) = fixtures::device_grant(input, GRANT_FLEET, 10, 100, &self.key);
+        self.deliver(rig, &bytes).await;
+    }
+}
+
+async fn setup_grants() -> (Rig, Arc<Github>, FleetGrantFixture) {
+    let rig = Rig::new();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    grant(&rig, "aft", APP, GrantOperation::PolicyToken);
+    let fleet = FleetGrantFixture::new(&rig);
+    fleet.allow(&rig, "01").await;
     let github = Arc::new(Github::default());
     *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
     *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+    (rig, github, fleet)
+}
+
+fn pause_grants(rig: &Rig) {
+    Connection::open(&rig.path)
+        .unwrap()
+        .execute(
+            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+            [GRANT_FLEET],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_app_permission() {
+    let (mut rig, github, _) = setup_grants().await;
     let mut request = params_with_action();
     request["resource"] = json!("Org/R");
     request.as_object_mut().unwrap().remove("policy_version");
-    rig.sql(&format!(
-        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES ('{FLEET}', 1)"
-    ));
+    pause_grants(&rig);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
         grants_refusal("grant_paused", "transient")
     );
     github.counts(0, 0);
-    rig.store.fleet_records_caught_up(FLEET, 21).unwrap();
+    rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap();
 
     github.exchange_faults.lock().unwrap().push_back((
         422,
@@ -1043,7 +1079,7 @@ async fn policy_token_uses_handoff_mode_after_a_switch_during_mint() {
     release.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        json!({"error":{"code":"store_error","class":"transient","mode":"grants"}})
+        grants_refusal("action_required", "permanent")
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(1, 1);
@@ -1053,6 +1089,124 @@ async fn policy_token_uses_handoff_mode_after_a_switch_during_mint() {
         "fixture-token-2"
     );
     github.counts(2, 2);
+}
+
+#[tokio::test]
+async fn policy_token_success_uses_the_committed_handoff_mode() {
+    for (before, after) in [("policy", "grants"), ("grants", "policy")] {
+        let (mut rig, github, _) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+        FleetGrantFixture::new(&rig).allow(&rig, "01").await;
+        *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+        rig.store.set_authorization_mode_for_test(before).unwrap();
+        let ingress = Ingress::new(&rig);
+        ingress.bind(&rig, 1, "aft");
+        let (posted, release) = github.stall_next_post();
+        ingress
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
+            .await;
+        signal(posted).await;
+        rig.store.set_authorization_mode_for_test(after).unwrap();
+        release.send(()).unwrap();
+        let result = reply(&mut rig, 10).await;
+        assert_eq!(result["token"], "fixture-token-1");
+        assert_eq!(result["mode"], after);
+        assert_eq!(first_uses(&rig), ["aft"]);
+        github.counts(1, 1);
+    }
+}
+
+fn remove_grant_locally(store: &credentials_core::EncryptedStore) {
+    assert_eq!(
+        store
+            .secret_permissions_revoke_on_machine(
+                GRANT_ROW,
+                "reserved:cingulate",
+                20,
+                Some(GRANT_MACHINE)
+            )
+            .unwrap(),
+        json!({"outcome":"revoked"})
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GrantInterruption {
+    SignedRemoval,
+    LocalRemoval,
+    Pause,
+}
+
+#[tokio::test]
+async fn policy_token_grants_handoff_rechecks_removal_and_pause_without_caching() {
+    use GrantInterruption::*;
+
+    for interruption in [SignedRemoval, LocalRemoval, Pause] {
+        let (mut rig, github, fleet) = setup_grants().await;
+        let ingress = Ingress::new(&rig);
+        ingress.bind(&rig, 1, "aft");
+        let (posted, release) = github.stall_next_post();
+        ingress
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
+            .await;
+        signal(posted).await;
+
+        // These writes must commit while GitHub is still holding the token response.
+        let expected = match interruption {
+            SignedRemoval => {
+                let bytes = fixtures::device_revoke(
+                    "02".repeat(16),
+                    GRANT_FLEET,
+                    "01".repeat(16),
+                    20,
+                    &fleet.key,
+                );
+                fleet.deliver(&rig, &bytes).await;
+                grants_refusal("grant_not_in_effect", "permanent")
+            }
+            LocalRemoval => {
+                remove_grant_locally(&rig.store);
+                grants_refusal("grant_not_in_effect", "permanent")
+            }
+            Pause => {
+                pause_grants(&rig);
+                grants_refusal("grant_paused", "transient")
+            }
+        };
+        release.send(()).unwrap();
+        assert_eq!(reply(&mut rig, 10).await, expected, "{interruption:?}");
+        assert!(first_uses(&rig).is_empty());
+        github.counts(1, 1);
+
+        match interruption {
+            SignedRemoval | LocalRemoval => fleet.allow(&rig, "03").await,
+            Pause => rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap(),
+        }
+        // Authorization is restored without changing the cache key. The withheld token
+        // must not be used by the next request for the same scope.
+        let result = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
+        assert_eq!(result["token"], "fixture-token-2", "{interruption:?}");
+        assert_eq!(result["mode"], "grants");
+        github.counts(2, 2);
+    }
+}
+
+#[tokio::test]
+async fn policy_token_grants_removal_after_handoff_does_not_withhold_the_reply() {
+    let (mut rig, github, _) = setup_grants().await;
+    let store = rig.store.clone();
+    *rig.surface.policy_tokens.after_handoff.lock().unwrap() = Some(Box::new(move || {
+        remove_grant_locally(&store);
+    }));
+
+    let result = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
+    assert_eq!(result["token"], "fixture-token-1");
+    assert_eq!(result["mode"], "grants");
+    assert_eq!(first_uses(&rig), ["aft"]);
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+        grants_refusal("grant_not_in_effect", "permanent")
+    );
+    github.counts(1, 1);
 }
 
 #[tokio::test]

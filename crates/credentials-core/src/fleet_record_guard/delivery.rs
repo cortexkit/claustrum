@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
@@ -6,7 +6,7 @@ use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal,
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{answer, applied, effect, vocabulary_support, Evaluation, Vocabulary};
+use super::{answer, applied, effect, vocabulary_support, Evaluation};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
@@ -107,11 +107,8 @@ impl<'a> Delivery<'a> {
         })
     }
 
-    pub fn stage_one(
-        &self,
-        machine: &str,
-        vocabulary: &Vocabulary,
-    ) -> Result<Option<GrantPayload>, &'static str> {
+    pub fn stage_one(&self, env: &Evaluation<'_>) -> Result<Option<GrantPayload>, &'static str> {
+        let vocabulary = env.vocabulary;
         let (issuer, computers) = match &self.record {
             Record::Grant(g) => (&g.issuer, &g.computers),
             Record::Revoke(r) => (&r.issuer, &r.computers),
@@ -121,7 +118,7 @@ impl<'a> Delivery<'a> {
             return Err("issuer_invalid");
         }
         if let Computers::Listed(ids) = computers {
-            if !ids.iter().any(|id| id == machine) {
+            if !ids.iter().any(|id| id == env.machine) {
                 return Err("wrong_computer");
             }
         }
@@ -159,7 +156,9 @@ impl<'a> Delivery<'a> {
         }) {
             return Err("resource_invalid");
         }
-        if payload.decision() == Decision::KeepExisting {
+        if payload.decision() == Decision::KeepExisting
+            && env.migration_id != Some(grant.id.as_str())
+        {
             return Err("keep_existing_not_covered");
         }
         if payload
@@ -200,10 +199,10 @@ pub(super) fn settle_held(
     for container in &containers {
         let record =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let payload = match record.stage_one(env.machine, env.vocabulary) {
+        let payload = match record.stage_one(env) {
             Ok(payload) => payload,
-            Err("display_mismatch") => {
-                let refusal = answer("display_mismatch");
+            Err(code @ ("display_mismatch" | "keep_existing_not_covered")) => {
+                let refusal = answer(code);
                 tx.finalize(key, &container.hash, &refusal)?;
                 return Ok(Some(refusal));
             }
@@ -261,6 +260,44 @@ pub(super) fn settle_held(
         earliest.get_or_insert_with(|| answer(waiting));
     }
     let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
+        if header.kind == Kind::Grant && env.migration_id == Some(key.id.as_str()) {
+            let (Record::Grant(g), Some(payload)) = (verified.record, payload) else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            // The frozen batch never replaces a grant, so ending its window needs
+            // no reservation, even if a different body was delivered under its id.
+            let settled = if late {
+                let settled = answer("window_ended");
+                if !tx.finalize(key, hash, &settled)? {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                settled
+            } else {
+                let refusal =
+                    tx.check_migration_batch(key, raw, &payload, env.machine, env.vocabulary)?;
+                let refusal = if refusal.is_some() {
+                    refusal
+                } else if tx.fleet_is_paused(env.fleet)? {
+                    Some("paused")
+                } else {
+                    let grant = accepted_grant(&header, g, payload, env)?;
+                    (!accept_migration(tx, env, &grant, hash)?).then_some("inventory")
+                };
+                if let Some(reason) = refusal {
+                    let waiting = answer("migration_held");
+                    tx.update_answer(key, &waiting)?;
+                    tx.record_migration_refusal(key, reason, env.now, delivered.is_some())?;
+                    waiting
+                } else {
+                    applied()
+                }
+            };
+            return Ok(Some(if bad_delivery {
+                answer("signature_invalid")
+            } else {
+                settled
+            }));
+        }
         let unresolved_group = payload.as_ref().is_some_and(|payload| {
             payload
                 .rows()
@@ -328,6 +365,55 @@ pub(super) fn settle_held(
     } else {
         current
     })
+}
+
+fn accept_migration(
+    tx: &FleetRecordTransaction<'_, '_>,
+    env: &Evaluation<'_>,
+    grant: &AcceptedGrant,
+    hash: &str,
+) -> rusqlite::Result<bool> {
+    let mut expanded = grant.clone();
+    if !effect::expand_groups(&mut expanded, env.vocabulary) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let expected = expanded
+        .rows
+        .iter()
+        .flat_map(|row| {
+            row.actions
+                .iter()
+                .map(|action| (&row.row_key, &action.id, &action.definition_digest))
+        })
+        .collect::<BTreeSet<_>>();
+
+    if !tx.try_migration_inventory(|| {
+        if !tx.accept_grant(grant, hash, &applied())? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let inventory =
+            super::inventory::inventory_with_vocabulary(tx, env.fleet, env.now, env.vocabulary)?;
+        let mut actual = BTreeSet::new();
+        for pair in inventory
+            .iter()
+            .filter(|pair| pair.row.subject["kind"] == "bot")
+        {
+            if pair.key.id != grant.key.id {
+                return Ok(false);
+            }
+            actual.extend(
+                pair.row
+                    .actions
+                    .iter()
+                    .map(|action| (&pair.row.row_key, &action.id, &action.definition_digest)),
+            );
+        }
+        Ok(expected == actual)
+    })? {
+        return Ok(false);
+    }
+    tx.switch_migration_batch(grant)?;
+    Ok(true)
 }
 
 fn grants_mode_refusal(

@@ -2,6 +2,8 @@
 //! belong to the caller. The store commits related changes together after checking
 //! that the writer still owns its lease.
 
+use std::cell::Cell;
+
 use cortexkit_fleet_records::{result::State, Kind};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -87,6 +89,7 @@ pub enum HoldOutcome {
 pub struct FleetRecordTransaction<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
     audit_key: &'tx [u8; 32],
+    rolled_back_changes: Cell<u64>,
 }
 
 fn pause_fleet(tx: &Transaction<'_>, fleet_id: &str) -> rusqlite::Result<()> {
@@ -118,12 +121,17 @@ impl EncryptedStore {
         &self,
         f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
-        self.fenced_write(|tx| {
-            f(&FleetRecordTransaction {
-                tx,
-                audit_key: &self.audit_key,
-            })
-        })
+        self.fenced_write_with_change_count(
+            |tx| {
+                let before = tx.total_changes();
+                let tx = FleetRecordTransaction::for_read(tx, self);
+                let value = f(&tx)?;
+                // SQLite counts even the writes rolled back by the inventory savepoint.
+                let changed = tx.tx.total_changes() - before > tx.rolled_back_changes.get();
+                Ok((value, changed))
+            },
+            |_| {},
+        )
         .map_err(StoreOpError::from)
     }
 
@@ -279,7 +287,75 @@ impl FleetRecordTransaction<'_, '_> {
         FleetRecordTransaction {
             tx,
             audit_key: &store.audit_key,
+            rolled_back_changes: Cell::new(0),
         }
+    }
+
+    pub(crate) fn frozen_migration_id(&self) -> rusqlite::Result<Option<String>> {
+        self.tx.query_row(
+            "SELECT grant_id FROM agent_policy_migration WHERE singleton = 1 AND phase = 'frozen'",
+            [],
+            |row| row.get(0),
+        ).optional()
+    }
+
+    pub(crate) fn check_migration_batch(
+        &self,
+        key: &RecordKey,
+        raw: &[u8],
+        payload: &cingulate_grant::GrantPayload,
+        machine: &str,
+        vocabulary: &crate::agent_policy::github_vocabulary::CarriedGithubVocabulary,
+    ) -> rusqlite::Result<Option<&'static str>> {
+        super::agent_policy_migration::check_migration_batch(
+            self.tx, key, raw, payload, machine, vocabulary,
+        )
+    }
+
+    pub(crate) fn record_migration_refusal(
+        &self,
+        key: &RecordKey,
+        reason: &str,
+        now: u64,
+        redelivered: bool,
+    ) -> rusqlite::Result<()> {
+        // An unchanged result on a background recheck must not wake that recheck again.
+        self.tx.execute(
+            "INSERT INTO agent_policy_migration_refusals
+                (grant_id, record_digest, code, reason, refused_at_ms)
+             VALUES (?1, ?2, 'migration_held', ?3, ?4)
+             ON CONFLICT(grant_id, record_digest) DO UPDATE
+                SET reason = excluded.reason, refused_at_ms = excluded.refused_at_ms
+             WHERE reason <> excluded.reason OR (?5 AND refused_at_ms <> excluded.refused_at_ms)",
+            params![key.id, key.digest, reason, sql_i64(now)?, redelivered],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn try_migration_inventory(
+        &self,
+        accept_and_check: impl FnOnce() -> rusqlite::Result<bool>,
+    ) -> rusqlite::Result<bool> {
+        let before = self.tx.total_changes();
+        self.tx.execute_batch("SAVEPOINT migration_inventory")?;
+        let matches = accept_and_check()?;
+        if !matches {
+            self.tx.execute_batch("ROLLBACK TO migration_inventory")?;
+            self.rolled_back_changes
+                .set(self.rolled_back_changes.get() + (self.tx.total_changes() - before));
+        }
+        self.tx.execute_batch("RELEASE migration_inventory")?;
+        Ok(matches)
+    }
+
+    pub(crate) fn switch_migration_batch(&self, grant: &AcceptedGrant) -> rusqlite::Result<()> {
+        super::agent_policy_migration::switch_migration_batch(
+            self.tx,
+            self.audit_key,
+            &grant.key.id,
+            grant.rows.len(),
+            sql_i64(grant.accepted_at_ms)?,
+        )
     }
 
     #[cfg(test)]

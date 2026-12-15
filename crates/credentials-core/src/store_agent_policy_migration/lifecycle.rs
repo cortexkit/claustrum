@@ -1,8 +1,12 @@
 use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
-use rusqlite::{params, Connection};
+use rusqlite::params;
 
 use super::super::fleet_records::{held, RecordKey, RecordPhase};
 use super::*;
+
+#[path = "apply.rs"]
+mod apply;
+pub(in crate::store) use apply::{check_migration_batch, switch_migration_batch};
 
 pub const MIGRATION_DELIVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 const MIN_REFILE_WINDOW_MS: i64 = 60 * 60 * 1_000;

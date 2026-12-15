@@ -1,5 +1,15 @@
 ALTER TABLE fleet_grant_rows ADD COLUMN groups TEXT NOT NULL DEFAULT '[]';
 
+ALTER TABLE broker_action_requests ADD COLUMN withdrawn_at_ms INTEGER
+    CHECK (withdrawn_at_ms IS NULL OR (typeof(withdrawn_at_ms) = 'integer' AND approved_at_ms IS NULL));
+
+CREATE TRIGGER broker_action_requests_no_unwithdraw
+BEFORE UPDATE OF withdrawn_at_ms ON broker_action_requests
+WHEN OLD.withdrawn_at_ms IS NOT NULL AND NEW.withdrawn_at_ms IS NOT OLD.withdrawn_at_ms
+BEGIN
+    SELECT RAISE(ABORT, 'broker action withdrawal is write-once');
+END;
+
 CREATE TABLE agent_policy_migration (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     phase TEXT NOT NULL CHECK (phase IN ('frozen', 'switched')),

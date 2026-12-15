@@ -88,9 +88,11 @@ pub enum AuditOp {
     GhManifestStore,
     AgentPolicySign,
     AgentPolicyStore,
+    AgentPolicySwitch,
     GhBindingChange,
     BrokerActionRequest,
     BrokerActionApprove,
+    BrokerActionWithdraw,
     BrokerActionIssue,
     GhManifestActivation,
     GhManifestRetire,
@@ -334,9 +336,11 @@ impl AuditOp {
             AuditOp::GhManifestStore => "gh_manifest_store",
             AuditOp::AgentPolicySign => "agent_policy_sign",
             AuditOp::AgentPolicyStore => "agent_policy_store",
+            AuditOp::AgentPolicySwitch => "agent_policy_switch",
             AuditOp::GhBindingChange => "gh_binding_change",
             AuditOp::BrokerActionRequest => "broker_action_request",
             AuditOp::BrokerActionApprove => "broker_action_approve",
+            AuditOp::BrokerActionWithdraw => "broker_action_withdraw",
             AuditOp::BrokerActionIssue => "broker_action_issue",
             AuditOp::GhManifestActivation => "gh_manifest_activation",
             AuditOp::GhManifestRetire => "gh_manifest_retire",
@@ -763,6 +767,11 @@ pub enum AgentPolicyAudit<'a> {
         source: &'a str,
         policy_sha256: &'a str,
     },
+    Switch {
+        version: i64,
+        grant_id: &'a str,
+        row_count: usize,
+    },
 }
 
 impl AgentPolicyAudit<'_> {
@@ -790,6 +799,15 @@ impl AgentPolicyAudit<'_> {
                     source,
                     policy_sha256,
                 ]),
+            ),
+            Self::Switch {
+                version,
+                grant_id,
+                row_count,
+            } => (
+                AuditOp::AgentPolicySwitch,
+                format!("agent-policy-migration|{version}|{grant_id}|{row_count}"),
+                hash_framed_fields(&[&version.to_string(), grant_id, &row_count.to_string()]),
             ),
         };
         AuditRecord {
@@ -1136,9 +1154,11 @@ mod vocabulary_documentation_tests {
                 AuditOp::GhManifestStore => AuditOp::GhManifestStore.as_str(),
                 AuditOp::AgentPolicySign => AuditOp::AgentPolicySign.as_str(),
                 AuditOp::AgentPolicyStore => AuditOp::AgentPolicyStore.as_str(),
+                AuditOp::AgentPolicySwitch => AuditOp::AgentPolicySwitch.as_str(),
                 AuditOp::GhBindingChange => AuditOp::GhBindingChange.as_str(),
                 AuditOp::BrokerActionRequest => AuditOp::BrokerActionRequest.as_str(),
                 AuditOp::BrokerActionApprove => AuditOp::BrokerActionApprove.as_str(),
+                AuditOp::BrokerActionWithdraw => AuditOp::BrokerActionWithdraw.as_str(),
                 AuditOp::BrokerActionIssue => AuditOp::BrokerActionIssue.as_str(),
                 AuditOp::GhManifestActivation => AuditOp::GhManifestActivation.as_str(),
                 AuditOp::GhManifestRetire => AuditOp::GhManifestRetire.as_str(),
@@ -1298,6 +1318,9 @@ mod vocabulary_documentation_tests {
         assert!(WIRE_CONTRACT.contains(value(AuditOp::LoginSharingSet)));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionApprove));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionIssue));
+        for op in [AuditOp::AgentPolicySwitch, AuditOp::BrokerActionWithdraw] {
+            assert!(WIRE_CONTRACT.contains(&format!("| `{}` |", value(op))));
+        }
         for op in [
             AuditOp::GhManifestPropose,
             AuditOp::GhManifestProposalState,

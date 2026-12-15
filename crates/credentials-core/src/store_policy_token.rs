@@ -34,7 +34,7 @@ use super::{
 };
 
 const MAX_POLICY_TOKEN_REPOSITORIES: usize = 500;
-const AUTHORIZATION_MODE_SETTING: &str = "authorization.mode";
+pub(super) const AUTHORIZATION_MODE_SETTING: &str = "authorization.mode";
 
 // Keep the common case of a ready document and one rollout document warm. A
 // snapshot with more reported versions can parse the others on demand.

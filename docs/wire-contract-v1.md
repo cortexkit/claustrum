@@ -5964,6 +5964,8 @@ integers use decimal text.
 | `gh_manifest_store` | Stored version; `gh-manifest\|<version>` | Framed `source, manifest_sha256` |
 | `agent_policy_sign` | One root-key signature; the configured policy root id | Plain policy SHA-256, without field framing |
 | `agent_policy_store` | Stored policy version; `gh-manifest\|<manifest_version>` | Framed `version, manifest_version, source, policy_sha256` |
+| `agent_policy_switch` | Switched to grants mode; `agent-policy-migration\|<policy_version>\|<grant_id>\|<row_count>` | Framed `policy_version, grant_id, row_count` |
+| `broker_action_withdraw` | Pending bot once request withdrawn at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
 | `gh_manifest_activation` | First audited report of a stored `(version, verdict)` per member; `gh-manifest-activation\|<member_id>` | Framed `version, verdict` |
 | `gh_manifest_retire` | Operator retirement; same activation subject | Framed `retired_at_ms` |
 | `gh_manifest_one_tap_set` | A real change to `manifest.one_tap`; no subject | Framed `true` or `false` |

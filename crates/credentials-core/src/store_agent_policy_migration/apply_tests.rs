@@ -1,0 +1,845 @@
+use std::cell::Cell;
+use std::future::ready;
+use std::sync::{Arc, Mutex};
+
+use cortexkit_fleet_records::{self as records, DeviceKey, KeyBook, Record, Signer};
+use p256::ecdsa::SigningKey;
+
+use super::*;
+use crate::fleet_record_guard::{FleetRecordGuard, FleetReport, Recheck, ReportSink, ResultState};
+use crate::store::fleet_records::{RecordAnswer, RecordKey, RecordPhase};
+use crate::test_support::fleet_records as fixtures;
+
+const NOW: u64 = START_MS as u64 + 100;
+
+struct Book(DeviceKey);
+
+impl KeyBook for Book {
+    fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+        (records::fingerprint(&self.0.public_key) == fingerprint).then(|| self.0.clone())
+    }
+
+    fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+        Vec::new()
+    }
+}
+
+#[derive(Default)]
+struct Reports(Mutex<Vec<FleetReport>>);
+
+impl ReportSink for Reports {
+    fn enqueue(&self, report: FleetReport) {
+        self.0.lock().unwrap().push(report);
+    }
+}
+
+impl Reports {
+    fn take(&self) -> Vec<FleetReport> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+fn signing_key() -> SigningKey {
+    SigningKey::from_bytes((&[9; 32]).into()).unwrap()
+}
+
+fn book() -> Book {
+    Book(DeviceKey {
+        public_key: signing_key()
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec(),
+        registered_at_ms: 0,
+        removed_after: None,
+    })
+}
+
+async fn unexpected_keys() -> Option<Book> {
+    panic!("a stage-one refusal or a settled replay must not load a keybook")
+}
+
+fn sign(record: &Record, payload: &[u8]) -> Vec<u8> {
+    fixtures::signed(
+        record,
+        Some(payload),
+        &Signer::Device {
+            fingerprint: records::fingerprint(&book().0.public_key),
+        },
+        &signing_key(),
+    )
+}
+
+struct Batch {
+    key: RecordKey,
+    record: records::Grant,
+    payload: Vec<u8>,
+}
+
+impl Batch {
+    fn start(store: &EncryptedStore) -> Self {
+        let started = start(store, START_MS).unwrap();
+        let filing = store
+            .claim_migration_filing(&started.grant_id, || START_MS)
+            .unwrap()
+            .unwrap();
+        let Record::Grant(record) = Record::decode(&filing.record_bytes).unwrap() else {
+            panic!()
+        };
+        Self {
+            key: RecordKey {
+                id: started.grant_id,
+                digest: records::fingerprint(&filing.record_bytes),
+            },
+            record,
+            payload: filing.payload_bytes,
+        }
+    }
+
+    fn signed(&self) -> Vec<u8> {
+        sign(&Record::Grant(self.record.clone()), &self.payload)
+    }
+
+    fn drifted(&self) -> (RecordKey, Vec<u8>) {
+        let mut grant = self.record.clone();
+        grant.issued_at_ms += 1;
+        let record = Record::Grant(grant);
+        let key = RecordKey {
+            id: self.key.id.clone(),
+            digest: records::fingerprint(&record.canonical_bytes().unwrap()),
+        };
+        (key, sign(&record, &self.payload))
+    }
+}
+
+async fn deliver(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    bytes: &[u8],
+    reports: &Reports,
+) -> RecordAnswer {
+    guard
+        .deliver(store, bytes, || NOW, ready(Some(book())), reports)
+        .await
+        .unwrap()
+}
+
+fn reason(answer: &RecordAnswer, state: ResultState, expected: &str) {
+    assert_eq!(answer.state, state);
+    assert_eq!(answer.reason.as_deref(), Some(expected));
+}
+
+fn state(store: &EncryptedStore) -> (String, String, i64, i64) {
+    store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+        "SELECT COALESCE((SELECT value FROM settings WHERE name = 'authorization.mode'), 'policy'),
+                COALESCE((SELECT phase FROM agent_policy_migration), 'none'),
+                (SELECT COUNT(*) FROM fleet_accepted_grants),
+                (SELECT COUNT(*) FROM agent_policy_migration_refusals)",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+        })
+        .unwrap()
+}
+
+fn held_for(store: &EncryptedStore, key: &RecordKey, expected: &str) {
+    let held = store.fleet_held_record(key).unwrap().unwrap();
+    assert_eq!(held.phase, RecordPhase::Held);
+    reason(&held.answer, ResultState::Waiting, "migration_held");
+    let stored: (String, String) = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT code, reason FROM agent_policy_migration_refusals
+         WHERE grant_id = ?1 AND record_digest = ?2",
+                params![key.id, key.digest],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(stored, ("migration_held".into(), expected.into()));
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(tx.reserved_digest(&key.id)?, None);
+            assert_eq!(tx.containers(key)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn unrelated(batch: &Batch, id: &str) -> (RecordKey, Vec<u8>) {
+    let mut input = fixtures::grant_input(id.into(), MACHINE);
+    input.rows[0].holder = Holder::Agent {
+        agent_id: "agent_0000000000000000".into(),
+    };
+    input.rows[0].subject.id = "github_app:100".into();
+    input.rows[0].resource = Some(Resource {
+        kind: ResourceKind::Repository,
+        key: "github:example-org/fixture-00-00".into(),
+        label: "example-org/fixture-00-00".into(),
+    });
+    fixtures::device_grant(
+        input,
+        FLEET,
+        batch.record.issued_at_ms,
+        batch.record.deliver_until_ms,
+        &signing_key(),
+    )
+}
+
+#[tokio::test]
+async fn migration_gate_checks_phase_and_grant_id_before_reading_keys() {
+    let (_dir, store) = taxonomy_tests::rig("migration-apply-gate", 81);
+    setup(&store, release(), bindings(1, 1));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let batch = Batch::start(&store);
+    let mut input = fixtures::grant_input("22222222222222222222222222222222".into(), MACHINE);
+    input.decision = Decision::KeepExisting;
+    input.rows[0].actions.clear();
+    input.rows[0].groups.push(
+        DEFAULT_GITHUB_VOCABULARY
+            .migration_groups()
+            .next()
+            .unwrap()
+            .grant_group(),
+    );
+    let (wrong_key, wrong) = fixtures::device_grant(
+        input,
+        FLEET,
+        START_MS as u64,
+        batch.record.deliver_until_ms,
+        &signing_key(),
+    );
+    reason(
+        &guard
+            .deliver(&store, &wrong, || NOW, unexpected_keys(), &reports)
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "keep_existing_not_covered",
+    );
+    assert!(store.fleet_held_record(&wrong_key).unwrap().is_none());
+
+    store.cancel_policy_migration().unwrap();
+    reason(
+        &guard
+            .deliver(&store, &batch.signed(), || NOW, unexpected_keys(), &reports)
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "keep_existing_not_covered",
+    );
+    assert!(store.fleet_held_record(&batch.key).unwrap().is_none());
+    assert_eq!(state(&store), ("policy".into(), "none".into(), 0, 0));
+    assert!(reports.take().is_empty());
+}
+
+#[tokio::test]
+async fn migration_inventory_rolls_back_reservation_and_other_digests_in_either_recheck_order() {
+    for batch_first in [true, false] {
+        let (dir, store) = taxonomy_tests::rig("migration-apply-order", 82);
+        setup(&store, release(), bindings(1, 1));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let batch = Batch::start(&store);
+        // Policy-mode held rows are read in id order, not delivery order.
+        let use_id = if batch_first {
+            "f".repeat(32)
+        } else {
+            "0".repeat(32)
+        };
+        let (use_key, use_grant) = unrelated(&batch, &use_id);
+        assert_eq!(batch.key.id < use_key.id, batch_first);
+        let (drift_key, drifted) = batch.drifted();
+        let signed = batch.signed();
+        let mut order = [&signed, &use_grant];
+        if !batch_first {
+            order.reverse();
+        }
+        for bytes in order {
+            reason(
+                &guard
+                    .deliver(&store, bytes, || NOW, ready(None::<Book>), &reports)
+                    .await
+                    .unwrap(),
+                ResultState::Waiting,
+                "keybook_unavailable",
+            );
+        }
+        guard
+            .deliver(&store, &drifted, || NOW, ready(None::<Book>), &reports)
+            .await
+            .unwrap();
+        let reports_before = reports.take();
+        assert_eq!(reports_before.len(), 3);
+        assert!(reports_before
+            .iter()
+            .all(|report| report.answer.reason.as_deref() == Some("guard_unavailable")));
+        guard
+            .recheck(
+                &store,
+                || NOW,
+                Recheck::LocalChange,
+                ready(Some(book())),
+                &reports,
+            )
+            .await
+            .unwrap();
+        let changes = reports.take();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].key, use_key);
+        assert_eq!(changes[0].answer.state, ResultState::Applied);
+        let mut writes = store.subscribe_writes();
+        writes.borrow_and_update();
+        guard
+            .recheck(
+                &store,
+                || NOW + 1,
+                Recheck::LocalChange,
+                ready(Some(book())),
+                &reports,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !writes.has_changed().unwrap(),
+            "rolled-back writes cannot wake the recheck watcher"
+        );
+
+        drop(store);
+        let store = reopen_migration_store(&dir, 82);
+        assert_eq!(state(&store), ("policy".into(), "frozen".into(), 1, 2));
+        held_for(&store, &batch.key, "inventory");
+        held_for(&store, &drift_key, "record_bytes");
+    }
+}
+
+#[tokio::test]
+async fn migration_inventory_compares_pairs_not_just_row_keys() {
+    let (_dir, store) = taxonomy_tests::rig("migration-apply-pairs", 83);
+    let policy = setup(&store, release(), bindings(1, 1));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let batch = Batch::start(&store);
+    let binding = &policy.bindings[0];
+    let row_key = bot_grant_row_key(&binding.agent, "100", &binding.resources[0]);
+    let action_id = DEFAULT_GITHUB_VOCABULARY
+        .migration_groups()
+        .next()
+        .unwrap()
+        .members[0]
+        .id;
+    let revoke = Record::Revoke(records::Revoke {
+        id: "11111111111111111111111111111111".into(),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: records::Computers::Fleet,
+        issued_at_ms: NOW,
+        cancels: vec![records::Cancel::Grant {
+            grant_id: batch.key.id.clone(),
+            row_key: Some(row_key),
+            action_id: Some(action_id.into()),
+        }],
+    });
+    let revoke = fixtures::signed(
+        &revoke,
+        None,
+        &Signer::Device {
+            fingerprint: records::fingerprint(&book().0.public_key),
+        },
+        &signing_key(),
+    );
+    assert_eq!(
+        deliver(&guard, &store, &revoke, &reports).await.state,
+        ResultState::Applied
+    );
+    reason(
+        &deliver(&guard, &store, &batch.signed(), &reports).await,
+        ResultState::Waiting,
+        "migration_held",
+    );
+    held_for(&store, &batch.key, "inventory");
+    assert_eq!(state(&store), ("policy".into(), "frozen".into(), 0, 1));
+}
+
+#[tokio::test]
+async fn migration_retires_held_batches_without_preventing_other_records_from_settling() {
+    for restart_batch in [false, true] {
+        let (dir, store) = taxonomy_tests::rig("migration-apply-retire", 84);
+        setup(&store, release(), bindings(1, 1));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let batch = Batch::start(&store);
+        let (use_key, use_grant) = unrelated(&batch, &"1".repeat(32));
+        let signed = batch.signed();
+        for bytes in [&signed, &use_grant] {
+            reason(
+                &guard
+                    .deliver(&store, bytes, || NOW, ready(None::<Book>), &reports)
+                    .await
+                    .unwrap(),
+                ResultState::Waiting,
+                "keybook_unavailable",
+            );
+        }
+        let waiting = reports.take();
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting
+            .iter()
+            .all(|report| report.answer.state == ResultState::Waiting
+                && report.answer.reason.as_deref() == Some("guard_unavailable")));
+        let mut writes = store.subscribe_writes();
+        store.cancel_policy_migration().unwrap();
+        assert!(
+            writes.has_changed().unwrap(),
+            "cancel must wake the local-change recheck"
+        );
+        writes.borrow_and_update();
+        if restart_batch {
+            start(&store, START_MS + 1).unwrap();
+        }
+        guard
+            .recheck(
+                &store,
+                || NOW,
+                Recheck::LocalChange,
+                ready(Some(book())),
+                &reports,
+            )
+            .await
+            .unwrap();
+        let changes = reports.take();
+        assert_eq!(changes.len(), 2);
+        let retired = changes.iter().find(|r| r.key == batch.key).unwrap();
+        reason(
+            &retired.answer,
+            ResultState::Refused,
+            "keep_existing_not_covered",
+        );
+        assert_eq!(
+            changes
+                .iter()
+                .find(|r| r.key == use_key)
+                .unwrap()
+                .answer
+                .state,
+            ResultState::Applied
+        );
+        guard
+            .recheck(
+                &store,
+                || NOW,
+                Recheck::LocalChange,
+                unexpected_keys(),
+                &reports,
+            )
+            .await
+            .unwrap();
+        assert!(reports.take().is_empty());
+        drop(store);
+
+        let store = reopen_migration_store(&dir, 84);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        guard
+            .recheck(
+                &store,
+                || NOW,
+                Recheck::Startup,
+                unexpected_keys(),
+                &reports,
+            )
+            .await
+            .unwrap();
+        let startup = reports.take();
+        assert_eq!(startup.iter().filter(|r| r.key == batch.key).count(), 1);
+        assert_eq!(
+            startup.iter().find(|r| r.key == batch.key).unwrap().answer,
+            retired.answer
+        );
+        let phase = store.fleet_held_record(&batch.key).unwrap().unwrap().phase;
+        assert_eq!(phase, RecordPhase::Final);
+        assert_eq!(
+            guard
+                .deliver(&store, &signed, || NOW, unexpected_keys(), &reports)
+                .await
+                .unwrap(),
+            retired.answer
+        );
+        assert!(reports
+            .take()
+            .iter()
+            .all(|r| r.key == batch.key && r.answer == retired.answer));
+        assert_eq!(
+            state(&store),
+            (
+                "policy".into(),
+                if restart_batch { "frozen" } else { "none" }.into(),
+                1,
+                0
+            )
+        );
+    }
+}
+
+fn seed_pending(store: &EncryptedStore) {
+    let expires = START_MS + 200;
+    store.with_raw_conn(|conn| {
+        for i in 0..3 {
+            conn.execute(
+                "INSERT INTO gh_manifest_proposals
+                 (proposal_id, agent_id, app_id, app_slug, repo, installation_permissions,
+                  base_version, manifest_bytes, manifest_sha256, statement_bytes, statement_sha256,
+                  created_at_ms, expires_at_ms, state)
+                 VALUES (?1, 'fixture', 100, 'fixture-00', ?2, X'01', 8, X'01', ?3, X'01', ?3, 1, ?4, 'pending')",
+                params![format!("proposal-{i}"), format!("example-org/proposal-{i}"), HASH, expires],
+            )?;
+            conn.execute(
+                "INSERT INTO broker_action_requests
+                 (request_id, principal, agent_id, scope_json, statement_bytes, statement_sha256,
+                  policy_version, identity, legs_json, created_at_ms, expires_at_ms)
+                 VALUES (?1, 'reserved:aft', 'fixture', '{}', X'01', ?2, 8, 'github_app:fixture-00', '[{}]', 1, ?3)",
+                params![format!("request-{i}"), HASH, expires],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
+}
+
+fn transition_counts(store: &EncryptedStore) -> (i64, i64) {
+    store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM gh_manifest_proposals WHERE state = 'superseded'),
+                (SELECT COUNT(*) FROM broker_action_requests WHERE withdrawn_at_ms IS NOT NULL)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn migration_abort_before_commit_and_retry_switches_everything_once() {
+    let (dir, store) = taxonomy_tests::rig("migration-apply-abort", 85);
+    setup(&store, release(), bindings(1, 2));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let batch = Batch::start(&store);
+    let signed = batch.signed();
+    seed_pending(&store);
+    let before = store.read_audit(None).unwrap();
+
+    // Report authorization is part of the same transaction, after the switch writes.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+        "CREATE TRIGGER fixture_abort_switch BEFORE UPDATE OF reported_answer ON fleet_held_records
+         WHEN NEW.record_id = (SELECT grant_id FROM agent_policy_migration WHERE phase = 'switched')
+         BEGIN SELECT RAISE(ABORT, 'fixture abort before switch commit'); END;",
+    )
+        })
+        .unwrap();
+    assert!(guard
+        .deliver(&store, &signed, || NOW, ready(Some(book())), &reports)
+        .await
+        .is_err());
+    assert!(reports.take().is_empty());
+    drop(store);
+
+    let store = reopen_migration_store(&dir, 85);
+    assert_eq!(state(&store), ("policy".into(), "frozen".into(), 0, 0));
+    assert_eq!(transition_counts(&store), (0, 0));
+    assert_eq!(store.read_audit(None).unwrap(), before);
+    assert!(store.fleet_held_record(&batch.key).unwrap().is_none());
+    store
+        .with_raw_conn(|conn| conn.execute_batch("DROP TRIGGER fixture_abort_switch"))
+        .unwrap();
+
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let applied = deliver(&guard, &store, &signed, &reports).await;
+    assert_eq!(applied.state, ResultState::Applied);
+    assert_eq!(reports.take().len(), 1);
+    assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 0));
+    assert_eq!(transition_counts(&store), (3, 3));
+    let committed = store.read_audit(None).unwrap();
+    let delta = &committed[before.len()..];
+    assert_eq!(delta.len(), 7);
+    let switch = delta
+        .iter()
+        .find(|row| row.op == "agent_policy_switch")
+        .unwrap();
+    assert_eq!(
+        switch.credential_id.as_deref(),
+        Some(format!("agent-policy-migration|8|{}|2", batch.key.id).as_str())
+    );
+    for i in 0..3 {
+        for (op, subject) in [
+            (
+                "gh_manifest_proposal_state",
+                format!("gh-manifest-proposal|proposal-{i}"),
+            ),
+            (
+                "broker_action_withdraw",
+                format!("broker-action|request-{i}"),
+            ),
+        ] {
+            assert_eq!(
+                delta
+                    .iter()
+                    .filter(|row| row.op == op && row.credential_id.as_deref() == Some(&subject))
+                    .count(),
+                1
+            );
+        }
+    }
+    assert_eq!(
+        guard
+            .deliver(&store, &signed, || NOW, unexpected_keys(), &reports)
+            .await
+            .unwrap(),
+        applied
+    );
+    reason(
+        &guard
+            .deliver(
+                &store,
+                &batch.drifted().1,
+                || NOW,
+                unexpected_keys(),
+                &reports,
+            )
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "record_conflict",
+    );
+    assert_eq!(store.read_audit(None).unwrap(), committed);
+    assert_eq!(transition_counts(&store), (3, 3));
+}
+
+#[tokio::test]
+async fn migration_cancel_and_apply_follow_writer_commit_order() {
+    for apply_first in [false, true] {
+        let (_dir, store) = taxonomy_tests::rig("migration-apply-cancel-order", 86);
+        let store = Arc::new(store);
+        setup(&store, release(), bindings(1, 1));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let batch = Batch::start(&store);
+        let signed = batch.signed();
+        if apply_first {
+            let (inside_writer, wait_writer) = std::sync::mpsc::channel();
+            let (cancel_started, wait_cancel) = std::sync::mpsc::channel();
+            let cancel_store = Arc::clone(&store);
+            let cancel = std::thread::spawn(move || {
+                wait_writer.recv().unwrap();
+                cancel_started.send(()).unwrap();
+                cancel_store.cancel_policy_migration()
+            });
+            let calls = Cell::new(0);
+            let answer = guard
+                .deliver(
+                    &store,
+                    &signed,
+                    || {
+                        calls.set(calls.get() + 1);
+                        if calls.get() == 2 {
+                            inside_writer.send(()).unwrap();
+                            wait_cancel.recv().unwrap();
+                        }
+                        NOW
+                    },
+                    ready(Some(book())),
+                    &reports,
+                )
+                .await;
+            drop(inside_writer);
+            assert_eq!(answer.unwrap().state, ResultState::Applied);
+            let cancelled = cancel.join().unwrap();
+            assert_eq!(cancelled.unwrap_err().wire_code(), Some("already_switched"));
+            assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 0));
+        } else {
+            let answer = guard
+                .deliver(
+                    &store,
+                    &signed,
+                    || NOW,
+                    async {
+                        // The first pass has admitted the batch; the second pass must
+                        // read the phase again after the keybook fetch releases the writer.
+                        assert_eq!(store.cancel_policy_migration().unwrap(), batch.key.id);
+                        Some(book())
+                    },
+                    &reports,
+                )
+                .await
+                .unwrap();
+            reason(&answer, ResultState::Refused, "keep_existing_not_covered");
+            assert_eq!(state(&store), ("policy".into(), "none".into(), 0, 0));
+            assert!(reports.take().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn migration_checks_prioritize_card_payload_policy_bot_and_pause() {
+    for (case, expected) in [
+        ("declined", "card_closed"),
+        ("redigested", "payload_bytes"),
+        ("new_policy", "policy_changed"),
+        ("recreated_bot", "bot_changed"),
+        ("paused", "paused"),
+    ] {
+        let (dir, store) = taxonomy_tests::rig("migration-apply-precedence", 87);
+        let mut policy = setup(&store, release(), bindings(1, 1));
+        let batch = Batch::start(&store);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        if matches!(case, "new_policy" | "recreated_bot") {
+            store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "DELETE FROM credentials WHERE credential_id = ?1",
+                        [&policy.bindings[0].identity],
+                    )
+                })
+                .unwrap();
+            create_bot(&store, &policy.bindings[0], 100);
+        }
+        if case == "new_policy" {
+            policy.version = 9;
+            store.with_raw_conn(|conn| pair(conn, 9, &policy)).unwrap();
+        }
+        if case == "declined" {
+            store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "UPDATE agent_policy_migration SET card_state = 'declined'",
+                        [],
+                    )
+                })
+                .unwrap();
+        }
+        if case == "paused" {
+            let (_, grant) = unrelated(&batch, &"1".repeat(32));
+            assert_eq!(
+                deliver(&guard, &store, &grant, &reports).await.state,
+                ResultState::Applied
+            );
+            store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+                        [FLEET],
+                    )
+                })
+                .unwrap();
+        }
+        let (key, bytes) = if matches!(case, "declined" | "redigested") {
+            let mut input = fixtures::grant_input(batch.key.id.clone(), MACHINE);
+            input.decision = Decision::KeepExisting;
+            input.rows[0].actions.clear();
+            let mut group = DEFAULT_GITHUB_VOCABULARY
+                .migration_groups()
+                .next()
+                .unwrap()
+                .grant_group();
+            group.id = "github.group.unknown".into();
+            input.rows[0].groups.push(group);
+            fixtures::device_grant(
+                input,
+                FLEET,
+                batch.record.issued_at_ms,
+                batch.record.deliver_until_ms,
+                &signing_key(),
+            )
+        } else {
+            (batch.key.clone(), batch.signed())
+        };
+        reports.take();
+        reason(
+            &deliver(&guard, &store, &bytes, &reports).await,
+            ResultState::Waiting,
+            "migration_held",
+        );
+        let changes = reports.take();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].key, key);
+        reason(
+            &changes[0].answer,
+            ResultState::Waiting,
+            "guard_unavailable",
+        );
+        drop(store);
+        let store = reopen_migration_store(&dir, 87);
+        held_for(&store, &key, expected);
+        assert_eq!(
+            state(&store),
+            (
+                "policy".into(),
+                "frozen".into(),
+                i64::from(case == "paused"),
+                1
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_delivery() {
+    for late in [false, true] {
+        let (_dir, store) = taxonomy_tests::rig("migration-apply-window", 88);
+        setup(&store, release(), bindings(1, 1));
+        let batch = Batch::start(&store);
+        let (drifted_key, drifted) = batch.drifted();
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        store.with_raw_conn(|conn| {
+            conn.execute("UPDATE agent_policy_migration SET card_state = 'expired'", [])?;
+            conn.execute("INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)", [FLEET])?;
+            conn.execute("UPDATE credentials SET record_version = record_version + 1 WHERE github_app_id = '100'", [])?;
+            Ok(())
+        }).unwrap();
+        deliver(&guard, &store, &drifted, &reports).await;
+        deliver(&guard, &store, &batch.signed(), &reports).await;
+        held_for(&store, &drifted_key, "record_bytes");
+        held_for(&store, &batch.key, "paused");
+        store.fleet_records_caught_up(FLEET, 0).unwrap();
+        let now = if late {
+            batch.record.deliver_until_ms + 1
+        } else {
+            NOW
+        };
+        guard
+            .recheck(
+                &store,
+                || now,
+                Recheck::LocalChange,
+                ready(Some(book())),
+                &reports,
+            )
+            .await
+            .unwrap();
+        let current = store.fleet_held_record(&batch.key).unwrap().unwrap();
+        if late {
+            reason(&current.answer, ResultState::Refused, "window_ended");
+            assert_eq!(current.phase, RecordPhase::Final);
+            assert_eq!(state(&store), ("policy".into(), "frozen".into(), 0, 2));
+            assert_eq!(
+                start(&store, now as i64).unwrap_err().wire_code(),
+                Some("migration_batch_closed")
+            );
+        } else {
+            assert_eq!(current.answer.state, ResultState::Applied);
+            assert_eq!(current.phase, RecordPhase::Accepted);
+            assert!(store.fleet_held_record(&drifted_key).unwrap().is_none());
+            let card = store
+                .migration_start_result(&batch.key.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(card.card_state, "answered");
+            assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 1));
+        }
+    }
+}

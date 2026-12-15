@@ -167,7 +167,8 @@ impl EncryptedStore {
         let stored = tx
             .query_row(
                 "SELECT identity, statement_sha256, created_at_ms, expires_at_ms, approved_at_ms, \
-             device_fingerprint, envelope_sha256 FROM broker_action_requests WHERE request_id=?1",
+             device_fingerprint, envelope_sha256 FROM broker_action_requests \
+             WHERE request_id=?1 AND withdrawn_at_ms IS NULL",
                 [&envelope.request_id],
                 |row| {
                     Ok((
@@ -457,11 +458,46 @@ fn order_fields(
 fn pending_limit_reached(conn: &Connection, agent_id: &str, now_ms: i64) -> rusqlite::Result<bool> {
     let (agent, all): (i64, i64) = conn.query_row(
         "SELECT COUNT(CASE WHEN agent_id = ?1 THEN 1 END), COUNT(*)
-         FROM broker_action_requests WHERE expires_at_ms > ?2 AND issued_legs < json_array_length(legs_json)",
+         FROM broker_action_requests WHERE expires_at_ms > ?2 AND withdrawn_at_ms IS NULL
+         AND issued_legs < json_array_length(legs_json)",
         params![agent_id, now_ms],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(agent >= MAX_PENDING_BROKER_ACTIONS_PER_AGENT || all >= MAX_PENDING_BROKER_ACTIONS)
+}
+
+pub(super) fn withdraw_pending_bot_actions(
+    tx: &Transaction<'_>,
+    audit_key: &[u8; 32],
+    now: i64,
+) -> rusqlite::Result<()> {
+    // Only GitHub bot actions can enter this table. Keep withdrawn rows so they
+    // cannot be approved and the next request id still advances past their ids.
+    let mut withdrawn = tx
+        .prepare(
+            "UPDATE broker_action_requests SET withdrawn_at_ms = ?1
+             WHERE approved_at_ms IS NULL AND expires_at_ms > ?1 AND withdrawn_at_ms IS NULL
+             RETURNING request_id, statement_sha256",
+        )?
+        .query_map([now], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    withdrawn.sort_unstable();
+    for (request_id, digest) in withdrawn {
+        append_audit_tx(
+            tx,
+            audit_key,
+            &AuditRecord {
+                op: AuditOp::BrokerActionWithdraw,
+                credential_id: Some(format!("broker-action|{request_id}")),
+                payload_hash: Some(digest),
+                actor: "vault".into(),
+                alarm: None,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn sql_encode_error(error: serde_json::Error) -> rusqlite::Error {

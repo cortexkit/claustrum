@@ -4,7 +4,7 @@ use cingulate_grant::{
     Decision, GrantInput, GrantPayload, Group, Holder, Resource, ResourceKind, RowInput, Subject,
     SubjectKind,
 };
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -22,6 +22,7 @@ mod lifecycle;
 #[cfg(test)]
 #[path = "store_agent_policy_migration_tests.rs"]
 mod tests;
+pub(super) use lifecycle::{check_migration_batch, switch_migration_batch};
 pub use lifecycle::{
     grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
     MigrationStart, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
@@ -191,6 +192,20 @@ struct Preview {
     failure: Option<Reason>,
 }
 
+fn policy_head(conn: &Connection) -> rusqlite::Result<Option<AgentPolicySummary>> {
+    conn.query_row(
+        "SELECT version, policy_sha256 FROM agent_policies ORDER BY version DESC LIMIT 1",
+        [],
+        |row| {
+            Ok(AgentPolicySummary {
+                version: row.get(0)?,
+                policy_sha256: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
 fn build_report(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
@@ -198,22 +213,9 @@ fn build_report(
     now: i64,
     grant_id: &str,
 ) -> Result<Preview, StoreOpError> {
-    let head = tx
-        .query_row(
-            "SELECT version, policy_sha256 FROM agent_policies ORDER BY version DESC LIMIT 1",
-            [],
-            |row| {
-                Ok(AgentPolicySummary {
-                    version: row.get(0)?,
-                    policy_sha256: row.get(1)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(sql)?
-        .ok_or_else(|| {
-            StoreOpError::Encode("policy_not_converged: no stored agent policy".into())
-        })?;
+    let head = policy_head(tx).map_err(sql)?.ok_or_else(|| {
+        StoreOpError::Encode("policy_not_converged: no stored agent policy".into())
+    })?;
     let fleet_policy = agent_policy_fleet_conn(tx).map_err(sql)?;
     let ready = fleet_policy.ready.as_ref();
     let mut failures = Vec::new();
@@ -227,15 +229,7 @@ fn build_report(
         failures.push(Reason::PolicyNotConverged);
     }
     let ready = ready.unwrap_or(&head);
-    let bytes: Vec<u8> = tx
-        .query_row(
-            "SELECT policy_bytes FROM agent_policies WHERE version = ?1",
-            [ready.version],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    let policy = AgentPolicy::parse_canonical(&bytes)
-        .map_err(|error| StoreOpError::Store(format!("stored agent policy is invalid: {error}")))?;
+    let policy = stored_policy(tx, ready.version).map_err(sql)?;
     let coverage = coverage(policy.rule_sets.get("github"), &mut failures)?;
     let rows = rows(tx, &policy, &coverage.groups, &mut failures).map_err(sql)?;
 
@@ -302,6 +296,19 @@ fn build_report(
         payload,
         credential_ids: rows.into_iter().map(|row| row.credential_id).collect(),
         failure: failures.into_iter().next(),
+    })
+}
+
+fn stored_policy(conn: &Connection, version: i64) -> rusqlite::Result<AgentPolicy> {
+    let bytes: Vec<u8> = conn.query_row(
+        "SELECT policy_bytes FROM agent_policies WHERE version = ?1",
+        [version],
+        |row| row.get(0),
+    )?;
+    AgentPolicy::parse_canonical(&bytes).map_err(|error| {
+        rusqlite::Error::ToSqlConversionFailure(
+            format!("stored agent policy is invalid: {error}").into(),
+        )
     })
 }
 

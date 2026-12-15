@@ -2263,13 +2263,24 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        let out = self.store.with_conn_fenced(|tx| {
-            // Count the operation's row changes, including triggers, but not the
-            // lease claim the store may have written before calling this closure.
-            let before = tx.total_changes();
-            let value = f(tx)?;
-            Ok((value, tx.total_changes() != before))
-        });
+        self.fenced_write_with_change_count(
+            |tx| {
+                // Count the operation's row changes, including triggers, but not the
+                // lease claim the store may have written before calling this closure.
+                let before = tx.total_changes();
+                let value = f(tx)?;
+                Ok((value, tx.total_changes() != before))
+            },
+            after_commit,
+        )
+    }
+
+    fn fenced_write_with_change_count<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreError> {
+        let out = self.store.with_conn_fenced(f);
         if matches!(out, Err(StoreError::Fenced { .. })) {
             self.fenced_out.store(true, Ordering::Relaxed);
         }

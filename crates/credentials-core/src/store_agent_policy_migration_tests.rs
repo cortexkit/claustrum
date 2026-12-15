@@ -11,6 +11,9 @@ use crate::store::{
 };
 use rusqlite::{params, Connection};
 
+#[path = "store_agent_policy_migration/apply_tests.rs"]
+mod apply_tests;
+
 const MACHINE: &str = "0000000000000000000000000000000a";
 const OTHER_MACHINE: &str = "0000000000000000000000000000000b";
 const FLEET: &str = "0000000000000000000000000000000f";

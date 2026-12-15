@@ -2784,6 +2784,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("device_fingerprint", "TEXT", false, None, false),
                 column("envelope_sha256", "TEXT", false, None, false),
                 column("issued_legs", "INTEGER", true, Some("0"), false),
+                column("withdrawn_at_ms", "INTEGER", false, None, false),
             ],
         ),
         (

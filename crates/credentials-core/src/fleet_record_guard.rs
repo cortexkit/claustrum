@@ -78,6 +78,7 @@ pub struct RecheckWork {
 struct Evaluation<'a> {
     machine: &'a str,
     fleet: &'a str,
+    migration_id: Option<&'a str>,
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
@@ -139,7 +140,7 @@ impl FleetRecordGuard {
                     }
                     None => {}
                 }
-                if let Err(code) = incoming.stage_one(env.machine, env.vocabulary) {
+                if let Err(code) = incoming.stage_one(env) {
                     let reply = answer(code);
                     if code == "display_mismatch" {
                         if let Some(held) = tx.containers(key)?.first() {
@@ -197,7 +198,7 @@ impl FleetRecordGuard {
     ) -> Result<EffectiveSet, StoreOpError> {
         let run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                let held = if tx.grants_mode()? {
+                let mut held = if tx.grants_mode()? {
                     tx.held_in_delivery_order()?
                 } else {
                     tx.held_records()?
@@ -209,11 +210,15 @@ impl FleetRecordGuard {
                         if let Some(container) = tx.containers(&row.header.key)?.first() {
                             let record = delivery::Delivery::decode(&container.bytes)
                                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                            if record.stage_one(env.machine, env.vocabulary).is_ok() {
+                            if record.stage_one(env).is_ok() {
                                 return Ok(Step::NeedKeys);
                             }
                         }
                     }
+                }
+                // The batch compares against the inventory left by all other held rows.
+                if let Some(id) = env.migration_id {
+                    held.sort_by_key(|row| row.header.key.id == id);
                 }
                 for row in held
                     .into_iter()
@@ -252,11 +257,13 @@ impl FleetRecordGuard {
     ) -> Result<Option<T>, StoreOpError> {
         let mut dispatch = self.lock()?;
         let step = store.with_fleet_record_transaction(|tx| {
+            let migration_id = tx.frozen_migration_id()?;
             evaluate(
                 tx,
                 &Evaluation {
                     machine: &self.machine,
                     fleet: &tx.current_fleet()?,
+                    migration_id: migration_id.as_deref(),
                     now: now_ms(),
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,
@@ -409,6 +416,7 @@ fn answer(code: &str) -> RecordAnswer {
         "no_current_fleet"
         | "fleet_mismatch"
         | "keybook_unavailable"
+        | "migration_held"
         | "signer_unknown"
         | "vocabulary_unknown"
         | "subject_unknown"

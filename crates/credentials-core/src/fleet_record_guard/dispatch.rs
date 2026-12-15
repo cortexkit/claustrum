@@ -162,7 +162,7 @@ fn reportable(fleet: &str, row: &HeldRecord) -> bool {
 pub(super) fn result_answer(local: &RecordAnswer) -> RecordAnswer {
     let (state, reason) = match local.reason.as_deref() {
         None => (State::Applied, None),
-        Some("keybook_unavailable" | "vocabulary_unknown") => {
+        Some("keybook_unavailable" | "vocabulary_unknown" | "migration_held") => {
             (State::Waiting, Some("guard_unavailable"))
         }
         Some("signer_unknown") => (State::Waiting, Some("signer_unknown")),

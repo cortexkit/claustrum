@@ -26,6 +26,8 @@ use std::{
 mod broker_action_request_tests;
 #[path = "installation_repositories_tests.rs"]
 mod installation_repositories_tests;
+#[path = "../tests/support/policy_token_mode_samples.rs"]
+mod policy_token_mode_samples;
 
 const APP: &str = "github_app:plex-alfonso";
 const INSTALLATIONS: &[u8] =

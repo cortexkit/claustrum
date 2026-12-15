@@ -1,0 +1,232 @@
+{
+  "cases": [
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "expires_at_ms": 4102444800000,
+          "mode": "policy",
+          "permissions": {
+            "issues": "write",
+            "pull_requests": "write"
+          },
+          "repositories": [
+            "org/r"
+          ],
+          "token": "fixture-token-1"
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "policy_mint",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "policy_version": 1,
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "policy_version_not_active",
+            "mode": "policy"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "policy_without_version",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "auth_required",
+            "code": "needs_reauth",
+            "mode": "policy"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "policy_needs_reauth",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "policy_version": 1,
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "expires_at_ms": 4102444800000,
+          "mode": "grants",
+          "permissions": {
+            "issues": "write",
+            "pull_requests": "write"
+          },
+          "repositories": [
+            "org/r"
+          ],
+          "token": "fixture-token-1"
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_mint",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "grant_not_in_effect",
+            "mode": "grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_not_in_effect",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/unbound",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "grant_paused",
+            "mode": "grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_paused",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "action_required",
+            "mode": "grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_action_required",
+      "params": {
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "once_approval_unavailable",
+            "mode": "grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_once_approval_unavailable",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "approval_request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resource": "org/r",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    },
+    {
+      "at_ms": 20,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "policy_token_scope_unavailable",
+            "mode": "grants"
+          }
+        }
+      },
+      "frame": "response",
+      "method": "credential.policy_token",
+      "name": "grants_scope_unavailable",
+      "params": {
+        "action": "comment",
+        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
+        "identity": "github_app:plex-alfonso",
+        "kind": "add_issue_comment",
+        "resource": "org/s",
+        "service": "github"
+      },
+      "route": "reserved:aft"
+    }
+  ]
+}

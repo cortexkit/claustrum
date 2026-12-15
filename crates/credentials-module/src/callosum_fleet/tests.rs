@@ -8,7 +8,7 @@ use std::{
 
 use super::{lifecycle::REPORT, *};
 use crate::{
-    federation::RouteCall,
+    federation::{outbound::encode_request_body, RouteCall},
     tests::{routed_reply, scoped_rig_with_db},
     FrameType,
 };
@@ -1565,17 +1565,20 @@ async fn fleet_revoke_sign_sends_the_stored_canonical_record_bytes() {
     poll_revoke_sender(run.as_mut()).await;
     let call = rig.calls.try_recv().unwrap();
     assert_eq!(call.request["method"], lifecycle::REVOKE_SIGN);
-    // Encode the captured request exactly as OutboundClient::route_request
-    // does (federation/outbound.rs): the whole request Value serialized into
-    // a Request frame body. The record bytes asserted below are the bytes
-    // inside that frame, not a re-serialization of the parsed record.
+    // Encode the captured request with the same encoder OutboundClient::route_request
+    // uses (federation/outbound.rs): the whole request Value serialized into
+    // a Request frame body. Calling the encoder instead of re-implementing it
+    // keeps this pin on the wire bytes: an encoder change breaks the test
+    // instead of silently diverging from what the client sends. The record
+    // bytes asserted below are the bytes inside that frame, not a
+    // re-serialization of the parsed record.
     let frame = Frame::build(
         FrameType::Request,
         subc_protocol::Flags::new(false, subc_protocol::Priority::Interactive, false),
         0,
         0,
         7,
-        serde_json::to_vec(&call.request).unwrap(),
+        encode_request_body(&call.request).unwrap(),
     )
     .unwrap();
     #[derive(serde::Deserialize)]

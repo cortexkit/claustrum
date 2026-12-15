@@ -1075,8 +1075,7 @@ impl OutboundClient {
             binding.channel,
             binding.epoch,
             corr,
-            serde_json::to_vec(&call.request)
-                .map_err(|error| OutboundError::Unavailable(format!("encode request: {error}")))?,
+            encode_request_body(&call.request)?,
         )
         .map_err(|error| OutboundError::Unavailable(format!("build request frame: {error}")))
     }
@@ -1514,6 +1513,16 @@ pub(super) fn is_permanent_callosum_class(code: &str) -> bool {
         code,
         "fed_not_exposed" | "fed_unknown_module" | "fed_bad_call"
     ) || code.starts_with("fed_payload_")
+}
+
+/// Encode one outbound route request body, exactly as it goes on the wire.
+///
+/// The callosum fleet revoke pin (`fleet_revoke_sign_sends_the_stored_canonical_record_bytes`)
+/// calls this instead of re-implementing the encoding, so an encoder change breaks the pin
+/// instead of silently diverging from what the client sends.
+pub(crate) fn encode_request_body(request: &Value) -> Result<Vec<u8>, OutboundError> {
+    serde_json::to_vec(request)
+        .map_err(|error| OutboundError::Unavailable(format!("encode request: {error}")))
 }
 
 fn control_frame(corr: u64, body: &Value) -> Frame {

@@ -15,29 +15,42 @@ fn member_ids(group: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn group_digest(group: &Value, digests: &BTreeMap<&str, &str>) -> String {
+    let mut ids = member_ids(group);
+    ids.sort_unstable();
+    let members: Vec<_> = ids
+        .into_iter()
+        .map(|id| json!({"id": id, "definition_digest": digests[id]}))
+        .collect();
+    let input = json!({
+        "group": group["id"],
+        "kind": "github-action-group/v1",
+        "members": members,
+    });
+    policy_sha256(&encode_jcs(&input).unwrap())
+}
+
 #[test]
 fn published_group_digests_resolve_member_action_pairs() {
     let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
     let digests = action_digests(&document);
     for group in document["groups"].as_array().unwrap() {
-        let mut ids = member_ids(group);
-        ids.sort_unstable();
-        let members: Vec<_> = ids
-            .into_iter()
-            .map(|id| json!({"id": id, "definition_digest": digests[id]}))
-            .collect();
-        let input = json!({
-            "group": group["id"],
-            "kind": "github-action-group/v1",
-            "members": members,
-        });
         assert_eq!(
             group["digest"],
-            policy_sha256(&encode_jcs(&input).unwrap()),
+            group_digest(group, &digests),
             "group digest for {}",
             group["id"]
         );
     }
+}
+
+fn member_with_wrong_effect<'a>(
+    group: &'a Value,
+    action_effects: &BTreeMap<&str, &str>,
+) -> Option<&'a str> {
+    member_ids(group)
+        .into_iter()
+        .find(|id| action_effects.get(id).copied() != group["effect"].as_str())
 }
 
 #[test]
@@ -50,21 +63,62 @@ fn published_groups_partition_actions_by_effect() {
         ("github.group.send", "Send", "send"),
     ];
     assert_eq!(groups.len(), expected.len());
-    let mut remaining: BTreeMap<_, _> = presentation_pins(&document)
+    let action_effects: BTreeMap<_, _> = presentation_pins(&document)
         .map(|(id, _, _, effect)| (id, effect))
         .collect();
+    let mut remaining: BTreeSet<_> = action_effects.keys().copied().collect();
     for (group, (id, label, effect)) in groups.iter().zip(expected) {
         assert_eq!(group["id"], id);
         assert_eq!(group["label"], label);
         assert_eq!(group["effect"], effect);
+        assert_eq!(
+            member_with_wrong_effect(group, &action_effects),
+            None,
+            "{id}"
+        );
         let members = member_ids(group);
         assert!(!members.is_empty(), "{id} is empty");
         assert!(members.windows(2).all(|pair| pair[0] < pair[1]), "{id}");
         for member in members {
-            assert_eq!(remaining.remove(member), Some(effect), "{member} in {id}");
+            assert!(remaining.remove(member), "{member} repeated in {id}");
         }
     }
     assert!(remaining.is_empty(), "ungrouped actions: {remaining:?}");
+}
+
+#[test]
+fn group_effect_check_rejects_a_redigested_change_send_swap() {
+    let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
+    let digests = action_digests(&document);
+    let action_effects = presentation_pins(&document)
+        .map(|(id, _, _, effect)| (id, effect))
+        .collect();
+    let groups = document["groups"].as_array().unwrap();
+    let group = |effect: &str| {
+        groups
+            .iter()
+            .find(|group| group["effect"] == effect)
+            .unwrap()
+            .clone()
+    };
+    let (mut change, mut send) = (group("change"), group("send"));
+    (change["members"][0], send["members"][0]) =
+        (send["members"][0].clone(), change["members"][0].clone());
+
+    for group in [&mut change, &mut send] {
+        let swapped = group["members"][0].as_str().unwrap().to_owned();
+        group["members"]
+            .as_array_mut()
+            .unwrap()
+            .sort_unstable_by(|a, b| a.as_str().unwrap().cmp(b.as_str().unwrap()));
+        let digest = group_digest(group, &digests);
+        assert_ne!(group["digest"], digest);
+        group["digest"] = json!(digest);
+        assert_eq!(
+            member_with_wrong_effect(group, &action_effects),
+            Some(swapped.as_str())
+        );
+    }
 }
 
 #[test]
@@ -83,6 +137,40 @@ fn published_v1_2_preserves_all_v1_1_values_except_kind() {
 }
 
 #[test]
+fn v1_2_carry_pin_keeps_the_published_version() {
+    assert!(
+        CARRIED_VERSIONS
+            .iter()
+            .any(|version| version.kind == "github-vocabulary/v1.2"),
+        "dropping v1.2 would stop every migrated grant row from resolving"
+    );
+}
+
+#[test]
+fn v1_2_carry_pin_freezes_every_member_definition_digest() {
+    let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
+    let digests = action_digests(&document);
+    let carried = CarriedGithubVocabulary::new(&[V1_2]);
+    for group in document["groups"].as_array().unwrap() {
+        let id = group["id"].as_str().unwrap();
+        let resolved = carried.groups.iter().find(|group| group.id == id).unwrap();
+        let members = member_ids(group);
+        assert_eq!(
+            resolved.members.len(),
+            members.len(),
+            "member count for {id}"
+        );
+        for (member, expected) in resolved.members.iter().zip(members) {
+            assert_eq!(member.id, expected, "member ID in {id}");
+            assert_eq!(
+                member.definition_digest, digests[expected],
+                "digest for {expected} in {id} changed; issue a new vocabulary version"
+            );
+        }
+    }
+}
+
+#[test]
 fn carried_groups_resolve_the_published_members_and_display() {
     let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
     let digests = action_digests(&document);
@@ -92,24 +180,8 @@ fn carried_groups_resolve_the_published_members_and_display() {
         let (id, digest) = (text("id"), text("digest"));
         let resolved = carried.find_group(id, digest).unwrap();
         assert_eq!(resolved.effect.as_str(), text("effect"));
-        assert_eq!(
-            resolved
-                .members
-                .iter()
-                .map(|m| (m.id, m.definition_digest.as_str()))
-                .collect::<Vec<_>>(),
-            member_ids(group)
-                .into_iter()
-                .map(|member| (member, digests[member]))
-                .collect::<Vec<_>>()
-        );
-        for member in &resolved.members {
-            assert!(carried.group_contains_action(
-                id,
-                digest,
-                member.id,
-                &member.definition_digest
-            ));
+        for member in member_ids(group) {
+            assert!(carried.group_contains_action(id, digest, member, digests[member]));
         }
         assert_eq!(
             carried.check_group_display(id, digest, text("label"), text("effect")),

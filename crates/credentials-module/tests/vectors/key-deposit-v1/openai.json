@@ -1,0 +1,50 @@
+{
+  "aad": {
+    "hex": "7b22636f6e6e6563745f726566223a22696e7374616c6c2d636172643a3031222c226465706f7369745f6964223a22303141525a334e44454b54535634525246465136394735464157222c226c6162656c223a22776f726b222c226d656d6265725f6964223a226665642d636f6d70757465723a3030303030303030303030303030303030303030303030303030303030303131222c2270726f7669646572223a226f70656e6169227d",
+    "utf8": "{\"connect_ref\":\"install-card:01\",\"deposit_id\":\"01ARZ3NDEKTSV4RRFFQ69G5FAW\",\"label\":\"work\",\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"provider\":\"openai\"}"
+  },
+  "hpke": {
+    "aead_id": 3,
+    "ikm_e_hex": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+    "info": {
+      "hex": "636b2d6b65792d6465706f7369742f7631",
+      "utf8": "ck-key-deposit/v1"
+    },
+    "kdf_id": 1,
+    "kem_id": 32,
+    "mode": 2,
+    "phone": {
+      "pk_hex": "197fc2c567dc03ee2aadf0ed86681dac24daa76e83ca555875dd3be7376e5306",
+      "sk_hex": "1313131313131313131313131313131313131313131313131313131313131313"
+    },
+    "vault": {
+      "pk_hex": "51ddf3cb36a42fdf3d6a81dfcaada9fe17818aa145548a08e51f2d73e9452478",
+      "sk_hex": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+    }
+  },
+  "plaintext": {
+    "hex": "7b226b6579223a22205c746b6e6f776e2d616e737765722d6578616d706c652d6b65795c6e20227d",
+    "utf8": "{\"key\":\" \\tknown-answer-example-key\\n \"}"
+  },
+  "reply": {
+    "body": {
+      "result": {
+        "id": "apikey:openai:work",
+        "incarnation": "<incarnation>"
+      }
+    },
+    "frame": "Response"
+  },
+  "request": {
+    "method": "key.deposit",
+    "params": {
+      "ciphertext_b64url": "H5SaEFzRDUr_LO53MVrvIyfZ_eTp4G5y0WQ_YDeAXa-D6-Tr_qPCcZ88Wj-72HOmtYWz71nn4Rw",
+      "connect_ref": "install-card:01",
+      "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "enc_b64url": "sFIk_AUUUPsXH4gRyrEqMgBryUVmGd-0kEF4yWWmUyU",
+      "label": "work",
+      "member_id": "fed-computer:00000000000000000000000000000011",
+      "provider": "openai"
+    }
+  }
+}

@@ -138,10 +138,14 @@ fn single_key(mut fields: Map<String, Value>) -> Result<Vec<u8>, Value> {
     if fields.len() != 1 || !fields.contains_key("key") {
         return Err(permanent("invalid_fields"));
     }
-    match fields.remove("key") {
-        Some(Value::String(key)) if !key.trim().is_empty() => Ok(key.into_bytes()),
-        _ => Err(invalid_field("key")),
+    let Some(Value::String(key)) = fields.remove("key") else {
+        return Err(invalid_field("key"));
+    };
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_field("key"));
     }
+    Ok(trimmed.as_bytes().to_vec())
 }
 
 impl KeyProvider {
@@ -402,6 +406,6 @@ mod tests {
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect::<Vec<_>>();
         let key = single_key(decode_fields(&plaintext).unwrap()).unwrap();
-        assert!(key == b"  <key>  ");
+        assert!(key == b"<key>");
     }
 }

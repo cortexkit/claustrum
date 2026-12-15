@@ -7,6 +7,7 @@ use credentials_core::{
 const KEY_OP: &str = crate::secret_phone::KEY_DEPOSIT_OP;
 const DESCRIBE: &str = crate::connect_describe::OP;
 const INFO: &[u8] = "ck-key-deposit/v1".as_bytes();
+const PHONE_DEPOSIT_SK: [u8; 32] = [19; 32];
 const FIRST_DEPOSIT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const STATIC_KEY: &str = " \tfixture-api-key\n ";
 const CARD: &str = "install-card:01";
@@ -54,7 +55,7 @@ async fn register(rig: &Rig) -> (String, Vec<u8>) {
     rig.store.ensure_secret_deposit_key().unwrap();
     let keys = paired_phone(rig, "secret.deposit_keys", &json!({}), NOW).await;
     let vault = sc_unhex(result(&keys)["keys"][0]["pub"].as_str().unwrap());
-    let pem = kem::pem_from_scalar(&[19; 32]);
+    let pem = kem::pem_from_scalar(&PHONE_DEPOSIT_SK);
     let (phone_pub, _) = kem::public_half(&pem).unwrap();
     let signer = p256::ecdsa::SigningKey::from_slice(&[21; 32]).unwrap();
     let params = json!({
@@ -73,7 +74,7 @@ fn outer(deposit: &str, provider: &str) -> Value {
         "enc_b64url":sc_b64(&[0; 32]),"ciphertext_b64url":"AA"})
 }
 
-fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: &[u8]) -> Value {
+fn sender_aad(params: &Value) -> String {
     // Encode the sender's JSON independently of the store, including the optional members.
     let aad = [
         "connect_ref",
@@ -83,15 +84,20 @@ fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: 
         "provider",
     ]
     .into_iter()
-    .filter_map(|key| request.get(key).map(|value| format!("\"{key}\":{value}")))
+    .filter_map(|key| params.get(key).map(|value| format!("\"{key}\":{value}")))
     .collect::<Vec<_>>()
     .join(",");
+    format!("{{{aad}}}")
+}
+
+fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: &[u8]) -> Value {
+    let aad = sender_aad(&request);
     let (enc, ct) = kem::seal_auth(
         &keys.0,
         &keys.1,
         plaintext,
         info,
-        format!("{{{aad}}}").as_bytes(),
+        aad.as_bytes(),
     )
     .unwrap();
     request["enc_b64url"] = json!(sc_b64(&enc));
@@ -380,7 +386,7 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
     let release = rig.route(channel, "secret.use", use_params.clone()).await;
     let mut released = result(&release);
     assert_eq!(released["location"], "authorization_bearer");
-    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == STATIC_KEY.trim().as_bytes());
     assert_eq!(
         conn.query_row(
             "SELECT count(*) FROM audit_log WHERE op='token_key_mint'",
@@ -525,7 +531,7 @@ async fn release_shared_flow_sample(rig: &Rig, ask: &Value) -> Value {
         .await;
     let mut reply = result(&frame);
     assert_eq!(reply["status"], "released");
-    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.trim().as_bytes());
     reply["key_b64url"] = json!("<key_b64url>");
     json!({"params":params,"result":reply})
 }
@@ -728,6 +734,150 @@ async fn deposit_shared_flow_key(rig: &Rig, keys: &(String, Vec<u8>), bind: bool
     let deposit = paired_phone(rig, KEY_OP, &params, now).await;
     assert_eq!(result(&deposit)["id"], id);
     (params, deposit)
+}
+
+#[tokio::test]
+async fn key_deposit_v1_known_answer_vectors() {
+    use credentials_core::record::CredentialKind;
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let vault_sk = [29; 32];
+    let vault_pem = kem::pem_from_scalar(&vault_sk);
+    rig.store
+        .create(
+            agent_secret::DEPOSIT_KEY_ID,
+            &VaultRecord::new_static(
+                CredentialKind::KemKey,
+                "fixture",
+                vault_pem.as_bytes().to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let (phone_pem, vault_pk) = register(&rig).await;
+    let (phone_pk, _) = kem::public_half(&phone_pem).unwrap();
+    assert_eq!(kem::public_half(&vault_pem).unwrap().0, vault_pk);
+
+    let (first, second) = shared_flow_requests();
+    for ask in [first, second] {
+        let reply = request_shared_flow(&rig, &ask);
+        let (bytes, _) = shared_flow_statement(&ask, &reply);
+        approve_shared_flow(&rig, &reply, &bytes).await;
+    }
+
+    let p8 = p256::SecretKey::from_slice(&[42; 32])
+        .unwrap()
+        .to_pkcs8_pem(LineEnding::LF)
+        .unwrap();
+    let appstoreconnect = outer("01ARZ3NDEKTSV4RRFFQ69G5FAX", "appstoreconnect");
+    let mut openai = outer(FIRST_DEPOSIT, "openai");
+    openai["label"] = json!("work");
+    openai["connect_ref"] = json!(CARD);
+    let cases = [
+        (
+            "appstoreconnect.json",
+            appstoreconnect,
+            json!({
+                "issuer_id": "00000000-0000-0000-0000-000000000001",
+                "key_id": "FIXTURE001",
+                "private_key": p8.as_str(),
+            }),
+            [45; 32],
+            "tokenkey:appstoreconnect",
+        ),
+        (
+            "openai.json",
+            openai,
+            json!({"key":" \tknown-answer-example-key\n "}),
+            [46; 32],
+            SHARED_BOUND_ID,
+        ),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/key-deposit-v1");
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    let pin = |name, bytes: &[u8]| {
+        let path = dir.join(name);
+        if emit {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "{name} drifted");
+    };
+    let byte_forms = |bytes: &[u8]| {
+        json!({"hex": sc_hex(bytes), "utf8": std::str::from_utf8(bytes).unwrap()})
+    };
+    let mut sums = String::new();
+    for (index, (name, mut params, fields, ikm_e, id)) in cases.into_iter().enumerate() {
+        let aad = sender_aad(&params);
+        let plaintext = serde_json::to_vec(&fields).unwrap();
+        let (enc, ct) = kem::seal_auth_with_ephemeral_ikm(
+            &phone_pem,
+            &vault_pk,
+            &plaintext,
+            INFO,
+            aad.as_bytes(),
+            ikm_e,
+        )
+        .unwrap();
+        assert_eq!(
+            kem::open_auth(&vault_pem, &phone_pk, &enc, &ct, INFO, aad.as_bytes()).unwrap(),
+            plaintext,
+        );
+        params["enc_b64url"] = json!(sc_b64(&enc));
+        params["ciphertext_b64url"] = json!(sc_b64(&ct));
+        let request = json!({"method": KEY_OP, "params": params});
+        let frame = paired_phone(
+            &rig,
+            request["method"].as_str().unwrap(),
+            &request["params"],
+            NOW + 1 + index as i64,
+        )
+        .await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let mut reply: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(reply["result"]["id"], id, "{name}: key.deposit reply {reply}");
+        let incarnation = reply["result"]["incarnation"].as_str().unwrap();
+        assert_eq!(sc_hex(&sc_unhex(incarnation)), incarnation);
+        assert_eq!(incarnation.len(), 32);
+        assert_eq!(rig.store.credential_incarnation(id).unwrap(), incarnation);
+        if id == SHARED_BOUND_ID {
+            let stored = rig.store.get(id).unwrap();
+            assert!(
+                stored.payload.expose() == b"known-answer-example-key",
+                "{name}: stored key must not include surrounding whitespace"
+            );
+        }
+        if let Some(reference) = request["params"]["connect_ref"].as_str() {
+            let bound: i64 = db(&rig)
+                .query_row(
+                    "SELECT count(*) FROM flow_entry_grants WHERE provider = 'openai' \
+                     AND connect_ref = ?1 AND credential_id = ?2 AND incarnation = ?3",
+                    rusqlite::params![reference, id, incarnation],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(bound, 2);
+        }
+        // The vault assigns a fresh incarnation to each created credential.
+        reply["result"]["incarnation"] = json!("<incarnation>");
+        let mut sample = json!({
+            "hpke": {
+                "mode": 2, "kem_id": 32, "kdf_id": 1, "aead_id": 3,
+                "info": byte_forms(INFO), "ikm_e_hex": sc_hex(&ikm_e),
+                "phone": {"sk_hex": sc_hex(&PHONE_DEPOSIT_SK), "pk_hex": sc_hex(&phone_pk)},
+                "vault": {"sk_hex": sc_hex(&vault_sk), "pk_hex": sc_hex(&vault_pk)},
+            },
+            "aad": byte_forms(aad.as_bytes()),
+            "plaintext": byte_forms(&plaintext),
+            "request": request,
+            "reply": {"frame": "Response", "body": reply},
+        });
+        sample.sort_all_objects();
+        let bytes = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+        sums.push_str(&format!("{}  {name}\n", sc_sha256_hex(bytes.as_bytes())));
+        pin(name, bytes.as_bytes());
+    }
+    pin("SHA256SUMS", sums.as_bytes());
 }
 
 async fn prepare_shared_flow_with_two_entries(rig: &Rig) -> (Value, [Value; 2], String) {

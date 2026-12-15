@@ -252,6 +252,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         // Refuse safely if that mapping is missing; listing the variants here makes
         // a new variant require an explicit mapping decision.
         E::ModuleSecret(_)
+        | E::PolicyMigrationRefused { .. }
         | E::ApprovalStale
         | E::ApprovalRequiresVault
         | E::InvalidAgentSsh

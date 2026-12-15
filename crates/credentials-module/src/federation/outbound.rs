@@ -957,6 +957,34 @@ impl OutboundClient {
         }
     }
 
+    /// Ask the daemon itself, without opening a route to another module.
+    pub async fn control_request(
+        &self,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, OutboundError> {
+        let budget = tokio::time::Instant::now() + timeout;
+        let link = self.link(budget).await?;
+        let corr = self.next_corr();
+        let frame = self
+            .exchange(
+                &link,
+                control_frame(corr, body),
+                WaiterKey::Control(corr),
+                budget,
+                "control request",
+                None,
+            )
+            .await
+            .map_err(|failure| failure.error)?;
+        if frame.header.ty != FrameType::Response {
+            return Err(control_refusal(&frame.body));
+        }
+        serde_json::from_slice(&frame.body).map_err(|error| {
+            OutboundError::Unavailable(format!("decode control response: {error}"))
+        })
+    }
+
     async fn call_inner(
         &self,
         route_key: &str,

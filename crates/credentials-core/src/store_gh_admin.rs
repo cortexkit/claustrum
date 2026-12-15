@@ -39,7 +39,9 @@ impl EncryptedStore {
         approval: crate::admin_approval::ApprovalGuard<'_>,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreOpError>,
     ) -> Result<T, StoreOpError> {
-        self.fenced_write_or_refuse_approved(approval, |tx| Ok(f(tx)))
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            Ok(super::agent_policy_migration::require_policy_editable(tx).and_then(|()| f(tx)))
+        })
     }
 
     pub(crate) fn import_gh_manifest_admin(

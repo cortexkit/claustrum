@@ -82,6 +82,20 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
     ) -> AdminOutcome;
 
     fn request_status(&self, request_id: &str) -> AdminOutcome;
+
+    async fn start_policy_migration(
+        self: Arc<Self>,
+        store: &Arc<EncryptedStore>,
+        outbound: &crate::federation::OutboundClient,
+        machine: Option<&str>,
+    ) -> Result<serde_json::Value, StoreOpError>;
+
+    async fn withdraw_migration_cards(
+        &self,
+        store: &Arc<EncryptedStore>,
+        outbound: Option<&crate::federation::OutboundClient>,
+        only_grant_id: Option<&str>,
+    );
 }
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
@@ -1396,6 +1410,8 @@ impl AdminSurface {
                 AdminAdmission::Exempt(_) => (op, None, None),
             };
             return AdminDispatch::Daemon(match op {
+                AdminOpBody::AgentPolicyMigrateStart(_) => self.start_policy_migration().await,
+                AdminOpBody::AgentPolicyMigrateCancel(_) => self.cancel_policy_migration().await,
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
@@ -1592,6 +1608,54 @@ impl AdminSurface {
     /// record, then an outbound post-step (a send's delivery, only after its commit). A
     /// send has all three; a resume only redelivers. Every outbound call of one op
     /// shares the budget started at admission, including waits for the record lock.
+    async fn start_policy_migration(&self) -> AdminOutcome {
+        let unavailable = || refused("grant_cards_unavailable", "transient", None);
+        let (Some(outbound), Some(cards)) = (self.home.outbound(), self.phone_requests.get())
+        else {
+            return unavailable();
+        };
+        let catalog = outbound
+            .control_request(
+                &serde_json::json!({"op":"catalog.list"}),
+                self.federation_budget,
+            )
+            .await;
+        if !catalog.as_ref().is_ok_and(grant_cards_advertised) {
+            return unavailable();
+        }
+        let machine = self
+            .fleet_revokes
+            .as_ref()
+            .map(|(machine, _)| machine.as_str());
+        match Arc::clone(cards)
+            .start_policy_migration(self.engine.store(), outbound, machine)
+            .await
+        {
+            Ok(result) => AdminOutcome::Ok(result),
+            Err(error) => store_err(error),
+        }
+    }
+
+    async fn cancel_policy_migration(&self) -> AdminOutcome {
+        let store = Arc::clone(self.engine.store());
+        let grant_id =
+            match tokio::task::spawn_blocking(move || store.cancel_policy_migration()).await {
+                Ok(Ok(grant_id)) => grant_id,
+                Ok(Err(error)) => return store_err(error),
+                Err(_) => return store_err(StoreOpError::PolicyMigrationStoreUnavailable),
+            };
+        if let Some(cards) = self.phone_requests.get() {
+            cards
+                .withdraw_migration_cards(
+                    self.engine.store(),
+                    self.home.outbound(),
+                    Some(&grant_id),
+                )
+                .await;
+        }
+        AdminOutcome::Ok(serde_json::json!({"phase": "none"}))
+    }
+
     async fn dispatch_federation(
         &self,
         op: AdminOpBody,
@@ -1956,6 +2020,21 @@ fn member_grant_shape(
 
 /// A refusal in the `code/class` shape the admin route answers with, naming the member
 /// whose operator must fix it when there is one.
+fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
+    catalog
+        .get("modules")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|modules| {
+            modules.iter().any(|entry| {
+                entry["module_id"] == "cingulate"
+                    && entry
+                        .pointer("/capabilities/provides")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|provides| provides.iter().any(|c| c == "grant-payload-v2/v1"))
+            })
+        })
+}
+
 pub(crate) fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
     match remedy_member {
         Some(member) => AdminOutcome::Refused(format!("{code}/{class}: remedy_member={member}")),
@@ -2076,7 +2155,10 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     if matches!(e, StoreOpError::MemberGrantSharingSwitch { .. }) {
         return AdminOutcome::Refused(format!("member_grant_sharing_switch/permanent: {e}"));
     }
-    if matches!(e, StoreOpError::RemoteRecordHomeWatch { .. }) {
+    if matches!(
+        e,
+        StoreOpError::RemoteRecordHomeWatch { .. } | StoreOpError::PolicyMigrationRefused { .. }
+    ) {
         return AdminOutcome::Refused(e.to_string());
     }
     // Refusals `apply` names with their own code (`<code>: <why>`) keep it in front,
@@ -4243,6 +4325,63 @@ mod tests {
         assert!(matches!(r.admin.execute(5, body, &tag).await,
             AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored agent policy"));
         assert_eq!(r.store.audit_tip().unwrap(), tip);
+    }
+
+    #[tokio::test]
+    async fn policy_migration_start_and_cancel_require_gates_and_closed_v2_bodies() {
+        let r = rig(230);
+        r.admin.record_bind(5, Principal::Direct);
+        r.admin.record_bind(
+            6,
+            Principal::Reserved {
+                module_id: "test".into(),
+            },
+        );
+        let tip = r.store.audit_tip().unwrap();
+        for (verb, expected) in [
+            ("start", "grant_cards_unavailable/transient"),
+            ("cancel", "not_frozen/permanent"),
+        ] {
+            let op = format!("admin.agent_policy_migrate_{verb}");
+            let extra = serde_json::json!({"op":op,"v":2,"advertised":true}).to_string();
+            let (tag, _) = challenge_and_sign(&r, 5, &extra);
+            assert!(matches!(r.admin.execute(6, extra.as_bytes(), &tag).await,
+                AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
+            assert!(
+                matches!(r.admin.execute(5, extra.as_bytes(), &"00".repeat(tag.len() / 2)).await,
+                AdminOutcome::Refused(message) if message == "auth failed")
+            );
+            let (tag, _) = challenge_and_sign(&r, 5, &extra);
+            assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
+                AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
+            let body = serde_json::json!({"op":op,"v":2}).to_string();
+            let (tag, _) = challenge_and_sign(&r, 5, &body);
+            assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
+                AdminOutcome::Refused(message) if message == expected));
+        }
+        assert_eq!(r.store.audit_tip().unwrap(), tip);
+    }
+
+    #[test]
+    fn policy_migration_requires_the_exact_cingulate_catalog_advertisement() {
+        let catalog = |module, cap| {
+            serde_json::json!({"modules":[
+                {"module_id":module, "capabilities":{"provides":[cap]}}
+            ]})
+        };
+        assert!(grant_cards_advertised(&catalog(
+            "cingulate",
+            "grant-payload-v2/v1"
+        )));
+        assert!(!grant_cards_advertised(&catalog(
+            "cingulate",
+            "grant-card/v1"
+        )));
+        assert!(!grant_cards_advertised(&catalog(
+            "other-module",
+            "grant-payload-v2/v1"
+        )));
+        assert!(!grant_cards_advertised(&serde_json::json!({"modules":[]})));
     }
 
     #[tokio::test]

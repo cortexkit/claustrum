@@ -253,7 +253,7 @@ fn read_held(row: &Row<'_>) -> rusqlite::Result<HeldRecord> {
     })
 }
 
-fn held(conn: &Connection, key: &RecordKey) -> rusqlite::Result<Option<HeldRecord>> {
+pub(super) fn held(conn: &Connection, key: &RecordKey) -> rusqlite::Result<Option<HeldRecord>> {
     conn.query_row(
         &format!("{HELD_SELECT} WHERE record_id = ?1 AND record_digest = ?2"),
         params![key.id, key.digest],

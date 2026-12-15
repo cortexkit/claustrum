@@ -1086,6 +1086,10 @@ pub enum StoreOpError {
     CorruptVault(String),
     /// An underlying storage/backend error.
     PolicyMigrationStoreUnavailable,
+    PolicyMigrationRefused {
+        code: &'static str,
+        reason: Option<serde_json::Value>,
+    },
     Store(String),
 }
 
@@ -1264,6 +1268,15 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::PolicyMigrationStoreUnavailable => {
                 f.write_str("store_error/transient: could not read policy migration inputs")
             }
+            StoreOpError::PolicyMigrationRefused { code, reason } => {
+                write!(f, "{code}/{}", self.wire_class().unwrap_or("permanent"))?;
+                if *code == "policy_frozen" {
+                    f.write_str(": bot permissions are moving to grants; finish or cancel the move first")?;
+                } else if let Some(reason) = reason {
+                    write!(f, ": {reason}")?;
+                }
+                Ok(())
+            }
             StoreOpError::Store(m) => write!(f, "storage error: {m}"),
         }
     }
@@ -1278,6 +1291,7 @@ impl StoreOpError {
             Self::ApprovalStale => Some("approval_stale"),
             Self::ApprovalRequiresVault => Some("approval_requires_vault"),
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
+            Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh => Some("invalid_params"),
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
@@ -1329,6 +1343,10 @@ impl StoreOpError {
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
             Self::ApprovalStale | Self::PolicyMigrationStoreUnavailable => Some("transient"),
+            Self::PolicyMigrationRefused {
+                code: "grant_cards_unavailable",
+                ..
+            } => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }
@@ -1912,6 +1930,10 @@ mod agent_policy;
 mod agent_policy_admin;
 #[path = "store_agent_policy_migration.rs"]
 mod agent_policy_migration;
+pub use agent_policy_migration::{
+    grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
+    MigrationStart, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
+};
 
 #[path = "store_github_app.rs"]
 mod github_app_store;

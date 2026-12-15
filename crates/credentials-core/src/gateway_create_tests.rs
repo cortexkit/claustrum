@@ -706,6 +706,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "flow_connect_bindings",
             "flow_entry_grants",
             "flow_entry_requests",
+            "grant_card_tombstones",
             "hub_login_homes",
             "hub_login_targets",
             "hub_manifest_high_water",

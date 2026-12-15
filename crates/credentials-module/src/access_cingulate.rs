@@ -5,14 +5,18 @@ use std::{sync::Arc, time::Duration};
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
     agent_secret::SecretError,
-    store::{AccessAnswer, AccessRequestFiling, EncryptedStore},
+    store::{
+        grant_card_record_id, AccessAnswer, AccessRequestFiling, EncryptedStore,
+        MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome, MigrationStart, StoreOpError,
+        MIGRATION_DELIVERY_WINDOW_MS,
+    },
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
-    federation::{management_surface, OutboundClient, RouteCall},
+    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::broker_action_clock,
 };
@@ -30,9 +34,8 @@ impl<'a> Cingulate<'a> {
         Self(outbound)
     }
 
-    async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Option<T> {
-        let body = self
-            .0
+    async fn call_raw(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
+        self.0
             .call(
                 "cingulate-access",
                 RouteCall {
@@ -43,13 +46,48 @@ impl<'a> Cingulate<'a> {
                 CALL_TIMEOUT,
             )
             .await
-            .ok()?;
+    }
+
+    async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Option<T> {
+        let body = self.call_raw(method, params).await.ok()?;
         // The outbound client unwraps Response results; an error body can also be
         // returned on that frame type and is not a successful call.
         if body.get("error").is_some() {
             return None;
         }
         serde_json::from_value(body).ok()
+    }
+
+    async fn file_migration(&self, id: &str, filing: MigrationFiling) -> GrantFilingReply {
+        let mut params = json!({
+            "kind": "grant", "dedup_key": id,
+            "grant": {
+                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.record_bytes),
+                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.payload_bytes),
+            },
+        });
+        if filing.retry {
+            // Cingulate needs the explicit TTL to refresh a pending card. The
+            // remaining window, not the original TTL, bounds the refresh.
+            let remaining = filing
+                .deliver_until_ms
+                .saturating_sub(broker_action_clock()());
+            if remaining <= 0 {
+                return GrantFilingReply::Failed;
+            }
+            params["expires_in_ms"] = json!(remaining.min(MIGRATION_DELIVERY_WINDOW_MS));
+        }
+        match self.call_raw("consent.request", params).await {
+            Ok(body) if body.get("error").is_some() => GrantFilingReply::Failed,
+            Ok(body) => match serde_json::from_value::<CardId>(body) {
+                Ok(card) if !card.elicitation_id.is_empty() => {
+                    GrantFilingReply::Filed(card.elicitation_id)
+                }
+                _ => GrantFilingReply::Unknown,
+            },
+            Err(OutboundError::Unavailable(_)) => GrantFilingReply::Unknown,
+            Err(_) => GrantFilingReply::Failed,
+        }
     }
 
     pub(crate) async fn file(
@@ -132,6 +170,22 @@ impl<'a> Cingulate<'a> {
     }
 }
 
+enum GrantFilingReply {
+    Filed(String),
+    Unknown,
+    Failed,
+}
+
+impl GrantFilingReply {
+    fn outcome(&self) -> MigrationFilingOutcome<'_> {
+        match self {
+            Self::Filed(id) => MigrationFilingOutcome::Filed(id),
+            Self::Unknown => MigrationFilingOutcome::Unknown,
+            Self::Failed => MigrationFilingOutcome::Failed,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct CardId {
     elicitation_id: String,
@@ -157,6 +211,7 @@ struct AnswerRecord {
     answered_choice_id: Option<String>,
     vault_access: Option<Statement>,
     vault_recovery_passkey: Option<Statement>,
+    grant: Option<GrantStatement>,
     settled_at: Option<i64>,
 }
 
@@ -165,9 +220,15 @@ struct Statement {
     statement_b64url: String,
 }
 
+#[derive(Deserialize)]
+struct GrantStatement {
+    record_b64url: String,
+}
+
 enum DecodedStatement {
     Access(Vec<u8>),
     Phone(Vec<u8>),
+    Grant(Option<String>),
     None,
 }
 
@@ -184,6 +245,12 @@ impl AnswerRecord {
             (Some("vault_recovery_passkey"), _, Some(statement)) => BASE64_URL_SAFE_NO_PAD
                 .decode(&statement.statement_b64url)
                 .map(DecodedStatement::Phone),
+            (Some("grant"), _, _) => Ok(DecodedStatement::Grant(
+                self.grant
+                    .as_ref()
+                    .and_then(|grant| BASE64_URL_SAFE_NO_PAD.decode(&grant.record_b64url).ok())
+                    .and_then(|record| grant_card_record_id(&record)),
+            )),
             _ => Ok(DecodedStatement::None),
         }
     }
@@ -198,7 +265,33 @@ impl AnswerRecord {
             && self.kind.is_none()
             && self.vault_access.is_none()
             && self.vault_recovery_passkey.is_none()
+            && self.grant.is_none()
             && self.settled_at.is_some()
+    }
+
+    fn as_grant_answer<'a>(
+        &'a self,
+        statement: &'a DecodedStatement,
+    ) -> Option<MigrationCardAnswer<'a>> {
+        let card_id = &self.elicitation_id;
+        let DecodedStatement::Grant(grant_id) = statement else {
+            return self
+                .tombstone()
+                .then_some(MigrationCardAnswer::Tombstone { card_id });
+        };
+        let grant_id = grant_id.as_deref();
+        match (self.state.as_str(), self.answered_choice_id.as_deref()) {
+            ("answered", Some(choice @ ("allow" | "decline"))) => {
+                Some(MigrationCardAnswer::Answered {
+                    card_id,
+                    grant_id,
+                    declined: choice == "decline",
+                })
+            }
+            ("expired", _) => Some(MigrationCardAnswer::Expired { card_id, grant_id }),
+            ("withdrawn", _) => Some(MigrationCardAnswer::Withdrawn { card_id, grant_id }),
+            _ => None,
+        }
     }
 
     fn as_access_answer<'a>(&'a self, statement: &'a DecodedStatement) -> Option<AccessAnswer<'a>> {
@@ -237,6 +330,113 @@ async fn store_call<T: Send + 'static>(
         .map_err(|_| SecretError::StoreError)?
 }
 
+async fn migration_store_call<T: Send + 'static>(
+    store: &Arc<EncryptedStore>,
+    operation: impl FnOnce(&EncryptedStore) -> Result<T, StoreOpError> + Send + 'static,
+) -> Result<T, StoreOpError> {
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || operation(&store))
+        .await
+        .map_err(|_| StoreOpError::PolicyMigrationStoreUnavailable)?
+}
+
+pub(crate) async fn start_policy_migration(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+    machine: Option<&str>,
+) -> Result<Value, StoreOpError> {
+    let cingulate = Cingulate::new(outbound);
+    let result = {
+        // Only starts serialize with each other. Cancel can commit while a claim's
+        // request is in flight, and the reply then cannot restore the retired batch.
+        let _start = phone.migration_start_lock.lock().await;
+        start_batch(store, &cingulate, phone, machine).await
+    };
+    withdraw_migration_cards(store, Some(outbound), None).await;
+    result.map(|summary| json!(summary))
+}
+
+async fn start_batch(
+    store: &Arc<EncryptedStore>,
+    cingulate: &Cingulate<'_>,
+    phone: &Arc<PhoneRequests>,
+    machine: Option<&str>,
+) -> Result<MigrationStart, StoreOpError> {
+    let machine = machine.map(str::to_owned);
+    let wake = Arc::clone(phone.wake());
+    let clock = broker_action_clock();
+    let batch = migration_store_call(store, move |store| {
+        let batch = store.start_policy_migration(true, machine.as_deref(), clock)?;
+        wake.notify_one();
+        Ok(batch)
+    })
+    .await?;
+    if !batch.needs_filing {
+        return Ok(batch);
+    }
+    if batch.attempted
+        && read_feed(cingulate, store, phone, &mut Some(0))
+            .await
+            .is_none()
+    {
+        // Deduplication only covers pending cards. Do not retry blindly when the
+        // existing card could have settled since the last durable cursor.
+        return Err(StoreOpError::PolicyMigrationRefused {
+            code: "grant_cards_unavailable",
+            reason: None,
+        });
+    }
+    let id = batch.grant_id.clone();
+    let clock = broker_action_clock();
+    let claim =
+        migration_store_call(store, move |store| store.claim_migration_filing(&id, clock)).await?;
+    let id = batch.grant_id;
+    let updated = if let Some(claim) = claim {
+        let outcome = cingulate.file_migration(&id, claim).await;
+        let clock = broker_action_clock();
+        migration_store_call(store, move |store| {
+            store.record_migration_filing(&id, outcome.outcome(), clock)
+        })
+        .await?
+    } else {
+        migration_store_call(store, move |store| store.migration_start_result(&id)).await?
+    };
+    updated.ok_or(StoreOpError::PolicyMigrationRefused {
+        code: "migration_batch_closed",
+        reason: None,
+    })
+}
+
+pub(crate) async fn withdraw_migration_cards(
+    store: &Arc<EncryptedStore>,
+    outbound: Option<&OutboundClient>,
+    only_grant_id: Option<&str>,
+) {
+    let Some(outbound) = outbound else { return };
+    let clock = broker_action_clock();
+    let Ok(entries) =
+        migration_store_call(store, move |store| store.migration_withdrawals(clock())).await
+    else {
+        return;
+    };
+    let cingulate = Cingulate::new(outbound);
+    for entry in entries {
+        if only_grant_id.is_some_and(|id| id != entry.grant_id) {
+            continue;
+        }
+        let Some(card_id) = entry.card_id else {
+            continue;
+        };
+        if cingulate.withdraw(&card_id).await {
+            let _ = migration_store_call(store, move |store| {
+                store.confirm_migration_withdrawal(&entry.grant_id, &card_id)
+            })
+            .await;
+        }
+    }
+}
+
 // Only the store cursor is durable. A restarted task re-acks a nonzero stored
 // cursor before polling, in case the prior task stopped between commit and ack.
 async fn read_feed(
@@ -245,6 +445,7 @@ async fn read_feed(
     phone: &Arc<PhoneRequests>,
     acknowledged: &mut Option<i64>,
 ) -> Option<bool> {
+    let _guard = phone.answers_lock.lock().await;
     let mut since = store_call(store, EncryptedStore::access_answers_cursor)
         .await
         .ok()?;
@@ -278,7 +479,13 @@ async fn read_feed(
                 .zip(&statements)
                 .filter_map(|(record, statement)| record.as_access_answer(statement))
                 .collect();
-            store.apply_access_answers_page(since, cursor, is_final, &records, clock)
+            let grants: Vec<_> = page
+                .records
+                .iter()
+                .zip(&statements)
+                .filter_map(|(record, statement)| record.as_grant_answer(statement))
+                .collect();
+            store.apply_consent_answers_page(since, cursor, is_final, &records, &grants, clock)
         })
         .await
         .ok()?;

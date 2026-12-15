@@ -282,8 +282,12 @@ impl EncryptedStore {
         version: &GhManifestVersion<'_>,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        self.fenced_write(|tx| self.store_gh_manifest_in_tx(tx, version, ctx))?;
-        Ok(())
+        self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = super::agent_policy_migration::require_policy_editable(tx) {
+                return Ok(Err(error));
+            }
+            self.store_gh_manifest_in_tx(tx, version, ctx).map(Ok)
+        })
     }
 
     /// Phone approval and operator signing use their existing write transaction so a

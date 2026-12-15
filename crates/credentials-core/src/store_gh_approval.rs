@@ -176,6 +176,12 @@ impl EncryptedStore {
         now: i64,
         write: bool,
     ) -> rusqlite::Result<Result<DesktopPreview, SecretError>> {
+        match super::agent_policy_migration::policy_edit_refusal(tx)? {
+            Some("policy_frozen") => return Ok(Err(SecretError::PolicyFrozen)),
+            Some("grants_mode") => return Ok(Err(SecretError::GrantsMode)),
+            Some(_) => return Err(rusqlite::Error::InvalidQuery),
+            None => {}
+        }
         let Some(credential_id) = gh_proposals::setup_root_credential_id(tx)? else {
             return Ok(Err(SecretError::ManifestSetupIncomplete));
         };

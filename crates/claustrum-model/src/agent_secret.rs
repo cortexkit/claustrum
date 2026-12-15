@@ -66,6 +66,8 @@ pub enum SecretError {
     PolicyTooLarge,
     PolicyBindingConflict,
     PolicyIdentityAgentMismatch,
+    PolicyFrozen,
+    GrantsMode,
     PendingLimit,
     StoreError,
 }
@@ -96,6 +98,8 @@ impl SecretError {
             Self::PolicyTooLarge => "policy_too_large",
             Self::PolicyBindingConflict => "policy_binding_conflict",
             Self::PolicyIdentityAgentMismatch => "policy_identity_agent_mismatch",
+            Self::PolicyFrozen => "policy_frozen",
+            Self::GrantsMode => "grants_mode",
             Self::PendingLimit => "pending_limit",
             Self::StoreError => "store_error",
         }
@@ -110,6 +114,10 @@ impl SecretError {
     }
 
     pub fn body(self) -> serde_json::Value {
+        if self == Self::PolicyFrozen {
+            return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
+                "message":"bot permissions are moving to grants; finish or cancel the move first"}});
+        }
         serde_json::json!({"error":{"code":self.code(),"class":self.class()}})
     }
 }

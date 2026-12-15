@@ -107,6 +107,25 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         };
         AdminOutcome::Ok(json!({"outcome":outcome}))
     }
+
+    async fn start_policy_migration(
+        self: Arc<Self>,
+        store: &Arc<EncryptedStore>,
+        outbound: &OutboundClient,
+        machine: Option<&str>,
+    ) -> Result<Value, credentials_core::store::StoreOpError> {
+        crate::access_cingulate::start_policy_migration(store, outbound, &self, machine).await
+    }
+
+    async fn withdraw_migration_cards(
+        &self,
+        store: &Arc<EncryptedStore>,
+        outbound: Option<&OutboundClient>,
+        only_grant_id: Option<&str>,
+    ) {
+        self.wake().notify_one();
+        crate::access_cingulate::withdraw_migration_cards(store, outbound, only_grant_id).await;
+    }
 }
 
 async fn request_phone_file(
@@ -462,6 +481,8 @@ pub(crate) struct PhoneRequests {
     clock: Box<dyn Fn() -> Instant + Send + Sync>,
     draw: Box<Draw>,
     wake: Arc<Notify>,
+    pub(crate) answers_lock: tokio::sync::Mutex<()>,
+    pub(crate) migration_start_lock: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for PhoneRequests {
@@ -486,6 +507,8 @@ impl PhoneRequests {
             clock: Box::new(clock),
             draw: Box::new(draw),
             wake: Arc::default(),
+            answers_lock: tokio::sync::Mutex::default(),
+            migration_start_lock: tokio::sync::Mutex::default(),
         }
     }
 

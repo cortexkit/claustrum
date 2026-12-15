@@ -17,9 +17,18 @@ use crate::agent_policy::github_vocabulary::{release_kind, DEFAULT_GITHUB_VOCABU
 use crate::agent_policy::{AgentPolicy, Approval, RuleSet};
 use crate::fleet_record_guard::fleet_inventory_for;
 
+#[path = "store_agent_policy_migration/lifecycle.rs"]
+mod lifecycle;
 #[cfg(test)]
 #[path = "store_agent_policy_migration_tests.rs"]
 mod tests;
+pub use lifecycle::{
+    grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
+    MigrationStart, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
+};
+pub(super) use lifecycle::{
+    migration_card_answer, policy_edit_refusal, prune_migration_cards, require_policy_editable,
+};
 
 const PREVIEW_GRANT_ID: &str = "00000000000000000000000000000000";
 const MAX_GRANT_ROWS: usize = 64;
@@ -27,6 +36,7 @@ const MAX_GRANT_ROWS: usize = 64;
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Reason {
+    PolicyRolloutPending,
     PolicyNotConverged,
     OnceKind {
         policy_kind: String,
@@ -75,6 +85,16 @@ enum Reason {
         code: &'static str,
         field: String,
     },
+}
+
+impl Reason {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::PolicyRolloutPending => "policy_rollout_pending",
+            Self::PolicyNotConverged => "policy_not_converged",
+            _ => "policy_not_representable",
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -149,7 +169,8 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
-                let report = build_report(self, &tx, machine, now_ms());
+                let report = build_report(self, &tx, machine, now_ms(), PREVIEW_GRANT_ID)
+                    .map(|preview| preview.report);
                 tx.commit()?;
                 Ok(report)
             })
@@ -161,12 +182,22 @@ impl EncryptedStore {
     }
 }
 
+struct Preview {
+    report: Value,
+    policy: AgentPolicySummary,
+    fleet: String,
+    payload: Option<GrantPayload>,
+    credential_ids: BTreeSet<String>,
+    failure: Option<Reason>,
+}
+
 fn build_report(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
     machine: Option<&str>,
     now: i64,
-) -> Result<Value, StoreOpError> {
+    grant_id: &str,
+) -> Result<Preview, StoreOpError> {
     let head = tx
         .query_row(
             "SELECT version, policy_sha256 FROM agent_policies ORDER BY version DESC LIMIT 1",
@@ -184,18 +215,18 @@ fn build_report(
             StoreOpError::Encode("policy_not_converged: no stored agent policy".into())
         })?;
     let fleet_policy = agent_policy_fleet_conn(tx).map_err(sql)?;
-    let ready = fleet_policy.ready.as_ref().ok_or_else(|| {
-        StoreOpError::Encode("policy_not_converged: no active agent policy".into())
-    })?;
+    let ready = fleet_policy.ready.as_ref();
     let mut failures = Vec::new();
-    if ready != &head
-        || !fleet_policy
-            .covering_policies(tx)
-            .map_err(sql)?
-            .is_some_and(|pairs| pairs.iter().all(|pair| pair == ready))
-    {
+    let pairs = fleet_policy.covering_policies(tx).map_err(sql)?;
+    if pairs.is_some() && ready != Some(&head) {
+        // A signed pair that does not match the ready policy is still rolling out.
+        // A newer manifest without a signed pair is instead a convergence failure.
+        failures.push(Reason::PolicyRolloutPending);
+    }
+    if !pairs.is_some_and(|pairs| pairs.iter().all(|pair| Some(pair) == ready)) {
         failures.push(Reason::PolicyNotConverged);
     }
+    let ready = ready.unwrap_or(&head);
     let bytes: Vec<u8> = tx
         .query_row(
             "SELECT policy_bytes FROM agent_policies WHERE version = ?1",
@@ -244,7 +275,7 @@ fn build_report(
     if !differences.is_empty() {
         failures.push(Reason::Difference);
     }
-    let payload = preview_payload(&rows, machine, now, &mut failures);
+    let payload = build_payload(&rows, machine, now, grant_id, &mut failures);
     // Reason variants are declared in refusal precedence order; details break ties.
     failures.sort();
     let mut report = json!({
@@ -260,15 +291,18 @@ fn build_report(
         "failures": failures,
     });
     if let Some(first) = failures.first() {
-        report["code"] = json!(if *first == Reason::PolicyNotConverged {
-            "policy_not_converged"
-        } else {
-            "policy_not_representable"
-        });
+        report["code"] = json!(first.code());
         report["class"] = json!("permanent");
         report["reason"] = json!(first);
     }
-    Ok(report)
+    Ok(Preview {
+        report,
+        policy: ready.clone(),
+        fleet,
+        payload,
+        credential_ids: rows.into_iter().map(|row| row.credential_id).collect(),
+        failure: failures.into_iter().next(),
+    })
 }
 
 fn coverage(rules: Option<&RuleSet>, failures: &mut Vec<Reason>) -> Result<Coverage, StoreOpError> {
@@ -445,10 +479,21 @@ fn rows(
     Ok(rows)
 }
 
+#[cfg(test)]
 fn preview_payload(
     rows: &[PreviewRow],
     machine: Option<&str>,
     now: i64,
+    failures: &mut Vec<Reason>,
+) -> Option<GrantPayload> {
+    build_payload(rows, machine, now, PREVIEW_GRANT_ID, failures)
+}
+
+fn build_payload(
+    rows: &[PreviewRow],
+    machine: Option<&str>,
+    now: i64,
+    grant_id: &str,
     failures: &mut Vec<Reason>,
 ) -> Option<GrantPayload> {
     let mut invalid_rows = rows.iter().any(|row| row.groups.is_empty());
@@ -474,7 +519,7 @@ fn preview_payload(
     // A placeholder target lets offline runs diagnose payload limits without printing
     // a digest for bytes that could not be addressed to this computer.
     let input = GrantInput {
-        grant_id: PREVIEW_GRANT_ID.into(),
+        grant_id: grant_id.into(),
         issuer: "claustrum".into(),
         decision: Decision::KeepExisting,
         rows: rows.iter().map(PreviewRow::input).collect::<Option<_>>()?,

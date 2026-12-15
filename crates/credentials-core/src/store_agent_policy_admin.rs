@@ -387,6 +387,7 @@ impl EncryptedStore {
         self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             let derived = (|| {
+                super::agent_policy_migration::require_policy_editable(&tx)?;
                 let manifest = pairing_candidate(&tx, manifest_version)?;
                 let head = head_agent_policy_conn(&tx)?;
                 let mut by_agent = BTreeMap::<_, Vec<_>>::new();

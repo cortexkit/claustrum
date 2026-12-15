@@ -75,3 +75,8 @@ CREATE TABLE agent_policy_migration_withdrawals (
     card_id TEXT,
     drop_after_ms INTEGER NOT NULL
 );
+
+CREATE TABLE grant_card_tombstones (
+    card_id TEXT NOT NULL PRIMARY KEY,
+    seen_at_ms INTEGER NOT NULL
+);

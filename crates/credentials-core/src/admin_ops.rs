@@ -143,6 +143,12 @@ pub struct AgentPolicyMigrateDryRunArgs {
     pub v: u32,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPolicyMigrationArgs {
+    pub v: u32,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -282,6 +288,10 @@ pub enum AdminOpBody {
     AgentPolicyList { v: u32 },
     #[serde(rename = "admin.agent_policy_migrate_dry_run")]
     AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs),
+    #[serde(rename = "admin.agent_policy_migrate_start")]
+    AgentPolicyMigrateStart(AgentPolicyMigrationArgs),
+    #[serde(rename = "admin.agent_policy_migrate_cancel")]
+    AgentPolicyMigrateCancel(AgentPolicyMigrationArgs),
     #[serde(rename = "admin.agent_policy_export")]
     AgentPolicyExport { v: u32, version: i64 },
     #[serde(rename = "admin.agent_policy_derive")]
@@ -854,7 +864,9 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("manifest_version", manifest_version)
                 .finish(),
             AdminOpBody::AgentPolicyList { v }
-            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v }) => {
+            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
+            | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
+            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v }) => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
             AdminOpBody::AgentPolicyExport { v, version } => f
@@ -1394,6 +1406,8 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicySign { v, .. }
             | AdminOpBody::AgentPolicyList { v }
             | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
+            | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
+            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyExport { v, .. }
             | AdminOpBody::AgentPolicyDerive { v, .. }
             | AdminOpBody::StoreWithIdentityPolicy { v, .. }
@@ -1494,6 +1508,8 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
+            | AdminOpBody::AgentPolicyMigrateStart(_)
+            | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
@@ -1658,6 +1674,8 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppWebhookRotate { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
+            | AdminOpBody::AgentPolicyMigrateStart(_)
+            | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::ProviderSet { .. }
@@ -1772,6 +1790,8 @@ impl AdminOpBody {
             AdminOpBody::AgentPolicySign { .. } => "admin.agent_policy_sign",
             AdminOpBody::AgentPolicyList { .. } => "admin.agent_policy_list",
             AdminOpBody::AgentPolicyMigrateDryRun(_) => "admin.agent_policy_migrate_dry_run",
+            AdminOpBody::AgentPolicyMigrateStart(_) => "admin.agent_policy_migrate_start",
+            AdminOpBody::AgentPolicyMigrateCancel(_) => "admin.agent_policy_migrate_cancel",
             AdminOpBody::AgentPolicyExport { .. } => "admin.agent_policy_export",
             AdminOpBody::AgentPolicyDerive { .. } => "admin.agent_policy_derive",
             AdminOpBody::ProviderSet { .. } => "admin.provider_set",
@@ -1949,6 +1969,8 @@ impl AdminOpBody {
             | AdminOpBody::RemoteAdd { .. }
             | AdminOpBody::MemberGrant { .. } => true,
             AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::AgentPolicyMigrateStart(_)
+            | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -2978,6 +3000,8 @@ fn apply_inner(
         }
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::AgentPolicyMigrateStart(_)
+        | AdminOpBody::AgentPolicyMigrateCancel(_)
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
         | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
         | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -4087,6 +4111,18 @@ mod admin_schema_v2_tests {
             (
                 "AgentPolicyMigrateDryRun",
                 AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v: v2 }),
+                v2,
+                None,
+            ),
+            (
+                "AgentPolicyMigrateStart",
+                AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v: v2 }),
+                v2,
+                None,
+            ),
+            (
+                "AgentPolicyMigrateCancel",
+                AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v: v2 }),
                 v2,
                 None,
             ),

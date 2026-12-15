@@ -39,20 +39,25 @@ fn seed_self_and_manifest(store: &EncryptedStore) {
     store
         .set_federation_self_member_audited(HOME, AuditCtx::vault(AuditOp::FederationSelfSet))
         .unwrap();
+    // The historical fixture predates the policy migration tables checked by the
+    // current public writer. Seed the manifest and its audit row in that schema.
     store
-        .store_gh_manifest(
-            &GhManifestVersion {
-                version: 28,
-                manifest_bytes: b"{}",
-                manifest_sha256: HASH,
-                key_id: "key",
-                signature: &[7; 64],
-                signed_at_ms: 7,
-                source: GhManifestSource::Import,
-                approval_audit_seq: None,
-            },
-            AuditCtx::admin(AuditOp::GhManifestStore),
-        )
+        .fenced_write(|tx| {
+            store.store_gh_manifest_in_tx(
+                tx,
+                &GhManifestVersion {
+                    version: 28,
+                    manifest_bytes: b"{}",
+                    manifest_sha256: HASH,
+                    key_id: "key",
+                    signature: &[7; 64],
+                    signed_at_ms: 7,
+                    source: GhManifestSource::Import,
+                    approval_audit_seq: None,
+                },
+                AuditCtx::admin(AuditOp::GhManifestStore),
+            )
+        })
         .unwrap();
 }
 

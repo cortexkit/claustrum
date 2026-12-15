@@ -1797,6 +1797,8 @@ secret_error_golden! {
     PolicyTooLarge => "policy_too_large", "permanent", "result error";
     PolicyBindingConflict => "policy_binding_conflict", "permanent", "result error";
     PolicyIdentityAgentMismatch => "policy_identity_agent_mismatch", "permanent", "result error";
+    PolicyFrozen => "policy_frozen", "permanent", "result error";
+    GrantsMode => "grants_mode", "permanent", "result error";
     PendingLimit => "pending_limit", "transient", "result error";
     StoreError => "store_error", "transient", "result error";
 }
@@ -1848,11 +1850,13 @@ async fn secret_error_codes_are_golden_and_match_the_doc_table() {
             continue;
         }
         assert_eq!(error.class(), class, "{error:?} changed its class");
-        assert_eq!(
-            error.body(),
-            json!({"error":{"code":code,"class":class}}),
-            "{error:?} changed its body"
-        );
+        let expected = if error == credentials_core::agent_secret::SecretError::PolicyFrozen {
+            json!({"error":{"code":code,"class":class,
+                "message":"bot permissions are moving to grants; finish or cancel the move first"}})
+        } else {
+            json!({"error":{"code":code,"class":class}})
+        };
+        assert_eq!(error.body(), expected, "{error:?} changed its body");
     }
     assert_eq!(
         credentials_core::agent_secret::SecretError::ApprovalInvalid.body(),

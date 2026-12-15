@@ -3,7 +3,8 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::access_request::{live_access_request, AccessRequestFiling};
-use super::{rusqlite_err, store_agent_secrets, EncryptedStore};
+use super::agent_policy_migration::{migration_card_answer, prune_migration_cards};
+use super::{rusqlite_err, store_agent_secrets, EncryptedStore, MigrationCardAnswer};
 use crate::agent_secret::SecretError;
 use crate::gh_manifest::sha256_hex;
 
@@ -217,7 +218,10 @@ impl EncryptedStore {
                         live_access_request!(),
                         " OR card_state IN ('unfiled', 'open', 'withdraw_owed')) ",
                         "OR EXISTS(SELECT 1 FROM access_request_extra_cards ",
-                        "WHERE card_state = 'withdraw_owed')",
+                        "WHERE card_state = 'withdraw_owed') ",
+                        "OR EXISTS(SELECT 1 FROM agent_policy_migration ",
+                        "WHERE phase = 'frozen' OR card_state IN ('none', 'open')) ",
+                        "OR EXISTS(SELECT 1 FROM agent_policy_migration_withdrawals)",
                     ),
                     [clock()],
                     |row| row.get(0),
@@ -245,7 +249,21 @@ impl EncryptedStore {
         records: &[AccessAnswer<'_>],
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
-        if cursor < since || (cursor == since && (!is_final || !records.is_empty())) {
+        self.apply_consent_answers_page(since, cursor, is_final, records, &[], clock)
+    }
+
+    pub fn apply_consent_answers_page(
+        &self,
+        since: i64,
+        cursor: i64,
+        is_final: bool,
+        records: &[AccessAnswer<'_>],
+        grant_cards: &[MigrationCardAnswer<'_>],
+        clock: impl FnOnce() -> i64,
+    ) -> Result<(), SecretError> {
+        if cursor < since
+            || (cursor == since && (!is_final || !records.is_empty() || !grant_cards.is_empty()))
+        {
             return Err(SecretError::StoreError);
         }
         self.fenced_write(|tx| {
@@ -255,6 +273,9 @@ impl EncryptedStore {
             let now = clock();
             for record in records {
                 record_answer(tx, record, now)?;
+            }
+            for answer in grant_cards {
+                migration_card_answer(tx, answer, now)?;
             }
             if cursor != since {
                 let changed = tx.execute(
@@ -275,6 +296,7 @@ impl EncryptedStore {
     pub fn sweep_access_requests(&self, clock: impl FnOnce() -> i64) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
             let now = clock();
+            prune_migration_cards(tx, now)?;
             tx.execute(
                 concat!(
                     "UPDATE access_requests SET state = 'expired', decided_at_ms = ?1, card_state = ",

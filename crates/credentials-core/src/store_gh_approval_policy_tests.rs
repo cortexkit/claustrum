@@ -66,6 +66,30 @@ fn assert_pending(store: &EncryptedStore, proposal_id: &str) {
 }
 
 #[test]
+fn one_tap_manifest_approval_refuses_the_migration_freeze_without_writing() {
+    let (_dir, store, _) = ready("one-tap-policy-frozen");
+    let p = propose(&store, "Octo/New", NOW);
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "INSERT INTO agent_policy_migration
+         (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
+          payload_bytes, deliver_until_ms, filing, card_state, frozen_at_ms)
+         VALUES (1, 'frozen', 1, ?1, 'batch', X'01', X'01', ?2, 'filed', 'open', ?3)",
+                rusqlite::params![hash(V28), NOW + 86_400_000, NOW],
+            )
+        })
+        .unwrap();
+    refuses(
+        &store,
+        &approve(&envelope(&p, NOW)),
+        NOW,
+        SecretError::PolicyFrozen,
+    );
+    assert_pending(&store, &p.proposal_id);
+}
+
+#[test]
 fn one_tap_refuses_unrecognized_rule_set_source_without_writing() {
     let (_dir, store, public) = ready("one-tap-unrecognized-default");
     let mut policy = initial_policy(&public);

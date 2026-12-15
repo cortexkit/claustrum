@@ -190,7 +190,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
-        (WideningClass::Never, "agent_policy_migrate_dry_run"),
+        (WideningClass::Never, "agent_policy_migrate_dry_run agent_policy_migrate_start agent_policy_migrate_cancel"),
     ];
     let mut tested = BTreeSet::new();
     for (class, names) in rows {
@@ -221,7 +221,9 @@ fn every_admin_variant_matches_the_widening_table() {
                 .extend(extra.as_object().unwrap().clone());
             match name {
                 "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
-                "agent_policy_migrate_dry_run" => fields = json!({"v": 2}),
+                "agent_policy_migrate_dry_run"
+                | "agent_policy_migrate_start"
+                | "agent_policy_migrate_cancel" => fields = json!({"v": 2}),
                 "member_grant" | "member_revoke" => {
                     fields["operation"] = json!("remote_read");
                     fields["selector"] = json!({"kind": "exact", "selector": KEY});

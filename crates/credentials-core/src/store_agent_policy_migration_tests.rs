@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const OTHER_MACHINE: &str = "0000000000000000000000000000000b";
-const FLEET: &str = "fixture-fleet";
+const FLEET: &str = "0000000000000000000000000000000f";
 const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const KEY_ID: &str = "0123456789abcdef";
 const MISSING_READ: &str = "github.pull_request.review_comments";
@@ -142,6 +142,473 @@ fn reasons(report: &Value) -> Vec<&str> {
         .iter()
         .map(|failure| failure["kind"].as_str().unwrap())
         .collect()
+}
+
+const START_MS: i64 = 120_000;
+const DAY_MS: i64 = 86_400_000;
+const HOUR_MS: i64 = 3_600_000;
+
+fn reopen_migration_store(dir: &crate::test_support::TestTempDir, seed: u8) -> EncryptedStore {
+    let sqlite = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: cortexkit_store::Isolation::Module,
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: dir.join("store.db").to_string_lossy().into_owned(),
+        },
+    })
+    .unwrap();
+    EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([seed; 32])).unwrap()
+}
+
+fn verify_migration_record(record: &cortexkit_fleet_records::Record, payload: &[u8]) {
+    use cortexkit_fleet_records::{self as records, DeviceKey, KeyBook};
+    struct Book(DeviceKey);
+    impl KeyBook for Book {
+        fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+            (records::fingerprint(&self.0.public_key) == fingerprint).then(|| self.0.clone())
+        }
+        fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+            Vec::new()
+        }
+    }
+    let signing_key = p256::ecdsa::SigningKey::from_bytes((&[9; 32]).into()).unwrap();
+    let public_key = signing_key
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let signer = records::Signer::Device {
+        fingerprint: records::fingerprint(&public_key),
+    };
+    let keys = Book(DeviceKey {
+        public_key,
+        registered_at_ms: 0,
+        removed_after: None,
+    });
+    let container =
+        crate::test_support::fleet_records::signed(record, Some(payload), &signer, &signing_key);
+    records::verify(
+        &container,
+        &records::Context {
+            expected_kinds: &[records::Kind::Grant],
+            fleet_id: FLEET,
+            machine_id: MACHINE,
+            now_ms: (START_MS + DAY_MS - 1) as u64,
+            keys: &keys,
+            first_apply: true,
+        },
+    )
+    .unwrap_or_else(|error| panic!("stored batch did not verify at W - 1: {error:?}"));
+}
+
+fn start(store: &EncryptedStore, now: i64) -> Result<MigrationStart, StoreOpError> {
+    store.start_policy_migration(true, Some(MACHINE), || now)
+}
+
+#[test]
+fn migration_start_uses_current_policy_and_commits_the_exact_unsigned_batch() {
+    use cortexkit_fleet_records::{self as records, Computers, Record};
+
+    let (_dir, store) = taxonomy_tests::rig("migration-start", 71);
+    let mut policy = setup(&store, release(), bindings(1, 2));
+    assert_eq!(run(&store)["policy_version"], 8);
+    let before = every_table_row(&store.store);
+    let error = store
+        .start_policy_migration(false, Some(MACHINE), || START_MS)
+        .unwrap_err();
+    assert_eq!(error.wire_code(), Some("grant_cards_unavailable"));
+    assert_eq!(error.wire_class(), Some("transient"));
+    assert_eq!(every_table_row(&store.store), before);
+
+    policy.version = 9;
+    policy
+        .rule_sets
+        .get_mut("github")
+        .unwrap()
+        .kinds
+        .retain(|kind| kind.kind != MISSING_READ);
+    store
+        .with_raw_conn(|conn| {
+            pair(conn, 9, &policy)?;
+            activation(conn, MACHINE, 9)
+        })
+        .unwrap();
+    match start(&store, START_MS).unwrap_err() {
+        StoreOpError::PolicyMigrationRefused {
+            code: "policy_not_representable",
+            reason: Some(reason),
+        } => {
+            assert_eq!(reason, run(&store)["reason"]);
+            assert_eq!(reason["kind"], "difference");
+        }
+        other => panic!("expected current policy difference, got {other:?}"),
+    }
+    assert_eq!(
+        store.cancel_policy_migration().unwrap_err().wire_code(),
+        Some("not_frozen")
+    );
+
+    policy.version = 10;
+    policy.rule_sets.insert("github".into(), release());
+    store
+        .with_raw_conn(|conn| {
+            pair(conn, 10, &policy)?;
+            activation(conn, MACHINE, 10)
+        })
+        .unwrap();
+    let started = start(&store, START_MS).unwrap();
+    assert_eq!(started.policy_version, 10);
+    assert_eq!(started.policy_sha256, run(&store)["policy_sha256"]);
+    assert!(!started.attempted);
+    let filing = store
+        .claim_migration_filing(&started.grant_id, || START_MS)
+        .unwrap()
+        .unwrap();
+    let record = Record::decode(&filing.record_bytes).unwrap();
+    let Record::Grant(ref grant) = record else {
+        panic!("not a grant")
+    };
+    assert_eq!(grant.id, started.grant_id);
+    assert_eq!(grant.fleet_id, FLEET);
+    assert_eq!(grant.computers, Computers::Listed(vec![MACHINE.into()]));
+    assert_eq!(grant.issuer, "claustrum");
+    assert_eq!(grant.issued_at_ms, START_MS as u64);
+    assert_eq!(grant.deliver_until_ms, (START_MS + DAY_MS) as u64);
+    assert_eq!(
+        grant.payload_digest,
+        records::fingerprint(&filing.payload_bytes)
+    );
+    let payload: Value = serde_json::from_slice(&filing.payload_bytes).unwrap();
+    assert_eq!(payload["kind"], "grant-payload/v2");
+    assert_eq!(payload["decision"], "keep_existing");
+    assert_eq!(payload["replaces"], json!([]));
+    verify_migration_record(&record, &filing.payload_bytes);
+    let frozen_bots = store.with_raw_conn(|conn| conn.query_row(
+        "SELECT count(*) FROM agent_policy_migration_bots AS frozen JOIN credentials AS live
+         USING (credential_id, incarnation, github_app_id, github_app_agent)", [], |r| r.get::<_, u32>(0),
+    )).unwrap();
+    assert_eq!(frozen_bots, 1);
+}
+
+#[test]
+fn migration_refile_accepts_one_hour_remaining_and_refuses_one_ms_less() {
+    let (_dir, store) = taxonomy_tests::rig("migration-refile", 72);
+    setup(&store, release(), bindings(1, 1));
+    let id = start(&store, START_MS).unwrap().grant_id;
+    let first = store
+        .claim_migration_filing(&id, || START_MS)
+        .unwrap()
+        .unwrap();
+    assert!(!first.retry);
+    let lost = store
+        .record_migration_filing(&id, MigrationFilingOutcome::Unknown, || START_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(lost.filing, "unknown");
+    let retry_at = START_MS + DAY_MS - HOUR_MS;
+    assert_eq!(start(&store, retry_at).unwrap().grant_id, id);
+    let retry = store
+        .claim_migration_filing(&id, || retry_at)
+        .unwrap()
+        .unwrap();
+    assert!(retry.retry);
+    assert_eq!(retry.record_bytes, first.record_bytes);
+    assert_eq!(retry.payload_bytes, first.payload_bytes);
+    assert_eq!(
+        start(&store, retry_at + 1).unwrap_err().wire_code(),
+        Some("migration_batch_closed")
+    );
+    assert_eq!(
+        store
+            .claim_migration_filing(&id, || retry_at + 1)
+            .err()
+            .unwrap()
+            .wire_code(),
+        Some("migration_batch_closed")
+    );
+
+    store
+        .record_migration_filing(&id, MigrationFilingOutcome::Filed("open-card"), || retry_at)
+        .unwrap();
+    assert!(!start(&store, START_MS + DAY_MS).unwrap().needs_filing);
+    assert_eq!(
+        start(&store, START_MS + DAY_MS + 1)
+            .unwrap_err()
+            .wire_code(),
+        Some("migration_batch_closed")
+    );
+}
+
+#[test]
+fn migration_start_closes_only_for_final_refusal_on_expected_digest() {
+    use crate::store::fleet_records::{HoldOutcome, RecordAnswer, RecordHeader, RecordKey};
+    use cortexkit_fleet_records::{self as records, result::State, Kind};
+
+    let (_dir, store) = taxonomy_tests::rig("migration-final", 73);
+    setup(&store, release(), bindings(1, 1));
+    let batch = start(&store, START_MS).unwrap();
+    let id = batch.grant_id;
+    let filing = store
+        .claim_migration_filing(&id, || START_MS)
+        .unwrap()
+        .unwrap();
+    store
+        .record_migration_filing(&id, MigrationFilingOutcome::Filed("approved-card"), || {
+            START_MS
+        })
+        .unwrap();
+    let expected = records::fingerprint(&filing.record_bytes);
+    let finalize = |digest: String| {
+        let header = RecordHeader {
+            key: RecordKey {
+                id: id.clone(),
+                digest,
+            },
+            kind: Kind::Grant,
+            fleet_id: FLEET.into(),
+            deliver_until_ms: Some(filing.deliver_until_ms as u64),
+        };
+        store
+            .with_fleet_record_transaction(|tx| {
+                let HoldOutcome::Held { container_hash } = tx.hold(
+                    &header,
+                    b"test container",
+                    &RecordAnswer {
+                        state: State::Waiting,
+                        reason: Some("migration_held".into()),
+                        superseded_by: None,
+                    },
+                )?
+                else {
+                    panic!("expected held container")
+                };
+                assert!(tx.finalize(
+                    &header.key,
+                    &container_hash,
+                    &RecordAnswer {
+                        state: State::Refused,
+                        reason: Some("display_mismatch".into()),
+                        superseded_by: None,
+                    }
+                )?);
+                Ok(())
+            })
+            .unwrap();
+    };
+    finalize(records::fingerprint(b"another digest"));
+    assert_eq!(start(&store, START_MS).unwrap().card_state, "open");
+    finalize(expected);
+    assert_eq!(
+        start(&store, START_MS).unwrap_err().wire_code(),
+        Some("migration_batch_closed")
+    );
+}
+
+#[test]
+fn migration_cancel_tracks_claims_but_ignores_late_replies_and_unclaimed_batches() {
+    let (dir, store) = taxonomy_tests::rig("migration-cancel", 74);
+    let open = || reopen_migration_store(&dir, 74);
+    setup(&store, release(), bindings(1, 1));
+    let unclaimed = start(&store, START_MS).unwrap().grant_id;
+    drop(store);
+    let store = open();
+    assert_eq!(store.cancel_policy_migration().unwrap(), unclaimed);
+    assert!(store
+        .claim_migration_filing(&unclaimed, || START_MS)
+        .unwrap()
+        .is_none());
+    assert!(store.migration_withdrawals(START_MS).unwrap().is_empty());
+
+    let first = start(&store, START_MS).unwrap().grant_id;
+    assert_ne!(first, unclaimed);
+    store
+        .claim_migration_filing(&first, || START_MS)
+        .unwrap()
+        .unwrap();
+    store
+        .record_migration_filing(&first, MigrationFilingOutcome::Unknown, || START_MS)
+        .unwrap();
+    // The retry commits its claim before cancel; its late reply cannot supply the card id.
+    assert!(
+        store
+            .claim_migration_filing(&first, || START_MS + 1)
+            .unwrap()
+            .unwrap()
+            .retry
+    );
+    assert_eq!(store.cancel_policy_migration().unwrap(), first);
+    let second = start(&store, START_MS + 10).unwrap().grant_id;
+    assert!(store
+        .record_migration_filing(
+            &first,
+            MigrationFilingOutcome::Filed("late-card"),
+            || START_MS + 10
+        )
+        .unwrap()
+        .is_none());
+    assert!(
+        !store
+            .migration_start_result(&second)
+            .unwrap()
+            .unwrap()
+            .attempted
+    );
+    store
+        .claim_migration_filing(&second, || START_MS + 10)
+        .unwrap()
+        .unwrap();
+    store
+        .record_migration_filing(&second, MigrationFilingOutcome::Filed("known-card"), || {
+            START_MS + 10
+        })
+        .unwrap();
+    store.cancel_policy_migration().unwrap();
+    drop(store);
+
+    let store = open();
+    let withdrawals = store.migration_withdrawals(START_MS).unwrap();
+    assert_eq!(
+        withdrawals,
+        [
+            MigrationWithdrawal {
+                grant_id: first.clone(),
+                card_id: None,
+                drop_after_ms: START_MS + DAY_MS
+            },
+            MigrationWithdrawal {
+                grant_id: second.clone(),
+                card_id: Some("known-card".into()),
+                drop_after_ms: START_MS + DAY_MS + 10
+            },
+        ]
+    );
+    assert_eq!(
+        store
+            .migration_withdrawals(START_MS + DAY_MS)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        store
+            .migration_withdrawals(START_MS + DAY_MS + 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    let finished = MigrationCardAnswer::Answered {
+        card_id: "late-card",
+        grant_id: Some(&first),
+        declined: false,
+    };
+    store
+        .apply_consent_answers_page(0, 1, true, &[], &[finished], || START_MS + 11)
+        .unwrap();
+    assert_eq!(
+        store.migration_withdrawals(START_MS + 11).unwrap(),
+        [withdrawals.into_iter().nth(1).unwrap()]
+    );
+    store
+        .confirm_migration_withdrawal(&second, "wrong-card")
+        .unwrap();
+    assert_eq!(store.migration_withdrawals(START_MS + 11).unwrap().len(), 1);
+    store
+        .sweep_access_requests(|| START_MS + DAY_MS + 11)
+        .unwrap();
+    assert!(store
+        .migration_withdrawals(START_MS + 11)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn migration_feed_tombstone_and_answer_survive_reopening_before_the_filing_reply() {
+    let (dir, mut store) = taxonomy_tests::rig("migration-feed", 75);
+    let open = || reopen_migration_store(&dir, 75);
+    setup(&store, release(), bindings(1, 1));
+    assert!(!store.access_feed_needed(|| START_MS).unwrap());
+    for (since, state) in [(0, "expired"), (1, "answered"), (2, "declined")] {
+        let id = start(&store, START_MS).unwrap().grant_id;
+        assert!(store.access_feed_needed(|| START_MS).unwrap());
+        store
+            .claim_migration_filing(&id, || START_MS)
+            .unwrap()
+            .unwrap();
+        let card = format!("card-{state}");
+        let answer = match state {
+            "expired" => MigrationCardAnswer::Tombstone { card_id: &card },
+            _ => MigrationCardAnswer::Answered {
+                card_id: &card,
+                grant_id: Some(&id),
+                declined: state == "declined",
+            },
+        };
+        store
+            .apply_consent_answers_page(since, since + 1, true, &[], &[answer], || START_MS + 1)
+            .unwrap();
+        drop(store);
+        store = open();
+        assert_eq!(store.access_answers_cursor().unwrap(), since + 1);
+        let reply = store
+            .record_migration_filing(&id, MigrationFilingOutcome::Filed(&card), || START_MS + 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.card_state, state);
+        assert!(store
+            .claim_migration_filing(&id, || START_MS + 3)
+            .map_or_else(
+                |error| error.wire_code() == Some("migration_batch_closed") && state != "answered",
+                |claim| claim.is_none() && state == "answered",
+            ));
+        store.cancel_policy_migration().unwrap();
+    }
+}
+
+#[test]
+fn migration_freeze_refuses_policy_writers_and_derive_but_not_policy_reads() {
+    use crate::admin_approval::ApprovalGuard;
+    use crate::audit::{AuditCtx, AuditOp};
+    use crate::store::{GhManifestSource, GhManifestVersion};
+
+    let (_dir, store) = taxonomy_tests::rig("migration-freeze", 76);
+    let policy = setup(&store, release(), bindings(1, 1));
+    start(&store, START_MS).unwrap();
+    let before = every_table_row(&store.store);
+    let bytes = String::from_utf8(policy.canonical_signing_bytes().unwrap()).unwrap();
+    let sign = store.sign_agent_policy_admin(&bytes, 9, "test", "test", ApprovalGuard::EXEMPT);
+    let derive = store.derive_agent_policy_admin(9, &BTreeMap::new(), None);
+    let change =
+        serde_json::from_value(json!({"action":"remove","repo":"example-org/fixture-00-00"}))
+            .unwrap();
+    let base = serde_json::from_value(json!({"manifest_version":8,"policy_version":8})).unwrap();
+    let move_binding =
+        store.commit_github_binding_admin(&change, base, "test", ApprovalGuard::EXEMPT);
+    let manifest = store.store_gh_manifest(
+        &GhManifestVersion {
+            version: 9,
+            manifest_bytes: b"{}",
+            manifest_sha256: HASH,
+            key_id: KEY_ID,
+            signature: &[0; 64],
+            signed_at_ms: START_MS,
+            source: GhManifestSource::Import,
+            approval_audit_seq: None,
+        },
+        AuditCtx::admin(AuditOp::GhManifestStore),
+    );
+    for error in [
+        sign.unwrap_err(),
+        derive.unwrap_err(),
+        move_binding.unwrap_err(),
+        manifest.unwrap_err(),
+    ] {
+        assert_eq!(error.wire_code(), Some("policy_frozen"));
+        assert_eq!(error.wire_class(), Some("permanent"));
+    }
+    assert!(store.list_agent_policies_admin().is_ok());
+    assert!(store.export_agent_policy_admin(8).is_ok());
+    assert_eq!(every_table_row(&store.store), before);
 }
 
 fn published() -> Value {
@@ -560,7 +1027,7 @@ fn convergence_checks_newest_and_reported_pairs_but_ignores_unreported_history()
             activation(conn, OTHER_MACHINE, 6)
         })
         .unwrap();
-    assert_eq!(run(&store)["reason"]["kind"], "policy_not_converged");
+    assert_eq!(run(&store)["reason"]["kind"], "policy_rollout_pending");
     store
         .with_raw_conn(|conn| activation(conn, OTHER_MACHINE, 7))
         .unwrap();
@@ -577,7 +1044,7 @@ fn convergence_checks_newest_and_reported_pairs_but_ignores_unreported_history()
             insert_policy(conn, 9, &older)
         })
         .unwrap();
-    assert_eq!(run(&store)["code"], "policy_not_converged");
+    assert_eq!(run(&store)["code"], "policy_rollout_pending");
 }
 
 #[test]
@@ -729,6 +1196,7 @@ fn migration_70_pins_state_columns_and_rejects_impossible_writes() {
             ("agent_policy_migration_bots", "grant_id credential_id incarnation github_app_id github_app_agent"),
             ("agent_policy_migration_refusals", "grant_id record_digest code reason refused_at_ms"),
             ("agent_policy_migration_withdrawals", "grant_id card_id drop_after_ms"),
+            ("grant_card_tombstones", "card_id seen_at_ms"),
         ] {
             let actual = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
                 .query_map([table], |row| row.get::<_, String>(0))?

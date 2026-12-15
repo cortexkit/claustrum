@@ -21,6 +21,8 @@ const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const KEY_ID: &str = "0123456789abcdef";
 const MISSING_READ: &str = "github.pull_request.review_comments";
 
+use crate::switch_samples as samples;
+
 fn release() -> RuleSet {
     github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap()
 }
@@ -209,6 +211,14 @@ fn start(store: &EncryptedStore, now: i64) -> Result<MigrationStart, StoreOpErro
     store.start_policy_migration(true, Some(MACHINE), || now)
 }
 
+fn pin_refusal(error: &StoreOpError) {
+    let code = error.wire_code().unwrap();
+    samples::pin(
+        &format!("admin-refused-{code}"),
+        &json!({"message":error.to_string()}),
+    );
+}
+
 #[test]
 fn migration_start_uses_current_policy_and_commits_the_exact_unsigned_batch() {
     use cortexkit_fleet_records::{self as records, Computers, Record};
@@ -222,6 +232,7 @@ fn migration_start_uses_current_policy_and_commits_the_exact_unsigned_batch() {
         .unwrap_err();
     assert_eq!(error.wire_code(), Some("grant_cards_unavailable"));
     assert_eq!(error.wire_class(), Some("transient"));
+    pin_refusal(&error);
     assert_eq!(every_table_row(&store.store), before);
 
     policy.version = 9;
@@ -237,7 +248,9 @@ fn migration_start_uses_current_policy_and_commits_the_exact_unsigned_batch() {
             activation(conn, MACHINE, 9)
         })
         .unwrap();
-    match start(&store, START_MS).unwrap_err() {
+    let error = start(&store, START_MS).unwrap_err();
+    pin_refusal(&error);
+    match error {
         StoreOpError::PolicyMigrationRefused {
             code: "policy_not_representable",
             reason: Some(reason),
@@ -247,10 +260,9 @@ fn migration_start_uses_current_policy_and_commits_the_exact_unsigned_batch() {
         }
         other => panic!("expected current policy difference, got {other:?}"),
     }
-    assert_eq!(
-        store.cancel_policy_migration().unwrap_err().wire_code(),
-        Some("not_frozen")
-    );
+    let error = store.cancel_policy_migration().unwrap_err();
+    assert_eq!(error.wire_code(), Some("not_frozen"));
+    pin_refusal(&error);
 
     policy.version = 10;
     policy.rule_sets.insert("github".into(), release());
@@ -402,10 +414,9 @@ fn migration_start_closes_only_for_final_refusal_on_expected_digest() {
     finalize(records::fingerprint(b"another digest"));
     assert_eq!(start(&store, START_MS).unwrap().card_state, "open");
     finalize(expected);
-    assert_eq!(
-        start(&store, START_MS).unwrap_err().wire_code(),
-        Some("migration_batch_closed")
-    );
+    let error = start(&store, START_MS).unwrap_err();
+    assert_eq!(error.wire_code(), Some("migration_batch_closed"));
+    pin_refusal(&error);
 }
 
 #[test]
@@ -600,14 +611,20 @@ fn migration_freeze_refuses_policy_writers_and_derive_but_not_policy_reads() {
         },
         AuditCtx::admin(AuditOp::GhManifestStore),
     );
-    for error in [
+    for (i, error) in [
         sign.unwrap_err(),
         derive.unwrap_err(),
         move_binding.unwrap_err(),
         manifest.unwrap_err(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert_eq!(error.wire_code(), Some("policy_frozen"));
         assert_eq!(error.wire_class(), Some("permanent"));
+        if i == 0 {
+            pin_refusal(&error);
+        }
     }
     assert!(store.list_agent_policies_admin().is_ok());
     assert!(store.export_agent_policy_admin(8).is_ok());
@@ -709,6 +726,7 @@ fn converged_v8_shape_previews_37_rows_writes_nothing_and_preserves_every_member
     let policy = setup(&store, release(), bindings(30, 37));
     let before = every_table_row(&store.store);
     let report = run(&store);
+    samples::pin("dry-run-pass", &report);
     assert_eq!(report["ready"], true, "{report}");
     assert_eq!(report["policy_version"], 8);
     assert_eq!(report["row_count"], 37);
@@ -756,6 +774,7 @@ fn missing_read_causes_both_kind_and_action_differences_but_is_not_a_difference(
     rules.kinds.retain(|kind| kind.kind != MISSING_READ);
     setup(&store, rules, bindings(2, 3));
     let report = run(&store);
+    samples::pin("dry-run-difference", &report);
     assert_eq!(report["reason"]["kind"], "difference", "{report}");
     assert_eq!(report["excluded_groups"][0]["group"]["label"], "Read");
     assert_eq!(report["excluded_groups"][0]["kinds"], json!([MISSING_READ]));
@@ -856,6 +875,7 @@ fn excluded_send_group_passes_when_all_remaining_actions_keep_their_pairs() {
     let (_dir, store) = taxonomy_tests::rig("migration-no-send", 63);
     let policy = setup(&store, denied_send(None), bindings(1, 1));
     let report = run(&store);
+    samples::pin("dry-run-excluded-group", &report);
     assert_eq!(report["ready"], true, "{report}");
     assert_eq!(report["excluded_groups"][0]["group"]["label"], "Send");
     assert_eq!(report["differences"], json!([]));
@@ -1030,11 +1050,15 @@ fn convergence_checks_newest_and_reported_pairs_but_ignores_unreported_history()
             activation(conn, OTHER_MACHINE, 6)
         })
         .unwrap();
-    assert_eq!(run(&store)["reason"]["kind"], "policy_rollout_pending");
+    let report = run(&store);
+    assert_eq!(report["reason"]["kind"], "policy_rollout_pending");
+    samples::pin("dry-run-rollout-pending", &report);
     store
         .with_raw_conn(|conn| activation(conn, OTHER_MACHINE, 7))
         .unwrap();
-    assert_eq!(run(&store)["reason"]["kind"], "policy_not_converged");
+    let report = run(&store);
+    assert_eq!(report["reason"]["kind"], "policy_not_converged");
+    samples::pin("dry-run-not-converged", &report);
     store
         .with_raw_conn(|conn| activation(conn, OTHER_MACHINE, 8))
         .unwrap();
@@ -1142,6 +1166,7 @@ fn zero_rows_no_group_duplicates_and_decoder_failure_do_not_make_a_preview() {
     let (_dir, store) = taxonomy_tests::rig("migration-invalid-payloads", 69);
     setup(&store, release(), vec![]);
     let report = run(&store);
+    samples::pin("dry-run-unencodable", &report);
     assert_eq!(report["reason"]["kind"], "rows_zero");
     assert!(report["byte_size"].is_null());
     assert!(report["preview_digest"].is_null());

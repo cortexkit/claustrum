@@ -89,6 +89,9 @@ mod recovery_status_route;
 mod secret_phone;
 mod secret_use;
 #[cfg(test)]
+#[path = "../tests/fixtures/bot-grants-switch-v1/check.rs"]
+mod switch_samples;
+#[cfg(test)]
 mod test_support;
 mod watch_scoped;
 

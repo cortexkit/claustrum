@@ -183,6 +183,9 @@ impl Vault {
     }
 }
 
+#[path = "fixtures/bot-grants-switch-v1/check.rs"]
+mod switch_samples;
+
 #[test]
 fn policy_migration_status_pins_one_json_sample_per_phase() {
     use credentials_core::fleet_record_guard::ResultState;
@@ -284,6 +287,11 @@ fn policy_migration_status_pins_one_json_sample_per_phase() {
         }
         let actual: Value = serde_json::from_str(&status(&["--json"])).unwrap();
         assert_eq!(&actual, sample, "phase {phase}");
+        match phase {
+            "none" => switch_samples::pin("status-none", &actual),
+            "frozen" => switch_samples::pin("status-window-ended-with-withdrawal", &actual),
+            _ => {}
+        }
         if phase == "frozen" {
             let human = status(&[]);
             assert!(human.contains("phase: frozen\npolicy version: 8\n"));

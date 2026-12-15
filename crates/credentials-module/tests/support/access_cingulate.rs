@@ -158,6 +158,115 @@ fn page(cursor: i64, records: Vec<Value>) -> Reply {
 const MIGRATION_MACHINE: &str = "0000000000000000000000000000000a";
 const MIGRATION_FLEET: &str = "0000000000000000000000000000000f";
 
+use crate::switch_samples;
+
+#[tokio::test]
+async fn migration_grant_filing_pins_cingulate_v23_lifetime_and_refresh() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../fixtures/cingulate/grant-card-v2.3/cases.json"
+    ))
+    .unwrap();
+    let find = |name| {
+        vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["case"] == name)
+            .unwrap()
+    };
+    let first = find("lifetime-omitted");
+    let refresh = find("refresh-omitted");
+    let too_late = find("refresh-past-delivery");
+    let params = &first["file"]["params"];
+    let decode = |key| {
+        BASE64_URL_SAFE_NO_PAD
+            .decode(params["grant"][key].as_str().unwrap())
+            .unwrap()
+    };
+    let record: Value = serde_json::from_slice(&decode("record_b64url")).unwrap();
+    let deadline = record["deliver_until_ms"].as_i64().unwrap();
+    let card = &first["get"]["reply"]["result"];
+    assert_eq!(card["expiresAtMs"], deadline);
+    assert_eq!(refresh["get"]["reply"]["result"], *card);
+    assert_eq!(too_late["get"]["reply"]["result"], *card);
+    assert_eq!(
+        too_late["now_ms"].as_i64().unwrap()
+            + too_late["file"]["params"]["expires_in_ms"]
+                .as_i64()
+                .unwrap(),
+        deadline + 1
+    );
+    assert_eq!(
+        too_late["file"]["reply"]["error"]["code"],
+        "elicitation_invalid_request"
+    );
+
+    let fixture = Fixture::new().await;
+    let client = fixture.client();
+    let cingulate = Cingulate::new(&client);
+    for (index, case) in [first, refresh].into_iter().enumerate() {
+        fixture.answer(FILINGS, Reply::Ok(case["file"]["reply"]["result"].clone()));
+        let previous =
+            crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(case["now_ms"].as_i64());
+        let result = cingulate
+            .file_migration(
+                params["dedup_key"].as_str().unwrap(),
+                MigrationFiling {
+                    record_bytes: decode("record_b64url"),
+                    payload_bytes: decode("payload_b64url"),
+                    deliver_until_ms: deadline,
+                    retry: index != 0,
+                },
+            )
+            .await;
+        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous);
+        assert!(matches!(result, GrantFilingReply::Filed(id) if card["elicitationId"] == id));
+        let request = &fixture.requests(FILINGS)[index];
+        assert_eq!(*request, case["file"]["params"]);
+        assert_ne!(*request, too_late["file"]["params"]);
+    }
+}
+
+#[tokio::test]
+async fn migration_grant_filing_records_producer_params() {
+    let fixture = Fixture::new().await;
+    let client = fixture.client();
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../fixtures/cingulate/grant-card-v2.3/cases.json"
+    ))
+    .unwrap();
+    let grant = &vectors["cases"][0]["file"]["params"]["grant"];
+    let decode = |key| {
+        BASE64_URL_SAFE_NO_PAD
+            .decode(grant[key].as_str().unwrap())
+            .unwrap()
+    };
+    let record_bytes = decode("record_b64url");
+    let record: Value = serde_json::from_slice(&record_bytes).unwrap();
+    assert_eq!(vectors["cases"][0]["case"], "keep-existing-37-rows");
+    fixture.answer(
+        FILINGS,
+        Reply::Ok(json!({"elicitation_id":"example-migration"})),
+    );
+    assert!(matches!(
+        Cingulate::new(&client)
+            .file_migration(
+                record["id"].as_str().unwrap(),
+                MigrationFiling {
+                    record_bytes,
+                    payload_bytes: decode("payload_b64url"),
+                    deliver_until_ms: record["deliver_until_ms"].as_i64().unwrap(),
+                    retry: false,
+                }
+            )
+            .await,
+        GrantFilingReply::Filed(_)
+    ));
+    let requests = fixture.requests(FILINGS);
+    assert_eq!(requests.len(), 1);
+    switch_samples::pin("migration-consent-request", &requests[0]);
+}
+
 fn seed_migration(f: &Fixture, n: u8, now: i64) -> (String, Value) {
     use credentials_core::test_support::fleet_records::{grant, grant_input};
 

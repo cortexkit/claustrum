@@ -1,0 +1,16 @@
+{
+  "result": {
+    "bindings": [
+      {
+        "agent": "agent_example_a",
+        "identity": "github_app:plex-alfonso",
+        "resources": [
+          "org/r"
+        ],
+        "service": "github"
+      }
+    ],
+    "generation": 1,
+    "mode": "grants"
+  }
+}

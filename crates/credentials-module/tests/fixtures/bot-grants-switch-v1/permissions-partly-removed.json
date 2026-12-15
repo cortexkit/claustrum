@@ -1,0 +1,21 @@
+{
+  "agent_id": "agent_example_a",
+  "fleet": {
+    "computers": [
+      "deadbeef100000000000000000000000"
+    ],
+    "grant_id": "01010101010101010101010101010101",
+    "record_digest": "059ff19f79ae53ba768beefb9a312b71f4bfb84f951a4147949c6edc413d8e98",
+    "row_key": "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo"
+  },
+  "granted_at_ms": 20,
+  "holder": {
+    "agent_id": "agent_example_a",
+    "kind": "agent"
+  },
+  "id": "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo",
+  "module": "claustrum",
+  "scope": "fleet-grant",
+  "scope_label": "Read, Change, Post a comment, Edit a comment, Edit the bot's last comment, Open an issue, Edit an issue, its labels or assignees, Open a pull request, Edit a pull request title or description, Mark a pull request ready for review, Submit a pull request review, Add a reaction, Reopen an issue or pull request, Reply to a review comment",
+  "subject_label": "example-org/demo"
+}

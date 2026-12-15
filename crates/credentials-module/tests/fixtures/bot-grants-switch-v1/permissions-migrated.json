@@ -1,0 +1,21 @@
+{
+  "agent_id": "agent_example_a",
+  "fleet": {
+    "computers": [
+      "deadbeef100000000000000000000000"
+    ],
+    "grant_id": "01010101010101010101010101010101",
+    "record_digest": "059ff19f79ae53ba768beefb9a312b71f4bfb84f951a4147949c6edc413d8e98",
+    "row_key": "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo"
+  },
+  "granted_at_ms": 20,
+  "holder": {
+    "agent_id": "agent_example_a",
+    "kind": "agent"
+  },
+  "id": "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo",
+  "module": "claustrum",
+  "scope": "fleet-grant",
+  "scope_label": "Read, Change, Send",
+  "subject_label": "example-org/demo"
+}

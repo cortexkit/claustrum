@@ -3468,17 +3468,28 @@ changing the row `id`. The fields are:
 | `id` | `fleet:` followed by the `row_key`; use the returned id to revoke |
 | `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
 | `subject_label` | The repository's `owner/name`, decoded from the stored resource key |
-| `scope_label` | Labels of the remaining actions across all contributing grants, ordered by action id, deduplicated and joined with `, ` |
+| `scope_label` | Group and remaining action labels as described below, joined with `, ` |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
 
 Fleet rows have no `card_ref`. The provider's `computers` array is not the
 enriched list of per-computer statuses that Cingulate serves to its readers.
+If any contributing grant row names a group, show the labels of named groups
+whose entire member set survives across all contributing grants, in the order
+Read, Change, Send. Then show the labels of surviving actions not covered by
+those groups, ordered by action id and deduplicated. A fully migrated row reads
+`Read, Change, Send`. If one Send member is removed, show the remaining Send
+action labels instead of `Send`, unless another grant still covers that member.
+If no contributing row names a group, only action labels appear, even if they
+cover a whole group. If no pair survives, the row is absent. Neither grouping
+nor the choice of labels changes the row id or the primary grant.
+
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
 pins the provider rows for both an applied grant and its replacement.
 
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+See also the [group rendering samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
 
 #### Revoking a fleet row on this computer
 
@@ -4353,6 +4364,11 @@ this does not apply to a token-key replacement that changes its incarnation.
 Without a confirmed carry, a replacement marks existing pins replaced even if
 the old bytes are later restored. Agent-secret approvals and entry approvals do
 not replace or conflict with one another.
+
+The paired-device route approves a flow card only when every statement's
+`member_id` is the secrets home the card is sent to. It cannot approve a card
+for a different member or one that mixes members. The local desktop entry
+approval above is a separate route.
 
 #### Keeping automations on a replaced key
 
@@ -5714,6 +5730,47 @@ The success result is exactly
 `{status: "approval_required", proposal_id, statement_b64url, manifest_version, manifest_sha256, expires_at_ms}`.
 `proposal_id` is a ULID. The proposal expires 24 h after creation.
 
+#### Proposing a repository in grants mode
+
+`manifest.propose_binding` keeps the same parameters, home, setup, identity,
+installation and one-tap checks. It builds neither a manifest nor a manifest
+binding statement, and does not check the newest manifest for a binding,
+`stale_base` or `not_reproducible`. An insertion prepared in policy mode but
+serialized after the switch writes no manifest proposal; the caller retries it
+once through the grants-mode path. One-tap or manual approval of a pre-switch
+proposal is refused `grants_mode`/`permanent` after the switch.
+
+The recorded bot holder must be non-null and equal `agent_id`, else
+`holder_not_bound`/`permanent`. If the holder's pause-independent inventory
+covers every pair in Read, Change and Send for this repository, even across
+multiple grants, the success result is `{status:"already_bound"}`. Another
+holder's winning inventory (including paused rows) gives
+`bound_to_other_agent`/`permanent`. Another holder's `pending` or `filed`
+proposal gives `repository_pending_other_agent`/`permanent`.
+
+Otherwise the vault stores and files a `grant-payload/v2` card with one row
+naming the holder, bot and repository, all three groups, `decision:"use"`, no
+replacements, and no grant expiry. The card and delivery window last 24 hours
+from creation and the record targets only this computer. The Result is exactly
+`{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
+known. Neither success contains manifest fields. The CLI prints the same fields.
+
+A proposal is `pending`, then `filed`, then ends `applied`, `declined`, `expired`
+or `failed`. It can end from `pending` when the guard accepts its signed grant
+or the answer feed arrives before the filing reply. A permanent filing or
+delivery refusal can end it `failed`. After the delivery deadline it expires.
+Only `pending` or `filed` proposals are reused for the same agent, repository
+and App. After an end state the vault checks coverage again; if it is not
+already bound, the next proposal gets a new `proposal_id` and `grant_id`, even
+if the feed for a subsequently revoked grant has not caught up.
+
+Filing claims the attempt in a transaction only while the matching proposal is
+open and within its window; a late reply cannot update an ended proposal. If
+the Cingulate capability is unavailable or the filing reply is lost, the
+proposal stays open and the next call for the same tuple retries with the same
+deduplication key. There is no timer for filing retries.
+See the [proposal replies and filing sample](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
+
 ### Statement and proposer-filed consent card
 
 The decoded `statement_b64url` is RFC 8785 JCS (JSON Canonicalization Scheme)
@@ -6680,6 +6737,38 @@ last sent value and retries on the next commit. Notices are sheddable; to confir
 the current value, read `policy.active` or reopen for a fresh sequence 1.
 `manifest.watch` retains its existing new-versions-only behavior.
 
+### Reading and watching bot grants
+
+`bot_grants.active {}` and `bot_grants.watch {}` admit only `reserved:plexus`,
+before decoding parameters, and are served only on Single and Home vaults.
+They do not relay. They share the `policy.active` / `policy.watch` refusal and
+watch contract above: one watch per route, a shared limit of 64, `STREAM_END`
+on replacement, terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing,
+and sheddable notices.
+
+`bot_grants.active` returns exactly `{mode, generation, bindings}`. In `policy`
+mode, `generation` and `bindings` are `null`. In `grants` mode, bindings are
+`[{service: "github", agent, identity: "github_app:<slug>", resources}]` with
+sorted lowercase `owner/name` resources. `agent` is the recorded bot holder.
+The view uses the inventory after the grants-mode holder rule and ignores the
+fleet pause. A binding includes a repository while any of its rows survives;
+removed and expired rows do not contribute.
+
+Every commit that changes this view advances `generation`, including the switch
+itself. An apply followed by a revoke advances it twice even if a watch
+coalesces both writes and the bindings are back to their original values. A read
+or watch also advances the generation if expiry changes the view without a
+write; expiry of one contributing row does not change it if another still
+covers the same binding and repository. Two snapshots at the same grants-mode
+generation have the same bindings.
+
+A watch body is exactly `{mode, generation, kind: "changed", epoch, seq}`.
+Sequence 1 is the opening snapshot. Re-read `bot_grants.active` to get bindings;
+later notices carry no bindings. In grants mode Service Connections routes bot
+calls from this view, and the AFT shim uses the vocabulary and grants, not
+manifest bindings.
+See the [snapshot and watch samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
+
 ### Policy read samples
 
 These examples use a test-only signed policy. The watch epoch is fixed for the
@@ -6749,8 +6838,9 @@ Only `reserved:plexus` and `reserved:aft` may call it; other callers get
 The vault advertises `policy-token-mode/v1` in its manifest. The vault selects
 the mode from its `authorization.mode` setting, not from the request. An absent
 setting means `policy`. An unknown mode or a failed mode read gives transient
-`store_error` and no GitHub call; the vault does not fall back to `policy`. No
-operation, CLI verb or environment variable sets the mode.
+`store_error` and no GitHub call; the vault does not fall back to `policy`.
+The migration switch transaction is the only writer of `mode = grants`; no
+standalone mode-setting operation, CLI verb or environment variable sets it.
 
 The manifest also advertises action-pair support as `policy-token-action/v1`.
 `action` names an action ID in the published GitHub vocabulary;
@@ -6842,7 +6932,10 @@ then the carried vocabulary), the vault checks in order:
    no recorded holder cannot match. It constructs the exact row key
    `agent:<holder>|bot:github_app:<app id>|repository:github:<owner>/<name>`,
    lowercasing `resource` for the repository part. A grant must cover that row
-   key and the requested action with the exact stored `definition_digest`.
+    key and the requested action with the exact `definition_digest`. A row's
+    actions are the union of its explicit pairs and its resolved group members.
+    A cancellation naming an action id removes all pairs with that id on the
+    targeted row of that grant; suspending a pair removes only that exact pair.
    The effective set considers only the current fleet and applies removals,
    replacement, expiry, holder and vocabulary checks, and local removals.
    Any one qualifying grant suffices even if another grant shares the row key.
@@ -7388,6 +7481,78 @@ derive explicitly selects a rules release:
 | `admin.agent_policy_export` | `version` | Retained envelope for that version, or `not_found` |
 | `admin.agent_policy_derive` | `manifest_version`, `identities`; `rules_release` (string, required for `v: 3`, omitted for `v: 2`) | Canonical policy text (unsigned) |
 
+#### Policy migration admin operations
+
+`ck auth policy migrate dry-run`, `start`, `status` and `cancel` correspond to
+`admin.agent_policy_migrate_dry_run`, `admin.agent_policy_migrate_start`,
+`admin.agent_policy_migrate_status` and `admin.agent_policy_migrate_cancel`.
+Each takes only `v: 2` after the admin operation name. These are not consumer
+route methods. All require master-key admission, and `start` and `cancel` also
+require operator approval.
+
+The dry run writes nothing. It reports the policy version and SHA-256, row
+count, canonical byte size, preview digest (from a fixed preview grant id),
+excluded groups with the kinds that exclude them, and all differences. Byte
+size and preview digest are `null` if the batch cannot be encoded. It checks
+that the ready policy equals the newest and every currently reported pair and
+that the newest and reported manifests are paired. Unreported historical
+manifests do not count. A kind is allowed for a binding if it has agent identity,
+a credential, a non-denied class and no once approval. An action is allowed
+only if every kind it needs is allowed; a group is included only if all its
+members are allowed. A difference is an allowed kind **or** allowed v1.2 member
+action on a repository not covered by an included group. A denied kind does
+not itself introduce a difference.
+
+The report lists failures. The first failing check in the following order sets
+the code; `start` reruns the same checks in its writer transaction and refuses
+without freezing if one fails. A completed dry run with diagnostics returns a
+Result with `ready:false`, `code`, `class`, structured `reason`, and `failures`.
+An admin operation refused by the running vault instead sends the existing
+`admin_refused` Error with a `<code>/<class>` message prefix and, when there is
+a structured reason, its JSON after `: `.
+
+| Code | Class | Structured reason and condition, in order |
+|---|---|---|
+| `policy_rollout_pending` | permanent | `policy_rollout_pending`: a newest signed pair is still rolling out and is not the ready pair |
+| `policy_not_converged` | permanent | `policy_not_converged`: newest or currently reported pairs do not match the ready pair, or a required pair is absent |
+| `policy_not_representable` | permanent | `once_kind`: group member requires a once kind; `permission_map`: allowed kind's permission map differs from the release map |
+| `policy_not_representable` | permanent | `bot_missing`; `no_holder`; `holder_mismatch`; `bot_not_active`: no bot, no recorded holder, wrong holder, or bot not the single active credential for its App id |
+| `policy_not_representable` | permanent | `no_current_fleet`; `no_machine_id`; `inventory_not_empty`: no current fleet, no local machine id, or pause-independent bot inventory already contains rows (each named by grant id and row key) |
+| `policy_not_representable` | permanent | `difference`; `no_group`; `rows_zero`; `rows_over_limit`; `row_duplicate`; `bytes_over_limit`; `payload_undecodable`: uncovered kind/action, a row with no group, zero rows, more than 64 rows, duplicate row key, more than 65,536 canonical bytes, or payload decoder rejection |
+
+Other migration refusals and their classes:
+
+| Code | Class | Condition |
+|---|---|---|
+| `grant_cards_unavailable` | transient | Cingulate does not advertise `grant-payload-v2/v1`; also used when the card service cannot complete a filing or safely check an earlier attempt |
+| `migration_batch_closed` | permanent | Batch past delivery, its expected record finally refused, its card declined, expired or withdrawn, or less than one hour left for a needed re-file; cancel before starting a new batch |
+| `not_frozen` | permanent | `cancel` with no active frozen batch |
+| `already_switched` | permanent | `start` or `cancel` after the switch |
+| `policy_frozen` | permanent | Policy sign or derive, manifest storage, bot proposal approval or a binding move during the freeze |
+| `grants_mode` | permanent | Policy sign or derive, manifest storage, binding moves, legacy proposal approval or `policy.request_action` for a bot after the switch |
+
+`start` checks the card capability before freezing. It stores a 24-hour batch
+for this computer in the current fleet, with `issuer:"claustrum"`,
+`decision:"keep_existing"`, no replacements or grant expiry, and rows sorted by
+row key. It reports the grant id, payload digest, frozen policy version and
+hash, filing and card states. A retry files the same bytes and id, not a new
+batch. An open filed card or an answered card is not re-filed. Policy list and
+export remain available during the freeze; token and once-request decisions
+continue to use live policy, so a lower activation report can narrow minting
+and prevent the switch.
+
+The verified batch switches mode and phase in one transaction. That transaction
+sets the card to `answered`, writes one switch audit row, supersedes the pending
+pre-switch bot proposals with separate transition audit rows, and withdraws
+pending once requests for bot actions. A cancelled batch cannot switch; cancel
+serialized after the switch refuses `already_switched`. After switching there
+is no policy `node_repository` with `resource:"binding"`, binding move, new bot
+once request, or new `gh_manifests` version. GitHub command list 38 is the final
+pre-switch list; `manifest.latest` and `manifest.watch` continue serving the
+frozen manifest.
+An old approval proof is refused `once_approval_unavailable`/`permanent` at
+both token preparation and handoff, with no token release or leg consumed.
+
 #### Policy migration status
 
 `admin.agent_policy_migrate_status` takes only `v: 2`. The running vault requires
@@ -7418,7 +7583,18 @@ failure does not fail the read. `retry_result` is `null` if not attempted
 and cleared, or `retry_failed` otherwise. The reply includes attempts made by
 that call even when they cleared a pending withdrawal.
 
-Only the operator's `ck auth github bindings` ceremony can remove or move a
+`cancel` drops the batch and returns to phase `none`. Only a batch with a
+committed filing claim leaves a withdrawal entry, which retains that batch's
+delivery deadline. Live `status` and `start` retry only known card ids. An
+unknown id is learned only from a matching feed record; the vault never files a
+card to discover it. Entries end when the feed shows the card ended or their
+deadline passes. A late filing reply or cancelled batch delivery cannot recreate
+the batch.
+
+See the [tagged bot-grants switch producer set](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
+for dry-run reports, migration status, filing, and signed delivery results.
+
+In policy mode, only the operator's `ck auth github bindings` ceremony can remove or move a
 repository or change an agent's App identity. It uses the same master-key admin
 challenge and MAC, or the same offline lease, as manifest and policy signing:
 
@@ -8097,7 +8273,8 @@ and action support checks, in that order.
 | `subject_invalid` | final | Not reported |
 | `resource_invalid` | final | Not reported |
 | `grant_fleet_scope` | final | Not reported |
-| `keep_existing_not_covered` | final | Not reported |
+| `keep_existing_not_covered` (first delivery) | final | Not reported |
+| `keep_existing_not_covered` (held batch cancelled or replaced by a newer batch) | final | `refused`, `keep_existing_not_covered` when finalized in recheck; later replays repeat this answer |
 | `display_mismatch` | final | `refused`, `display_mismatch` for a held record only |
 | `signature_invalid` | final for the container, not the record | Not reported |
 | `signer_removed` | final for the container, not the record | `refused`, `signer_removed` |
@@ -8106,14 +8283,74 @@ and action support checks, in that order.
 | `fleet_mismatch` | re-evaluated | Not reported |
 | `keybook_unavailable` | re-evaluated | `waiting`, `guard_unavailable` |
 | `signer_unknown` | re-evaluated | `waiting`, `signer_unknown` |
-| `vocabulary_unknown` | re-evaluated | `waiting`, `guard_unavailable` |
+| `vocabulary_unknown` (including an unresolved group) | re-evaluated | `waiting`, `guard_unavailable` |
+| `migration_held` | re-evaluated | `waiting`, `guard_unavailable`; only migration status exposes the check's reason |
 | `subject_unknown` | re-evaluated | `refused`, `subject_unknown` |
 | `holder_not_bound` | re-evaluated | `refused`, `holder_not_bound` |
+| `bound_to_other_agent` (incoming grant conflicts with another holder's inventory) | final for the signed record | `refused`, `bound_to_other_agent` |
+| `bound_to_other_agent` (previously accepted row loses the grants-mode holder ranking) | re-evaluated | `refused`, `bound_to_other_agent` if no other row takes effect; otherwise `applied` with no reason |
 | `replaced` | ended | `superseded`, no reason; `superseded_by` names the replacing grant |
 | `cancelled` | ended | `removed`, no reason |
 | `expired` | ended | `expired`, no reason |
 | `issued_in_future` | final | `refused`, `issued_in_future` |
 | `window_too_long` | final | `refused`, `window_too_long` |
+
+#### Evaluating group grants and the migration batch
+
+In both modes the guard accepts `grant-payload/v2` as well as v1. A v2 delivery
+does not itself change mode. A group resolves only by exact id and recomputed
+digest in the carried vocabulary. The group digest is SHA-256 of the RFC 8785
+JSON Canonicalization Scheme encoding of
+`{members, matcher_version}`, where `members` is the list of v1.2 `(id,
+definition_digest)` pairs sorted by id then digest. A known group's wrong label
+or effect is `display_mismatch`. If a group does not resolve, a not-yet-accepted
+grant stays held as `vocabulary_unknown`: none of its rows takes effect and its
+`replaces` list is not applied. If a group in an already accepted record later
+stops resolving, all rows of that record go out of effect, but prior
+replacements stay in force. Only restoring the exact group brings its rows
+back. Changing or withdrawing the pinned GitHub vocabulary v1.2 would take
+every migrated row out of effect at once; additions belong to a new version.
+
+In grants mode an incoming grant that would bind a repository already held by
+another agent is refused as a whole, including a mixed grant with other valid
+rows. A byte-identical resend stays refused after the incumbent loses access;
+only a fresh, signed grant can apply. Policy-mode deliveries are unaffected.
+
+For previously accepted grants, the inventory chooses one holder per repository.
+Each accepted row is sequenced when it first passes the other row checks, not
+when its grant was first accepted. The surviving row with the lowest such
+sequence wins, even while paused; unsequenced rows rank after sequenced rows,
+by grant id. All eligible rows for the winning holder can take effect. Rows for
+other holders are `bound_to_other_agent` until the winner has no surviving
+rows. Both rules apply to v1 and v2 rows alike.
+
+Stage one only passes a `keep_existing` grant when its record id matches the
+active batch in phase `frozen`. A foreign issuer still fails `issuer_invalid`
+first. A verified delivery past its deadline ends `window_ended` without
+reserving the id. For a verified, not-late batch the guard checks the following
+conditions in its writer transaction, in order; the first failure sets the
+reason for that digest in migration status:
+
+| Status reason | Check that failed |
+|---|---|
+| `card_closed` | The card was declined or withdrawn. Feed expiry alone does not block a verified, not-late delivery. |
+| `payload_bytes` | The payload must be byte-identical to the frozen payload. This precedes unsigned record and group checks. |
+| `record_bytes` | The unsigned record body must be byte-identical to the frozen record. |
+| `policy_changed` | The policy must still converge to the frozen version and hash with no pending rollout. |
+| `bot_changed` | The frozen credential id, incarnation, App id and holder must still name the same single active credential for each App. |
+| `drift` | Rebuilding the rows must reproduce the frozen rows with no differences, and all stored groups must resolve. |
+| `paused` | The fleet must not be paused. |
+| `inventory` | After tentative acceptance, the pause-independent bot inventory must come only from the batch grant id and match its full `(row_key, action, digest)` expansion. |
+
+On a check failure the answer is stored locally as `{state:"waiting",
+reason:"migration_held"}` and reported as `waiting` / `guard_unavailable`.
+The failed check is exposed only in the status for that digest. The guard
+rolls back tentative acceptance, reservation and inventory changes and stays
+in policy mode. Recheck settles the active batch after other held rows so the
+inventory check includes grants settled in the same transaction. On success it
+reports `applied` and commits the switch; delivery still replies `{}`. Once the
+batch grant id is reserved, a different digest is a conflict, and a settled
+replay does not re-run the migration checks.
 
 For verification, startup, a key change and a retry, the vault calls
 `callosum.paired_devices_read {}` and `callosum.peer_keys_read {}` locally. The
@@ -9597,6 +9834,36 @@ acknowledges the committed page's cursor. When a request ends with its card open
 the vault withdraws the card; a failed withdraw is retried on the next pass.
 Until Cingulate serves the `vault_access` kind, filing fails and `operator.request`
 answers `card_unavailable` with the request stored.
+
+#### Grant cards and the shared answer feed
+
+For a migration or a grants-mode proposal the vault uses the same route, only
+when Cingulate advertises `grant-payload-v2/v1`. It commits a filing claim with
+`last_attempt_ms` before any call, and only records the reply while the batch or
+proposal still matches. It sends `consent.request` with exactly
+`{kind:"grant", dedup_key, grant:{record_b64url, payload_b64url}}`; `dedup_key`
+is the grant id and the two unpadded base64url strings are the stored unsigned
+record and payload bytes. Neither initial filing nor refresh sends
+`expires_in_ms`. Omitting it expires the card at `deliver_until_ms` and keeps
+that deadline on refresh; Cingulate rejects an explicit TTL that would exceed
+the delivery deadline. A lost reply can be recovered by reusing the pending
+card's deduplication key after checking the feed for a settled card.
+
+The same answer reader also runs while migration is frozen, a withdrawal is
+outstanding, or a grants-mode proposal is `pending` or `filed`. A grant feed
+record matches the known card id or the grant id in the filed `grant` body.
+An `answered` record with `answered_choice_id:"allow"` marks the card answered;
+`"decline"` marks it declined. Expiry or withdrawal can also end a card, and
+ended cards do not reopen on a late filing reply. A bodiless expiry tombstone
+that cannot yet be matched by card id is retained for 25 hours. Storing a
+later filing reply for that id applies the tombstone in the same transaction.
+Outcomes for all card kinds and the page cursor commit together before the
+vault acknowledges it. The feed carries no signature and never applies a
+grant: only the signed `fleet.record_deliver` container can do that.
+
+| Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
+|---|---|---|---|
+| Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
 
 ### Recorded samples
 

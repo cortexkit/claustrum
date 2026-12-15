@@ -1065,6 +1065,8 @@ async fn manifest_propose_admitted_before_deadline_returns_committed_reply() {
 const GRANT_MACHINE: &str = "0000000000000000000000000000000a";
 const GRANT_FLEET: &str = "0000000000000000000000000000000f";
 
+use crate::switch_samples;
+
 fn seed_bot_holder(rig: &Rig) {
     rig.with_raw_conn(|conn| {
         conn.execute(
@@ -1127,6 +1129,18 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
     use crate::tests::federation_fixture_support::{
         self as support, Ledger, Reply, SharedCallosumStandIn,
     };
+    use credentials_core::{
+        fleet_record_guard::{
+            FleetRecordGuard, FleetReport, KeyBookSnapshot, ReportSink, ResultState,
+        },
+        store::fleet_records::{DeviceObservation, DeviceSnapshot},
+        test_support::fleet_records::sign_filed_grant,
+    };
+
+    struct IgnoreReports;
+    impl ReportSink for IgnoreReports {
+        fn enqueue(&self, _: FleetReport) {}
+    }
 
     let rig = rig("");
     seed_bot_holder(&rig);
@@ -1152,7 +1166,7 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
                     machine: Some(GRANT_MACHINE),
                     broker: Some((&outbound, &phone)),
                 },
-                wall_now_ms,
+                || NOW,
                 None,
             )
             .await,
@@ -1176,6 +1190,7 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
             .collect::<Vec<_>>()
     };
 
+    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
     let first = propose().await;
     let id = first["grant_id"].as_str().unwrap();
     let proposal_id = first["proposal_id"].as_str().unwrap();
@@ -1184,6 +1199,12 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
         json!({"status":"pending", "proposal_id":proposal_id, "grant_id":id, "card_id":null})
     );
     assert!(requests().is_empty());
+    let pin_reply = |tag, mut response: Value| {
+        response["proposal_id"] = json!("0".repeat(26));
+        response["grant_id"] = json!("0".repeat(32));
+        switch_samples::pin(tag, &crate::wrap_result(response));
+    };
+    pin_reply("proposal-pending", first.clone());
     stand.set_catalog_modules(vec![
         json!({"module_id":"cingulate", "capabilities":{"provides":["grant-payload-v2/v1"]}}),
     ]);
@@ -1235,10 +1256,98 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
         Reply::Ok(json!({"elicitation_id":"grant-card-1"})),
     );
     let expected = json!({"status":"pending", "proposal_id":proposal_id, "grant_id":id, "card_id":"grant-card-1"});
+    let response = propose().await;
+    assert_eq!(response, expected);
+    pin_reply("proposal-filed", response);
     assert_eq!(propose().await, expected);
-    assert_eq!(propose().await, expected);
-    assert_eq!(requests(), [filed.clone(), filed]);
+    assert_eq!(requests(), [filed.clone(), filed.clone()]);
+    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
     assert_eq!(snapshot(&rig), before);
+
+    // Replace the random grant id and recompute the digest that depends on it;
+    // keep the producer's encoding and all other request members as served.
+    let fixture_id = "0".repeat(32);
+    let old_payload = URL_SAFE_NO_PAD
+        .decode(filed["grant"]["payload_b64url"].as_str().unwrap())
+        .unwrap();
+    let scrubbed_payload = String::from_utf8(old_payload.clone())
+        .unwrap()
+        .replace(id, &fixture_id);
+    let old_digest = credentials_core::agent_policy::policy_sha256(&old_payload);
+    let new_digest = credentials_core::agent_policy::policy_sha256(scrubbed_payload.as_bytes());
+    let scrubbed_record = String::from_utf8(raw)
+        .unwrap()
+        .replace(id, &fixture_id)
+        .replace(&old_digest, &new_digest);
+    let mut sample = filed;
+    sample["dedup_key"] = json!(fixture_id);
+    sample["grant"]["payload_b64url"] = json!(URL_SAFE_NO_PAD.encode(scrubbed_payload));
+    sample["grant"]["record_b64url"] = json!(URL_SAFE_NO_PAD.encode(scrubbed_record));
+    switch_samples::pin("proposal-consent-request", &sample);
+
+    let key = p256::ecdsa::SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = key.verifying_key().to_encoded_point(false);
+    let guard = FleetRecordGuard::new(GRANT_MACHINE.into());
+    let keys = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![DeviceObservation {
+                device_fingerprint: "1".repeat(32),
+                pairing_id: "proposal-fixture".into(),
+                approval_key_fingerprint: credentials_core::agent_policy::policy_sha256(
+                    public.as_bytes(),
+                ),
+                approval_public_key: Some(public.as_bytes().to_vec()),
+                fleet_records: true,
+                fleet_since_ms: 1,
+            }],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: NOW as u64,
+    }
+    .reconcile(&rig.store, &guard)
+    .unwrap();
+    let record = URL_SAFE_NO_PAD
+        .decode(requests()[0]["grant"]["record_b64url"].as_str().unwrap())
+        .unwrap();
+    let signed = sign_filed_grant(&record, &old_payload, &key);
+    let result = guard
+        .deliver(
+            &rig.store,
+            &signed,
+            || NOW as u64,
+            std::future::ready(Some(keys)),
+            &IgnoreReports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.state, ResultState::Applied, "{result:?}");
+    let response = propose().await;
+    assert_eq!(response, json!({"status":"already_bound"}));
+    switch_samples::pin("proposal-already-bound", &crate::wrap_result(response));
+}
+
+#[test]
+fn manifest_propose_grants_mode_pins_error_projection() {
+    for (error, code) in [
+        (GhManifestProposalError::HolderNotBound, "holder_not_bound"),
+        (
+            GhManifestProposalError::BoundToOtherAgent,
+            "bound_to_other_agent",
+        ),
+        (
+            GhManifestProposalError::RepositoryPendingOtherAgent,
+            "repository_pending_other_agent",
+        ),
+    ] {
+        let response = crate::wrap_result(reply(store_refusal(error)));
+        assert_eq!(
+            response,
+            json!({"result":{"error":{"code":code,"class":"permanent"}}})
+        );
+        switch_samples::pin(&format!("proposal-refused-{code}"), &response);
+    }
 }
 
 async fn wire(

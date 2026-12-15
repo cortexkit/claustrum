@@ -1,0 +1,21 @@
+{
+  "agent_id": "agent_example_a",
+  "fleet": {
+    "computers": [
+      "deadbeef100000000000000000000000"
+    ],
+    "grant_id": "03030303030303030303030303030303",
+    "record_digest": "528657285eaf6ae4a5af13085be7d88d6fb096d516dff1b18eab3f27bc7cd4f5",
+    "row_key": "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/sibling"
+  },
+  "granted_at_ms": 22,
+  "holder": {
+    "agent_id": "agent_example_a",
+    "kind": "agent"
+  },
+  "id": "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/sibling",
+  "module": "claustrum",
+  "scope": "fleet-grant",
+  "scope_label": "Remove a pull request from the merge queue, Convert a pull request to a draft, Add a pull request to the merge queue, Resolve a review thread, Add pull requests to a stack, Stack existing pull requests, Unstack pull requests, Reopen a review thread",
+  "subject_label": "example-org/sibling"
+}

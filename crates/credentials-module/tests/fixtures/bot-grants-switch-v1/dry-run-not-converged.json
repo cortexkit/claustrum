@@ -1,0 +1,49 @@
+{
+  "byte_size": 854,
+  "class": "permanent",
+  "code": "policy_not_converged",
+  "differences": [],
+  "excluded_groups": [],
+  "failures": [
+    {
+      "kind": "policy_not_converged"
+    }
+  ],
+  "policy_sha256": "f0dfdced44300101d9473ae2568c28ccf380da72446209ec11c1d14b18e0ccdf",
+  "policy_version": 6,
+  "preview_digest": "d1d034172738bdeacd135678b85c15fce03d48b46182002f589a9d160bdd6008",
+  "ready": false,
+  "reason": {
+    "kind": "policy_not_converged"
+  },
+  "row_count": 1,
+  "rows": [
+    {
+      "agent": "agent_0000000000000000",
+      "credential_id": "github_app:fixture-00",
+      "groups": [
+        {
+          "digest": "1b0fb441d397b9b93df118bc08be44421dae314d894d05b3c94d1d62e237dd52",
+          "effect": "change",
+          "id": "github.group.change",
+          "label": "Change"
+        },
+        {
+          "digest": "cf9159fb022a32fba92ac9d65e58adf4bbb9ad3aa08f67dc0d3bf0488ef50fd2",
+          "effect": "read",
+          "id": "github.group.read",
+          "label": "Read"
+        },
+        {
+          "digest": "aedca84995c6cc938d6b16b6bc73736219ed8662e0cdf860a9fb2ec3a08cdb21",
+          "effect": "send",
+          "id": "github.group.send",
+          "label": "Send"
+        }
+      ],
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00",
+      "subject": "github_app:100"
+    }
+  ]
+}

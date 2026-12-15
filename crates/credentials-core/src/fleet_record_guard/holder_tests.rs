@@ -219,6 +219,12 @@ async fn holder_conflict_is_final_for_v1_and_mixed_records_even_while_paused() {
                 .cloned()
                 .unwrap();
             assert_eq!(report.answer, answer(CONFLICT));
+            if !paused {
+                crate::switch_samples::pin(
+                    "guard-refused-bound_to_other_agent",
+                    &serde_json::json!(report.answer),
+                );
+            }
             // The new refusal must be encodable and signable as a fleet result.
             store.ensure_fleet_keys(10).unwrap();
             sign_record(

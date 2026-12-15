@@ -1,0 +1,8 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "repository_pending_other_agent"
+    }
+  }
+}

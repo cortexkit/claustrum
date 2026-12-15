@@ -645,7 +645,7 @@ repeated `PUT` is not guaranteed to preserve that grace period.
 
 ### Change signed GitHub bindings
 
-On the vault computer, run one of:
+In policy mode, on the vault computer, run one of:
 
 ```text
 ck auth github bindings remove --repo <owner/name>
@@ -675,6 +675,96 @@ new binding must wait for all computers to report. An unpaired newest or
 reported manifest pauses minting: pair the newest with `ck auth policy sign`
 and have computers report the paired version. Use `ck auth manifest list` to
 check computer reports and `ck auth policy list` to see ready and stored versions.
+
+### Move existing bot permissions to fleet grants
+
+Plan to finish this in one sitting on the vault computer. This is a one-way
+switch in the running vault, not a mode toggle. It preserves permissions on
+concrete repositories. After the switch there is no policy-mode
+`node_repository` with `resource: "binding"`, binding move, or new bot once
+approval. The switch withdraws pending bot once requests and supersedes pending
+bot repository proposals. Already approved but unspent once proofs cannot mint
+tokens. The manifest stays frozen: no new `gh_manifests` versions after GitHub
+command list 38. `manifest.latest` and `manifest.watch` still serve the frozen
+manifest.
+New repository proposals use grant cards, and Service Connections reads the
+resulting bindings through `bot_grants`.
+
+1. **Snapshot.** Take and verify a restorable vault backup using
+   [Backups and restore](#10-backups-and-restore) before starting. Confirm that
+   you also have the Service Connections recovery procedure in case you must
+   roll back after a switch.
+2. **Check the readers before placing a build that can file group cards.** On
+   this Mac, verify that Cingulate's `grant-payload/v2` reader is running and
+   marked ready to keep (`KEEP`) in the rollout. Verify
+   that the phone and Desktop read group rows; that Service Connections and
+   AFT's `gh` shim send an exact v1.2 `(action, action_digest)` pair on every bot call;
+   that Service Connections routes from `bot_grants.active` and
+   `bot_grants.watch` in grants mode; that the AFT shim uses the vocabulary and
+   grants rather than manifest bindings; and that Plexus reads the grants-mode
+   `manifest.propose_binding` replies. At filing time the vault also requires
+   Cingulate to advertise `grant-payload-v2/v1`.
+3. **Dry run.** Run `ck auth policy migrate dry-run`. Review the policy version
+   and hash, row count, byte size, excluded groups and differences. Do not start
+   unless the store converges and there are zero differences. An excluded group
+   alone is not a failure if every allowed kind and allowed group-member action
+   still has coverage and every row retains a group. Fix refusals as described
+   below, then rerun the dry run.
+4. **Freeze and file.** Run `ck auth policy migrate start` and confirm. `start`
+   checks again under the writer and freezes the version it actually read, not
+   necessarily the dry-run version. Confirm the frozen version and hash with
+   `ck auth policy migrate status --json` and note the grant id and payload
+   digest. One card covers the batch, on this computer only, with a 24-hour
+   delivery window. If Cingulate does not advertise group cards, nothing freezes;
+   bring the reader up and retry. A lost filing reply can be retried with `start`
+   while at least one hour remains; it sends the same bytes and grant id. An open
+   filed card or an answered card is not filed again.
+5. **Approve and verify.** Review the grant card in Cingulate and approve it on
+   an eligible device. `answered, waiting for the signed record` means the feed
+   saw approval but the signed delivery has not arrived: check Connected Devices
+   and do not file again. `received, held: <reason>` means the record arrived but
+   has not applied. For `keybook_unavailable`, restore the Connected Devices key
+   reads; for `paused`, unpause the fleet; for `inventory`, revoke newly present
+   bot rows as below. The guard rechecks held records. For `policy_changed`,
+   `bot_changed`, `drift`, or unexpected byte differences, inspect the frozen
+   inputs and the other digests in status; a different digest cannot substitute
+   for the batch. If the expected record cannot settle, cancel and repeat the
+   checks with a fresh batch. `received, refused: window_ended` is final for
+   that batch. Verify `phase: switched` and `received, applied` before leaving,
+   then verify the Service Connections bindings and a bot call.
+6. **Cancel or restore.** Before the switch, run `ck auth policy migrate cancel`
+   and confirm to unfreeze policy. Use this after a decline, expiry, or
+   `migration_batch_closed`; rerun the dry run before starting a new batch.
+   `status` and `start` retry withdrawals only for known card IDs. An unknown
+   card id may remain listed until the feed supplies its end or its delivery
+   deadline passes; no new filing is made to learn the id. After the switch,
+   `cancel` refuses `already_switched`. To undo the switch, restore the pre-start
+   snapshot. **Restoring the snapshot restores only the vault.** A Service
+   Connections instance that has observed grants mode must be recovered using
+   its own documented procedure before policy-mode tokens work again.
+
+Dry-run remedies:
+
+| Refusal or reason | What to check before trying again |
+|---|---|
+| `policy_not_converged`, `policy_rollout_pending` | Pair the newest manifest and finish rollout. Check `ck auth manifest list` and `ck auth policy list` for the ready, newest, and currently reported pairs; have computers report the paired version. |
+| `once_kind`, `permission_map`, `difference`, `no_group` | Review the named kind, action, permission maps or excluded group. Resolve the mismatch in policy before migration; do not broaden permissions just to get a passing dry run. |
+| `bot_missing`, `no_holder`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's agent as its recorded holder. |
+| `no_current_fleet`, `no_machine_id` | Set up the current fleet in Connected Devices. If the local machine id is missing, restart the vault module and check again. |
+| `inventory_not_empty` | Revoke every named `grant_id` and `row_key` **on this computer** in Permissions, then rerun the dry run. Paused rows also count; pausing is not removal. |
+| `rows_zero`, `rows_over_limit`, `row_duplicate`, `bytes_over_limit`, `payload_undecodable` | Verify there are distinct concrete repository bindings and that the batch fits 64 rows and 65,536 canonical bytes. The switch does not support splitting the batch. |
+
+During the freeze, policy list and export still work. Policy changes, moves and
+proposal approval are refused, but the live token decision still reacts to
+activation reports; another computer reporting an older pair can narrow minting
+and invalidate the batch. After the switch, keep the exact GitHub vocabulary
+v1.2 groups and their member digests carried by the vault. Changing or withdrawing
+v1.2 would take **every migrated row** out of effect at once. New vocabulary
+must ship as a new version, not an edit to v1.2.
+
+The [bot-grants switch producer samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
+show dry-run, status and grant delivery replies from a test vault, without
+requiring a live migration to inspect their shapes.
 
 ### Agent secrets: keys an agent uses without seeing them
 

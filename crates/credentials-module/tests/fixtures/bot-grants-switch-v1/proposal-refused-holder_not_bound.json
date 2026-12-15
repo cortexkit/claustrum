@@ -1,0 +1,8 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "holder_not_bound"
+    }
+  }
+}

@@ -6,9 +6,6 @@ use super::*;
 // and action names are mapped to one vault bot and two real vocabulary actions.
 // The evaluator allows grant and revoke ids to overlap, so the revoke ids use
 // a disjoint prefix when carried as signed vault records.
-// grant-payload-v1/valid.json supplies vault-bot for grant payload admission;
-// the other payload/card shapes and decoder-specific refusals aren't vault
-// policy cases. Connected Devices snapshots are replayed in the carrier tests.
 #[tokio::test]
 async fn published_vectors_replay_through_fleet_record_adapters() {
     let vectors: Value = serde_json::from_str(include_str!(
@@ -16,7 +13,6 @@ async fn published_vectors_replay_through_fleet_record_adapters() {
     ))
     .unwrap();
     verify_published_wire(&vectors);
-    deliver_published_payload().await;
     replay_published_effective_sets(&vectors).await;
 }
 
@@ -111,106 +107,105 @@ fn verify_published_wire(vectors: &Value) {
     }
 }
 
-async fn deliver_published_payload() {
+#[tokio::test]
+async fn cingulate_grant_card_v23_containers_replay_without_issuer_rewrites() {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/grant-payload-v1/valid.json"
+        "../../../credentials-module/tests/fixtures/cingulate/grant-card-v2.3/cases.json"
     ))
     .unwrap();
-    let case = vectors["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["case"] == "vault-bot")
-        .unwrap();
-    let facts = &case["record"];
-    let original = text(&case["payload_utf8"]);
-    assert_eq!(
-        records::fingerprint(original.as_bytes()),
-        text(&facts["payload_digest"])
-    );
-    let adapted = original.replacen(
-        "\"issuer\":\"example-guard\"",
-        "\"issuer\":\"claustrum\"",
-        1,
-    );
-    let issued_at_ms = facts["issued_at_ms"].as_u64().unwrap();
-    let computers = serde_json::from_value(facts["computers"].clone()).unwrap();
-    let (_dir, _, store) = rig();
-    fleet(&store, FLEET);
-    app(&store, "demo", "20418", Some(AGENT));
-    let guard = FleetRecordGuard::new(MACHINE.into());
-    let reports = Reports::default();
-    let secret = key(3);
-    let signer = device(&secret);
-    let calls = Cell::new(0);
-    let book = Book {
-        keys: vec![public(&secret, None)],
-        calls: &calls,
-    };
-    let mut record = records::Grant {
-        id: text(&facts["id"]).into(),
-        fleet_id: FLEET.into(),
-        issuer: "example-guard".into(),
-        computers: Computers::Listed(computers),
-        payload_digest: text(&facts["payload_digest"]).into(),
-        issued_at_ms,
-        deliver_until_ms: issued_at_ms + 100,
-    };
-    let bytes = signed(
-        &Record::Grant(record.clone()),
-        Some(original.as_bytes()),
-        &signer,
-        &secret,
-    );
-    assert_eq!(
-        deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
-        answer("issuer_invalid")
-    );
-    record.issuer = "claustrum".into();
-    let bytes = signed(
-        &Record::Grant(record.clone()),
-        Some(original.as_bytes()),
-        &signer,
-        &secret,
-    );
-    assert_eq!(
-        deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
-        answer("payload_mismatch")
-    );
-    assert_eq!(calls.get(), 0);
+    let mut issuers = (0, 0);
+    for case in vectors["cases"].as_array().unwrap() {
+        let Some(container) =
+            case["requester_get"]["reply"]["result"]["grant_container_b64url"].as_str()
+        else {
+            continue;
+        };
+        let name = text(&case["case"]);
+        let bytes = URL_SAFE_NO_PAD.decode(container).unwrap();
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        let record = &wire["record"];
+        let issuer = text(&record["issuer"]);
+        let current_fleet = text(&record["fleet_id"]);
+        let guard = FleetRecordGuard::new(text(&record["computers"][0]).into());
+        let (_dir, _, store) = rig();
+        fleet(&store, current_fleet);
+        let reports = Reports::default();
+        let calls = Cell::new(0);
+        let book = Book {
+            keys: case["signer_public_key_sec1_b64url"]
+                .as_str()
+                .map(|key| DeviceKey {
+                    public_key: URL_SAFE_NO_PAD.decode(key).unwrap(),
+                    registered_at_ms: 0,
+                    removed_after: None,
+                })
+                .into_iter()
+                .collect(),
+            calls: &calls,
+        };
+        let issued_at_ms = record["issued_at_ms"].as_u64().unwrap();
+        if issuer == "plexus" {
+            issuers.0 += 1;
+            assert_eq!(
+                deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
+                answer("issuer_invalid"),
+                "{name}"
+            );
+            continue;
+        }
+        assert_eq!(issuer, "claustrum", "{name}");
+        issuers.1 += 1;
 
-    record.payload_digest = records::fingerprint(adapted.as_bytes());
-    let bytes = signed(
-        &Record::Grant(record),
-        Some(adapted.as_bytes()),
-        &signer,
-        &secret,
-    );
-    assert_eq!(
-        deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
-        answer("vocabulary_unknown")
-    );
-    let grants = store
-        .with_fleet_record_transaction(|tx| tx.accepted_grants(FLEET))
-        .unwrap();
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].rows.len(), 1);
-    let row = &grants[0].rows[0];
-    let card: Value = serde_json::from_str(text(&case["renders"][0]["card_jcs"])).unwrap();
-    let card_row = &card["expert"]["rows"][0];
-    assert_eq!(row.row_key, text(&card_row["row_key"]));
-    let stored: Vec<_> = row
-        .actions
-        .iter()
-        .map(|action| (action.id.as_str(), action.definition_digest.as_str()))
-        .collect();
-    let published: Vec<_> = card_row["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|action| (text(&action["id"]), text(&action["definition_digest"])))
-        .collect();
-    assert_eq!(stored, published);
+        let observed = if name == "keep-existing-37-rows" {
+            assert_eq!(
+                deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
+                answer("keep_existing_not_covered")
+            );
+            // Admit the publisher's exact batch id without claiming that the
+            // publisher's 37 rows came from this vault's local policy.
+            let filed = &case["file"]["params"]["grant"];
+            store
+                .with_fleet_record_transaction(|tx| {
+                    tx.test_execute(
+                        "INSERT INTO agent_policy_migration
+                     (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
+                      payload_bytes, deliver_until_ms, filing, card_state, frozen_at_ms)
+                     VALUES (1, 'frozen', 1, ?1, ?2, ?3, ?4, ?5, 'filed', 'open', ?6)",
+                        rusqlite::params![
+                            "00".repeat(32),
+                            text(&record["id"]),
+                            URL_SAFE_NO_PAD
+                                .decode(text(&filed["record_b64url"]))
+                                .unwrap(),
+                            URL_SAFE_NO_PAD
+                                .decode(text(&filed["payload_b64url"]))
+                                .unwrap(),
+                            record["deliver_until_ms"].as_i64().unwrap(),
+                            record["issued_at_ms"].as_i64().unwrap(),
+                        ],
+                    )
+                })
+                .unwrap();
+            let result = deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await;
+            assert_eq!(result.reason.as_deref(), Some("migration_held"), "{name}");
+            assert_eq!(
+                store
+                    .migration_status((issued_at_ms + 1) as i64)
+                    .unwrap()
+                    .delivery_state
+                    .as_deref(),
+                Some("received, held: policy_changed")
+            );
+            result
+        } else {
+            app(&store, "demo", "20418", Some("agent-example"));
+            let result = deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await;
+            assert_eq!(result.state, ResultState::Applied, "{name}: {result:?}");
+            result
+        };
+        assert!(calls.get() > 0, "{name}: {observed:?}");
+    }
+    assert_eq!(issuers, (3, 4));
 }
 
 fn repo(row: &str) -> String {

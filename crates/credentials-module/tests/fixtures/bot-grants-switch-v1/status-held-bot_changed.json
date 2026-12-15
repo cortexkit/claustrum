@@ -1,0 +1,11 @@
+{
+  "card_state": "none",
+  "delivery_state": "received, held: bot_changed",
+  "filing": "pending",
+  "grant_id": "00000000000000000000000000000000",
+  "other_digests": [],
+  "phase": "frozen",
+  "policy_sha256": "fb60af846f361828b1246621ddd21dcf94842e14119843613819a755fe001dff",
+  "policy_version": 8,
+  "withdrawals": []
+}

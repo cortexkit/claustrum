@@ -1,0 +1,8 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "bound_to_other_agent"
+    }
+  }
+}

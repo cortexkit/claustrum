@@ -1,0 +1,61 @@
+{
+  "byte_size": 720,
+  "differences": [],
+  "excluded_groups": [
+    {
+      "group": {
+        "digest": "aedca84995c6cc938d6b16b6bc73736219ed8662e0cdf860a9fb2ec3a08cdb21",
+        "effect": "send",
+        "id": "github.group.send",
+        "label": "Send"
+      },
+      "kinds": [
+        "add_issue_assignees",
+        "add_issue_comment",
+        "add_issue_labels",
+        "add_pr_review",
+        "add_reaction",
+        "close_issue",
+        "create_issue",
+        "create_pull_request",
+        "edit_issue",
+        "edit_pull_request",
+        "mark_pull_request_ready",
+        "remove_issue_assignees",
+        "remove_issue_label",
+        "reopen_issue",
+        "reply_to_review_comment",
+        "update_issue_comment"
+      ]
+    }
+  ],
+  "failures": [],
+  "policy_sha256": "12cec12d13ada86b5468046fa8fdbc18ca9ba64f387bbaeff4fccd5e6da58593",
+  "policy_version": 8,
+  "preview_digest": "afaec0c83db5e0df64775153e31a2e0180877353e085dd39da7133ed767bb866",
+  "ready": true,
+  "row_count": 1,
+  "rows": [
+    {
+      "agent": "agent_0000000000000000",
+      "credential_id": "github_app:fixture-00",
+      "groups": [
+        {
+          "digest": "1b0fb441d397b9b93df118bc08be44421dae314d894d05b3c94d1d62e237dd52",
+          "effect": "change",
+          "id": "github.group.change",
+          "label": "Change"
+        },
+        {
+          "digest": "cf9159fb022a32fba92ac9d65e58adf4bbb9ad3aa08f67dc0d3bf0488ef50fd2",
+          "effect": "read",
+          "id": "github.group.read",
+          "label": "Read"
+        }
+      ],
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00",
+      "subject": "github_app:100"
+    }
+  ]
+}

@@ -233,6 +233,8 @@ async fn permissions_row_groups_grants_and_selects_latest_then_greatest_primary(
 const TOKEN_BOT: &str = "github_app:demo";
 const JOB_LOG: &str = "github.actions.job_log";
 
+use crate::switch_samples as samples;
+
 fn named_groups(n: u8, ids: &[&str]) -> GrantInput {
     let mut input = grant_input(n);
     input.rows[0].actions.clear();
@@ -260,6 +262,7 @@ async fn permissions_list_named_groups_only_when_all_their_exact_pairs_survive()
     assert_eq!(read.len(), 1);
     assert_eq!(read[0]["id"], ROW_ID);
     assert_eq!(read[0]["scope_label"], "Read, Change, Send");
+    samples::pin("permissions-migrated", &read[0]);
     let send = members(SEND);
     let (removed, still_allowed) = send.split_first().unwrap();
     let removal = revoke(
@@ -279,6 +282,7 @@ async fn permissions_list_named_groups_only_when_all_their_exact_pairs_survive()
         .join(", ");
     assert_eq!(partial[0]["id"], ROW_ID);
     assert_eq!(partial[0]["scope_label"], expected);
+    samples::pin("permissions-partly-removed", &partial[0]);
 
     let mut explicit = grant_input(3);
     explicit.rows[0].actions = vec![removed.clone()];
@@ -295,6 +299,8 @@ async fn permissions_list_named_groups_only_when_all_their_exact_pairs_survive()
     assert_eq!(complete[0]["scope_label"], "Read, Change, Send");
     assert_eq!(complete[0]["fleet"]["grant_id"], covering.id);
     assert_eq!(complete[1]["id"], SIBLING_ID);
+    samples::pin("permissions-second-covering-grant", &complete[0]);
+    samples::pin("permissions-v1-only", &complete[1]);
     assert_eq!(
         complete[1]["scope_label"],
         changes

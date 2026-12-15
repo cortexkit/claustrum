@@ -879,6 +879,12 @@ async fn cheap_checks_precede_failed_reads_and_no_fleet() {
                 .await
                 .unwrap();
             assert_eq!(reply.reason.as_deref(), Some(*code));
+            if current == FLEET {
+                crate::switch_samples::pin(
+                    &format!("guard-refused-{code}"),
+                    &serde_json::json!(reply),
+                );
+            }
         }
     }
     assert!(reports.sent().is_empty());

@@ -1,0 +1,1298 @@
+{
+  "byte_size": 1732,
+  "class": "permanent",
+  "code": "policy_not_representable",
+  "differences": [
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.cache.usage",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.caches.list",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.job.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.job_log",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.artifacts",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.attempt_jobs",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.jobs",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.runs.list",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflow.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflow.runs",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflows.list",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.check_runs",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.status",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.git.matching_refs",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.issue_events.list",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.issue_timeline.list",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pr.review_threads",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pull_request.commits",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pull_request.files",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pulls.open",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.repo.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.search.code",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.search.issues",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.workflow_file.get",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "node_repository",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.cache.usage",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "ae98c7772a32093280da626ffb4120f951b4f39f378a0c1c461f5eb7691a40d8",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.caches.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "13065a7c5d8aea17737f9ed5bbdb788cfd759c7f068ad6672c2df258b7816ea3",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.job.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0446da0447d271ebeb3fa46486e7c6315be38982b705ba0c27c17222279214eb",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.job_log",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "328aeab3a08d126b7e46ce23bda9a7af8972141bc2448801d07b17b9776be079",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.run.artifacts",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "60f1f5b197d9e302797b1b09c7640e1f548461a669944c293f4c44abd421b74d",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.run.attempt_jobs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "88b008adcf4e53c186b2b5d38db5b22c342a18431b104f433c4aa29e294fb4fd",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.run.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2278b33c9bc6992fc142d5bc7cacb5b506dc4c7a8dc5a747d212f57d5fffc865",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.run.jobs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "4c2e8175f850d1f4d8554c6fa03ce746e275af64e257c15c58fd2f628ffbb418",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.runs.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e20395438a78b6b31d3eda93e4bafde5a4234ed3a4f869faf02dbaaabe0153a8",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.workflow.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "da0bd90d0ecfd3be1c5aac023c6b602452167d03786383b76096b9a67d3b8048",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.workflow.runs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0772e222cb1e97e798262d67f2cae3e2f5fb451d64043e0f6cf1332daea6a263",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.actions.workflows.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e83c449212bd99ba2eef634702f04200fb3940b6b6dc10d2bf5f9602611dd31d",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.commit.check_runs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "ce310c7ef5212a8c72f74b8edde56e98794550b21ea99d4ee640669757539a07",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.commit.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "4842626096b55eff1115f3c43da9481510fae4104103b99753353358ed80f5fc",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.commit.status",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f85b127e510c90f22f165e3c99f1a91f13d5c0b50c3d1fea213cd31b5439526c",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.git.matching_refs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "376086e7cc96a7598c3109a64e5559e1f8e21b9f9f6cb3ca9a4f2b7c0f625f74",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.issue.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f1b5b722c455cee2c8a00420c04c6bbe34751fb3545ba470f3a6721d8293d0fb",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.issue_comment.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "73a4c1a36c444019eef6c72cc50d42bcda13c4a66d2ab599b4b931c849c8b033",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.issue_comments.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a60a0ae3433f43c6f571a5b52b6a6188314762d87eec0ec2ccb76a03046a1e78",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.issue_events.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a8b77bda44e72eceef1fd41c9d307187a1efb123365098ccefbbc658c00b1b24",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.issue_timeline.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "aeabe3beee7581ebae14e88f4c932bc9b8e36191840c4c57548ddaf17e39cbf2",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pr.review_threads",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "1c88524c99597f7654ad77eb0e0378a2dab2397225a377917e553015043e7152",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pull_request.commits",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "c7c3ff06ad85b15ce80afe3aab7f5debb800a98b14154435cd69a5838ea86fdf",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pull_request.files",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e8eac690e91fee9828a083d8decc9603f6f25617be42391f66eda42bc94eaa61",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pull_request.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f9a689fac08ffd8d35572d0fb25e86a0467b8187c956db1fb149b99e158f5592",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pull_request.queue_state.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "bf5568b025a63dfaa35b0d19ea5f826a23a49c15e87ac2566683adf0544ed304",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.pulls.open",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2f7be21e07cf51802411061a84dfaef2f9aa3315404edb05cede3e7041be6a8b",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.repo.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.review_thread.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "6555df34411aec2f718b532f8db77523216deda38ae4d0cfaade12b1733515df",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.search.code",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "44950814f3b1ae38bc02db6aa9f9f0b7a1b09b0a4841d3794841b7e2be5a90e2",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.search.issues",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2cbf0e03742c6c3162ab574e191fa1bdaeebd8d1c9099263ae48e520d64938d2",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.stack.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "b7fd807f02e8dbedead642c81a5decb5452e27c72011ce18c6fa728f938da43e",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.workflow_file.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0bfa07bba6b53c7c1ddd0fae8e5392e927a7b5514e282c55e8311d9725b44175",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "node_repository",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "48bfc6687dff5234746b4b658c45a46ed5cf21c091e63b130fc1511cacb063eb",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.cache.usage",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.caches.list",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.job.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.job_log",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.artifacts",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.attempt_jobs",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.run.jobs",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.runs.list",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflow.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflow.runs",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.actions.workflows.list",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.check_runs",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.commit.status",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.git.matching_refs",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.issue_events.list",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.issue_timeline.list",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pr.review_threads",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pull_request.commits",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pull_request.files",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.pulls.open",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.repo.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.search.code",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.search.issues",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "github.workflow_file.get",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
+      "kind": "node_repository",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.cache.usage",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "ae98c7772a32093280da626ffb4120f951b4f39f378a0c1c461f5eb7691a40d8",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.caches.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "13065a7c5d8aea17737f9ed5bbdb788cfd759c7f068ad6672c2df258b7816ea3",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.job.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0446da0447d271ebeb3fa46486e7c6315be38982b705ba0c27c17222279214eb",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.job_log",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "328aeab3a08d126b7e46ce23bda9a7af8972141bc2448801d07b17b9776be079",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.run.artifacts",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "60f1f5b197d9e302797b1b09c7640e1f548461a669944c293f4c44abd421b74d",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.run.attempt_jobs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "88b008adcf4e53c186b2b5d38db5b22c342a18431b104f433c4aa29e294fb4fd",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.run.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2278b33c9bc6992fc142d5bc7cacb5b506dc4c7a8dc5a747d212f57d5fffc865",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.run.jobs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "4c2e8175f850d1f4d8554c6fa03ce746e275af64e257c15c58fd2f628ffbb418",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.runs.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e20395438a78b6b31d3eda93e4bafde5a4234ed3a4f869faf02dbaaabe0153a8",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.workflow.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "da0bd90d0ecfd3be1c5aac023c6b602452167d03786383b76096b9a67d3b8048",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.workflow.runs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0772e222cb1e97e798262d67f2cae3e2f5fb451d64043e0f6cf1332daea6a263",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.actions.workflows.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e83c449212bd99ba2eef634702f04200fb3940b6b6dc10d2bf5f9602611dd31d",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.commit.check_runs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "ce310c7ef5212a8c72f74b8edde56e98794550b21ea99d4ee640669757539a07",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.commit.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "4842626096b55eff1115f3c43da9481510fae4104103b99753353358ed80f5fc",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.commit.status",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f85b127e510c90f22f165e3c99f1a91f13d5c0b50c3d1fea213cd31b5439526c",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.git.matching_refs",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "376086e7cc96a7598c3109a64e5559e1f8e21b9f9f6cb3ca9a4f2b7c0f625f74",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.issue.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f1b5b722c455cee2c8a00420c04c6bbe34751fb3545ba470f3a6721d8293d0fb",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.issue_comment.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "73a4c1a36c444019eef6c72cc50d42bcda13c4a66d2ab599b4b931c849c8b033",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.issue_comments.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a60a0ae3433f43c6f571a5b52b6a6188314762d87eec0ec2ccb76a03046a1e78",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.issue_events.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a8b77bda44e72eceef1fd41c9d307187a1efb123365098ccefbbc658c00b1b24",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.issue_timeline.list",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "aeabe3beee7581ebae14e88f4c932bc9b8e36191840c4c57548ddaf17e39cbf2",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pr.review_threads",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "1c88524c99597f7654ad77eb0e0378a2dab2397225a377917e553015043e7152",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pull_request.commits",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "c7c3ff06ad85b15ce80afe3aab7f5debb800a98b14154435cd69a5838ea86fdf",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pull_request.files",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "e8eac690e91fee9828a083d8decc9603f6f25617be42391f66eda42bc94eaa61",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pull_request.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "f9a689fac08ffd8d35572d0fb25e86a0467b8187c956db1fb149b99e158f5592",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pull_request.queue_state.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "bf5568b025a63dfaa35b0d19ea5f826a23a49c15e87ac2566683adf0544ed304",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.pulls.open",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2f7be21e07cf51802411061a84dfaef2f9aa3315404edb05cede3e7041be6a8b",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.repo.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.review_thread.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "6555df34411aec2f718b532f8db77523216deda38ae4d0cfaade12b1733515df",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.search.code",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "44950814f3b1ae38bc02db6aa9f9f0b7a1b09b0a4841d3794841b7e2be5a90e2",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.search.issues",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "2cbf0e03742c6c3162ab574e191fa1bdaeebd8d1c9099263ae48e520d64938d2",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.stack.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "b7fd807f02e8dbedead642c81a5decb5452e27c72011ce18c6fa728f938da43e",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.workflow_file.get",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "0bfa07bba6b53c7c1ddd0fae8e5392e927a7b5514e282c55e8311d9725b44175",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "node_repository",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "48bfc6687dff5234746b4b658c45a46ed5cf21c091e63b130fc1511cacb063eb",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.cache.usage",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.caches.list",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.job.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.job_log",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.run.artifacts",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.run.attempt_jobs",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.run.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.run.jobs",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.runs.list",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.workflow.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.workflow.runs",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.actions.workflows.list",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.commit.check_runs",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.commit.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.commit.status",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.git.matching_refs",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.issue_events.list",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.issue_timeline.list",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.pr.review_threads",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.pull_request.commits",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.pull_request.files",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.pulls.open",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.repo.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.search.code",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.search.issues",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "github.workflow_file.get",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
+      "kind": "node_repository",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.cache.usage",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "ae98c7772a32093280da626ffb4120f951b4f39f378a0c1c461f5eb7691a40d8",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.caches.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "13065a7c5d8aea17737f9ed5bbdb788cfd759c7f068ad6672c2df258b7816ea3",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.job.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "0446da0447d271ebeb3fa46486e7c6315be38982b705ba0c27c17222279214eb",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.job_log",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "328aeab3a08d126b7e46ce23bda9a7af8972141bc2448801d07b17b9776be079",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.run.artifacts",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "60f1f5b197d9e302797b1b09c7640e1f548461a669944c293f4c44abd421b74d",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.run.attempt_jobs",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "88b008adcf4e53c186b2b5d38db5b22c342a18431b104f433c4aa29e294fb4fd",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.run.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "2278b33c9bc6992fc142d5bc7cacb5b506dc4c7a8dc5a747d212f57d5fffc865",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.run.jobs",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "4c2e8175f850d1f4d8554c6fa03ce746e275af64e257c15c58fd2f628ffbb418",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.runs.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "e20395438a78b6b31d3eda93e4bafde5a4234ed3a4f869faf02dbaaabe0153a8",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.workflow.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "da0bd90d0ecfd3be1c5aac023c6b602452167d03786383b76096b9a67d3b8048",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.workflow.runs",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "0772e222cb1e97e798262d67f2cae3e2f5fb451d64043e0f6cf1332daea6a263",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.actions.workflows.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "e83c449212bd99ba2eef634702f04200fb3940b6b6dc10d2bf5f9602611dd31d",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.commit.check_runs",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "ce310c7ef5212a8c72f74b8edde56e98794550b21ea99d4ee640669757539a07",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.commit.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "4842626096b55eff1115f3c43da9481510fae4104103b99753353358ed80f5fc",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.commit.status",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "f85b127e510c90f22f165e3c99f1a91f13d5c0b50c3d1fea213cd31b5439526c",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.git.matching_refs",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "376086e7cc96a7598c3109a64e5559e1f8e21b9f9f6cb3ca9a4f2b7c0f625f74",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.issue.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "f1b5b722c455cee2c8a00420c04c6bbe34751fb3545ba470f3a6721d8293d0fb",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.issue_comment.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "73a4c1a36c444019eef6c72cc50d42bcda13c4a66d2ab599b4b931c849c8b033",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.issue_comments.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "a60a0ae3433f43c6f571a5b52b6a6188314762d87eec0ec2ccb76a03046a1e78",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.issue_events.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "a8b77bda44e72eceef1fd41c9d307187a1efb123365098ccefbbc658c00b1b24",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.issue_timeline.list",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "aeabe3beee7581ebae14e88f4c932bc9b8e36191840c4c57548ddaf17e39cbf2",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pr.review_threads",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "1c88524c99597f7654ad77eb0e0378a2dab2397225a377917e553015043e7152",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pull_request.commits",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "c7c3ff06ad85b15ce80afe3aab7f5debb800a98b14154435cd69a5838ea86fdf",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pull_request.files",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "e8eac690e91fee9828a083d8decc9603f6f25617be42391f66eda42bc94eaa61",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pull_request.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "f9a689fac08ffd8d35572d0fb25e86a0467b8187c956db1fb149b99e158f5592",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pull_request.queue_state.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "bf5568b025a63dfaa35b0d19ea5f826a23a49c15e87ac2566683adf0544ed304",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.pulls.open",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "2f7be21e07cf51802411061a84dfaef2f9aa3315404edb05cede3e7041be6a8b",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.repo.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.review_thread.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "6555df34411aec2f718b532f8db77523216deda38ae4d0cfaade12b1733515df",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.search.code",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "44950814f3b1ae38bc02db6aa9f9f0b7a1b09b0a4841d3794841b7e2be5a90e2",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.search.issues",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "2cbf0e03742c6c3162ab574e191fa1bdaeebd8d1c9099263ae48e520d64938d2",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.stack.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "b7fd807f02e8dbedead642c81a5decb5452e27c72011ce18c6fa728f938da43e",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.workflow_file.get",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "0bfa07bba6b53c7c1ddd0fae8e5392e927a7b5514e282c55e8311d9725b44175",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "node_repository",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "48bfc6687dff5234746b4b658c45a46ed5cf21c091e63b130fc1511cacb063eb",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    }
+  ],
+  "excluded_groups": [
+    {
+      "group": {
+        "digest": "cf9159fb022a32fba92ac9d65e58adf4bbb9ad3aa08f67dc0d3bf0488ef50fd2",
+        "effect": "read",
+        "id": "github.group.read",
+        "label": "Read"
+      },
+      "kinds": [
+        "github.pull_request.review_comments"
+      ]
+    }
+  ],
+  "failures": [
+    {
+      "kind": "difference"
+    }
+  ],
+  "policy_sha256": "d85aefd78686eba003c50db6da79c8fd80513afeec9192cc3288a2ab247b9e27",
+  "policy_version": 8,
+  "preview_digest": "50ef9318c298e4c70364d5db38145bda6efae0e00fbc9e7ec54f914d6ca8cab9",
+  "ready": false,
+  "reason": {
+    "kind": "difference"
+  },
+  "row_count": 3,
+  "rows": [
+    {
+      "agent": "agent_0000000000000000",
+      "credential_id": "github_app:fixture-00",
+      "groups": [
+        {
+          "digest": "1b0fb441d397b9b93df118bc08be44421dae314d894d05b3c94d1d62e237dd52",
+          "effect": "change",
+          "id": "github.group.change",
+          "label": "Change"
+        },
+        {
+          "digest": "aedca84995c6cc938d6b16b6bc73736219ed8662e0cdf860a9fb2ec3a08cdb21",
+          "effect": "send",
+          "id": "github.group.send",
+          "label": "Send"
+        }
+      ],
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00",
+      "subject": "github_app:100"
+    },
+    {
+      "agent": "agent_0000000000000000",
+      "credential_id": "github_app:fixture-00",
+      "groups": [
+        {
+          "digest": "1b0fb441d397b9b93df118bc08be44421dae314d894d05b3c94d1d62e237dd52",
+          "effect": "change",
+          "id": "github.group.change",
+          "label": "Change"
+        },
+        {
+          "digest": "aedca84995c6cc938d6b16b6bc73736219ed8662e0cdf860a9fb2ec3a08cdb21",
+          "effect": "send",
+          "id": "github.group.send",
+          "label": "Send"
+        }
+      ],
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01",
+      "subject": "github_app:100"
+    },
+    {
+      "agent": "agent_0000000000000001",
+      "credential_id": "github_app:fixture-01",
+      "groups": [
+        {
+          "digest": "1b0fb441d397b9b93df118bc08be44421dae314d894d05b3c94d1d62e237dd52",
+          "effect": "change",
+          "id": "github.group.change",
+          "label": "Change"
+        },
+        {
+          "digest": "aedca84995c6cc938d6b16b6bc73736219ed8662e0cdf860a9fb2ec3a08cdb21",
+          "effect": "send",
+          "id": "github.group.send",
+          "label": "Send"
+        }
+      ],
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00",
+      "subject": "github_app:101"
+    }
+  ]
+}

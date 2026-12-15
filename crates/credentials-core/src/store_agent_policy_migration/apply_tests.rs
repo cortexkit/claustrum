@@ -45,6 +45,21 @@ impl Reports {
     }
 }
 
+fn pin_status(store: &EncryptedStore, tag: &str) {
+    let mut status = serde_json::to_value(store.migration_status(NOW as i64).unwrap()).unwrap();
+    // Both the id and the record digests derived from it vary with the minted batch.
+    status["grant_id"] = json!("0".repeat(32));
+    for (i, other) in status["other_digests"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        other["digest"] = json!(format!("{:064x}", i + 1));
+    }
+    samples::pin(tag, &status);
+}
+
 fn signing_key() -> SigningKey {
     SigningKey::from_bytes((&[9; 32]).into()).unwrap()
 }
@@ -224,6 +239,7 @@ async fn bot_grants_generation_is_current_after_each_writer_commit() {
         ResultState::Applied
     );
     stored(1, Some(&policy.bindings));
+    pin_status(&store, "status-switched");
 
     let bot = &policy.bindings[0];
     let other = &policy.bindings[1..];
@@ -905,8 +921,14 @@ async fn migration_cancel_and_apply_follow_writer_commit_order() {
                 .await;
             drop(inside_writer);
             assert_eq!(answer.unwrap().state, ResultState::Applied);
-            let cancelled = cancel.join().unwrap();
-            assert_eq!(cancelled.unwrap_err().wire_code(), Some("already_switched"));
+            let error = cancel.join().unwrap().unwrap_err();
+            assert_eq!(error.wire_code(), Some("already_switched"));
+            pin_refusal(&error);
+            let error = store
+                .derive_agent_policy_admin(9, &BTreeMap::new(), None)
+                .unwrap_err();
+            assert_eq!(error.wire_code(), Some("grants_mode"));
+            pin_refusal(&error);
             assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 0));
         } else {
             let answer = guard
@@ -1023,6 +1045,7 @@ async fn migration_checks_prioritize_card_payload_policy_bot_and_pause() {
         drop(store);
         let store = reopen_migration_store(&dir, 87);
         held_for(&store, &key, expected);
+        pin_status(&store, &format!("status-held-{expected}"));
         assert_eq!(
             state(&store),
             (
@@ -1073,6 +1096,9 @@ async fn migration_status_preserves_each_digest_reason_in_both_orders_across_res
                 "received, held: paused"
             })
         );
+        if drifted_first {
+            pin_status(&store, "status-answered-awaiting-record");
+        }
         deliver(&guard, &store, cases[1], &reports).await;
         let check = |store: &EncryptedStore| {
             let status = store.migration_status(NOW as i64).unwrap();
@@ -1090,6 +1116,9 @@ async fn migration_status_preserves_each_digest_reason_in_both_orders_across_res
             );
         };
         check(&store);
+        if drifted_first {
+            pin_status(&store, "status-held-record_bytes");
+        }
         drop(store);
         check(&reopen_migration_store(&dir, 89));
     }
@@ -1110,6 +1139,7 @@ async fn migration_status_shows_current_guard_reason_before_and_after_the_card_a
             .unwrap()
     };
     assert_eq!(delivery_state(), "not received");
+    pin_status(&store, "status-frozen-no-card");
     guard
         .deliver(
             &store,
@@ -1121,6 +1151,7 @@ async fn migration_status_shows_current_guard_reason_before_and_after_the_card_a
         .await
         .unwrap();
     assert_eq!(delivery_state(), "received, held: keybook_unavailable");
+    pin_status(&store, "status-held-keybook_unavailable");
     store
         .with_raw_conn(|conn| {
             conn.execute(

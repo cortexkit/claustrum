@@ -1,0 +1,21 @@
+{
+  "byte_size": null,
+  "class": "permanent",
+  "code": "policy_not_representable",
+  "differences": [],
+  "excluded_groups": [],
+  "failures": [
+    {
+      "kind": "rows_zero"
+    }
+  ],
+  "policy_sha256": "e1780af1954e22371c043cd6b177ae43ae990d5ce50361385b38a4f3ee5bf87f",
+  "policy_version": 8,
+  "preview_digest": null,
+  "ready": false,
+  "reason": {
+    "kind": "rows_zero"
+  },
+  "row_count": 0,
+  "rows": []
+}

@@ -28,6 +28,7 @@ mod broker_action_request_tests;
 mod installation_repositories_tests;
 #[path = "../tests/support/policy_token_mode_samples.rs"]
 mod policy_token_mode_samples;
+use crate::switch_samples;
 
 const APP: &str = "github_app:plex-alfonso";
 const INSTALLATIONS: &[u8] =
@@ -762,6 +763,68 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
+    let (mut rig, _, _) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let fleet = FleetGrantFixture::new(&rig);
+    let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        active,
+        json!({"mode":"policy", "generation":null, "bindings":null})
+    );
+    switch_samples::pin("bot-grants-active-policy", &crate::wrap_result(active));
+
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
+        .await;
+    let initial = rig.notice(1, 41, 1).await;
+    let pin_notice = |tag, mut notice: Value, seq, generation| {
+        assert_eq!(
+            notice,
+            json!({"mode":"grants", "generation":generation,
+            "kind":"changed", "epoch":initial["epoch"], "seq":seq})
+        );
+        notice["epoch"] = json!("0".repeat(32));
+        switch_samples::pin(tag, &notice);
+    };
+
+    let start = rig
+        .store
+        .start_policy_migration(true, Some(GRANT_MACHINE), || 10)
+        .unwrap();
+    let filing = rig
+        .store
+        .claim_migration_filing(&start.grant_id, || 11)
+        .unwrap()
+        .unwrap();
+    let signed =
+        fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
+    fleet.deliver(&rig, &signed).await;
+    pin_notice("bot-grants-watch-switch", rig.notice(1, 41, 2).await, 2, 1);
+    let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        active,
+        json!({"mode":"grants", "generation":1, "bindings":[
+            {"service":"github", "agent":"agent_example_a", "identity":APP, "resources":["org/r"]}
+        ]})
+    );
+    switch_samples::pin("bot-grants-active-grants", &crate::wrap_result(active));
+
+    fleet.allow_repo(&rig, "11", "org/s", None).await;
+    pin_notice("bot-grants-watch-use", rig.notice(1, 41, 3).await, 3, 2);
+    let revoke = fixtures::device_revoke(
+        "12".repeat(16),
+        GRANT_FLEET,
+        "11".repeat(16),
+        20,
+        &fleet.key,
+    );
+    fleet.deliver(&rig, &revoke).await;
+    pin_notice("bot-grants-watch-revoke", rig.notice(1, 41, 4).await, 4, 3);
+}
+
+#[tokio::test(start_paused = true)]
 async fn bot_grants_watch_wakes_at_expiry_only_noticing_loss_of_last_cover() {
     let mut rig = Rig::new();
     rig.store.create(APP, &app_record(None)).unwrap();
@@ -989,10 +1052,12 @@ async fn policy_token_grants_preserves_common_check_order() {
         rig.call("aft", OP_POLICY_TOKEN, unsupported).await,
         grants_refusal("action_digest_unsupported", "permanent")
     );
+    let why = rig.call("aft", OP_POLICY_TOKEN, once).await;
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, once).await,
+        why,
         grants_refusal("once_approval_unavailable", "permanent")
     );
+    switch_samples::pin("policy-token-once-refused", &crate::wrap_result(why));
 
     use_remote_home(&rig);
     rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");

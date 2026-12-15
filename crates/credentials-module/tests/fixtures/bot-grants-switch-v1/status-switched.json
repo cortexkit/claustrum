@@ -1,0 +1,11 @@
+{
+  "card_state": "answered",
+  "delivery_state": "received, applied",
+  "filing": "pending",
+  "grant_id": "00000000000000000000000000000000",
+  "other_digests": [],
+  "phase": "switched",
+  "policy_sha256": "1555ab9e73a7e82bc2434167ae1102611003400ac3d0da351a81624833188849",
+  "policy_version": 8,
+  "withdrawals": []
+}

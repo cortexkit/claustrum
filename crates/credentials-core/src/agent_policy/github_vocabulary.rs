@@ -17,6 +17,16 @@ use super::{
 mod presentation;
 
 const RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
+static RELEASE_RULES: LazyLock<Option<RuleSet>> =
+    LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
+
+pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
+    RELEASE_RULES
+        .as_ref()?
+        .kinds
+        .iter()
+        .find(|rule| rule.kind == kind)
+}
 
 type DisplayEntry = (&'static str, &'static str, Effect);
 type PreReads = &'static [(&'static str, &'static [&'static str])];
@@ -92,9 +102,7 @@ impl Default for CarriedGithubVocabulary {
 
 impl CarriedGithubVocabulary {
     pub(crate) fn new(versions: &[Version<'_>]) -> Self {
-        static RULES: LazyLock<Option<RuleSet>> =
-            LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
-        let actions = RULES
+        let actions = RELEASE_RULES
             .iter()
             .flat_map(|rules| {
                 versions

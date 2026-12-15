@@ -555,7 +555,7 @@ async fn policy_token_grants_ignores_policy_version() {
         (params(), grants_refusal("action_required", "permanent")),
         (
             params_with_action(),
-            grants_refusal("store_error", "transient"),
+            grants_refusal("grant_not_in_effect", "permanent"),
         ),
     ] {
         request.as_object_mut().unwrap().remove("policy_version");
@@ -568,6 +568,117 @@ async fn policy_token_grants_ignores_policy_version() {
     }
     assert!(first_uses(&rig).is_empty());
     github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_app_permission() {
+    use credentials_core::{
+        agent_policy::policy_sha256,
+        fleet_record_guard::{FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState},
+        store::fleet_records::{DeviceObservation, DeviceSnapshot},
+        test_support::fleet_records as fixtures,
+    };
+    use p256::ecdsa::SigningKey;
+
+    struct IgnoreReports;
+    impl ReportSink for IgnoreReports {
+        fn enqueue(&self, _: credentials_core::fleet_record_guard::FleetReport) {}
+    }
+
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MACHINE: &str = "deadbeef100000000000000000000000";
+    let mut rig = Rig::new();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    rig.store.fleet_name_current(FLEET).unwrap();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    grant(&rig, "aft", APP, GrantOperation::PolicyToken);
+    rig.sql(&format!(
+        "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
+         github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"
+    ));
+
+    let device = "00000000000000000000000000000001";
+    let key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = key.verifying_key().to_encoded_point(false);
+    Connection::open(&rig.path).unwrap().execute(
+        "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
+         VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
+        rusqlite::params![device, public.as_bytes()],
+    ).unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let keys = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![DeviceObservation {
+                device_fingerprint: device.into(),
+                pairing_id: "fixture-pairing".into(),
+                approval_key_fingerprint: policy_sha256(public.as_bytes()),
+                fleet_records: true,
+                fleet_since_ms: 1,
+            }],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: 20,
+    }
+    .reconcile(&rig.store, &guard)
+    .unwrap();
+    let mut input = fixtures::grant_input("01".repeat(16), MACHINE);
+    input.rows[0]
+        .actions
+        .push(fixtures::action("comment", "v1"));
+    let mut sibling = input.rows[0].clone();
+    for (row, repo) in [(&mut input.rows[0], "org/r"), (&mut sibling, "org/s")] {
+        let resource = row.resource.as_mut().unwrap();
+        resource.key = format!("github:{repo}");
+        resource.label = repo.into();
+    }
+    input.rows.push(sibling);
+    let (_, bytes) = fixtures::device_grant(input, FLEET, 10, 100, &key);
+    let answer = guard
+        .deliver(
+            &rig.store,
+            &bytes,
+            || 20,
+            std::future::ready(Some(keys)),
+            &IgnoreReports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer.state, ResultState::Applied, "{answer:?}");
+
+    let github = Arc::new(Github::default());
+    *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
+    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+    let mut request = params_with_action();
+    request["resource"] = json!("Org/R");
+    request.as_object_mut().unwrap().remove("policy_version");
+    rig.sql(&format!(
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES ('{FLEET}', 1)"
+    ));
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+        grants_refusal("grant_paused", "transient")
+    );
+    github.counts(0, 0);
+    rig.store.fleet_records_caught_up(FLEET, 21).unwrap();
+
+    github.exchange_faults.lock().unwrap().push_back((
+        422,
+        json!({"message":"Permission is not granted to the GitHub App"}),
+    ));
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request).await,
+        grants_refusal("policy_token_scope_unavailable", "permanent")
+    );
+    github.counts(1, 1);
+    assert_eq!(
+        github.posts.lock().unwrap()[0],
+        json!({
+            "repositories":["r"],"permissions":{"issues":"write","pull_requests":"write"}
+        })
+    );
+    assert!(first_uses(&rig).is_empty());
 }
 
 #[tokio::test]

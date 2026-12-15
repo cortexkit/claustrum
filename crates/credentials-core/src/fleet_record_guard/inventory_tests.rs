@@ -1,5 +1,9 @@
 use super::*;
-use crate::store::fleet_records::{LocalRevokeSubmission, PendingLocalRevoke};
+use crate::store::{
+    fleet_records::{LocalRevokeSubmission, PendingLocalRevoke},
+    AuthorizationMode, GrantOperation, PolicyTokenDecision, PolicyTokenError, PolicyTokenFailure,
+    PolicyTokenPlan, PolicyTokenRequest, SelectorKind,
+};
 use serde_json::json;
 
 const ROW_KEY: &str =
@@ -224,6 +228,205 @@ async fn permissions_row_groups_grants_and_selects_latest_then_greatest_primary(
     let mut row = applied_row(&winner, 30, None);
     row["scope_label"] = json!("Read an Actions job, Read an Actions job log");
     assert_eq!(f.list(None, 30), [row]);
+}
+
+const TOKEN_BOT: &str = "github_app:demo";
+const JOB_LOG: &str = "github.actions.job_log";
+
+fn token_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.store.set_authorization_mode_for_test("grants").unwrap();
+    admit_token_bot(&f, TOKEN_BOT);
+    f
+}
+
+fn admit_token_bot(f: &Fixture, identity: &str) {
+    use crate::audit::{AuditCtx, AuditOp};
+
+    f.store
+        .create_read_grant_audited(
+            "reserved",
+            "aft",
+            SelectorKind::Exact,
+            identity,
+            GrantOperation::PolicyToken,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+}
+
+fn token_request(kind: &str, action: &Action, resource: &str) -> PolicyTokenRequest {
+    serde_json::from_value(json!({
+        "identity": TOKEN_BOT, "service": "github", "kind": kind, "resource": resource,
+        "action": action.id, "action_digest": action.definition_digest
+    }))
+    .unwrap()
+}
+
+fn token_plan(
+    f: &Fixture,
+    request: &PolicyTokenRequest,
+    now: i64,
+) -> PolicyTokenDecision<PolicyTokenPlan> {
+    f.store.prepare_policy_token("aft", Some(request), || now)
+}
+
+fn assert_token_allowed(f: &Fixture, request: &PolicyTokenRequest, now: i64) -> PolicyTokenPlan {
+    let (plan, mode) = token_plan(f, request, now).expect("matching grant must authorize prepare");
+    assert_eq!(mode, AuthorizationMode::Grants);
+    plan
+}
+
+fn assert_token_refused(
+    f: &Fixture,
+    request: &PolicyTokenRequest,
+    now: i64,
+    error: PolicyTokenError,
+) {
+    assert_eq!(
+        token_plan(f, request, now).err(),
+        Some(PolicyTokenFailure {
+            error,
+            mode: Some(AuthorizationMode::Grants),
+        }),
+        "request for {} on {} using {}",
+        request.kind,
+        request.resource,
+        request.identity
+    );
+}
+
+#[tokio::test]
+async fn policy_token_grants_match_the_bot_record_holder_action_and_repository() {
+    use PolicyTokenError::GrantNotInEffect;
+
+    let f = token_fixture();
+    let key = f.accept(grant_input(1), 20).await;
+    let before = f.store.fleet_held_record(&key).unwrap();
+    let mut request = token_request(JOB_LOG, &action(JOB_LOG, "v1"), "Example-Org/DEMO");
+    for version in [None, Some(99)] {
+        request.policy_version = version;
+        let plan = assert_token_allowed(&f, &request, 21);
+        assert_eq!(plan.repositories, ["Example-Org/DEMO"]);
+        assert_eq!(plan.permissions, [("actions".into(), "read".into())].into());
+        assert_eq!(plan.approval_leg, None);
+    }
+    let mismatch = token_request(JOB_LOG, &action(JOB_LOG, "v1.1"), &request.resource);
+    assert_token_refused(&f, &mismatch, 21, GrantNotInEffect);
+    let other_action = token_request(
+        "add_issue_comment",
+        &action("comment", "v1"),
+        &request.resource,
+    );
+    assert_token_refused(&f, &other_action, 21, GrantNotInEffect);
+    let other_repo = token_request(JOB_LOG, &action(JOB_LOG, "v1"), "example-org/other");
+    assert_token_refused(&f, &other_repo, 21, GrantNotInEffect);
+
+    // The caller may request either bot, but only the original bot has a fleet grant.
+    app(&f.store, "other", "20419", Some("agent_other"));
+    admit_token_bot(&f, "github_app:other");
+    request.identity = "github_app:other".into();
+    assert_token_refused(&f, &request, 21, GrantNotInEffect);
+    request.identity = TOKEN_BOT.into();
+
+    fleet(&f.store, FLEET_B);
+    assert_token_refused(&f, &request, 21, GrantNotInEffect);
+    fleet(&f.store, FLEET);
+
+    app(&f.store, "demo", "20418", Some("agent_changed"));
+    assert_token_refused(&f, &request, 21, GrantNotInEffect);
+    app(&f.store, "demo", "20418", None);
+    assert_token_refused(&f, &request, 21, GrantNotInEffect);
+    assert_eq!(f.store.fleet_held_record(&key).unwrap(), before);
+}
+
+#[tokio::test]
+async fn policy_token_grants_consider_non_primary_and_surviving_grants() {
+    use PolicyTokenError::GrantNotInEffect;
+
+    let f = token_fixture();
+    let comment = action("comment", "v1");
+    let mut older = grant_input(1);
+    older.rows[0].actions.push(comment.clone());
+    let older = f.accept(older, 20).await;
+    let mut newer = grant_input(2);
+    newer.rows[0].actions = vec![comment.clone()];
+    f.accept(newer, 21).await;
+    let log_request = token_request(JOB_LOG, &action(JOB_LOG, "v1"), "example-org/demo");
+    let comment_request = token_request("add_issue_comment", &comment, "example-org/demo");
+    assert_token_allowed(&f, &log_request, 22);
+    assert_token_allowed(&f, &comment_request, 22);
+    assert_eq!(
+        f.deliver(&revoke(3, 23, vec![cancel(2)]), None, 23).await,
+        applied()
+    );
+    assert_token_allowed(&f, &comment_request, 23);
+
+    let mut replacement = grant_input(4);
+    replacement.rows[0].actions = vec![comment];
+    replacement.replaces.push(older.id);
+    replacement.expires_at_ms = Some(60);
+    f.accept(replacement, 30).await;
+    assert_token_refused(&f, &log_request, 30, GrantNotInEffect);
+    assert_token_allowed(&f, &comment_request, 59);
+    assert_token_refused(&f, &comment_request, 60, GrantNotInEffect);
+}
+
+#[tokio::test]
+async fn policy_token_grants_pause_only_refuses_an_otherwise_allowed_request() {
+    use PolicyTokenError::{GrantNotInEffect, GrantPaused};
+
+    let f = token_fixture();
+    let mut input = grant_input(1);
+    sibling_of(&mut input);
+    let mut third = input.rows[0].clone();
+    let resource = third.resource.as_mut().unwrap();
+    resource.key = "github:example-org/revoked".into();
+    resource.label = "example-org/revoked".into();
+    input.rows.push(third);
+    let grant = f.accept(input, 20).await;
+    let job_log = action(JOB_LOG, "v1");
+    let matching = token_request(JOB_LOG, &job_log, "example-org/demo");
+    let local = token_request(JOB_LOG, &job_log, "example-org/sibling");
+    let signed = token_request(JOB_LOG, &job_log, "example-org/revoked");
+    for request in [&matching, &local, &signed] {
+        assert_token_allowed(&f, request, 21);
+    }
+
+    f.intent_db()
+        .execute(
+            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+            [FLEET],
+        )
+        .unwrap();
+    assert_token_refused(&f, &matching, 22, GrantPaused);
+    let missing = token_request(JOB_LOG, &job_log, "example-org/missing");
+    assert_token_refused(&f, &missing, 22, GrantNotInEffect);
+    assert_eq!(
+        f.revoke_here(SIBLING_ID, Some(MACHINE), 23),
+        json!({"outcome":"revoked"})
+    );
+    assert_token_refused(&f, &local, 23, GrantNotInEffect);
+    let signed_revoke = revoke(
+        2,
+        24,
+        vec![Cancel::Grant {
+            grant_id: grant.id,
+            row_key: Some(
+                "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/revoked"
+                    .into(),
+            ),
+            action_id: None,
+        }],
+    );
+    assert_eq!(f.deliver(&signed_revoke, None, 24).await, applied());
+    assert_token_refused(&f, &signed, 24, GrantNotInEffect);
+    assert_token_refused(&f, &matching, 24, GrantPaused);
+    f.store.fleet_records_caught_up(FLEET, 42).unwrap();
+    assert_token_allowed(&f, &matching, 25);
+    for request in [&local, &signed] {
+        assert_token_refused(&f, request, 25, GrantNotInEffect);
+    }
 }
 
 #[tokio::test]

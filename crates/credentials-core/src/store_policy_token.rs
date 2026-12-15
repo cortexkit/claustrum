@@ -1,4 +1,4 @@
-//! Local authorization and release checks for policy-narrowed GitHub App tokens.
+//! Local authorization and release checks for narrowed GitHub App tokens.
 
 use std::{
     collections::BTreeMap,
@@ -11,13 +11,14 @@ use serde_json::Value;
 
 use crate::{
     agent_policy::{
-        github_vocabulary::DEFAULT_GITHUB_VOCABULARY, AgentPolicy, Approval, Binding, Class,
-        Identity, Kind,
+        github_vocabulary::{release_kind, DEFAULT_GITHUB_VOCABULARY},
+        AgentPolicy, Approval, Binding, Class, Identity, Kind,
     },
     audit::{AuditOp, AuditRecord},
     broker_action::{valid_ulid, BrokerActionLeg},
     envelope::EnvelopeError,
     federation::is_lower_hex_sha256,
+    fleet_record_guard::fleet_inventory_for,
     oauth::OAuthCredential,
     record::RecordState,
 };
@@ -26,6 +27,7 @@ use super::{
     agent_policy::{agent_policy_fleet_conn, AgentPolicyFleet, AgentPolicySummary},
     append_audit_tx,
     audit_store::record_scoped_first_use_tx,
+    fleet_records::FleetRecordTransaction,
     sha256_hex_of_bytes,
     store_agent_secrets::secret_home_role_conn,
     EncryptedStore, GrantOperation, SecretHomeRole, StoreOpError,
@@ -125,6 +127,8 @@ pub enum PolicyTokenError {
     ActionDigestUnsupported,
     OnceApprovalUnavailable,
     ActionRequired,
+    GrantNotInEffect,
+    GrantPaused,
     VersionNotActive,
     ApprovalRequired,
     ApprovalInvalid,
@@ -255,14 +259,7 @@ impl EncryptedStore {
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
                 let result = with_authorization_mode(&tx, &mut mode, |mode| {
-                    prepare(
-                        &tx,
-                        mode,
-                        &self.policy_token_memo,
-                        module_id,
-                        request,
-                        clock,
-                    )
+                    prepare(&tx, mode, self, module_id, request, clock)
                 })?;
                 tx.commit()?;
                 Ok(result)
@@ -511,7 +508,7 @@ fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
             Some("comment".into()),
             Some(digest),
             false,
-            PolicyTokenError::StoreError,
+            PolicyTokenError::GrantNotInEffect,
         ),
     ] {
         request.action = action;
@@ -630,9 +627,9 @@ fn read_granted_installation(
 }
 
 fn prepare(
-    conn: &Connection,
+    conn: &Transaction<'_>,
     mode: AuthorizationMode,
-    memo: &ParsedPolicyMemo,
+    store: &EncryptedStore,
     module_id: &str,
     request: Option<&PolicyTokenRequest>,
     clock: impl FnOnce() -> i64,
@@ -658,15 +655,12 @@ fn prepare(
         if proof.is_some() {
             return Ok(Err(Error::OnceApprovalUnavailable));
         }
-        if request.action.is_none() {
-            return Ok(Err(Error::ActionRequired));
-        }
-        // A supported action alone cannot authorize a mint; an in-effect fleet grant is also required.
-        return Ok(Err(Error::StoreError));
+        return prepare_grants(conn, store, request, clock);
     }
     let Some(policy_version) = request.policy_version else {
         return Ok(Err(Error::VersionNotActive));
     };
+    let memo = &store.policy_token_memo;
     let fleet = agent_policy_fleet_conn(conn)?;
     let active = fleet.ready.clone();
     let active_version = active.as_ref().map(|policy| policy.version);
@@ -718,6 +712,68 @@ fn prepare(
         repositories: scope.repositories,
         permissions: scope.permissions,
         approval_leg,
+    }))
+}
+
+fn prepare_grants(
+    tx: &Transaction<'_>,
+    store: &EncryptedStore,
+    request: &PolicyTokenRequest,
+    clock: impl FnOnce() -> i64,
+) -> rusqlite::Result<Result<PolicyTokenPlan, PolicyTokenError>> {
+    use PolicyTokenError as Error;
+    let (Some(Value::String(action)), Some(Value::String(digest))) =
+        (&request.action, &request.action_digest)
+    else {
+        return Ok(Err(Error::ActionRequired));
+    };
+    let bot: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT github_app_id, github_app_agent FROM credentials WHERE credential_id = ?1",
+            [&request.identity],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(app_id), Some(holder))) = bot else {
+        return Ok(Err(Error::GrantNotInEffect));
+    };
+    let resource = request.resource.to_ascii_lowercase();
+    let row_key = format!("agent:{holder}|bot:github_app:{app_id}|repository:github:{resource}");
+    let records = FleetRecordTransaction::for_read(tx, store);
+    let fleet = records.current_fleet()?;
+    let now = u64::try_from(clock()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let matches = fleet_inventory_for(&records, &fleet, now)?
+        .iter()
+        .any(|pair| {
+            pair.row.row_key == row_key
+                && pair
+                    .row
+                    .actions
+                    .iter()
+                    .any(|stored| &stored.id == action && &stored.definition_digest == digest)
+        });
+    if !matches {
+        return Ok(Err(Error::GrantNotInEffect));
+    }
+    // Pause is transient only when the same grant would otherwise authorize this request.
+    if records.fleet_is_paused(&fleet)? {
+        return Ok(Err(Error::GrantPaused));
+    }
+    let Some(permissions) = release_kind(&request.kind)
+        .and_then(kind_permissions)
+        .filter(|permissions| !permissions.is_empty())
+    else {
+        return Ok(Err(Error::ScopeUnavailable));
+    };
+    let record = match read_record(tx, &request.identity)? {
+        Ok(record) => record,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(Ok(PolicyTokenPlan {
+        record,
+        repositories: vec![request.resource.clone()],
+        permissions: permissions.clone(),
+        approval_leg: None,
     }))
 }
 

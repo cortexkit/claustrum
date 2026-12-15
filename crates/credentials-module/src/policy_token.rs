@@ -113,6 +113,8 @@ impl From<PolicyTokenError> for Refusal {
             ActionDigestUnsupported => Self::permanent("action_digest_unsupported"),
             OnceApprovalUnavailable => Self::permanent("once_approval_unavailable"),
             ActionRequired => Self::permanent("action_required"),
+            GrantNotInEffect => Self::permanent("grant_not_in_effect"),
+            GrantPaused => Self::transient("grant_paused"),
             VersionNotActive => Self::permanent("policy_version_not_active"),
             ApprovalRequired => Self::permanent("approval_required"),
             ApprovalInvalid => Self::permanent("approval_invalid"),

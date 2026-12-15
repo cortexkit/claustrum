@@ -22,11 +22,19 @@ pub fn fleet_inventory(
     now: u64,
 ) -> rusqlite::Result<Vec<FleetInventoryPair>> {
     let fleet = tx.current_fleet()?;
+    fleet_inventory_for(tx, &fleet, now)
+}
+
+pub(crate) fn fleet_inventory_for(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    now: u64,
+) -> rusqlite::Result<Vec<FleetInventoryPair>> {
     if fleet.is_empty() {
         return Ok(Vec::new());
     }
-    let grants = tx.accepted_grants(&fleet)?;
-    let survivors = effect::surviving_actions(tx, &fleet, &grants, now)?;
+    let grants = tx.accepted_grants(fleet)?;
+    let survivors = effect::surviving_actions(tx, fleet, &grants, now)?;
     let replacements = effect::replacements(&grants);
     let vocabulary = &DEFAULT_GITHUB_VOCABULARY;
     let mut actions = EffectiveSet::default();
@@ -39,7 +47,7 @@ pub fn fleet_inventory(
         }
         effect::collect_grant_actions(tx, vocabulary, now, grant, &survivors, &mut actions)?;
     }
-    effect::subtract_local_removals(tx, &fleet, &mut actions)?;
+    effect::subtract_local_removals(tx, fleet, &mut actions)?;
 
     let mut pairs = Vec::new();
     for grant in grants {

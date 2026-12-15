@@ -3859,9 +3859,10 @@ compact UTF-8 JSON with the present keys in bytewise order: `connect_ref`,
 or escapes are needed. Neither deposit operation can open the other's envelope.
 The plaintext is a JSON object mapping field names to strings. For a multi-field
 provider, the names and validation are those of `key.create`. A single-field
-provider takes only `{"key":"…"}`. The vault refuses a blank key (including one
-that becomes empty when trimmed) and runs local checks only, not a network
-probe; it stores the UTF-8 key bytes without trimming them.
+provider takes only `{"key":"…"}`. The phone can seal the key as pasted; the vault
+trims surrounding whitespace before storing it, just as `key.create` does. The
+vault refuses a blank key (including one that becomes empty when trimmed) and
+runs local checks only, not a network probe.
 
 | Step | Check | Refusal or outcome |
 |---|---|---|

@@ -385,7 +385,7 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
     let release = rig.route(channel, "secret.use", use_params.clone()).await;
     let mut released = result(&release);
     assert_eq!(released["location"], "authorization_bearer");
-    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    assert!(sc_unb64(released["key_b64url"].as_str().unwrap()) == STATIC_KEY.trim().as_bytes());
     assert_eq!(
         conn.query_row(
             "SELECT count(*) FROM audit_log WHERE op='token_key_mint'",
@@ -530,7 +530,7 @@ async fn release_shared_flow_sample(rig: &Rig, ask: &Value) -> Value {
         .await;
     let mut reply = result(&frame);
     assert_eq!(reply["status"], "released");
-    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.as_bytes());
+    assert!(sc_unb64(reply["key_b64url"].as_str().unwrap()) == STATIC_KEY.trim().as_bytes());
     reply["key_b64url"] = json!("<key_b64url>");
     json!({"params":params,"result":reply})
 }
@@ -660,6 +660,13 @@ async fn key_deposit_v1_known_answer_vectors() {
         assert_eq!(sc_hex(&sc_unhex(incarnation)), incarnation);
         assert_eq!(incarnation.len(), 32);
         assert_eq!(rig.store.credential_incarnation(id).unwrap(), incarnation);
+        if id == SHARED_BOUND_ID {
+            let stored = rig.store.get(id).unwrap();
+            assert!(
+                stored.payload.expose() == b"known-answer-example-key",
+                "{name}: stored key must not include surrounding whitespace"
+            );
+        }
         if let Some(reference) = request["params"]["connect_ref"].as_str() {
             let bound: i64 = db(&rig)
                 .query_row(

@@ -5,7 +5,8 @@ All keys and identifiers are invented and public. Never install these keys in
 a live vault or send these requests to one.
 
 - `openai.json` deposits a single key with label `work` and a `connect_ref`
-  shared by two approved flows. The key has leading and trailing whitespace.
+  shared by two approved flows. The phone can seal the key as pasted, including
+  leading and trailing whitespace; the vault trims it before storing the key.
 - `appstoreconnect.json` deposits `issuer_id`, `key_id`, and `private_key`
   (a P-256 PKCS#8 PEM with LF line endings), without `label` or `connect_ref`.
 

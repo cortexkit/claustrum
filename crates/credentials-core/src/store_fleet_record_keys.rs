@@ -9,12 +9,14 @@ use crate::{
     store::append_audit_tx,
 };
 
-/// A row from a validated Connected Devices read. The pairing identity selects
-/// a vault registration; the stored key counts only if it hashes to `approval_key_fingerprint`.
+/// A row from a validated Connected Devices read. The key must match
+/// `approval_key_fingerprint` whether the row supplies it or the pairing selects it.
 pub struct DeviceObservation {
     pub device_fingerprint: String,
     pub pairing_id: String,
     pub approval_key_fingerprint: String,
+    /// Phone consent key from Connected Devices, if supplied instead of a vault registration.
+    pub approval_public_key: Option<Vec<u8>>,
     pub fleet_records: bool,
     pub fleet_since_ms: u64,
 }
@@ -316,7 +318,12 @@ impl FleetRecordTransaction<'_, '_> {
             .iter()
             .filter(|device| device.fleet_records)
         {
-            let public_key = registered_key(self.tx, device)?;
+            let public_key = match &device.approval_public_key {
+                Some(key) => {
+                    (fingerprint(key) == device.approval_key_fingerprint).then(|| key.clone())
+                }
+                None => registered_key(self.tx, device)?,
+            };
             let candidate = candidates
                 .entry(device.approval_key_fingerprint.clone())
                 .or_insert(Candidate {
@@ -324,7 +331,7 @@ impl FleetRecordTransaction<'_, '_> {
                     fleet_since_ms: device.fleet_since_ms,
                     is_local: false,
                 });
-            // If multiple rows name a key, only a registered row can supply its counting time.
+            // If multiple rows name a key, only a row with a matching key can set its counting time.
             if public_key.is_some()
                 && (candidate.public_key.is_none()
                     || device.fleet_since_ms > candidate.fleet_since_ms)

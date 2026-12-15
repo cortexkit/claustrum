@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use super::lifecycle::Callosum;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
+    agent_secret::{validate_approval_key, P256_APPROVAL_PUBLIC_KEY_BYTES},
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
     fleet_record_guard::{FleetKeyBook, FleetRecordGuard, KeyBookSnapshot},
     store::fleet_records::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey},
@@ -97,6 +99,18 @@ fn refuse_or_list<'a>(body: &'a Value, list: &str) -> Option<&'a Vec<Value>> {
     body.get(list)?.as_array()
 }
 
+fn decode_phone_key(encoded: &Value) -> Option<Vec<u8>> {
+    let mut key = [0; P256_APPROVAL_PUBLIC_KEY_BYTES];
+    let len = URL_SAFE_NO_PAD
+        .decode_slice(encoded.as_str()?, &mut key)
+        .ok()?;
+    if len != key.len() {
+        return None;
+    }
+    validate_approval_key(&key).ok()?;
+    Some(key.to_vec())
+}
+
 pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     let rows = refuse_or_list(body, "devices")?;
     let mut identities = BTreeSet::new();
@@ -118,6 +132,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
             "vouched_by",
             "fleet_records",
             "fleet_since_ms",
+            "approval_public_key_b64url",
         ]
         .iter()
         .all(|member| row.get(member).is_none())
@@ -133,17 +148,26 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
         {
             return None;
         }
+        let approval_public_key = match row.get("approval_public_key_b64url") {
+            Some(encoded) if class == "phone" => Some(decode_phone_key(encoded)?),
+            Some(_) => return None,
+            None => None,
+        };
         if let Some(fleet_since_ms) = approval.fleet_since_ms {
             devices.push(DeviceObservation {
                 device_fingerprint: fingerprint.into(),
                 pairing_id: pairing.into(),
                 approval_key_fingerprint: approval.approval_key_fingerprint,
+                approval_public_key,
                 fleet_records: approval.fleet_records,
                 fleet_since_ms,
             });
         }
     }
     let self_app = if let Some(row) = body.get("self_app") {
+        if row.get("approval_public_key_b64url").is_some() {
+            return None;
+        }
         let approval = Approval::deserialize(row).ok()?;
         if !approval.valid() || approval.approval_key_source != Source::SelfRegistered {
             return None;

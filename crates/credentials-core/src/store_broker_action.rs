@@ -541,3 +541,42 @@ fn next_request_id(conn: &Connection, now_ms: u64) -> rusqlite::Result<String> {
         .map(|i| char::from(CROCKFORD[((value >> (5 * i)) & 31) as usize]))
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::taxonomy_tests::rig;
+
+    #[test]
+    fn withdrawn_once_requests_do_not_count_toward_either_pending_limit() {
+        let (_dir, store) = rig("broker-action-withdrawn-limit", 90);
+        store.with_raw_conn(|conn| {
+            let insert = |id: &str, agent: &str, withdrawn_at_ms: Option<i64>| {
+                conn.execute(
+                    "INSERT INTO broker_action_requests
+                     (request_id, principal, agent_id, scope_json, statement_bytes, statement_sha256,
+                      policy_version, identity, legs_json, created_at_ms, expires_at_ms, withdrawn_at_ms)
+                     VALUES (?1, 'reserved:plexus', ?2, '{}', X'01', 'digest', 1,
+                             'github_app:fixture', '[{}]', 1, 100, ?3)",
+                    params![id, agent, withdrawn_at_ms],
+                )
+            };
+            insert("withdrawn", "fixture-agent", Some(10))?;
+            for i in 1..MAX_PENDING_BROKER_ACTIONS_PER_AGENT {
+                insert(&i.to_string(), "fixture-agent", None)?;
+            }
+            assert!(!pending_limit_reached(conn, "fixture-agent", 11)?);
+            insert("agent-at-limit", "fixture-agent", None)?;
+            assert!(pending_limit_reached(conn, "fixture-agent", 11)?);
+
+            conn.execute("DELETE FROM broker_action_requests WHERE withdrawn_at_ms IS NULL", [])?;
+            for i in 1..MAX_PENDING_BROKER_ACTIONS {
+                insert(&i.to_string(), &format!("other-agent-{i}"), None)?;
+            }
+            assert!(!pending_limit_reached(conn, "fixture-agent", 11)?);
+            insert("global-at-limit", "another-agent", None)?;
+            assert!(pending_limit_reached(conn, "fixture-agent", 11)?);
+            Ok(())
+        }).unwrap();
+    }
+}

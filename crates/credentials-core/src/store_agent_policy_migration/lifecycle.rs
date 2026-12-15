@@ -10,7 +10,7 @@ pub(in crate::store) use apply::{check_migration_batch, switch_migration_batch};
 
 pub const MIGRATION_DELIVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 const MIN_REFILE_WINDOW_MS: i64 = 60 * 60 * 1_000;
-const TOMBSTONE_RETENTION_MS: i64 = 25 * 60 * 60 * 1_000;
+pub(in crate::store) const TOMBSTONE_RETENTION_MS: i64 = 25 * 60 * 60 * 1_000;
 
 #[derive(Debug, Serialize)]
 pub struct MigrationStart {
@@ -430,7 +430,9 @@ pub(in crate::store) fn migration_card_answer(
         "DELETE FROM agent_policy_migration_withdrawals WHERE card_id = ?1 OR grant_id = ?2",
         params![card, grant],
     )?;
-    if tombstone && active == 0 && cancelled == 0 {
+    let proposal =
+        super::super::bot_grant_proposals::bot_grant_card_answer(tx, card, grant, state)?;
+    if tombstone && active == 0 && cancelled == 0 && proposal == 0 {
         tx.execute(
             "INSERT INTO grant_card_tombstones (card_id, seen_at_ms) VALUES (?1, ?2)
              ON CONFLICT(card_id) DO NOTHING",

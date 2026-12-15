@@ -6,9 +6,9 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
     agent_secret::SecretError,
     store::{
-        grant_card_record_id, AccessAnswer, AccessRequestFiling, EncryptedStore,
-        MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome, MigrationStart,
-        MigrationWithdrawalRetry, MigrationWithdrawalStatus, StoreOpError,
+        grant_card_record_id, AccessAnswer, AccessRequestFiling, BotGrantProposal, EncryptedStore,
+        GhManifestProposalError, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
+        MigrationStart, MigrationWithdrawalRetry, MigrationWithdrawalStatus, StoreOpError,
     },
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
+    admin_surface::grant_cards_advertised,
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::broker_action_clock,
@@ -59,31 +60,33 @@ impl<'a> Cingulate<'a> {
     }
 
     async fn file_migration(&self, id: &str, filing: MigrationFiling) -> GrantFilingReply {
+        if filing.retry && filing.deliver_until_ms <= broker_action_clock()() {
+            return GrantFilingReply::Failed;
+        }
+        GrantFilingReply::from_result(
+            self.request_grant(id, filing.record_bytes, filing.payload_bytes)
+                .await,
+        )
+    }
+
+    async fn request_grant(
+        &self,
+        id: &str,
+        record_bytes: Vec<u8>,
+        payload_bytes: Vec<u8>,
+    ) -> Result<Value, OutboundError> {
         let params = json!({
             "kind": "grant", "dedup_key": id,
             "grant": {
-                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.record_bytes),
-                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(filing.payload_bytes),
+                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(record_bytes),
+                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(payload_bytes),
             },
         });
         // No `expires_in_ms`, on a first filing or a refresh: Approvals then expires
         // the card at the record's `deliver_until_ms` and keeps it on refresh. A
         // lifetime computed on this clock could land past that deadline on
         // Approvals' clock, and Approvals refuses such a card.
-        if filing.retry && filing.deliver_until_ms <= broker_action_clock()() {
-            return GrantFilingReply::Failed;
-        }
-        match self.call_raw("consent.request", params).await {
-            Ok(body) if body.get("error").is_some() => GrantFilingReply::Failed,
-            Ok(body) => match serde_json::from_value::<CardId>(body) {
-                Ok(card) if !card.elicitation_id.is_empty() => {
-                    GrantFilingReply::Filed(card.elicitation_id)
-                }
-                _ => GrantFilingReply::Unknown,
-            },
-            Err(OutboundError::Unavailable(_)) => GrantFilingReply::Unknown,
-            Err(_) => GrantFilingReply::Failed,
-        }
+        self.call_raw("consent.request", params).await
     }
 
     pub(crate) async fn file(
@@ -173,6 +176,18 @@ enum GrantFilingReply {
 }
 
 impl GrantFilingReply {
+    fn from_result(result: Result<Value, OutboundError>) -> Self {
+        match result {
+            Ok(body) if body.get("error").is_some() => Self::Failed,
+            Ok(body) => match serde_json::from_value::<CardId>(body) {
+                Ok(card) if !card.elicitation_id.is_empty() => Self::Filed(card.elicitation_id),
+                _ => Self::Unknown,
+            },
+            Err(OutboundError::Unavailable(_)) => Self::Unknown,
+            Err(_) => Self::Failed,
+        }
+    }
+
     fn outcome(&self) -> MigrationFilingOutcome<'_> {
         match self {
             Self::Filed(id) => MigrationFilingOutcome::Filed(id),
@@ -180,6 +195,110 @@ impl GrantFilingReply {
             Self::Failed => MigrationFilingOutcome::Failed,
         }
     }
+}
+
+pub(crate) async fn file_bot_grant_proposal(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+    proposal: &mut BotGrantProposal,
+    deadline: Instant,
+) -> Result<(), GhManifestProposalError> {
+    phone.wake().notify_one();
+    if let Some(old) = &proposal.superseded_grant_id {
+        withdraw_migration_cards(store, Some(outbound), Some(old), Some(deadline)).await;
+    }
+
+    // Serialize attempts so a retry reads the feed after, not during, the previous request.
+    let Ok(_filing) = tokio::time::timeout_at(deadline, phone.proposal_filing_lock.lock()).await
+    else {
+        return Ok(());
+    };
+    let id = proposal.grant_id.clone();
+    let clock = broker_action_clock();
+    let current = proposal_store_call(store, move |store| {
+        store.open_bot_grant_proposal(&id, clock())
+    })
+    .await?;
+    let Some(current) = current else {
+        return Ok(());
+    };
+    proposal.card_id = current.card_id;
+    if proposal.card_id.is_some() || Instant::now() >= deadline {
+        return Ok(());
+    }
+    let catalog = outbound
+        .control_request(
+            &json!({"op":"catalog.list"}),
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(CALL_TIMEOUT),
+        )
+        .await;
+    if !catalog.as_ref().is_ok_and(grant_cards_advertised) {
+        return Ok(());
+    }
+    let cingulate = Cingulate::new(outbound);
+    if current.attempted
+        && !matches!(
+            tokio::time::timeout_at(deadline, read_feed(&cingulate, store, phone, &mut Some(0)),)
+                .await,
+            Ok(Some(_))
+        )
+    {
+        // The broker only deduplicates open cards; a settled card's result must be read first.
+        return Ok(());
+    }
+    let id = proposal.grant_id.clone();
+    let clock = broker_action_clock();
+    let claim = proposal_store_call(store, move |store| {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        store.claim_bot_grant_filing(&id, clock)
+    })
+    .await?;
+    let Some(claim) = claim else {
+        return Ok(());
+    };
+    let result = tokio::time::timeout_at(
+        deadline,
+        cingulate.request_grant(&proposal.grant_id, claim.record_bytes, claim.payload_bytes),
+    )
+    .await;
+    let outcome = match result {
+        Ok(Ok(body))
+            if body.pointer("/error/class").and_then(Value::as_str) == Some("transient") =>
+        {
+            GrantFilingReply::Unknown
+        }
+        Ok(Err(OutboundError::ModuleRefused { refusal, .. }))
+            if refusal
+                .as_ref()
+                .is_some_and(|body| body["class"] == "transient") =>
+        {
+            GrantFilingReply::Unknown
+        }
+        Ok(Err(OutboundError::Refused { .. })) | Err(_) => GrantFilingReply::Unknown,
+        Ok(result) => GrantFilingReply::from_result(result),
+    };
+    let id = proposal.grant_id.clone();
+    let clock = broker_action_clock();
+    proposal.card_id = proposal_store_call(store, move |store| {
+        store.record_bot_grant_filing(&id, outcome.outcome(), clock)
+    })
+    .await?;
+    Ok(())
+}
+
+async fn proposal_store_call<T: Send + 'static>(
+    store: &Arc<EncryptedStore>,
+    operation: impl FnOnce(&EncryptedStore) -> Result<T, GhManifestProposalError> + Send + 'static,
+) -> Result<T, GhManifestProposalError> {
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || operation(&store))
+        .await
+        .map_err(|_| GhManifestProposalError::StoreError)?
 }
 
 #[derive(Deserialize)]

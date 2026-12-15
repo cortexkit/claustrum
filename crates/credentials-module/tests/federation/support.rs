@@ -670,6 +670,7 @@ pub fn refusal_class(code: &str) -> &'static str {
 #[derive(Debug, Default)]
 struct StandInState {
     cancelled_watches: usize,
+    catalog_modules: Vec<Value>,
     held_opens: HashMap<String, Held>,
     gated_opens: HashMap<String, Held>,
     stray_errors: HashMap<String, String>,
@@ -727,6 +728,10 @@ enum Command {
 const COMMAND_HANG_GUARD: Duration = Duration::from_secs(10);
 
 impl SharedCallosumStandIn {
+    pub fn set_catalog_modules(&self, modules: Vec<Value>) {
+        self.state.lock().unwrap().catalog_modules = modules;
+    }
+
     /// Send data or a terminal reply to the held watches on one home's routes.
     pub async fn watch_frame(&self, target: &str, kind: FrameType, body: Value) -> usize {
         let mut count = 0;
@@ -1294,16 +1299,21 @@ async fn serve_one(
         if frame.header.channel == 0 {
             match body.get("op").and_then(Value::as_str) {
                 Some("catalog.list") => {
-                    let reply = response_on_channel(
+                    let modules = state.lock().unwrap().catalog_modules.clone();
+                    let reply = Frame::build(
+                        FrameType::Response,
+                        Flags::new(false, Priority::Interactive, false),
                         0,
                         0,
                         frame.header.corr,
-                        json!({
+                        serde_json::to_vec(&json!({
                             "generation": 1,
-                            "modules": [],
+                            "modules": modules,
                             "subc_ops": [],
-                        }),
-                    );
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
                     let _ = write_frame(&mut *writer.lock().await, &reply).await;
                 }
                 Some("route.open") => {

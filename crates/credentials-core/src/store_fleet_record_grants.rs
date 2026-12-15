@@ -89,6 +89,12 @@ impl FleetRecordTransaction<'_, '_> {
                         encode(&row.resource)?, encode(&row.actions)?, encode(&row.groups)?],
             )?;
         }
+        crate::store::bot_grant_proposals::settle_proposal_record(
+            self.tx,
+            key,
+            true,
+            sql_i64(grant.accepted_at_ms)?,
+        )?;
         self.discard_other_digests(key)?;
         Ok(true)
     }

@@ -155,7 +155,10 @@ fn projected_report(fleet: &str, row: &HeldRecord) -> ReportedAnswer {
 fn reportable(fleet: &str, row: &HeldRecord) -> bool {
     !fleet.is_empty()
         && fleet == row.header.fleet_id
-        && row.answer.reason.as_deref() != Some("fleet_mismatch")
+        && !matches!(
+            row.answer.reason.as_deref(),
+            Some("fleet_mismatch" | "record_conflict")
+        )
 }
 
 /// Project the local reason into a pair accepted by the pinned result schema.

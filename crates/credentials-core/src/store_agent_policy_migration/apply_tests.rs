@@ -10,8 +10,11 @@ use crate::agent_secret::SecretError;
 use crate::broker_action::{BrokerActionScope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::fleet_record_guard::{FleetRecordGuard, FleetReport, Recheck, ReportSink, ResultState};
 use crate::store::fleet_records::{RecordAnswer, RecordKey, RecordPhase};
-use crate::store::{PhoneOperation, PolicyTokenError};
+use crate::store::{PhoneOperation, PolicyTokenCandidate, PolicyTokenError};
 use crate::test_support::fleet_records as fixtures;
+
+#[path = "proposal_tests.rs"]
+mod proposal_tests;
 
 const NOW: u64 = START_MS as u64 + 100;
 
@@ -636,29 +639,33 @@ async fn migration_withdrawn_once_request_refuses_valid_device_approval_without_
     let mut policy = setup(&store, rules, bindings(1, 1));
     let binding = policy.bindings[0].clone();
     let request_hash = "1".repeat(64);
-    let request = store
-        .request_broker_action(
-            Some("plexus"),
-            json!({
-                "identity": binding.identity, "service": "github", "action": KIND, "kind": KIND,
-                "method": "GET", "host": policy.rule_sets["github"].hosts.first().unwrap(),
-                "resource": binding.resources[0], "request_sha256": request_hash,
-                "fields": [], "stamp": {},
-            }),
-            |_| {
-                Ok((
-                    binding.agent.clone(),
-                    BrokerActionScope {
-                        owner: "reserved:prefrontal".into(),
-                        kind: "head".into(),
-                        scope_ref: "fixture-scope".into(),
-                        epoch: 1,
-                    },
-                ))
-            },
-            || START_MS - 1,
-        )
-        .unwrap();
+    let mint = || {
+        store
+            .request_broker_action(
+                Some("plexus"),
+                json!({
+                    "identity": binding.identity, "service": "github", "action": KIND, "kind": KIND,
+                    "method": "GET", "host": policy.rule_sets["github"].hosts.first().unwrap(),
+                    "resource": binding.resources[0], "request_sha256": request_hash,
+                    "fields": [], "stamp": {},
+                }),
+                |_| {
+                    Ok((
+                        binding.agent.clone(),
+                        BrokerActionScope {
+                            owner: "reserved:prefrontal".into(),
+                            kind: "head".into(),
+                            scope_ref: "fixture-scope".into(),
+                            epoch: 1,
+                        },
+                    ))
+                },
+                || START_MS - 1,
+            )
+            .unwrap()
+    };
+    let request = mint();
+    let approved = mint();
 
     let key = signing_key();
     let phone = |op: &PhoneOperation| {
@@ -684,6 +691,37 @@ async fn migration_withdrawn_once_request_refuses_valid_device_approval_without_
         json!({"status": "stored"})
     );
 
+    let approve = |request: &crate::store::BrokerActionRequestReply| {
+        let mut envelope = json!({
+            "v": std::str::from_utf8(BROKER_ACTION_ENVELOPE_VERSION).unwrap(),
+            "request_id": request.request_id, "statement_sha256": request.statement_sha256,
+            "decision": "allow", "device_fingerprint": PHONE, "issued_at_ms": NOW,
+        });
+        envelope.sort_all_objects();
+        let envelope = serde_json::to_vec(&envelope).unwrap();
+        let signature: Signature = key.sign(&envelope);
+        phone(&PhoneOperation::BrokerActionApprove {
+            envelope,
+            signature: signature.to_der().as_bytes().to_vec(),
+        })
+    };
+    let token_request = |id: &str, version| PolicyTokenRequest {
+        identity: binding.identity.clone(),
+        service: "github".into(),
+        kind: KIND.into(),
+        resource: binding.resources[0].clone(),
+        policy_version: Some(version),
+        action: None,
+        action_digest: None,
+        approval_request_id: Some(json!(id)),
+        request_sha256: Some(json!(request_hash)),
+    };
+    approve(&approved).unwrap();
+    let approved_request = token_request(&approved.request_id, 8);
+    let (plan, _) = store
+        .prepare_policy_token("plexus", Some(&approved_request), || NOW as i64)
+        .unwrap_or_else(|_| panic!("the approved proof must authorize prepare before the switch"));
+
     // The live request predates the new policy, which no longer requires
     // one-time approval for the action.
     policy.version = 9;
@@ -705,39 +743,36 @@ async fn migration_withdrawn_once_request_refuses_valid_device_approval_without_
     );
     assert_eq!(transition_counts(&store), (0, 1));
 
-    let mut envelope = json!({
-        "v": std::str::from_utf8(BROKER_ACTION_ENVELOPE_VERSION).unwrap(),
-        "request_id": request.request_id, "statement_sha256": request.statement_sha256,
-        "decision": "allow", "device_fingerprint": PHONE, "issued_at_ms": NOW,
-    });
-    envelope.sort_all_objects();
-    let envelope = serde_json::to_vec(&envelope).unwrap();
-    let signature: Signature = key.sign(&envelope);
     let before = every_table_row(&store.store);
-    assert_eq!(
-        phone(&PhoneOperation::BrokerActionApprove {
-            envelope,
-            signature: signature.to_der().as_bytes().to_vec(),
-        }),
-        Err(SecretError::ApprovalInvalid)
-    );
+    assert_eq!(approve(&request), Err(SecretError::ApprovalInvalid));
 
-    let token_request = PolicyTokenRequest {
-        identity: binding.identity,
-        service: "github".into(),
-        kind: KIND.into(),
-        resource: binding.resources[0].clone(),
-        policy_version: Some(9),
-        action: None,
-        action_digest: None,
-        approval_request_id: Some(json!(request.request_id)),
-        request_sha256: Some(json!(request_hash)),
-    };
-    let failure = store
-        .prepare_policy_token("plexus", Some(&token_request), || NOW as i64)
-        .err()
-        .unwrap();
-    assert_eq!(failure.error, PolicyTokenError::OnceApprovalUnavailable);
+    for token_request in [
+        token_request(&request.request_id, 9),
+        approved_request,
+        token_request("01ARZ3NDEKTSV4RRFFQ69G5FAV", 9),
+    ] {
+        let failure = store
+            .prepare_policy_token("plexus", Some(&token_request), || NOW as i64)
+            .err()
+            .unwrap();
+        assert_eq!(failure.error, PolicyTokenError::OnceApprovalUnavailable);
+        let failure = store
+            .handoff_policy_token(
+                "plexus",
+                &token_request,
+                PolicyTokenCandidate {
+                    record_key: &plan.record.key,
+                    expires_at_ms: NOW as i64 + 100,
+                    approval_leg: plan.approval_leg,
+                    repositories: &plan.repositories,
+                    permissions: &plan.permissions,
+                },
+                || NOW as i64,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(failure.error, PolicyTokenError::OnceApprovalUnavailable);
+    }
     assert_eq!(every_table_row(&store.store), before);
 }
 

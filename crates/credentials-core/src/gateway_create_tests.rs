@@ -680,6 +680,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "agent_policy_migration_bots",
             "agent_policy_migration_refusals",
             "agent_policy_migration_withdrawals",
+            "bot_grant_proposals",
             "broker_action_requests",
             "credential_conditions",
             "credential_gateway_settings",

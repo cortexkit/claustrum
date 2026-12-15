@@ -79,6 +79,7 @@ pub(crate) async fn serve(
                 Error::NotFound => ("not_found", "permanent"),
                 Error::PolicyAbsent => ("policy_absent", "permanent"),
                 Error::ApprovalNotRequired => ("approval_not_required", "permanent"),
+                Error::GrantsMode => ("grants_mode", "permanent"),
                 Error::ConsentFieldsInvalid => ("consent_fields_invalid", "permanent"),
                 Error::PendingLimit => ("approval_pending_limit", "transient"),
                 Error::StoreError => ("store_error", "transient"),

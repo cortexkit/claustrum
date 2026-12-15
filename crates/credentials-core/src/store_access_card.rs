@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::access_request::{live_access_request, AccessRequestFiling};
 use super::agent_policy_migration::{migration_card_answer, prune_migration_cards};
+use super::bot_grant_proposals::expire_bot_grant_proposals;
 use super::{rusqlite_err, store_agent_secrets, EncryptedStore, MigrationCardAnswer};
 use crate::agent_secret::SecretError;
 use crate::gh_manifest::sha256_hex;
@@ -221,7 +222,9 @@ impl EncryptedStore {
                         "WHERE card_state = 'withdraw_owed') ",
                         "OR EXISTS(SELECT 1 FROM agent_policy_migration ",
                         "WHERE phase = 'frozen' OR card_state IN ('none', 'open')) ",
-                        "OR EXISTS(SELECT 1 FROM agent_policy_migration_withdrawals)",
+                        "OR EXISTS(SELECT 1 FROM agent_policy_migration_withdrawals) ",
+                        "OR EXISTS(SELECT 1 FROM bot_grant_proposals ",
+                        "WHERE state IN ('pending', 'filed') AND deliver_until_ms >= ?1)",
                     ),
                     [clock()],
                     |row| row.get(0),
@@ -297,6 +300,7 @@ impl EncryptedStore {
         self.fenced_write(|tx| {
             let now = clock();
             prune_migration_cards(tx, now)?;
+            expire_bot_grant_proposals(tx, now)?;
             tx.execute(
                 concat!(
                     "UPDATE access_requests SET state = 'expired', decided_at_ms = ?1, card_state = ",

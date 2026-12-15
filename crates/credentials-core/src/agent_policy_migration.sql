@@ -90,3 +90,32 @@ CREATE TABLE grant_card_tombstones (
     card_id TEXT NOT NULL PRIMARY KEY,
     seen_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE bot_grant_proposals (
+    proposal_id TEXT NOT NULL PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    app_id INTEGER NOT NULL,
+    app_slug TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    grant_id TEXT NOT NULL UNIQUE,
+    record_bytes BLOB NOT NULL,
+    payload_bytes BLOB NOT NULL,
+    deliver_until_ms INTEGER NOT NULL,
+    filing TEXT NOT NULL CHECK (filing IN ('pending', 'filed', 'unknown', 'failed')),
+    last_attempt_ms INTEGER,
+    card_id TEXT UNIQUE,
+    card_state TEXT NOT NULL CHECK (card_state IN ('none', 'open', 'declined', 'expired', 'withdrawn', 'answered')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'filed', 'applied', 'declined', 'expired', 'failed', 'superseded'))
+);
+
+CREATE UNIQUE INDEX bot_grant_proposals_open_repo ON bot_grant_proposals (repo)
+WHERE state IN ('pending', 'filed');
+
+CREATE TRIGGER bot_grant_proposals_no_reopen
+BEFORE UPDATE ON bot_grant_proposals
+WHEN (OLD.card_state IN ('declined', 'expired', 'withdrawn', 'answered') AND NEW.card_state <> OLD.card_state)
+    OR (OLD.state NOT IN ('pending', 'filed') AND NEW.state <> OLD.state)
+    OR (OLD.state = 'filed' AND NEW.state = 'pending')
+BEGIN
+    SELECT RAISE(ABORT, 'cannot reopen a settled bot grant proposal or card');
+END;

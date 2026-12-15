@@ -24,8 +24,6 @@ mod hub_tasks;
 pub mod manifest_active_report;
 pub mod manifest_identity;
 #[cfg(not(test))]
-pub mod manifest_propose;
-#[cfg(not(test))]
 pub mod operator_admission;
 #[cfg(all(not(test), feature = "test-support"))]
 #[path = "../tests/support/operator_confirmation.rs"]

@@ -1960,6 +1960,10 @@ pub use broker_action::{BrokerActionRequestError, BrokerActionRequestReply};
 #[path = "store_gh_proposals.rs"]
 mod gh_proposals;
 
+#[path = "store_bot_grant_proposals.rs"]
+mod bot_grant_proposals;
+pub use bot_grant_proposals::{BotGrantCard, BotGrantProposal, BotGrantProposalOutcome};
+
 #[path = "store_registered_providers.rs"]
 mod registered_providers;
 

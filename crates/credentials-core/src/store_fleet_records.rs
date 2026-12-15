@@ -307,6 +307,14 @@ impl FleetRecordTransaction<'_, '_> {
         ).optional()
     }
 
+    pub(crate) fn proposal_record_superseded(&self, key: &RecordKey) -> rusqlite::Result<bool> {
+        super::bot_grant_proposals::proposal_record_superseded(self.tx, &key.id)
+    }
+
+    pub(crate) fn refuse_proposal_record(&self, key: &RecordKey, now: u64) -> rusqlite::Result<()> {
+        super::bot_grant_proposals::settle_proposal_record(self.tx, key, false, sql_i64(now)?)
+    }
+
     pub(crate) fn check_migration_batch(
         &self,
         key: &RecordKey,

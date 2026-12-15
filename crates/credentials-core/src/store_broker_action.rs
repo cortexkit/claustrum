@@ -23,7 +23,9 @@ use crate::{
 use super::{
     agent_policy::active_agent_policy_conn,
     append_audit_tx,
-    policy_token::{has_exact_grant, serving_role, PolicyTokenError},
+    policy_token::{
+        authorization_mode, has_exact_grant, serving_role, AuthorizationMode, PolicyTokenError,
+    },
     store_agent_secrets::desktop::ApprovalAuthority,
     EncryptedStore,
 };
@@ -38,6 +40,7 @@ pub enum BrokerActionRequestError {
     InvalidParams,
     PolicyAbsent,
     ApprovalNotRequired,
+    GrantsMode,
     ConsentFieldsInvalid,
     PendingLimit,
     StoreError,
@@ -284,6 +287,12 @@ impl EncryptedStore {
         let Some(request) = Request::parse(body) else {
             return Ok(Err(Error::InvalidParams));
         };
+
+        match authorization_mode(tx)? {
+            Some(AuthorizationMode::Grants) => return Ok(Err(Error::GrantsMode)),
+            Some(AuthorizationMode::Policy) => {}
+            None => return Ok(Err(Error::StoreError)),
+        }
 
         let Some(active) = active_agent_policy_conn(tx)? else {
             return Ok(Err(Error::PolicyAbsent));

@@ -11,7 +11,10 @@ use credentials_core::{
         github_app::{check_github_repository, GithubRepositoryCheck},
         HttpTransport,
     },
-    store::{EncryptedStore, GhManifestProposalError, GhManifestProposalInput, SecretHomeRole},
+    store::{
+        BotGrantProposalOutcome, EncryptedStore, GhManifestProposalError, GhManifestProposalInput,
+        SecretHomeRole,
+    },
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,8 +22,10 @@ use subc_protocol::Principal;
 use tokio::time::Instant;
 
 use crate::{
+    access_cingulate::file_bot_grant_proposal,
     federation::OutboundClient,
     manifest_identity::{check_identity, EntorhinalIdentity, GithubIdentitySource},
+    recovery_passkey_phone::PhoneRequests,
 };
 
 pub const OP_PROPOSE_BINDING: &str = "manifest.propose_binding";
@@ -85,6 +90,11 @@ fn store_refusal(error: GhManifestProposalError) -> ProposeAnswer {
         Error::OneTapDisabled => refusal("one_tap_disabled", "transient"),
         Error::ManifestSetupIncomplete => refusal("manifest_setup_incomplete", "permanent"),
         Error::BoundToOtherAgent => refusal("bound_to_other_agent", "permanent"),
+        Error::HolderNotBound => refusal("holder_not_bound", "permanent"),
+        Error::RepositoryPendingOtherAgent => {
+            refusal("repository_pending_other_agent", "permanent")
+        }
+        Error::GrantsMode => refusal("grants_mode", "permanent"),
         Error::StaleBase => refusal("stale_base", "transient"),
         Error::NotReproducible => refusal("not_reproducible", "permanent"),
         Error::GithubUnavailable => refusal("github_unavailable", "transient"),
@@ -122,9 +132,13 @@ fn preflight(
     Ok(params)
 }
 
+/// After `ck auth github-app create` confirms installation, Service Connections uses
+/// this route to propose the installed App's repositories in either authorization mode.
 pub async fn serve(
     store: Arc<EncryptedStore>,
     outbound: Option<&OutboundClient>,
+    phone: &Arc<PhoneRequests>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
 ) -> ProposeAnswer {
@@ -153,7 +167,11 @@ pub async fn serve(
         http.as_ref()
             .map(|http| http as &dyn HttpTransport)
             .map_err(|_| ()),
-        deadline,
+        ProposalTarget {
+            deadline,
+            machine,
+            broker: Some((outbound, phone)),
+        },
         wall_now_ms,
         #[cfg(test)]
         None,
@@ -167,15 +185,38 @@ struct WriterGate {
     release: std::sync::mpsc::Receiver<()>,
 }
 
+struct ProposalTarget<'a> {
+    deadline: Instant,
+    machine: Option<&'a str>,
+    broker: Option<(&'a OutboundClient, &'a Arc<PhoneRequests>)>,
+}
+
+enum ProposalWrite {
+    Legacy(Value),
+    Grant(BotGrantProposalOutcome),
+}
+
+#[cfg(test)]
+impl From<Instant> for ProposalTarget<'_> {
+    fn from(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            machine: None,
+            broker: None,
+        }
+    }
+}
+
 async fn checked_proposal(
     store: Arc<EncryptedStore>,
     params: Params,
     identity: &dyn GithubIdentitySource,
     http: Result<&dyn HttpTransport, ()>,
-    deadline: Instant,
+    target: ProposalTarget<'_>,
     clock: impl FnOnce() -> i64 + Send + 'static,
     #[cfg(test)] writer_gate: Option<WriterGate>,
 ) -> ProposeAnswer {
+    let deadline = target.deadline;
     if Instant::now() >= deadline {
         return refusal("identity_unavailable", "transient");
     }
@@ -262,53 +303,78 @@ async fn checked_proposal(
     if validate_installation_permissions(&permissions).is_err() {
         return refusal("installation_permissions_invalid", "permanent");
     }
+    let input = GhManifestProposalInput {
+        agent_id: params.agent_id,
+        app_id: params.app_id,
+        app_slug: params.app_slug,
+        repo,
+        installation_permissions: permissions,
+    };
     let reader = Arc::clone(&store);
+    let legacy_input = input.clone();
     let prepared = tokio::time::timeout_at(
         deadline,
-        tokio::task::spawn_blocking(move || {
-            reader.prepare_gh_manifest_proposal(GhManifestProposalInput {
-                agent_id: params.agent_id,
-                app_id: params.app_id,
-                app_slug: params.app_slug,
-                repo,
-                installation_permissions: permissions,
-            })
-        }),
+        tokio::task::spawn_blocking(move || reader.prepare_gh_manifest_proposal(legacy_input)),
     )
     .await;
     if Instant::now() >= deadline {
         return refusal("github_unavailable", "transient");
     }
     let prepared = match prepared {
-        Ok(Ok(Ok(prepared))) => prepared,
+        Ok(Ok(Ok(prepared))) => Some(prepared),
+        Ok(Ok(Err(GhManifestProposalError::GrantsMode))) => None,
         Ok(Ok(Err(error))) => return store_refusal(error),
         Ok(Err(_)) => return store_refusal(GhManifestProposalError::StoreError),
         Err(_) => return refusal("github_unavailable", "transient"),
     };
     // The store checks the deadline with the writer held. Do not cancel this job:
     // an admitted transaction must commit and return its reply even after expiry.
-    match tokio::task::spawn_blocking(move || {
+    let writer = Arc::clone(&store);
+    let machine = target.machine.map(str::to_owned);
+    let result = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         if let Some(gate) = writer_gate {
             gate.started.send(()).unwrap();
             gate.release.recv().unwrap();
         }
-        store.propose_gh_manifest_binding(
-            &prepared,
-            "reserved:plexus",
-            || Instant::now() < deadline,
-            clock,
-        )
+        let before_deadline = || Instant::now() < deadline;
+        let mut clock = Some(clock);
+        // A legacy insertion that sees grants mode refuses before reading the clock.
+        let mut now = || clock.take().expect("only the admitted insertion reads the clock")();
+        if let Some(prepared) = prepared {
+            match writer.propose_gh_manifest_binding(&prepared, "reserved:plexus", before_deadline, &mut now) {
+                Ok(proposal) => return Ok(ProposalWrite::Legacy(json!({
+                    "status":"approval_required", "proposal_id":proposal.proposal_id,
+                    "statement_b64url":URL_SAFE_NO_PAD.encode(&proposal.statement_bytes),
+                    "manifest_version":proposal.base_version + 1,
+                    "manifest_sha256":proposal.manifest_sha256, "expires_at_ms":proposal.expires_at_ms,
+                }))),
+                Err(GhManifestProposalError::GrantsMode) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        writer.propose_bot_grant(&input, machine.as_deref(), before_deadline, now).map(ProposalWrite::Grant)
     })
     .await
-    .unwrap_or(Err(GhManifestProposalError::StoreError))
-    {
-        Ok(proposal) => ProposeAnswer::Reply(json!({
-            "status":"approval_required", "proposal_id":proposal.proposal_id,
-            "statement_b64url":URL_SAFE_NO_PAD.encode(&proposal.statement_bytes),
-            "manifest_version":proposal.base_version + 1,
-            "manifest_sha256":proposal.manifest_sha256, "expires_at_ms":proposal.expires_at_ms,
-        })),
+    .unwrap_or(Err(GhManifestProposalError::StoreError));
+    match result {
+        Ok(ProposalWrite::Legacy(reply)) => ProposeAnswer::Reply(reply),
+        Ok(ProposalWrite::Grant(BotGrantProposalOutcome::AlreadyBound)) => {
+            ProposeAnswer::Reply(json!({"status":"already_bound"}))
+        }
+        Ok(ProposalWrite::Grant(BotGrantProposalOutcome::Pending(mut proposal))) => {
+            if let Some((outbound, phone)) = target.broker {
+                if let Err(error) =
+                    file_bot_grant_proposal(&store, outbound, phone, &mut proposal, deadline).await
+                {
+                    return store_refusal(error);
+                }
+            }
+            ProposeAnswer::Reply(json!({
+                "status":"pending", "proposal_id":proposal.proposal_id,
+                "grant_id":proposal.grant_id, "card_id":proposal.card_id,
+            }))
+        }
         Err(error) => store_refusal(error),
     }
 }

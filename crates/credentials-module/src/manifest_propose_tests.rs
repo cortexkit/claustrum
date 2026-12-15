@@ -285,7 +285,7 @@ async fn propose(rig: &Rig, identity: &IdentityStub, http: &HttpStub) -> Propose
         p,
         identity,
         Ok(http),
-        Instant::now() + PROPOSE_DEADLINE,
+        (Instant::now() + PROPOSE_DEADLINE).into(),
         || NOW,
         None,
     )
@@ -309,7 +309,7 @@ async fn manifest_propose_rechecks_one_tap_after_preflight_before_inserting() {
         params,
         &identity,
         Ok(&http),
-        Instant::now() + PROPOSE_DEADLINE,
+        (Instant::now() + PROPOSE_DEADLINE).into(),
         || NOW,
         None,
     )
@@ -331,6 +331,7 @@ fn assert_refusal(answer: ProposeAnswer, code: &str, class: &str) {
 #[tokio::test]
 async fn manifest_propose_grammar_boundaries() {
     let rig = rig("");
+    let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
     for (field, value) in [
         ("agent_id", json!("a".repeat(128))),
         ("app_slug", json!("a".repeat(100))),
@@ -386,7 +387,15 @@ async fn manifest_propose_grammar_boundaries() {
     for p in bad {
         assert!(
             matches!(
-                serve(Arc::clone(&rig.store), None, Some(&plexus()), &p).await,
+                serve(
+                    Arc::clone(&rig.store),
+                    None,
+                    &phone,
+                    None,
+                    Some(&plexus()),
+                    &p
+                )
+                .await,
                 ProposeAnswer::InvalidParams
             ),
             "{p}"
@@ -397,6 +406,7 @@ async fn manifest_propose_grammar_boundaries() {
 
 #[tokio::test]
 async fn manifest_propose_disabled_and_role_gates_never_call_out() {
+    let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
     for setting in [None, Some("false"), Some("garbled"), Some("1")] {
         let rig = rig("");
         rig.with_raw_conn(|conn| {
@@ -413,7 +423,7 @@ async fn manifest_propose_disabled_and_role_gates_never_call_out() {
             "transient",
         );
         assert_refusal(
-            serve(Arc::clone(&rig.store), None, None, &json!({})).await,
+            serve(Arc::clone(&rig.store), None, &phone, None, None, &json!({})).await,
             "not_found",
             "permanent",
         );
@@ -992,7 +1002,7 @@ async fn manifest_propose_writer_lock_past_deadline_never_inserts_later() {
             p,
             &IdentityStub::good(),
             Ok(&HttpStub::good()),
-            deadline,
+            deadline.into(),
             || NOW,
             Some(WriterGate { started, release }),
         )
@@ -1031,7 +1041,7 @@ async fn manifest_propose_admitted_before_deadline_returns_committed_reply() {
             p,
             &IdentityStub::good(),
             Ok(&HttpStub::good()),
-            deadline,
+            deadline.into(),
             move || {
                 admitted_tx.send(()).unwrap();
                 finish_rx.recv().unwrap();
@@ -1050,6 +1060,185 @@ async fn manifest_propose_admitted_before_deadline_returns_committed_reply() {
     finish_tx.send(()).unwrap();
     assert_eq!(reply(job.await.unwrap())["status"], "approval_required");
     assert_eq!(snapshot(&rig)[1].len(), 1);
+}
+
+const GRANT_MACHINE: &str = "0000000000000000000000000000000a";
+const GRANT_FLEET: &str = "0000000000000000000000000000000f";
+
+fn seed_bot_holder(rig: &Rig) {
+    rig.with_raw_conn(|conn| {
+        conn.execute(
+            "UPDATE credentials SET github_app_id = '4617236', github_app_agent = ?1,
+                        github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0
+                      WHERE credential_id = 'github_app:plex-alfonso'",
+            [AGENT],
+        )?;
+        conn.execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+            [GRANT_FLEET],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn manifest_propose_cutover_after_preparation_never_inserts_a_manifest_proposal() {
+    use crate::tests::federation_fixture_support::wait_for_signal;
+
+    let rig = rig("");
+    seed_bot_holder(&rig);
+    let before = snapshot(&rig);
+    let (started, writer_started) = tokio::sync::oneshot::channel();
+    let (release_writer, release) = std::sync::mpsc::channel();
+    let store = Arc::clone(&rig.store);
+    let job = tokio::spawn(async move {
+        let p = preflight(&store, Some(&plexus()), &params()).ok().unwrap();
+        checked_proposal(
+            store,
+            p,
+            &IdentityStub::good(),
+            Ok(&HttpStub::good()),
+            ProposalTarget {
+                deadline: Instant::now() + PROPOSE_DEADLINE,
+                machine: Some(GRANT_MACHINE),
+                broker: None,
+            },
+            || NOW,
+            Some(WriterGate { started, release }),
+        )
+        .await
+    });
+    wait_for_signal(writer_started).await.unwrap();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    release_writer.send(()).unwrap();
+    let reply = reply(job.await.unwrap());
+    let id = reply["grant_id"].as_str().unwrap();
+    let p = rig.store.open_bot_grant_proposal(id, NOW).unwrap().unwrap();
+    assert_eq!(
+        reply,
+        json!({"status":"pending", "proposal_id":p.proposal_id, "grant_id": id, "card_id":null})
+    );
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_bytes() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, Reply, SharedCallosumStandIn,
+    };
+
+    let rig = rig("");
+    seed_bot_holder(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let before = snapshot(&rig);
+    let root = support::temp_root("manifest-grant-proposal");
+    let stand = SharedCallosumStandIn::start(&root).await;
+    let outbound =
+        OutboundClient::for_daemon(stand.connection_file(), "claustrum", Some("access-nonce"));
+    let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
+    let propose = || async {
+        let p = preflight(&rig.store, Some(&plexus()), &params())
+            .ok()
+            .unwrap();
+        reply(
+            checked_proposal(
+                Arc::clone(&rig.store),
+                p,
+                &IdentityStub::good(),
+                Ok(&HttpStub::good()),
+                ProposalTarget {
+                    deadline: Instant::now() + PROPOSE_DEADLINE,
+                    machine: Some(GRANT_MACHINE),
+                    broker: Some((&outbound, &phone)),
+                },
+                wall_now_ms,
+                None,
+            )
+            .await,
+        )
+    };
+    let requests = || {
+        stand
+            .ledger()
+            .into_iter()
+            .filter_map(|event| match event {
+                Ledger::Request {
+                    target,
+                    method,
+                    params,
+                } if method == "consent.request" => {
+                    assert_eq!(target, "cingulate");
+                    Some(params)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let first = propose().await;
+    let id = first["grant_id"].as_str().unwrap();
+    let proposal_id = first["proposal_id"].as_str().unwrap();
+    assert_eq!(
+        first,
+        json!({"status":"pending", "proposal_id":proposal_id, "grant_id":id, "card_id":null})
+    );
+    assert!(requests().is_empty());
+    stand.set_catalog_modules(vec![
+        json!({"module_id":"cingulate", "capabilities":{"provides":["grant-payload-v2/v1"]}}),
+    ]);
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.request",
+        Reply::Ok(json!({})),
+    );
+    assert_eq!(
+        propose().await,
+        first,
+        "a lost filing result must stay retryable"
+    );
+    let filed = requests()
+        .pop()
+        .expect("advertised broker must receive the grant card");
+    assert_eq!(
+        filed,
+        json!({"kind":"grant", "dedup_key":id, "grant":filed["grant"]})
+    );
+    let raw = URL_SAFE_NO_PAD
+        .decode(filed["grant"]["record_b64url"].as_str().unwrap())
+        .unwrap();
+    let payload: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(filed["grant"]["payload_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        credentials_core::store::grant_card_record_id(&raw).as_deref(),
+        Some(id)
+    );
+    assert_eq!(payload["rows"][0]["groups"].as_array().unwrap().len(), 3);
+
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.answers",
+        Reply::Ok(json!({"cursor":0, "records":[]})),
+    );
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.ack",
+        Reply::Ok(json!({"ok":true})),
+    );
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.request",
+        Reply::Ok(json!({"elicitation_id":"grant-card-1"})),
+    );
+    let expected = json!({"status":"pending", "proposal_id":proposal_id, "grant_id":id, "card_id":"grant-card-1"});
+    assert_eq!(propose().await, expected);
+    assert_eq!(propose().await, expected);
+    assert_eq!(requests(), [filed.clone(), filed]);
+    assert_eq!(snapshot(&rig), before);
 }
 
 async fn wire(

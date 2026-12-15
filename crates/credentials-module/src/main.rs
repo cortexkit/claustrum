@@ -3348,6 +3348,8 @@ async fn serve_read_request(
             match manifest_propose::serve(
                 Arc::clone(surface.store()),
                 admin.home().outbound(),
+                routes.phone_requests(),
+                surface.fleet_record_guard().map(|guard| guard.machine_id()),
                 principal.as_ref(),
                 &request.params,
             )

@@ -2061,9 +2061,7 @@ fn member_grant_shape(
     }
 }
 
-/// A refusal in the `code/class` shape the admin route answers with, naming the member
-/// whose operator must fix it when there is one.
-fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
+pub(crate) fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
     catalog
         .get("modules")
         .and_then(serde_json::Value::as_array)
@@ -2078,6 +2076,8 @@ fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
         })
 }
 
+/// A refusal in the `code/class` shape the admin route answers with, naming the member
+/// whose operator must fix it when there is one.
 pub(crate) fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
     match remedy_member {
         Some(member) => AdminOutcome::Refused(format!("{code}/{class}: remedy_member={member}")),

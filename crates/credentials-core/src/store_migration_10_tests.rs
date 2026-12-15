@@ -1553,6 +1553,7 @@ fn remove_fleet_record_additions(tables: &mut TableRows) {
         "agent_policy_migration_bots",
         "agent_policy_migration_refusals",
         "agent_policy_migration_withdrawals",
+        "bot_grant_proposals",
         "grant_card_tombstones",
         "fleet_accepted_grants",
         "fleet_approver_key_removals",

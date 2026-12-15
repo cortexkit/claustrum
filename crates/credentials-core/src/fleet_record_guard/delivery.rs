@@ -307,7 +307,10 @@ pub(super) fn settle_held(
         });
         // For a late grant the verifier ran without its early window check,
         // so signature, time sanity and detached payload all passed first.
-        let mut settled = if unresolved_group {
+        let superseded = header.kind == Kind::Grant && tx.proposal_record_superseded(key)?;
+        let mut settled = if superseded {
+            answer("record_conflict")
+        } else if unresolved_group {
             answer("vocabulary_unknown")
         } else if late {
             answer("window_ended")
@@ -315,6 +318,7 @@ pub(super) fn settle_held(
             applied()
         };
         let changed = match (verified.record, payload) {
+            (Record::Grant(_), Some(_)) if superseded => tx.finalize(key, hash, &settled)?,
             // Neither accepting a grant nor ending its delivery window may apply
             // replacements until all its groups resolve.
             (Record::Grant(_), Some(_)) if unresolved_group => {
@@ -324,10 +328,12 @@ pub(super) fn settle_held(
             (Record::Grant(g), Some(payload)) => {
                 let grant = accepted_grant(&header, g, payload, env)?;
                 if late {
+                    tx.refuse_proposal_record(key, env.now)?;
                     tx.end_grant_window(&grant, hash, &verified.signer)?
                 } else if let Some(reason) = grants_mode_refusal(tx, env, &grant)? {
                     settled = answer(reason);
                     if reason == "bound_to_other_agent" {
+                        tx.refuse_proposal_record(key, env.now)?;
                         tx.finalize(key, hash, &settled)?
                     } else {
                         tx.update_answer(key, &settled)?;
@@ -352,7 +358,9 @@ pub(super) fn settle_held(
         }
         Some(settled)
     } else if let Some((hash, refusal)) = final_candidate {
-        tx.finalize(key, hash, &refusal)?;
+        if tx.finalize(key, hash, &refusal)? {
+            tx.refuse_proposal_record(key, env.now)?;
+        }
         Some(refusal)
     } else if let Some(current) = earliest {
         tx.update_answer(key, &current)?;

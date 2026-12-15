@@ -30,6 +30,7 @@ pub use lifecycle::{
 };
 pub(super) use lifecycle::{
     migration_card_answer, policy_edit_refusal, prune_migration_cards, require_policy_editable,
+    TOMBSTONE_RETENTION_MS,
 };
 
 const PREVIEW_GRANT_ID: &str = "00000000000000000000000000000000";

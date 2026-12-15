@@ -1,5 +1,6 @@
 use super::gh_manifests::{is_policy_root_id, POLICY_ROOT_CREDENTIAL_SETTING};
 use super::github_app_store::github_app_attested_agent;
+use super::policy_token::{authorization_mode, AuthorizationMode};
 use super::{append_audit_tx, hex32, now_ms, payload_hash, EncryptedStore, StoreOpError};
 use super::{store_agent_secrets::secret_home_role_conn, SecretHomeRole};
 use crate::audit::{AuditCtx, AuditOp, AuditRecord, GhManifestAudit};
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 pub const MANIFEST_ONE_TAP_SETTING: &str = "manifest.one_tap";
 pub const GH_MANIFEST_PROPOSAL_LIFETIME_LIMIT_MS: i64 = 24 * 60 * 60 * 1000;
 
-fn one_tap_status(conn: &Connection) -> &'static str {
+pub(super) fn one_tap_status(conn: &Connection) -> &'static str {
     match conn
         .query_row(
             "SELECT value FROM settings WHERE name=?1",
@@ -65,6 +66,9 @@ pub enum GhManifestProposalError {
         manifest_sha256: String,
     },
     BoundToOtherAgent,
+    HolderNotBound,
+    RepositoryPendingOtherAgent,
+    GrantsMode,
     StaleBase,
     NotReproducible,
     GithubUnavailable,
@@ -147,13 +151,22 @@ impl EncryptedStore {
                 "SELECT state, record_version, envelope, github_app_agent FROM credentials WHERE credential_id=?1",
                 [record_id],
                 |row| Ok((row.get::<_, String>(0)?, super::get_sql_uint::<u64>(row, 1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Option<String>>(3)?)),
-            ).optional()
+            ).optional().and_then(|row| Ok((row, authorization_mode(conn)?)))
         }).map_err(|_| Error::StoreError)?;
-        let Some((state, version, blob, attested_agent)) = row else {
+        let (Some((state, version, blob, attested_agent)), mode) = row else {
             return Err(Error::AppNotInstalled);
         };
-        if attested_agent.is_some_and(|current| current != agent) {
-            return Err(Error::IdentityMismatch);
+        match mode {
+            Some(AuthorizationMode::Grants) if attested_agent.as_deref() != Some(agent) => {
+                return Err(Error::HolderNotBound);
+            }
+            Some(AuthorizationMode::Policy)
+                if attested_agent.is_some_and(|current| current != agent) =>
+            {
+                return Err(Error::IdentityMismatch);
+            }
+            None => return Err(Error::StoreError),
+            _ => {}
         }
         if state != super::RecordState::Active.as_str() {
             return Err(Error::InstallationUnusable);
@@ -243,6 +256,11 @@ impl EncryptedStore {
             if setup_root_credential_id(conn)?.is_none() {
                 return Ok(Err(Error::ManifestSetupIncomplete));
             }
+            match authorization_mode(conn)? {
+                Some(AuthorizationMode::Grants) => return Ok(Err(Error::GrantsMode)),
+                Some(AuthorizationMode::Policy) => {}
+                None => return Ok(Err(Error::StoreError)),
+            }
             let (version, bytes, hash): (i64, Vec<u8>, String) = conn.query_row(
                 "SELECT version,manifest_bytes,manifest_sha256 FROM gh_manifests ORDER BY version DESC LIMIT 1",
                 [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -283,6 +301,11 @@ impl EncryptedStore {
                 SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
                 SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => return Ok(Err(Error::NotFound)),
                 SecretHomeRole::StoreError => return Ok(Err(Error::StoreError)),
+            }
+            match authorization_mode(tx)? {
+                Some(AuthorizationMode::Grants) => return Ok(Err(Error::GrantsMode)),
+                Some(AuthorizationMode::Policy) => {}
+                None => return Ok(Err(Error::StoreError)),
             }
             let now = clock();
             let base = prepared.prior.version();

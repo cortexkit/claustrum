@@ -485,6 +485,7 @@ pub(crate) struct PhoneRequests {
     wake: Arc<Notify>,
     pub(crate) answers_lock: tokio::sync::Mutex<()>,
     pub(crate) migration_start_lock: tokio::sync::Mutex<()>,
+    pub(crate) proposal_filing_lock: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for PhoneRequests {
@@ -511,6 +512,7 @@ impl PhoneRequests {
             wake: Arc::default(),
             answers_lock: tokio::sync::Mutex::default(),
             migration_start_lock: tokio::sync::Mutex::default(),
+            proposal_filing_lock: tokio::sync::Mutex::default(),
         }
     }
 

@@ -1944,7 +1944,8 @@ pub use agent_policy::{
     ActiveAgentPolicy, AgentPolicyRead, AgentPolicyRollout, AgentPolicySummary,
 };
 pub use policy_token::{
-    PolicyTokenCandidate, PolicyTokenError, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord,
+    AuthorizationMode, PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError,
+    PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord,
     PolicyTokenRecordKey, PolicyTokenRequest,
 };
 

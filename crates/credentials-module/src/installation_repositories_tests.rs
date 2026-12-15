@@ -188,11 +188,12 @@ async fn installation_repositories_page_accepts_100_and_refuses_101() {
 
 async fn assert_policy_parity(rig: &mut Rig, module: &str, expected: Value) {
     let token_refusal = rig.call(module, OP_POLICY_TOKEN, params()).await;
-    assert_eq!(token_refusal, expected);
-    assert_eq!(
-        rig.call(module, OP, listing_params(APP)).await,
-        token_refusal
-    );
+    let mut expected_token = expected.clone();
+    if expected["error"]["code"] != "not_found" {
+        expected_token["error"]["mode"] = json!("policy");
+    }
+    assert_eq!(token_refusal, expected_token);
+    assert_eq!(rig.call(module, OP, listing_params(APP)).await, expected);
 }
 
 #[tokio::test]
@@ -267,6 +268,10 @@ async fn installation_repositories_matches_policy_token_mint_refusals_without_la
                 });
             }
             let github = github.install(&rig);
+            let mut expected = expected.clone();
+            if op == OP_POLICY_TOKEN {
+                expected["error"]["mode"] = json!("policy");
+            }
             assert_eq!(rig.call("aft", op, request).await, expected);
             assert_eq!(github.exchange_count.load(Ordering::SeqCst), exchanges);
             let state: String = Connection::open(&rig.path)

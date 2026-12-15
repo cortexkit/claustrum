@@ -1013,7 +1013,10 @@ fn token_candidate(plan: &super::super::PolicyTokenPlan) -> super::super::Policy
 #[test]
 fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
     use crate::store::policy_token::POLICY_TOKEN_POLICY_PARSES;
-    use crate::store::{PolicyTokenError, PolicyTokenHandoff, PolicyTokenRequest};
+    use crate::store::{
+        AuthorizationMode, PolicyTokenError, PolicyTokenFailure, PolicyTokenHandoff,
+        PolicyTokenRequest,
+    };
 
     let (_dir, store) = taxonomy_tests::rig("policy-token-parse-memo", 124);
     let id = "github_app:agent";
@@ -1066,7 +1069,7 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
         service: "github".into(),
         kind: "add_issue_comment".into(),
         resource: "org/r".into(),
-        policy_version: 1,
+        policy_version: Some(1),
         action: None,
         action_digest: None,
         approval_request_id: None,
@@ -1074,16 +1077,17 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
     };
     POLICY_TOKEN_POLICY_PARSES.with(|count| count.set(0));
     for _ in 0..3 {
-        let plan = store
+        let (plan, mode) = store
             .prepare_policy_token("aft", Some(&request), || 1)
             .unwrap();
+        assert_eq!(mode, AuthorizationMode::Policy);
         assert!(matches!(
             store.handoff_policy_token("aft", &request, token_candidate(&plan), || 1),
-            Ok(PolicyTokenHandoff::Released)
+            Ok((PolicyTokenHandoff::Released, AuthorizationMode::Policy))
         ));
     }
     assert_eq!(POLICY_TOKEN_POLICY_PARSES.with(|count| count.get()), 1);
-    let plan = store
+    let (plan, _) = store
         .prepare_policy_token("aft", Some(&request), || 1)
         .unwrap();
     store
@@ -1096,13 +1100,18 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
         .unwrap();
     assert!(matches!(
         store.handoff_policy_token("aft", &request, token_candidate(&plan), || 1),
-        Err(PolicyTokenError::NotFound)
+        Err(PolicyTokenFailure {
+            error: PolicyTokenError::NotFound,
+            mode: None
+        })
     ));
 }
 
 #[test]
 fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
-    use crate::store::{PolicyTokenError, PolicyTokenRequest};
+    use crate::store::{
+        AuthorizationMode, PolicyTokenError, PolicyTokenFailure, PolicyTokenRequest,
+    };
     use rusqlite::TransactionBehavior;
 
     let (dir, store) = taxonomy_tests::rig("policy-token-handoff", 78);
@@ -1157,13 +1166,13 @@ fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
         service: "github".into(),
         kind: "add_issue_comment".into(),
         resource: "org/r".into(),
-        policy_version: 1,
+        policy_version: Some(1),
         action: None,
         action_digest: None,
         approval_request_id: None,
         request_sha256: None,
     };
-    let plan = store
+    let (plan, _) = store
         .prepare_policy_token("aft", Some(&request), || 1)
         .unwrap();
     writer.execute("UPDATE gh_manifest_activations SET verdict = 'invalid', reason = 'fixture' WHERE member_id = ?1", [member]).unwrap();
@@ -1183,7 +1192,13 @@ fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
             );
         },
     );
-    assert!(matches!(response, Err(PolicyTokenError::VersionNotActive)));
+    assert!(matches!(
+        response,
+        Err(PolicyTokenFailure {
+            error: PolicyTokenError::VersionNotActive,
+            mode: Some(AuthorizationMode::Policy),
+        })
+    ));
 
     let tx = writer.transaction().unwrap();
     tx.execute(
@@ -1199,7 +1214,10 @@ fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
     tx.commit().unwrap();
     assert!(matches!(
         store.handoff_policy_token("aft", &request, token_candidate(&plan), || 1),
-        Err(PolicyTokenError::NotFound)
+        Err(PolicyTokenFailure {
+            error: PolicyTokenError::NotFound,
+            mode: None
+        })
     ));
     let releases: i64 = writer.query_row("SELECT count(*) FROM auth_events WHERE kind = 'scoped_first_use' AND detail = 'policy_token'", [], |r| r.get(0)).unwrap();
     assert_eq!(releases, 0);

@@ -682,7 +682,7 @@ async fn broker_action_token_shape_and_no_approval_precedence() {
     );
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("approval_required", "permanent")
+        policy_refusal("approval_required", "permanent")
     );
     // Even an unavailable approval table must not affect an active non-once kind.
     rig.sql("ALTER TABLE broker_action_requests RENAME TO unavailable_approvals");
@@ -711,7 +711,7 @@ async fn broker_action_token_releases_only_the_next_approved_leg_and_audits_it()
     second["request_sha256"] = json!("2".repeat(64));
     second["kind"] = json!(CLOSE);
     second["resource"] = json!("org/s");
-    let invalid = refusal("approval_invalid", "permanent");
+    let invalid = policy_refusal("approval_invalid", "permanent");
     let before = approval_snapshot(&rig);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, first.clone()).await,
@@ -815,7 +815,7 @@ async fn broker_action_token_two_prepared_calls_cannot_spend_the_same_leg() {
         body(&second)["result"].clone(),
     ];
     results.sort_by_key(|reply| reply.get("token").is_some());
-    assert_eq!(results[0], refusal("approval_invalid", "permanent"));
+    assert_eq!(results[0], policy_refusal("approval_invalid", "permanent"));
     assert_eq!(results[1]["token"], "fixture-token-1");
     assert_eq!(issued_legs(&rig, &approval), 1);
     github.counts(1, 1);
@@ -906,7 +906,7 @@ async fn broker_action_token_policy_change_precedes_version_refusal_in_prepare_a
     activate_policy_without_approval(&rig);
     let before = approval_snapshot(&rig);
     release.send(()).unwrap();
-    let expected = refusal("approval_policy_changed", "permanent");
+    let expected = policy_refusal("approval_policy_changed", "permanent");
     assert_eq!(reply(&mut rig, 10).await, expected);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params.clone()).await,
@@ -934,7 +934,7 @@ async fn broker_action_token_expiry_at_handoff_and_prepare_writes_nothing() {
     clock.store(approval.expires_at_ms as i64, Ordering::SeqCst);
     let before = approval_snapshot(&rig);
     release.send(()).unwrap();
-    let invalid = refusal("approval_invalid", "permanent");
+    let invalid = policy_refusal("approval_invalid", "permanent");
     assert_eq!(reply(&mut rig, 10).await, invalid);
     assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params).await, invalid);
     assert_eq!(approval_snapshot(&rig), before);
@@ -969,7 +969,7 @@ async fn broker_action_token_record_change_and_provider_failure_leave_the_leg_un
     retry_release.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        refusal("github_unavailable", "transient")
+        policy_refusal("github_unavailable", "transient")
     );
     assert_eq!(approval_snapshot(&rig), before);
     assert_eq!(
@@ -991,7 +991,7 @@ async fn broker_action_token_failed_issue_audit_rolls_back_the_release() {
     let before = approval_snapshot(&rig);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params.clone()).await,
-        refusal("store_error", "transient")
+        policy_refusal("store_error", "transient")
     );
     assert_eq!(approval_snapshot(&rig), before);
     rig.sql("DROP TRIGGER fail_issue_audit");

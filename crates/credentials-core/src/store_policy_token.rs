@@ -5,8 +5,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Deserializer};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -32,6 +32,7 @@ use super::{
 };
 
 const MAX_POLICY_TOKEN_REPOSITORIES: usize = 500;
+const AUTHORIZATION_MODE_SETTING: &str = "authorization.mode";
 
 // Keep the common case of a ready document and one rollout document warm. A
 // snapshot with more reported versions can parse the others on demand.
@@ -56,7 +57,8 @@ pub struct PolicyTokenRequest {
     pub service: String,
     pub kind: String,
     pub resource: String,
-    pub policy_version: i64,
+    #[serde(default, deserialize_with = "present_policy_version")]
+    pub policy_version: Option<i64>,
     #[serde(default, deserialize_with = "present_value")]
     pub action: Option<Value>,
     #[serde(default, deserialize_with = "present_value")]
@@ -70,6 +72,12 @@ pub struct PolicyTokenRequest {
 fn present_value<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
     // Preserve explicit null and other malformed values until after grant and service checks.
     Value::deserialize(deserializer).map(Some)
+}
+
+fn present_policy_version<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(deserializer).map(Some)
 }
 
 struct ApprovalProof<'a> {
@@ -128,6 +136,60 @@ pub enum PolicyTokenError {
     Expired,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorizationMode {
+    Policy,
+    Grants,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PolicyTokenFailure {
+    pub error: PolicyTokenError,
+    pub mode: Option<AuthorizationMode>,
+}
+
+impl PolicyTokenFailure {
+    fn new(error: PolicyTokenError, mode: Option<AuthorizationMode>) -> Self {
+        let mode = match error {
+            PolicyTokenError::NotFound | PolicyTokenError::InvalidParams => None,
+            _ => mode,
+        };
+        Self { error, mode }
+    }
+}
+
+pub type PolicyTokenDecision<T> = Result<(T, AuthorizationMode), PolicyTokenFailure>;
+
+fn with_authorization_mode<T>(
+    tx: &Transaction<'_>,
+    observed: &mut Option<AuthorizationMode>,
+    decide: impl FnOnce(AuthorizationMode) -> rusqlite::Result<Result<T, PolicyTokenError>>,
+) -> rusqlite::Result<PolicyTokenDecision<T>> {
+    let value: Option<String> = tx
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [AUTHORIZATION_MODE_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mode = match value.as_deref() {
+        None | Some("policy") => AuthorizationMode::Policy,
+        Some("grants") => AuthorizationMode::Grants,
+        Some(_) => {
+            return Ok(Err(PolicyTokenFailure::new(
+                PolicyTokenError::StoreError,
+                None,
+            )))
+        }
+    };
+    // Keep the observed mode even if a later statement or the commit fails.
+    *observed = Some(mode);
+    Ok(decide(mode)?
+        .map(|result| (result, mode))
+        .map_err(|error| PolicyTokenFailure::new(error, Some(mode))))
+}
+
 /// The plaintext row identity and a fingerprint of the exact sealed bytes it held.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PolicyTokenRecordKey {
@@ -164,6 +226,20 @@ pub enum PolicyTokenHandoff {
 }
 
 impl EncryptedStore {
+    /// Set the stored mode (including malformed values for error-path tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_authorization_mode_for_test(&self, value: &str) -> Result<(), StoreOpError> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0) \
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+                params![AUTHORIZATION_MODE_SETTING, value],
+            )?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Check every local gate in one read snapshot before a caller may use the cache
     /// or contact GitHub. The route has already admitted this reserved principal.
     pub fn prepare_policy_token(
@@ -171,15 +247,25 @@ impl EncryptedStore {
         module_id: &str,
         request: Option<&PolicyTokenRequest>,
         clock: impl FnOnce() -> i64,
-    ) -> Result<PolicyTokenPlan, PolicyTokenError> {
+    ) -> PolicyTokenDecision<PolicyTokenPlan> {
+        let mut mode = None;
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
-                let result = prepare(&tx, &self.policy_token_memo, module_id, request, clock)?;
+                let result = with_authorization_mode(&tx, &mut mode, |mode| {
+                    prepare(
+                        &tx,
+                        mode,
+                        &self.policy_token_memo,
+                        module_id,
+                        request,
+                        clock,
+                    )
+                })?;
                 tx.commit()?;
                 Ok(result)
             })
-            .map_err(|_| PolicyTokenError::StoreError)?
+            .map_err(|_| PolicyTokenFailure::new(PolicyTokenError::StoreError, mode))?
     }
 
     /// Listing installation metadata needs the exact grant, but no signed binding
@@ -252,7 +338,7 @@ impl EncryptedStore {
         request: &PolicyTokenRequest,
         candidate: PolicyTokenCandidate<'_>,
         clock: impl Fn() -> i64,
-    ) -> Result<PolicyTokenHandoff, PolicyTokenError> {
+    ) -> PolicyTokenDecision<PolicyTokenHandoff> {
         self.handoff_policy_token_with_probe(module_id, request, candidate, clock, || {})
     }
 
@@ -263,10 +349,96 @@ impl EncryptedStore {
         candidate: PolicyTokenCandidate<'_>,
         clock: impl Fn() -> i64,
         after_grant: impl FnOnce(),
-    ) -> Result<PolicyTokenHandoff, PolicyTokenError> {
-        self.fenced_write(|tx| handoff(tx, self, module_id, request, candidate, clock, after_grant))
-            .map_err(|_| PolicyTokenError::StoreError)?
+    ) -> PolicyTokenDecision<PolicyTokenHandoff> {
+        let mut mode = None;
+        self.fenced_write(|tx| {
+            with_authorization_mode(tx, &mut mode, |mode| {
+                if let Err(error) = serving_role(tx) {
+                    return Ok(Err(error));
+                }
+                if !has_exact_grant(tx, module_id, &request.identity)? {
+                    return Ok(Err(PolicyTokenError::NotFound));
+                }
+                after_grant();
+                match mode {
+                    AuthorizationMode::Policy => {
+                        handoff(tx, self, module_id, request, candidate, clock)
+                    }
+                    AuthorizationMode::Grants => Ok(Err(PolicyTokenError::StoreError)),
+                }
+            })
+        })
+        .map_err(|_| PolicyTokenFailure::new(PolicyTokenError::StoreError, mode))?
     }
+}
+
+#[cfg(test)]
+#[test]
+fn policy_token_mode_is_read_inside_both_transactions() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+    let (_dir, store) = super::taxonomy_tests::rig("policy-token-mode-transactions", 78);
+    store.set_authorization_mode_for_test("unknown").unwrap();
+    let mode_reads = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&mode_reads);
+    store
+        .with_raw_writer_mut(|conn| {
+            let mut in_transaction = false;
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                match context.action {
+                    AuthAction::Transaction { operation } => {
+                        in_transaction = operation == TransactionOperation::Begin;
+                    }
+                    // The mode is intentionally invalid, so no later settings read should run.
+                    AuthAction::Read {
+                        table_name: "settings",
+                        column_name: "value",
+                    } => {
+                        observed.lock().unwrap().push(in_transaction);
+                    }
+                    _ => {}
+                }
+                Authorization::Allow
+            }))
+        })
+        .unwrap();
+
+    let expected = PolicyTokenFailure::new(PolicyTokenError::StoreError, None);
+    assert_eq!(
+        store.prepare_policy_token("aft", None, || 1).err(),
+        Some(expected)
+    );
+    assert_eq!(*mode_reads.lock().unwrap(), [true], "prepare read");
+
+    let request = PolicyTokenRequest {
+        identity: "github_app:agent".into(),
+        service: "github".into(),
+        kind: "add_issue_comment".into(),
+        resource: "org/r".into(),
+        policy_version: Some(1),
+        action: None,
+        action_digest: None,
+        approval_request_id: None,
+        request_sha256: None,
+    };
+    let candidate = PolicyTokenCandidate {
+        record_key: &PolicyTokenRecordKey {
+            incarnation: String::new(),
+            record_version: 0,
+            envelope_digest: String::new(),
+        },
+        expires_at_ms: 2,
+        approval_leg: None,
+        repositories: &[],
+        permissions: &BTreeMap::new(),
+    };
+    assert_eq!(
+        store
+            .handoff_policy_token("aft", &request, candidate, || 1)
+            .err(),
+        Some(expected)
+    );
+    assert_eq!(*mode_reads.lock().unwrap(), [true, true], "handoff read");
 }
 
 #[cfg(test)]
@@ -301,7 +473,7 @@ fn policy_token_action_kind_must_belong_to_the_matching_carried_definition() {
         service: "github".into(),
         kind: "github.actions.job.get".into(),
         resource: "org/repo".into(),
-        policy_version: 1,
+        policy_version: Some(1),
         action: Some("github.actions.job_log".into()),
         action_digest: Some(published_action(include_bytes!(
             "../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json"
@@ -362,6 +534,7 @@ fn read_granted_installation(
 
 fn prepare(
     conn: &Connection,
+    mode: AuthorizationMode,
     memo: &ParsedPolicyMemo,
     module_id: &str,
     request: Option<&PolicyTokenRequest>,
@@ -384,18 +557,25 @@ fn prepare(
     if let Err(error) = request.check_action() {
         return Ok(Err(error));
     }
+    match mode {
+        AuthorizationMode::Policy => {}
+        // A vault configured for grant-based authorization must not consult signed policy.
+        AuthorizationMode::Grants => return Ok(Err(Error::StoreError)),
+    }
+    let Some(policy_version) = request.policy_version else {
+        return Ok(Err(Error::VersionNotActive));
+    };
     let fleet = agent_policy_fleet_conn(conn)?;
     let active = fleet.ready.clone();
     let active_version = active.as_ref().map(|policy| policy.version);
-    let policy =
-        if let Some(summary) = active.filter(|policy| policy.version == request.policy_version) {
-            let Some(policy) = read_policy(conn, memo, summary)? else {
-                return Ok(Err(Error::StoreError));
-            };
-            Some(policy)
-        } else {
-            None
+    let policy = if let Some(summary) = active.filter(|policy| policy.version == policy_version) {
+        let Some(policy) = read_policy(conn, memo, summary)? else {
+            return Ok(Err(Error::StoreError));
         };
+        Some(policy)
+    } else {
+        None
+    };
     let kind = policy
         .as_ref()
         .and_then(|policy| request_kind(policy, request));
@@ -688,22 +868,14 @@ fn check_approval(
 }
 
 fn handoff(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     store: &EncryptedStore,
     module_id: &str,
     request: &PolicyTokenRequest,
     candidate: PolicyTokenCandidate<'_>,
     clock: impl Fn() -> i64,
-    after_grant: impl FnOnce(),
 ) -> rusqlite::Result<Result<PolicyTokenHandoff, PolicyTokenError>> {
     use PolicyTokenError as Error;
-    if let Err(error) = serving_role(tx) {
-        return Ok(Err(error));
-    }
-    if !has_exact_grant(tx, module_id, &request.identity)? {
-        return Ok(Err(Error::NotFound));
-    }
-    after_grant();
     let fleet = agent_policy_fleet_conn(tx)?;
     let active = fleet.ready.clone();
     let active_version = active.as_ref().map(|policy| policy.version);
@@ -719,7 +891,8 @@ fn handoff(
             Err(error) => return Ok(Err(error)),
         }
     }
-    let Some(active) = active.filter(|policy| policy.version == request.policy_version) else {
+    let Some(active) = active.filter(|policy| Some(policy.version) == request.policy_version)
+    else {
         return Ok(Err(Error::VersionNotActive));
     };
     let record = match read_record(tx, &request.identity)? {

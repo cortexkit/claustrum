@@ -70,7 +70,12 @@ impl Samples {
                     "needs_reauth" => "auth_required",
                     _ => "permanent",
                 };
-                assert_eq!(*result, refusal(expected, class), "{name}");
+                let expected = if method == OP_POLICY_TOKEN {
+                    policy_refusal(expected, class)
+                } else {
+                    refusal(expected, class)
+                };
+                assert_eq!(*result, expected, "{name}");
             } else {
                 assert!(
                     result.is_object() && result.get("error").is_none(),

@@ -6,6 +6,8 @@ kind and response body. The oversized mint omits its request params and describe
 build them. Cases that change vault state (for example, switching the active policy or
 filling the pending queue) use the setup in `broker_action_samples_tests.rs`.
 
+Starting at the `policy-token-mode-v1` Git tag, `credential.policy_token` replies carry `mode` when the vault determines an authorization mode and the reply is neither `not_found` nor a transport error.
+
 The last part of each phone route label says whether the route identifies the phone's build
 as production or development. The pack includes the fixed test phone's public key in
 uncompressed SEC1 form; the phone approval samples contain actual DER P-256 signatures

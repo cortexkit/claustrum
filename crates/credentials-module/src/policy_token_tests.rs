@@ -186,6 +186,14 @@ fn params() -> Value {
     json!({"identity":APP,"service":"github","kind":"add_issue_comment","resource":"org/r","policy_version":1})
 }
 
+fn policy_refusal(code: &str, class: &str) -> Value {
+    let mut result = refusal(code, class);
+    if code != "not_found" {
+        result["error"]["mode"] = json!("policy");
+    }
+    result
+}
+
 fn params_with_action() -> Value {
     params_with_published_action(
         include_bytes!("../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"),
@@ -258,7 +266,7 @@ async fn signal(signal: oneshot::Receiver<()>) {
 #[tokio::test]
 async fn policy_token_action_pair_and_legacy_requests_have_the_same_reply_bytes() {
     let (mut rig, github, _) = setup();
-    let expected = br#"{"result":{"expires_at_ms":4102444800000,"permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#;
+    let expected = br#"{"result":{"expires_at_ms":4102444800000,"mode":"policy","permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#;
     for (corr, request) in [(1, params_with_action()), (2, params())] {
         rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, corr)
             .await;
@@ -282,7 +290,7 @@ async fn assert_action_refused(request: Value) {
     let (mut rig, github, _) = setup();
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, request).await,
-        refusal("action_digest_unsupported", "permanent")
+        policy_refusal("action_digest_unsupported", "permanent")
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(0, 0);
@@ -330,6 +338,7 @@ async fn policy_token_action_refuses_incomplete_or_nonstring_pairs_as_invalid_pa
                 (FrameType::Error, corr)
             );
             assert_eq!(body(&response)["code"], "invalid_params");
+            assert!(body(&response).get("mode").is_none());
             corr += 1;
         }
     }
@@ -390,19 +399,19 @@ async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
         request[field] = value;
         assert_eq!(
             rig.call("aft", OP_POLICY_TOKEN, request).await,
-            refusal(code, "permanent")
+            policy_refusal(code, "permanent")
         );
     }
     report_version(&rig, SELF, 41, &digest, GhManifestVerdict::Invalid);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     ready(&rig, SELF, 41, &digest);
     rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("store_error", "transient")
+        policy_refusal("store_error", "transient")
     );
     rig.sql("ALTER TABLE unavailable_grants RENAME TO read_grants");
     assert_eq!(
@@ -419,7 +428,10 @@ async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
             "UPDATE credentials SET state = '{state}' WHERE credential_id = '{APP}'"
         ));
         let expected = refusal(code, class);
-        assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, expected);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, params()).await,
+            policy_refusal(code, class)
+        );
         assert_eq!(
             rig.call(
                 "plexus",
@@ -435,7 +447,7 @@ async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
     ));
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_installed", "permanent")
+        policy_refusal("not_installed", "permanent")
     );
     rig.store
         .remote_add_audited(&NewRemoteRecord {
@@ -451,13 +463,13 @@ async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
         .unwrap();
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_installed", "permanent")
+        policy_refusal("not_installed", "permanent")
     );
     rig.store.remote_remove_audited(APP).unwrap();
     rig.store.create(APP, &app_record(Some(""))).unwrap();
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("installation_unusable", "permanent")
+        policy_refusal("installation_unusable", "permanent")
     );
     rig.sql(&format!(
         "DELETE FROM credentials WHERE credential_id = '{APP}'"
@@ -470,9 +482,79 @@ async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
         .unwrap();
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("installation_unusable", "permanent")
+        policy_refusal("installation_unusable", "permanent")
     );
     assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_missing_version_is_inactive_but_wrong_types_are_invalid() {
+    let (mut rig, github, _) = setup();
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    let mut missing = params();
+    missing.as_object_mut().unwrap().remove("policy_version");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, missing).await,
+        policy_refusal("policy_version_not_active", "permanent")
+    );
+    for (corr, field, value) in [
+        (2, "policy_version", json!("1")),
+        (3, "policy_version", Value::Null),
+        (4, "unknown_field", json!(1)),
+    ] {
+        let mut malformed = params();
+        malformed[field] = value;
+        rig.request(caller("aft"), OP_POLICY_TOKEN, malformed, 1, corr)
+            .await;
+        let response = frame(&mut rig).await;
+        assert_eq!(
+            (response.header.ty, response.header.corr),
+            (FrameType::Error, corr)
+        );
+        assert_eq!(body(&response)["code"], "invalid_params");
+        assert!(body(&response).get("mode").is_none());
+    }
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_bad_mode_read_has_no_mode_or_github_call() {
+    let (mut rig, github, _) = setup();
+    rig.store
+        .set_authorization_mode_for_test("unknown")
+        .unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params()).await,
+        refusal("store_error", "transient")
+    );
+    assert_eq!(
+        rig.call("other", OP_POLICY_TOKEN, json!({"bad": true}))
+            .await,
+        refusal("not_found", "permanent")
+    );
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    rig.sql("ALTER TABLE settings RENAME COLUMN value TO unavailable_value");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params()).await,
+        refusal("store_error", "transient")
+    );
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_configured_grants_fails_closed_without_policy_fallback() {
+    let (mut rig, github, _) = setup();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params()).await,
+        json!({"error":{"code":"store_error","class":"transient","mode":"grants"}})
+    );
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
+        refusal("not_found", "permanent")
+    );
     github.counts(0, 0);
 }
 
@@ -501,7 +583,7 @@ async fn policy_token_routes_hide_role_failures_and_never_relay() {
     ));
     for (corr, module, expected) in [
         (4, "other", not_found),
-        (5, "aft", refusal("store_error", "transient")),
+        (5, "aft", policy_refusal("store_error", "transient")),
     ] {
         ingress.bind(&rig, 1, module);
         ingress
@@ -521,11 +603,11 @@ async fn policy_token_returns_exact_scope_and_a_cache_hit_still_needs_a_grant() 
         .await;
     let response = frame(&mut rig).await;
     assert_eq!(response.header.ty, FrameType::Response);
-    assert_eq!(response.body.as_slice(), br#"{"result":{"expires_at_ms":4102444800000,"permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#);
+    assert_eq!(response.body.as_slice(), br#"{"result":{"expires_at_ms":4102444800000,"mode":"policy","permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#);
     let first = body(&response)["result"].clone();
     assert_eq!(
         first,
-        json!({"token":"fixture-token-1","expires_at_ms":EXPIRY_MS,"repositories":["org/r"],"permissions":expected_permissions})
+        json!({"token":"fixture-token-1","expires_at_ms":EXPIRY_MS,"mode":"policy","repositories":["org/r"],"permissions":expected_permissions})
     );
     assert_eq!(
         github.posts.lock().unwrap()[0],
@@ -546,7 +628,7 @@ async fn policy_token_returns_exact_scope_and_a_cache_hit_still_needs_a_grant() 
     stale["policy_version"] = json!(2);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, stale).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     assert_eq!(first_uses(&rig), ["aft"]);
     github.counts(1, 1);
@@ -751,7 +833,7 @@ async fn policy_token_handoff_rechecks_the_home_role_and_reports_grant_query_fai
             refusal("not_found", "permanent")
         } else {
             rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
-            refusal("store_error", "transient")
+            policy_refusal("store_error", "transient")
         };
         release.send(()).unwrap();
         assert_eq!(reply(&mut rig, 10).await, expected);
@@ -761,11 +843,37 @@ async fn policy_token_handoff_rechecks_the_home_role_and_reports_grant_query_fai
 }
 
 #[tokio::test]
+async fn policy_token_uses_handoff_mode_after_a_switch_during_mint() {
+    let (mut rig, github, _) = setup();
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "aft");
+    let (posted, release) = github.stall_next_post();
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .await;
+    signal(posted).await;
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        reply(&mut rig, 10).await,
+        json!({"error":{"code":"store_error","class":"transient","mode":"grants"}})
+    );
+    assert!(first_uses(&rig).is_empty());
+    github.counts(1, 1);
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        "fixture-token-2"
+    );
+    github.counts(2, 2);
+}
+
+#[tokio::test]
 async fn policy_token_failed_first_use_commit_withholds_fresh_and_cached_tokens() {
     let (mut rig, github, _) = setup();
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
     rig.sql("CREATE TRIGGER fail_policy_first_use BEFORE INSERT ON auth_events WHEN NEW.kind = 'scoped_first_use' AND NEW.detail = 'policy_token' AND NEW.principal_id = 'plexus' BEGIN SELECT RAISE(ABORT, 'audit write failed'); END");
-    let expected = refusal("store_error", "transient");
+    let expected = policy_refusal("store_error", "transient");
     assert_eq!(
         rig.call("plexus", OP_POLICY_TOKEN, params()).await,
         expected
@@ -811,7 +919,7 @@ async fn policy_token_mint_failures_are_opaque_and_never_cached() {
             .push_back((status, body));
         assert_eq!(
             rig.call("aft", OP_POLICY_TOKEN, params()).await,
-            refusal(code, class)
+            policy_refusal(code, class)
         );
     }
     github.counts(3, 3);
@@ -857,7 +965,7 @@ async fn policy_token_cache_uses_strict_five_minute_margin_and_handoff_checks_ex
     release.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        refusal("github_unavailable", "transient")
+        policy_refusal("github_unavailable", "transient")
     );
     assert_eq!(first_uses(&rig), ["aft"]);
     github.counts(4, 4);
@@ -1077,7 +1185,7 @@ async fn policy_token_slug_reuse_for_another_agent_hides_mismatch_even_with_warm
     wrong_version["policy_version"] = json!(2);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, wrong_version).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     let before = first_uses(&rig);
     assert_eq!(
@@ -1123,7 +1231,7 @@ async fn policy_token_retries_a_changed_record_only_once() {
     release_again.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        refusal("github_unavailable", "transient")
+        policy_refusal("github_unavailable", "transient")
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(2, 2);
@@ -1146,7 +1254,7 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
         ));
         assert_eq!(
             rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-            refusal(code, class)
+            policy_refusal(code, class)
         );
     }
     rig.sql(&format!(
@@ -1158,7 +1266,7 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
     ));
     assert_eq!(
         rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        refusal("corrupt", "permanent")
+        policy_refusal("corrupt", "permanent")
     );
     let conn = Connection::open(&rig.path).unwrap();
     let (state, version): (String, i64) = conn
@@ -1186,7 +1294,7 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
     .unwrap();
     assert_eq!(
         rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        refusal("vault_locked", "transient")
+        policy_refusal("vault_locked", "transient")
     );
     assert_eq!(first_uses(&rig), ["aft"]);
     github.counts(1, 1);
@@ -1201,7 +1309,7 @@ async fn policy_token_oversized_binding_refuses_before_github() {
     request["resource"] = json!("binding");
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, request).await,
-        refusal("policy_token_scope_unavailable", "permanent")
+        policy_refusal("policy_token_scope_unavailable", "permanent")
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(0, 0);
@@ -1361,7 +1469,7 @@ async fn policy_token_rollout_allows_unchanged_and_delays_one_tap_addition_until
     new["policy_version"] = json!(2);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, new.clone()).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     github.counts(1, 1);
     ready(&rig, OTHER, next, &digest);
@@ -1421,14 +1529,14 @@ async fn policy_token_rollout_refuses_unpaired_newest_or_reported_manifest() {
     let unpaired = manifest(&rig, 42);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     let paired = manifest(&rig, 43);
     sign_rollout(&rig, 43, &policy);
     ready(&rig, SELF, 42, &unpaired);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("policy_version_not_active", "permanent")
+        policy_refusal("policy_version_not_active", "permanent")
     );
     github.counts(0, 0);
     ready(&rig, SELF, 43, &paired);
@@ -1460,7 +1568,7 @@ async fn check_rollout_permissions(
     } else {
         assert_eq!(
             result,
-            refusal("policy_token_scope_unavailable", "permanent")
+            policy_refusal("policy_token_scope_unavailable", "permanent")
         );
         github.counts(0, 0);
     }
@@ -1501,7 +1609,7 @@ async fn policy_token_rollout_refuses_an_empty_whole_binding_intersection() {
     whole["resource"] = json!("binding");
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, whole).await,
-        refusal("policy_token_scope_unavailable", "permanent")
+        policy_refusal("policy_token_scope_unavailable", "permanent")
     );
     github.counts(0, 0);
 }
@@ -1533,7 +1641,7 @@ async fn policy_token_rollout_requires_the_same_app_in_both_pairs() {
     ready(&rig, SELF, version, &digest);
     request["policy_version"] = json!(2);
     let request = serde_json::from_value(request).unwrap();
-    let plan = rig
+    let (plan, _) = rig
         .store
         .prepare_policy_token("aft", Some(&request), crate::read_surface::now_ms)
         .unwrap();
@@ -1560,7 +1668,7 @@ async fn policy_token_rollout_rechecks_provider_and_cached_scope_at_the_writer_f
     release.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 1).await,
-        refusal("policy_token_scope_unavailable", "permanent")
+        policy_refusal("policy_token_scope_unavailable", "permanent")
     );
     assert!(first_uses(&rig).is_empty());
     let narrow = rig.call("aft", OP_POLICY_TOKEN, params()).await;
@@ -1586,7 +1694,7 @@ async fn policy_token_rollout_requires_newer_approval_even_before_it_is_ready() 
     sign_rollout(&rig, 42, &policy);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("approval_required", "permanent")
+        policy_refusal("approval_required", "permanent")
     );
     github.counts(0, 0);
 }

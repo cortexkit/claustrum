@@ -4223,6 +4223,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-use-query/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
+            "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
         ],
@@ -5105,6 +5106,7 @@ mod tests {
                 "secret-use-query/v1",
                 "approval-key-rsa/v1",
                 "policy-token-action/v1",
+                "policy-token-mode/v1",
                 "installation-repositories/v1",
                 "fleet-record-sign/v1",
             ]

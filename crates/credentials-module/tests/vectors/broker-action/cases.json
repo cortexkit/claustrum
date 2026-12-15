@@ -1722,7 +1722,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_required"
+            "code": "approval_required",
+            "mode": "policy"
           }
         }
       },
@@ -1912,7 +1913,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -1936,7 +1938,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -1960,7 +1963,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -1984,7 +1988,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2008,7 +2013,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2032,7 +2038,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2056,7 +2063,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2080,7 +2088,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2122,7 +2131,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2146,7 +2156,8 @@
         "result": {
           "error": {
             "class": "transient",
-            "code": "github_unavailable"
+            "code": "github_unavailable",
+            "mode": "policy"
           }
         }
       },
@@ -2170,7 +2181,8 @@
         "result": {
           "error": {
             "class": "transient",
-            "code": "store_error"
+            "code": "store_error",
+            "mode": "policy"
           }
         }
       },
@@ -2193,6 +2205,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2222,6 +2235,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2252,7 +2266,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2275,6 +2290,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2304,6 +2320,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2334,7 +2351,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2358,7 +2376,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_invalid"
+            "code": "approval_invalid",
+            "mode": "policy"
           }
         }
       },
@@ -2382,7 +2401,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "approval_policy_changed"
+            "code": "approval_policy_changed",
+            "mode": "policy"
           }
         }
       },
@@ -2406,7 +2426,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "policy_version_not_active"
+            "code": "policy_version_not_active",
+            "mode": "policy"
           }
         }
       },
@@ -2427,6 +2448,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2530,7 +2552,8 @@
         "result": {
           "error": {
             "class": "auth_required",
-            "code": "needs_reauth"
+            "code": "needs_reauth",
+            "mode": "policy"
           }
         }
       },
@@ -2552,7 +2575,8 @@
         "result": {
           "error": {
             "class": "auth_required",
-            "code": "needs_reauth"
+            "code": "needs_reauth",
+            "mode": "policy"
           }
         }
       },
@@ -2574,7 +2598,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "not_installed"
+            "code": "not_installed",
+            "mode": "policy"
           }
         }
       },
@@ -2595,6 +2620,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2623,7 +2649,8 @@
         "result": {
           "error": {
             "class": "transient",
-            "code": "github_unavailable"
+            "code": "github_unavailable",
+            "mode": "policy"
           }
         }
       },
@@ -2645,7 +2672,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "action_digest_unsupported"
+            "code": "action_digest_unsupported",
+            "mode": "policy"
           }
         }
       },
@@ -2669,7 +2697,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "action_digest_unsupported"
+            "code": "action_digest_unsupported",
+            "mode": "policy"
           }
         }
       },
@@ -2693,7 +2722,8 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "action_digest_unsupported"
+            "code": "action_digest_unsupported",
+            "mode": "policy"
           }
         }
       },
@@ -2735,6 +2765,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "issues": "write",
             "pull_requests": "write"
@@ -2764,6 +2795,7 @@
       "body": {
         "result": {
           "expires_at_ms": 4102444800000,
+          "mode": "policy",
           "permissions": {
             "actions": "read"
           },

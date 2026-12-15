@@ -17,8 +17,9 @@ use credentials_core::{
     },
     secret::SecretString,
     store::{
-        EncryptedStore, PolicyTokenCandidate, PolicyTokenError, PolicyTokenHandoff,
-        PolicyTokenPlan, PolicyTokenRecord, PolicyTokenRecordKey, PolicyTokenRequest,
+        AuthorizationMode, EncryptedStore, PolicyTokenCandidate, PolicyTokenError,
+        PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord,
+        PolicyTokenRecordKey, PolicyTokenRequest,
     },
     ReqwestTransport,
 };
@@ -63,6 +64,8 @@ impl Token {
 struct Refusal {
     code: &'static str,
     class: ErrorClass,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<AuthorizationMode>,
 }
 
 impl Refusal {
@@ -73,6 +76,7 @@ impl Refusal {
         Self {
             code,
             class: ErrorClass::Permanent,
+            mode: None,
         }
     }
 
@@ -80,6 +84,7 @@ impl Refusal {
         Self {
             code,
             class: ErrorClass::Transient,
+            mode: None,
         }
     }
 
@@ -87,7 +92,13 @@ impl Refusal {
         Self {
             code,
             class: error.class(),
+            mode: None,
         }
+    }
+
+    fn in_mode(mut self, mode: Option<AuthorizationMode>) -> Self {
+        self.mode = mode;
+        self
     }
 }
 
@@ -125,6 +136,12 @@ impl From<GithubNarrowedInstallationError> for Refusal {
             InstallationUnusable => Self::permanent("installation_unusable"),
             InstallationSuspended => Self::permanent("installation_suspended"),
         }
+    }
+}
+
+impl From<PolicyTokenFailure> for Refusal {
+    fn from(failure: PolicyTokenFailure) -> Self {
+        Self::from(failure.error).in_mode(failure.mode)
     }
 }
 
@@ -282,7 +299,8 @@ impl PolicyTokens {
         module_id: Arc<str>,
         request: Arc<PolicyTokenRequest>,
         plan: PolicyTokenPlan,
-    ) -> Mint {
+        mut mode: AuthorizationMode,
+    ) -> Result<(Arc<Token>, AuthorizationMode), Refusal> {
         let PolicyTokenPlan {
             mut record,
             repositories,
@@ -313,21 +331,28 @@ impl PolicyTokens {
                     })
                     .await;
                     match current {
-                        Ok(Ok(current))
+                        Ok(Ok((current, current_mode)))
                             if current.record.key != key.record
                                 && current.approval_leg == approval_leg
                                 && current.repositories == key.repositories
                                 && current.permissions == key.permissions =>
                         {
                             record = current.record;
+                            mode = current_mode;
                             continue;
                         }
-                        _ => return Err(error),
+                        Ok(Err(failure))
+                            if failure.error == PolicyTokenError::StoreError
+                                && failure.mode.is_none() =>
+                        {
+                            return Err(failure.into())
+                        }
+                        _ => return Err(error.in_mode(Some(mode))),
                     }
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.in_mode(Some(mode))),
             };
-            let decision = {
+            let (decision, handoff_mode) = {
                 let store = Arc::clone(store);
                 let module_id = Arc::clone(&module_id);
                 let request = Arc::clone(&request);
@@ -349,8 +374,9 @@ impl PolicyTokens {
                     )
                 })
                 .await
-                .map_err(|_| Refusal::STORE_ERROR)??
+                .map_err(|_| Refusal::STORE_ERROR.in_mode(Some(mode)))??
             };
+            mode = handoff_mode;
             match decision {
                 PolicyTokenHandoff::Released => {
                     if let Some(flight) = flight.filter(|_| token.cacheable(self.now())) {
@@ -362,7 +388,7 @@ impl PolicyTokens {
                             entry.cached = Some(Arc::clone(&token));
                         }
                     }
-                    return Ok(token);
+                    return Ok((token, mode));
                 }
                 PolicyTokenHandoff::RecordChanged(current) => {
                     self.entries.lock().unwrap().remove(&key);
@@ -373,7 +399,7 @@ impl PolicyTokens {
                 }
             }
         }
-        Err(Refusal::GITHUB_UNAVAILABLE)
+        Err(Refusal::GITHUB_UNAVAILABLE.in_mode(Some(mode)))
     }
 }
 
@@ -478,15 +504,30 @@ pub(crate) async fn serve(
                 .is_object()
                 .then(|| serde_json::from_value(params).ok())
                 .flatten();
-            let plan = store.prepare_policy_token(&module_id, request.as_ref(), || cache.now())?;
-            Ok((request.ok_or(PolicyTokenError::InvalidParams)?, plan))
+            let (plan, mode) =
+                store.prepare_policy_token(&module_id, request.as_ref(), || cache.now())?;
+            let request = request.ok_or(PolicyTokenFailure {
+                error: PolicyTokenError::InvalidParams,
+                mode: None,
+            })?;
+            Ok((request, plan, mode))
         })
         .await
-        .unwrap_or(Err(PolicyTokenError::StoreError))
+        .unwrap_or(Err(PolicyTokenFailure {
+            error: PolicyTokenError::StoreError,
+            mode: None,
+        }))
     };
     let result = match prepared {
-        Ok((request, plan)) => cache.issue(store, module_id, Arc::new(request), plan).await,
-        Err(PolicyTokenError::InvalidParams) => {
+        Ok((request, plan, mode)) => {
+            cache
+                .issue(store, module_id, Arc::new(request), plan, mode)
+                .await
+        }
+        Err(PolicyTokenFailure {
+            error: PolicyTokenError::InvalidParams,
+            ..
+        }) => {
             return crate::invalid_params(
                 writer,
                 header.ver,
@@ -500,7 +541,11 @@ pub(crate) async fn serve(
         Err(error) => Err(error.into()),
     };
     let body = match result {
-        Ok(token) => json!(token.as_ref()),
+        Ok((token, mode)) => {
+            let mut result = json!(token.as_ref());
+            result["mode"] = json!(mode);
+            result
+        }
         Err(error) => json!({"error":error}),
     };
     crate::send_route_result(writer, header, crate::wrap_result(body)).await

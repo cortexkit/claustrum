@@ -15,7 +15,7 @@ use crate::{
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     fleet_record_guard::ResultState,
-    store::fleet_records::RecordKey,
+    store::fleet_records::{DeviceSnapshot, RecordKey},
     test_support::fleet_records as fixtures,
     CredentialKind, EncryptedStore, MasterKey, RefreshEngine, VaultRecord,
 };
@@ -1030,6 +1030,274 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
         0,
         "a paired registration cannot stand in for the local one"
     );
+}
+
+#[test]
+fn fleet_guard_replays_callosum_paired_devices_v5() {
+    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v5/cases.json");
+    assert_eq!(
+        fingerprint(bytes),
+        "e8a3935682e1931db20c1206ff282c9e2b95bdc26e5d03594a5d8cceff3de374"
+    );
+    let paired: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(paired["version"], 5);
+    let local = fixture("local");
+    let first_local = named(&local, "replace")["reply"]["fingerprint"]
+        .as_str()
+        .unwrap();
+    let second_local = named(&local, "register")["reply"]["fingerprint"]
+        .as_str()
+        .unwrap();
+    let (_, _, store, _, _root) = scoped_rig_with_db(233);
+    let no_key = |name: &str, body: &Value, local: Option<(&str, u64)>| {
+        let snapshot = v5_devices(name, body);
+        assert!(snapshot.devices.is_empty(), "{name}");
+        let self_app = snapshot
+            .self_app
+            .as_ref()
+            .map(|app| (app.approval_key_fingerprint.as_str(), app.fleet_since_ms));
+        assert_eq!(self_app, local, "{name}");
+        let keys = store.reconcile_fleet_devices(Some(&snapshot), 300).unwrap();
+        assert!(keys.unwrap().is_empty(), "{name}: no vault registration");
+    };
+
+    let cases = paired["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 24);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let body = &case["reply"];
+        match name {
+            "empty" | "all_classes" | "tombstones" => no_key(name, body, None),
+            "occipital_caller" | "wrong_caller" => {
+                v5_refusal(case, "fed_not_authorized");
+            }
+            "nonempty_params" | "missing_params" => v5_refusal(case, "fed_bad_request"),
+            "watch_wrong_caller" | "watch_occipital" | "watch_missing_caller" => {
+                v5_refusal(case, "fed_not_authorized");
+            }
+            "watch_nonempty_params" | "watch_missing_params" | "watch_bad_params_before_caller" => {
+                v5_refusal(case, "fed_bad_request");
+            }
+            "watch_not_ready" => v5_refusal(case, "fed_not_ready"),
+            "watch_initial" | "watch_tombstones" => {
+                let [notice] = v5_notices(case) else {
+                    panic!("{name}: expected one notice");
+                };
+                let (devices, tombstones) = if name == "watch_initial" {
+                    (4, 0)
+                } else {
+                    (2, 3)
+                };
+                v5_sharing_notice(name, notice, devices, tombstones);
+                no_key(name, notice, None);
+            }
+            // These projections are served only to the reserved `ckbus` caller, not to the vault.
+            "ckbus_read" | "ckbus_watch" => assert_eq!(case["caller"], "reserved:ckbus"),
+            "local_approval_key_read" => no_key(name, body, Some((first_local, 10))),
+            "local_approval_key_ckbus_watch" => {
+                let [notice] = v5_notices(case) else {
+                    panic!("{name}: expected one notice");
+                };
+                v5_sharing_notice(name, notice, 0, 0);
+                no_key(name, notice, Some((first_local, 10)));
+            }
+            "local_approval_key_watch" => {
+                let notices = v5_notices(case);
+                let expected = [
+                    None,
+                    Some((first_local, 10)),
+                    Some((second_local, 20)),
+                    None,
+                ];
+                assert_eq!(notices.len(), expected.len(), "{name}");
+                for (notice, self_app) in notices.iter().zip(expected) {
+                    v5_sharing_notice(name, notice, 0, 0);
+                    no_key(name, notice, self_app);
+                }
+            }
+            "paired_desktop_approval_key" => {
+                for stage in ["device_before", "device_after_permission_removed"] {
+                    no_key(name, &json!({"devices":[case[stage]]}), None);
+                }
+                let row = &case["device_after"];
+                let snapshot = v5_devices(name, &json!({"devices":[row]}));
+                let [app] = snapshot.devices.as_slice() else {
+                    panic!("{name}: expected one app observation");
+                };
+                assert_eq!(app.device_fingerprint, row["fingerprint"]);
+                assert_eq!(app.pairing_id, row["pairing_id"]);
+                assert_eq!(app.approval_key_fingerprint, first_local);
+                assert!(app.approval_public_key.is_none() && app.fleet_records);
+                assert_eq!(app.fleet_since_ms, 100);
+                assert!(snapshot.self_app.is_none());
+            }
+            "phone_approval_key_read" => v5_phone_read(name, body),
+            "phone_approval_key_watch" => v5_phone_watch(name, v5_notices(case)),
+            _ => panic!("no replay expectations for {name}"),
+        }
+    }
+}
+
+fn v5_devices(name: &str, body: &Value) -> DeviceSnapshot {
+    keybook::decode_devices(body).unwrap_or_else(|| panic!("{name}: fleet snapshot rejected"))
+}
+
+fn v5_notices(case: &Value) -> &[Value] {
+    case.get("notices")
+        .unwrap_or(&case["reply"]["notices"])
+        .as_array()
+        .unwrap()
+}
+
+fn v5_sharing_notice(name: &str, body: &Value, devices: usize, tombstones: usize) {
+    let snapshot = crate::federation::sharing::decode_snapshot(body)
+        .unwrap_or_else(|| panic!("{name}: sharing notice rejected"));
+    assert_eq!(snapshot.devices.len(), devices, "{name}");
+    assert_eq!(snapshot.tombstones.len(), tombstones, "{name}");
+}
+
+fn v5_refusal(case: &Value, code: &str) {
+    let name = case["name"].as_str().unwrap();
+    let refusal = &case["reply"];
+    assert_eq!(refusal["code"], code, "{name}");
+    assert!(keybook::decode_devices(refusal).is_none(), "{name}");
+    if case["request"]["method"] == "callosum.paired_devices_watch" {
+        assert!(
+            crate::federation::sharing::decode_snapshot(refusal).is_none(),
+            "{name}"
+        );
+    }
+}
+
+fn v5_phone_observation<'a>(
+    name: &str,
+    body: &'a Value,
+    snapshot: &DeviceSnapshot,
+    since: u64,
+) -> (&'a str, Vec<u8>) {
+    let [keyed, keyless] = body["devices"].as_array().unwrap().as_slice() else {
+        panic!("{name}: expected two wire rows");
+    };
+    assert!(keyless.get("approval_key_fingerprint").is_none(), "{name}");
+    let [phone] = snapshot.devices.as_slice() else {
+        panic!("{name}: only the keyed phone should yield an observation");
+    };
+    let advertised = keyed["approval_key_fingerprint"].as_str().unwrap();
+    let public = URL_SAFE_NO_PAD
+        .decode(keyed["approval_public_key_b64url"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(phone.device_fingerprint, keyed["fingerprint"], "{name}");
+    assert_eq!(phone.pairing_id, keyed["pairing_id"], "{name}");
+    assert_eq!(phone.approval_key_fingerprint, advertised, "{name}");
+    assert_eq!(
+        phone.approval_public_key.as_deref(),
+        Some(public.as_slice()),
+        "{name}"
+    );
+    assert!(phone.fleet_records && snapshot.self_app.is_none(), "{name}");
+    assert_eq!(phone.fleet_since_ms, since, "{name}");
+    (advertised, public)
+}
+
+fn v5_phone_read(name: &str, body: &Value) {
+    let snapshot = v5_devices(name, body);
+    let (advertised, public) = v5_phone_observation(name, body, &snapshot, 100);
+    let (_, _, store, _, _root) = scoped_rig_with_db(233);
+    let book = store
+        .reconcile_fleet_devices(Some(&snapshot), 110)
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.len(), 1, "{name}");
+    assert_eq!(book[advertised].public_key, public, "{name}");
+    assert_eq!(book[advertised].registered_at_ms, 100, "{name}");
+
+    // The recorded keyless phone has no approval metadata to match a registration.
+    // Strip only the bytes from the keyed row to exercise the older fallback format.
+    let mut legacy = body.clone();
+    legacy["devices"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval_public_key_b64url")
+        .unwrap();
+    let legacy = v5_devices("derived keyless phone", &legacy);
+    let [phone] = legacy.devices.as_slice() else {
+        panic!("derived keyless phone: expected one observation");
+    };
+    assert!(phone.approval_public_key.is_none());
+
+    let (_, _, store, db, _root) = scoped_rig_with_db(234);
+    let reconcile = || {
+        store
+            .reconcile_fleet_devices(Some(&legacy), 110)
+            .unwrap()
+            .unwrap()
+    };
+    assert!(
+        reconcile().is_empty(),
+        "keyless row without a vault registration"
+    );
+    rusqlite::Connection::open(db).unwrap().execute(
+        "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
+         VALUES (?1, ?2, zeroblob(32), ?3, 1)",
+        rusqlite::params![phone.device_fingerprint, phone.pairing_id, public],
+    ).unwrap();
+    let book = reconcile();
+    assert_eq!(book.len(), 1);
+    assert_eq!(book[advertised].public_key, public);
+    assert_eq!(book[advertised].registered_at_ms, 100);
+}
+
+fn v5_phone_watch(name: &str, notices: &[Value]) {
+    let [initial, register, replace, remove] = notices else {
+        panic!("{name}: expected four notices");
+    };
+    for notice in notices {
+        v5_sharing_notice(name, notice, 2, 0);
+    }
+
+    // The sharing watch decodes the roster, not the approval metadata. Replay
+    // each full snapshot as a fleet read to check its effect on counted keys.
+    let (_, _, store, _, _root) = scoped_rig_with_db(235);
+    let reconcile = |snapshot: &DeviceSnapshot, at| {
+        store
+            .reconcile_fleet_devices(Some(snapshot), at)
+            .unwrap()
+            .unwrap()
+    };
+    let initial = v5_devices(name, initial);
+    assert!(
+        initial.devices.is_empty() && initial.self_app.is_none(),
+        "{name}: initial"
+    );
+    assert!(reconcile(&initial, 90).is_empty(), "{name}: initial");
+
+    let registered = v5_devices(name, register);
+    let (first, public) = v5_phone_observation(name, register, &registered, 100);
+    let book = reconcile(&registered, 110);
+    assert_eq!(book.len(), 1, "{name}: register");
+    assert_eq!(book[first].public_key, public, "{name}: register");
+    assert_eq!(book[first].registered_at_ms, 100, "{name}: register");
+    assert_eq!(book[first].removed_after, None, "{name}: register");
+
+    let replaced = v5_devices(name, replace);
+    let (second, public) = v5_phone_observation(name, replace, &replaced, 200);
+    assert_ne!(first, second, "{name}: replace");
+    let book = reconcile(&replaced, 210);
+    assert_eq!(book.len(), 2, "{name}: replace");
+    assert_eq!(book[first].removed_after, Some(210), "{name}: replace");
+    assert_eq!(book[second].public_key, public, "{name}: replace");
+    assert_eq!(book[second].registered_at_ms, 200, "{name}: replace");
+    assert_eq!(book[second].removed_after, None, "{name}: replace");
+
+    let removed = v5_devices(name, remove);
+    assert!(
+        removed.devices.is_empty() && removed.self_app.is_none(),
+        "{name}: remove"
+    );
+    let book = reconcile(&removed, 220);
+    assert_eq!(book.len(), 2, "{name}: remove");
+    assert_eq!(book[first].removed_after, Some(210), "{name}: remove");
+    assert_eq!(book[second].removed_after, Some(220), "{name}: remove");
 }
 
 #[test]

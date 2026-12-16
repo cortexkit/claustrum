@@ -389,6 +389,7 @@ impl EncryptedStore {
             let (host, prefix, location, origin) = super::phone::columns(&scope);
             tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
                 rusqlite::params![put.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
+            self.sync_local_create_tx(tx, SyncName::Secret(&put.name))?;
             // The payload names the same fields a phone store does, minus the deposit id
             // an operator put never had. Material and any digest of it stay out.
             let mut fields: Vec<&[u8]> = vec![scope.kind().as_bytes(), incarnation.as_bytes()];
@@ -447,7 +448,9 @@ impl EncryptedStore {
             let Some((kind, incarnation)) = row else {
                 return Ok(Err(SecretError::NotFound));
             };
+            let sync = self.sync_local_before_tx(tx, SyncName::Secret(name))?;
             super::approval::delete_secret_rows_tx(tx, name, &incarnation)?;
+            self.sync_local_finish_tx(tx, sync)?;
             let request_id = agent_secret::request_id(now_ms())
                 .map_err(|_| rusqlite_err("request id generation failed"))?;
             super::phone::audit(

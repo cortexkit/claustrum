@@ -86,6 +86,7 @@ impl EncryptedStore {
         ));
         let created = self.fenced_write_or_refuse_approved(approval, |tx| {
             let now = now_ms();
+            let sync = replace.then(|| self.sync_local_before_tx(tx, SyncName::Credential(id))).transpose()?;
             let mut pins = FlowPinReplacement::default();
             let media_dropped = match mode {
                 TokenKeyWriteMode::Replace => {
@@ -109,6 +110,10 @@ impl EncryptedStore {
                     "INSERT INTO credential_provider_ids (credential_id, provider_id) VALUES (?1, ?2)",
                     rusqlite::params![id, provider_id],
                 )?;
+            }
+            match sync {
+                Some(sync) => self.sync_local_finish_tx(tx, sync)?,
+                None => self.sync_local_create_tx(tx, SyncName::Credential(id))?,
             }
             append_audit_tx(tx, &self.audit_key, &AuditRecord {
                 op,

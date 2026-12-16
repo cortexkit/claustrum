@@ -1423,6 +1423,9 @@ impl EncryptedStore {
                     rule: crate::gateway::GatewayFixedRule::Category,
                 }));
             }
+            let sync = (tables == MetadataTables::Local)
+                .then(|| self.sync_local_before_tx(tx, SyncName::Credential(credential_id)))
+                .transpose()?;
             tx.execute(
                 &format!(
                     "DELETE FROM {} WHERE credential_id = ?1",
@@ -1438,6 +1441,9 @@ impl EncryptedStore {
                     ),
                     rusqlite::params![credential_id, category],
                 )?;
+            }
+            if let Some(sync) = sync {
+                self.sync_local_finish_tx(tx, sync)?;
             }
             append_audit_tx(
                 tx,
@@ -1491,9 +1497,9 @@ impl EncryptedStore {
     /// transaction, so a refusal changes nothing.
     ///
     /// Only a change is audited, as `providers:<credential-id>|<sorted,list>`. The
-    /// credential row and its sealed envelope are never read or written: provider ids
-    /// live beside the record, so this succeeds on a retired or corrupt-envelope row
-    /// and never moves `record_version`.
+    /// credential row is not rewritten: provider ids live beside the record. A local
+    /// sync projection reads the envelope if available, but a retired or corrupt row
+    /// still admits the metadata change without moving `record_version`.
     pub fn set_providers_audited(
         &self,
         credential_id: &str,
@@ -1520,7 +1526,14 @@ impl EncryptedStore {
     ) -> Result<Vec<String>, StoreOpError> {
         crate::provider_ids::check_provider_ids(provider_ids)?;
         self.fenced_write_approved(approval, |tx| {
-            self.set_providers_in_tx(tx, credential_id, mode, provider_ids, ctx)
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
+            match self.set_providers_in_tx(tx, credential_id, mode, provider_ids, ctx)? {
+                Ok(resulting) => {
+                    self.sync_local_finish_tx(tx, sync)?;
+                    Ok(Ok(resulting))
+                }
+                Err(error) => Ok(Err(error)),
+            }
         })?
     }
 
@@ -1789,6 +1802,7 @@ impl EncryptedStore {
                         )),
                     ));
                 }
+                let sync = self.sync_local_before_tx(tx, SyncName::Credential(&credential_id))?;
                 tx.execute(
                     "DELETE FROM credential_categories WHERE credential_id = ?1",
                     rusqlite::params![&credential_id],
@@ -1799,6 +1813,7 @@ impl EncryptedStore {
                         rusqlite::params![&credential_id, category],
                     )?;
                 }
+                self.sync_local_finish_tx(tx, sync)?;
                 append_audit_tx(
                     tx,
                     &audit_key,

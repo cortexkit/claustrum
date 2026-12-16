@@ -72,6 +72,34 @@ fn media_setting_does_not_change_gateway_creation() {
 }
 
 #[test]
+fn gateway_creation_syncs_fixed_settings_and_rolls_back_both_rows() {
+    use super::sync_local::tests::{item_meta, item_value, stop_audit};
+    let (_root, store) = rig("gateway-sync-atomic", 204);
+    let name = SyncName::Credential(ID);
+    let write = || {
+        apply(
+            &store,
+            valid_op(),
+            "operator:test",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+    };
+    let before = state(&store);
+    stop_audit(&store, true);
+    assert!(write().is_err());
+    assert_eq!(state(&store), before);
+    assert!(item_meta(&store, name).is_none());
+    stop_audit(&store, false);
+    write().unwrap();
+    assert!(store.gateway_settings(ID).unwrap().is_some());
+    assert_eq!(item_meta(&store, name).unwrap().1, 1);
+    let value = item_value(&store, name);
+    assert!(value["gateway"] == serde_json::to_value(settings()).unwrap());
+    assert!(value["provider_ids"] == serde_json::json!([PROVIDER]));
+    assert!(value["categories"] == serde_json::json!(["llm-gateway"]));
+}
+
+#[test]
 fn gateway_create_refuses_incoming_agent_ssh_without_writing() {
     let (_root, store) = rig("gateway-ssh", 204);
     let before = state(&store);
@@ -665,11 +693,19 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 70);
-    let added: Vec<_> = table_names(&store)
+    assert_eq!(newest_migration_version(), 71);
+    let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
         .collect();
+    for &(table, _) in sync::tests::SYNC_TABLES {
+        let index = added
+            .iter()
+            .position(|name| name == table)
+            .expect("new sync table");
+        added.remove(index);
+        assert!(rows(&store, table).is_empty());
+    }
     assert_eq!(
         added,
         [

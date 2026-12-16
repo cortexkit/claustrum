@@ -3305,7 +3305,9 @@ fn a_fault_between_the_outgoing_row_and_transfer_out_leaves_neither() {
 /// provider ids, the transfer still pending with its sealed bytes, and no audit row.
 #[test]
 fn an_accept_that_fails_part_way_writes_nothing() {
+    use super::sync_local::tests::{item_meta, item_value, stop_audit};
     let (_root, store) = rig("federation-accept-partway", 233);
+    let name = SyncName::Credential("apikey:openai");
     assert_eq!(
         store
             .insert_incoming_transfer(&new_incoming(HOME, TRANSFER_ID, 7))
@@ -3326,10 +3328,24 @@ fn an_accept_that_fails_part_way_writes_nothing() {
     assert_eq!(row.sealed, Some(sealed(7)));
     assert!(audit_rows(&store, AuditOp::TransferIn).is_empty());
 
-    // The same accept with valid provider ids writes all of it at once.
-    let outcome = store
-        .accept_incoming_transfer_audited(&acceptance(TRANSFER_ID, 7, vec!["openai".into()]))
-        .unwrap();
+    let accept = || {
+        store.accept_incoming_transfer_audited(&acceptance(TRANSFER_ID, 7, vec!["openai".into()]))
+    };
+    stop_audit(&store, true);
+    assert!(accept().is_err());
+    assert_eq!(local_rows(&store, "apikey:openai"), 0);
+    assert!(item_meta(&store, name).is_none());
+    assert_eq!(
+        store
+            .incoming_transfer(HOME, TRANSFER_ID)
+            .unwrap()
+            .unwrap()
+            .state,
+        crate::federation::IncomingTransferState::Pending
+    );
+    stop_audit(&store, false);
+
+    let outcome = accept().unwrap();
     assert_eq!(
         outcome,
         crate::federation::TransferAcceptOutcome::Accepted {
@@ -3338,6 +3354,10 @@ fn an_accept_that_fails_part_way_writes_nothing() {
         }
     );
     assert_eq!(local_rows(&store, "apikey:openai"), 1);
+    assert_eq!(item_meta(&store, name).unwrap().1, 1);
+    let value = item_value(&store, name);
+    assert!(value["categories"] == serde_json::json!(["ops-secrets"]));
+    assert!(value["provider_ids"] == serde_json::json!(["openai"]));
     assert_eq!(
         store.categories("apikey:openai").unwrap(),
         vec!["ops-secrets".to_string()],
@@ -3862,7 +3882,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 70);
+    assert_eq!(newest_migration_version(), 71);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

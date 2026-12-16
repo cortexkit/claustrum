@@ -282,7 +282,16 @@ impl EncryptedStore {
         let (app_id, app_slug) = github_app.map_or((None, None), |app| {
             (Some(app.app_id.as_str()), Some(app.slug.as_str()))
         });
+        // Ordinary OAuth exchanges cannot affect sync. Use the already opened
+        // previous record to skip the projection entirely in that case.
+        let may_change_sync = !previous.is_some_and(|previous| {
+            !sync_local::credential_syncs(credential_id, previous)
+                && !sync_local::credential_syncs(credential_id, &new_record)
+        });
         let (changed, recovered) = self.fenced_write(|tx| {
+            let sync = may_change_sync
+                .then(|| self.sync_local_before_tx(tx, SyncName::Credential(credential_id)))
+                .transpose()?;
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
@@ -311,6 +320,9 @@ impl EncryptedStore {
             let recovered = if n > 0 {
                 write_token_end_tx(tx, credential_id, &new_record)?;
                 clear_intent_tx(tx, credential_id)?;
+                if let Some(sync) = sync {
+                    self.sync_local_finish_tx(tx, sync)?;
+                }
                 append_audit_tx(
                     tx,
                     &audit_key,

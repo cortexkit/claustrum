@@ -1118,6 +1118,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
+    remove_sync_additions(&mut after);
     remove_fleet_record_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
@@ -1302,6 +1303,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
+        remove_sync_additions(&mut after);
         remove_fleet_record_additions(&mut after);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
@@ -1480,6 +1482,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    remove_sync_additions(&mut after);
     remove_fleet_record_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
@@ -1546,6 +1549,12 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 }
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn remove_sync_additions(tables: &mut TableRows) {
+    for &(table, _) in sync::tests::SYNC_TABLES {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
+    }
+}
 
 fn remove_fleet_record_additions(tables: &mut TableRows) {
     use rusqlite::types::Value::{Integer, Null};

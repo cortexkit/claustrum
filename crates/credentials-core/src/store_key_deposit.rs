@@ -266,6 +266,13 @@ impl EncryptedStore {
                 rusqlite::params![id, provider_id],
             )?;
         }
+        if let (Some(label), true) = (&d.label, sync::sync_schema_present(tx)?) {
+            tx.execute(
+                "INSERT INTO sync_credential_labels (credential_id, label) VALUES (?1, ?2)",
+                rusqlite::params![id, label],
+            )?;
+        }
+        self.sync_local_create_tx(tx, SyncName::Credential(&id))?;
         let incarnation: String = tx.query_row(
             "SELECT incarnation FROM credentials WHERE credential_id=?1",
             [&id],
@@ -304,6 +311,7 @@ mod tests {
     #[test]
     fn media_phone_deposit_uses_recorded_choice_with_no_wire_change() {
         use crate::settings::{MediaKeysForNewKeys, SafetySettings};
+        use crate::store::sync_local::tests::{count, item_meta, item_value, stop_audit};
         const FINGERPRINT: &str = "00000000000000000000000000000011";
         const MEMBER: &str = "fed-computer:00000000000000000000000000000011";
         let (_root, store) = crate::store::taxonomy_tests::rig("phone-media-choice", 57);
@@ -354,18 +362,40 @@ mod tests {
             envelope.enc = enc;
             envelope.ciphertext = ciphertext;
             let request = KeyDeposit::prepare(envelope, crate::catalog::PROVIDER_CATALOG).unwrap();
-            let reply = store
-                .fenced_write(|tx| {
+            let id = format!("apikey:elevenlabs:{label}");
+            let name = SyncName::Credential(&id);
+            let write = || {
+                store.fenced_write(|tx| {
                     store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000)
                 })
-                .unwrap()
-                .unwrap();
-            let id = format!("apikey:elevenlabs:{label}");
+            };
+            stop_audit(&store, true);
+            assert!(write().is_err());
+            assert!(matches!(store.get(&id), Err(StoreOpError::NotFound)));
+            assert!(item_meta(&store, name).is_none());
+            assert_eq!(count(&store, "sync_credential_labels"), 0);
+            stop_audit(&store, false);
+            let reply = write().unwrap().unwrap();
             assert_eq!(
                 reply,
                 json!({"id":id,"incarnation":store.credential_incarnation(&id).unwrap()})
             );
             assert_eq!(store.categories(&id).unwrap(), expected);
+            assert_eq!(item_meta(&store, name).unwrap().1, 1);
+            let value = item_value(&store, name);
+            assert!(value["categories"] == json!(expected));
+            assert!(value["provider_ids"] == json!(store.provider_ids(&id).unwrap()));
+            assert!(value["label"] == label);
+            store
+                .with_raw_writer_mut(|conn| conn.execute_batch("PRAGMA foreign_keys = OFF"))
+                .unwrap();
+            store
+                .remove_audited(&id, AuditCtx::admin(AuditOp::Remove))
+                .unwrap();
+            assert_eq!(count(&store, "sync_credential_labels"), 0);
+            store
+                .with_raw_writer_mut(|conn| conn.execute_batch("PRAGMA foreign_keys = ON"))
+                .unwrap();
         }
     }
 

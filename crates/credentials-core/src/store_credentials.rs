@@ -322,6 +322,7 @@ impl EncryptedStore {
             hash.as_bytes(),
         ));
         self.fenced_write_or_refuse(|tx| {
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             let inserted = tx.execute(
                 "INSERT INTO credentials (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) \
                  VALUES (?1, 1, ?2, 'active', ?3, ?4, ?4, ?5) ON CONFLICT(credential_id) DO NOTHING",
@@ -368,6 +369,7 @@ impl EncryptedStore {
             write_token_end_tx(tx, credential_id, &incoming)?;
             clear_intent_tx(tx, credential_id)?;
             delete_local_condition_tx(tx, credential_id)?;
+            self.sync_local_finish_tx(tx, sync)?;
             #[cfg(any(test, feature = "test-support"))]
             if self.deposit_cookie_audit_fault.load(Ordering::Relaxed) {
                 return Err(rusqlite::Error::InvalidQuery);
@@ -547,9 +549,13 @@ impl EncryptedStore {
                 now_ms(),
                 categories,
             )? {
-                Ok((identity, media_dropped)) => {
-                    finish(tx, identity).map(|result| result.map(|value| (value, media_dropped)))
-                }
+                Ok((identity, media_dropped)) => match finish(tx, identity)? {
+                    Ok(value) => {
+                        self.sync_local_create_tx(tx, SyncName::Credential(credential_id))?;
+                        Ok(Ok((value, media_dropped)))
+                    }
+                    Err(error) => Ok(Err(error)),
+                },
                 Err(error) => Ok(Err(error)),
             }
         })
@@ -612,15 +618,20 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         now: i64,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.create_with_category_selection_in_tx(
+        match self.create_with_category_selection_in_tx(
             tx,
             credential_id,
             record,
             ctx,
             now,
             CreateCategories::Defaults(None),
-        )
-        .map(|result| result.map(|_| ()))
+        )? {
+            Ok(_) => {
+                self.sync_local_create_tx(tx, SyncName::Credential(credential_id))?;
+                Ok(Ok(()))
+            }
+            Err(error) => Ok(Err(error)),
+        }
     }
 
     /// Create a static key for a daemon login session, binding in the same write.
@@ -651,6 +662,7 @@ impl EncryptedStore {
                 Err(error) => return Ok(Err(error)),
             };
             self.bind_created_flow_entry_in_tx(tx, catalog, id, reference, actor)?;
+            self.sync_local_create_tx(tx, SyncName::Credential(id))?;
             Ok(Ok(created))
         })
     }
@@ -994,6 +1006,7 @@ impl EncryptedStore {
                 Err(error) => return Ok(Err(error)),
             };
             let companion = managed_github_app_companion(tx, credential_id)?;
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
@@ -1018,6 +1031,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 write_mcp_resource(tx, credential_id, &record)?;
+                self.sync_local_finish_tx(tx, sync)?;
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1184,6 +1198,7 @@ impl EncryptedStore {
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
             let companion = managed_github_app_companion(tx, credential_id)?;
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             let n = tx.execute(
                 "UPDATE credentials \
                   SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, \
@@ -1208,6 +1223,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
+                self.sync_local_finish_tx(tx, sync)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
                     tx,
@@ -2223,6 +2239,7 @@ impl EncryptedStore {
                 |row| super::get_sql_uint(row, 0),
             )?;
             let companion = managed_github_app_companion(tx, credential_id)?;
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             clear_agent_ssh_state_tx(tx, credential_id)?;
             let n = tx.execute(
                 "DELETE FROM credentials WHERE credential_id = ?1",
@@ -2230,6 +2247,13 @@ impl EncryptedStore {
             )?;
             let mut handles = 0usize;
             if n > 0 {
+                self.sync_local_finish_tx(tx, sync)?;
+                if sync::sync_schema_present(tx)? {
+                    tx.execute(
+                        "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
+                        [credential_id],
+                    )?;
+                }
                 if let Some(companion) = companion {
                     tx.execute(
                         "DELETE FROM credentials WHERE credential_id = ?1",

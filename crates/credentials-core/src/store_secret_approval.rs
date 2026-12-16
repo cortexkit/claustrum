@@ -521,7 +521,9 @@ impl EncryptedStore {
             })? else {
                 return Ok(true);
             };
+            let sync = self.sync_local_before_tx(tx, SyncName::Secret(&p.name))?;
             delete_secret_rows_tx(tx, &p.name, &p.incarnation)?;
+            self.sync_local_finish_tx(tx, sync)?;
             envelope_audit(
                 tx,
                 &self.audit_key,
@@ -3052,6 +3054,13 @@ console.log('2 Node Ed25519 verification checks passed');
         }
 
         fn delete_commit(store: &EncryptedStore, request: &Value) -> Value {
+            try_delete_commit(store, request).unwrap()
+        }
+
+        fn try_delete_commit(
+            store: &EncryptedStore,
+            request: &Value,
+        ) -> Result<Value, SecretError> {
             let bytes = serde_json::to_vec(&json!({
                 "v":"ck-secret-use-envelope/v1", "items":[v2_item(request)],
                 "decision":"delete", "duration":"none",
@@ -3060,13 +3069,52 @@ console.log('2 Node Ed25519 verification checks passed');
             }))
             .unwrap();
             let signature: p256::ecdsa::Signature = v2_signer().sign(&bytes);
-            phone_operation(
-                store,
+            store.secret_phone_operation(
+                V2_FP,
+                Some("pair-A"),
+                V2_NOW,
                 &super::super::PhoneOperation::DeleteCommit {
                     envelope: bytes,
                     signature: signature.to_der().as_bytes().to_vec(),
                 },
+                || true,
+                || V2_NOW,
             )
+        }
+
+        #[test]
+        fn signed_delete_retires_the_item_atomically_with_the_row() {
+            use crate::store::sync_local::tests::{item_meta, stop_audit};
+            let (_root, store) = setup(false);
+            let name = SyncName::Secret("key");
+            store
+                .fenced_write(|tx| store.sync_local_create_tx(tx, name))
+                .unwrap();
+            let own = item_meta(&store, name).unwrap();
+            let request = phone_operation(
+                &store,
+                &super::super::PhoneOperation::DeleteRequest { name: "key".into() },
+            );
+            stop_audit(&store, true);
+            assert!(try_delete_commit(&store, &request).is_err());
+            assert_eq!(item_meta(&store, name), Some(own.clone()));
+            assert_eq!(count(&store, "agent_secrets"), 1);
+            assert_eq!(count(&store, "sync_retired_items"), 0);
+            stop_audit(&store, false);
+            assert_eq!(
+                delete_commit(&store, &request)["results"][0]["outcome"],
+                "granted"
+            );
+            assert_eq!(count(&store, "agent_secrets"), 0);
+            assert_eq!(item_meta(&store, name), None);
+            let retired = store
+                .with_raw_conn(|conn| {
+                    conn.query_row("SELECT item_id, version FROM sync_retired_items", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                })
+                .unwrap();
+            assert_eq!(own, retired);
         }
 
         #[test]

@@ -813,6 +813,7 @@ impl EncryptedStore {
         let (host, prefix, location, origin) = columns(&scope);
         tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
             rusqlite::params![d.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now,scope_json])?;
+        self.sync_local_create_tx(tx, SyncName::Secret(&d.name))?;
         tx.execute("INSERT INTO secret_deposit_tombstones (deposit_id,digest,member_id,incarnation) VALUES (?1,?2,?3,?4)", rusqlite::params![d.deposit_id,digest,member,incarnation])?;
         let mut fields = vec![scope.kind().as_bytes(), incarnation.as_bytes()];
         match &scope {
@@ -1114,3 +1115,73 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 #[path = "store_secret_phone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::store::sync_local::tests::{count, item_meta, stop_audit};
+
+    #[test]
+    fn phone_deposit_commits_one_sync_item_and_rolls_it_back_on_failure() {
+        let (_root, store) = crate::store::taxonomy_tests::rig("phone-sync-atomic", 57);
+        store.ensure_secret_deposit_key().unwrap();
+        let member = "fed-computer:22222222222222222222222222222222";
+        store
+            .set_federation_self_member_audited(member, AuditCtx::admin(AuditOp::FederationSelfSet))
+            .unwrap();
+        let scope = SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: None,
+            location: "authorization_bearer".into(),
+        };
+        let deposit_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let name = "phone-sync";
+        let aad = agent_secret::deposit_aad(deposit_id, member, name, &scope).unwrap();
+        let material =
+            agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(b"fixture".to_vec()));
+        let plaintext = agent_secret::deposit_plaintext(&material);
+        let sender = crate::kem::generate_key().unwrap();
+        let (sender_pub, _) = crate::kem::public_half(&sender).unwrap();
+        let vault_pub = store.secret_deposit_public_key().unwrap().public_key;
+        let (enc, ciphertext) = crate::kem::seal_auth(
+            &sender,
+            &vault_pub,
+            plaintext.expose(),
+            agent_secret::DEPOSIT_INFO,
+            &aad,
+        )
+        .unwrap();
+        let deposit = PhoneDeposit {
+            deposit_id: deposit_id.into(),
+            member_id: member.into(),
+            name: name.into(),
+            scope,
+            enc,
+            ciphertext,
+        };
+        let write = || {
+            store.fenced_write(|tx| {
+                store.deposit_tx(
+                    tx,
+                    "11111111111111111111111111111111",
+                    &sender_pub,
+                    &deposit,
+                    1000,
+                )
+            })
+        };
+
+        stop_audit(&store, true);
+        assert!(write().is_err());
+        assert_eq!(count(&store, "agent_secrets"), 0);
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert_eq!(count(&store, "secret_deposit_tombstones"), 0);
+        stop_audit(&store, false);
+        assert_eq!(write().unwrap().unwrap()["status"], "stored");
+        assert_eq!(count(&store, "agent_secrets"), 1);
+        let item = item_meta(&store, SyncName::Secret(name)).unwrap();
+        assert_eq!(item.1, 1);
+        assert_eq!(write().unwrap().unwrap()["status"], "already_stored");
+        assert_eq!(item_meta(&store, SyncName::Secret(name)), Some(item));
+    }
+}

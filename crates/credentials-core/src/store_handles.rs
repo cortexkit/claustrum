@@ -2,6 +2,50 @@
 
 use super::*;
 
+enum VaultKeyId {
+    Sync,
+    Deposit,
+    Transfer,
+}
+
+fn vault_key_id(id: &str) -> Option<VaultKeyId> {
+    if id == sync_key::SYNC_KEY_RECORD_ID {
+        Some(VaultKeyId::Sync)
+    } else if crate::agent_secret::is_deposit_key(id) {
+        Some(VaultKeyId::Deposit)
+    } else if crate::federation::is_vault_transfer_id(id) {
+        Some(VaultKeyId::Transfer)
+    } else {
+        None
+    }
+}
+
+/// Vault keys, GitHub App companions and policy roots stay local even when absent
+/// or awaiting repair, so a sync item cannot claim a reserved name.
+pub(super) fn vault_managed_credential_id(id: &str) -> bool {
+    vault_key_id(id).is_some()
+        || super::github_app_store::is_github_app_companion_id(id)
+        || super::gh_manifests::is_policy_root_id(id)
+}
+
+pub(super) fn vault_key_mutation_refusal(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<Option<StoreOpError>> {
+    Ok(match vault_key_id(id) {
+        Some(VaultKeyId::Sync) => Some(StoreOpError::NotFound),
+        Some(VaultKeyId::Deposit)
+            if store_agent_secrets::deposit_key_write_protected(conn, id)? =>
+        {
+            Some(StoreOpError::NotFound)
+        }
+        Some(VaultKeyId::Transfer) if vault_transfer_key_fence_holds_tx(conn)? => {
+            Some(StoreOpError::TransferKeyProtected)
+        }
+        _ => None,
+    })
+}
+
 /// Whether the transfer-key fence holds, read on the connection a writer is about to
 /// write on: true when a record under `kem:vault-transfer:` exists and is `Active`, so
 /// no operation may change it.
@@ -124,12 +168,6 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
-    /// Whether the transfer key is present and `Active`: while it is, every operation
-    /// that would change its record is refused with `transfer_key_protected`.
-    pub(crate) fn refuses_vault_transfer_key_mutation(&self) -> Result<bool, StoreOpError> {
-        Ok(self.vault_transfer_key_state()? == Some(RecordState::Active))
-    }
-
     /// Refuse replacing, re-identifying, invalidating, retiring, reactivating or
     /// removing an id under the transfer-key prefix while the key is `Active`.
     ///
@@ -140,22 +178,13 @@ impl EncryptedStore {
         &self,
         credential_id: &str,
     ) -> Result<(), StoreOpError> {
-        if credential_id == sync_key::SYNC_KEY_RECORD_ID
-            || self
-                .store
-                .with_conn(|conn| {
-                    store_agent_secrets::deposit_key_write_protected(conn, credential_id)
-                })
-                .map_err(StoreOpError::from)?
+        match self
+            .store
+            .with_conn(|conn| vault_key_mutation_refusal(conn, credential_id))?
         {
-            return Err(StoreOpError::NotFound);
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
         }
-        if crate::federation::is_vault_transfer_id(credential_id)
-            && self.refuses_vault_transfer_key_mutation()?
-        {
-            return Err(StoreOpError::TransferKeyProtected);
-        }
-        Ok(())
     }
 
     /// Test-only: force the transfer key's stored state, bypassing every fence.

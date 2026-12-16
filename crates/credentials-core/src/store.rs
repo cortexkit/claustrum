@@ -65,6 +65,13 @@ use crate::resolver::ResolverConfig;
 
 #[path = "store_migrations.rs"]
 mod migrations;
+#[path = "store_sync.rs"]
+mod sync;
+#[path = "store_sync_local.rs"]
+mod sync_local;
+use sync::SyncName;
+
+const SYNC_SCHEMA_VERSION: u32 = 71;
 
 #[path = "store_enrollment.rs"]
 mod enrollment;
@@ -142,7 +149,6 @@ use grants::{
     revoke_read_grant_audited_tx, validate_read_grant,
 };
 pub use grants::{list_read_grants_read_only, list_read_grants_read_only_with_schema};
-use handles::vault_transfer_key_fence_holds_tx;
 pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
@@ -2068,6 +2074,7 @@ impl EncryptedStore {
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
         let audit_key = load_or_create_audit_key(&store, &key)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
     }
@@ -2392,11 +2399,7 @@ impl EncryptedStore {
     ) -> Result<T, StoreOpError> {
         let refused = std::cell::Cell::new(false);
         let outcome = self.fenced_write(|tx| {
-            if credential_id == sync_key::SYNC_KEY_RECORD_ID
-                || store_agent_secrets::deposit_key_write_protected(tx, credential_id)?
-                || crate::federation::is_vault_transfer_id(credential_id)
-                    && vault_transfer_key_fence_holds_tx(tx)?
-            {
+            if handles::vault_key_mutation_refusal(tx, credential_id)?.is_some() {
                 refused.set(true);
                 return Err(rusqlite::Error::InvalidQuery);
             }
@@ -2528,6 +2531,7 @@ impl EncryptedStore {
                 }
 
                 store_agent_secrets::rotate_agent_secrets_tx(tx, old_key, &new_key, &mut report)?;
+                sync::rotate_sync_values_tx(tx, old_key, &new_key)?;
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;

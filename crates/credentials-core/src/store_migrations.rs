@@ -1218,6 +1218,123 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: 70,
         statements: include_str!("agent_policy_migration.sql"),
     },
+    // Take the pre-migration store snapshot before deploying this schema. The vault,
+    // not SQL, seeds the items with its master key when it first opens this schema.
+    Migration {
+        version: super::SYNC_SCHEMA_VERSION,
+        statements: "CREATE TABLE sync_state (
+            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+            seeded INTEGER NOT NULL CHECK (seeded = 1),
+            recovery_id TEXT,
+            abandon_id TEXT,
+            current_box TEXT,
+            previous_box TEXT,
+            fingerprint TEXT,
+            ever_published INTEGER NOT NULL DEFAULT 0 CHECK (ever_published IN (0, 1))
+          );
+          CREATE TABLE sync_owned_items (
+            item_id TEXT NOT NULL PRIMARY KEY,
+            domain TEXT NOT NULL CHECK (domain IN ('credential', 'secret')),
+            name TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+            created_at_ms INTEGER NOT NULL,
+            from_owner TEXT,
+            from_item_id TEXT,
+            from_version INTEGER,
+            recovery_id TEXT,
+            envelope BLOB NOT NULL,
+            corrupt INTEGER NOT NULL DEFAULT 0 CHECK (corrupt IN (0, 1)),
+            UNIQUE (domain, name, item_id),
+            CHECK ((from_owner IS NULL AND from_item_id IS NULL AND from_version IS NULL)
+              OR (version = 1 AND from_owner IS NOT NULL AND from_item_id IS NOT NULL
+                AND from_version IS NOT NULL AND from_version BETWEEN 1 AND 9007199254740991))
+          );
+          CREATE TABLE sync_retired_items (
+            item_id TEXT NOT NULL PRIMARY KEY,
+            version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991)
+          );
+          CREATE TABLE sync_replace_notes (
+            item_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+            owner TEXT NOT NULL,
+            handover INTEGER NOT NULL DEFAULT 0 CHECK (handover IN (0, 1)),
+            PRIMARY KEY (item_id, version)
+          );
+          CREATE TABLE sync_peers (
+            fingerprint TEXT NOT NULL,
+            pairing_id TEXT NOT NULL,
+            box TEXT NOT NULL,
+            verified_target BLOB,
+            written_generation TEXT NOT NULL DEFAULT '0',
+            delivered_generation TEXT NOT NULL DEFAULT '0',
+            read_generation TEXT NOT NULL DEFAULT '0',
+            first_abandon_generation TEXT,
+            last_written_digest BLOB,
+            regressions TEXT,
+            removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+            PRIMARY KEY (fingerprint, pairing_id)
+          );
+          CREATE TABLE sync_retained_lists (
+            fingerprint TEXT NOT NULL,
+            pairing_id TEXT NOT NULL,
+            floor TEXT NOT NULL,
+            envelope BLOB NOT NULL,
+            corrupt INTEGER NOT NULL DEFAULT 0 CHECK (corrupt IN (0, 1)),
+            PRIMARY KEY (fingerprint, pairing_id)
+          );
+          CREATE TABLE sync_peer_abandons (
+            fingerprint TEXT NOT NULL,
+            abandon_id TEXT NOT NULL,
+            PRIMARY KEY (fingerprint, abandon_id)
+          );
+          CREATE TABLE sync_item_writers (
+            item_id TEXT NOT NULL PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            last_version INTEGER NOT NULL CHECK (last_version BETWEEN 1 AND 9007199254740991),
+            omitted INTEGER NOT NULL DEFAULT 0 CHECK (omitted IN (0, 1))
+          );
+          CREATE TABLE sync_deletion_memory (
+            item_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+            cause TEXT NOT NULL CHECK (cause IN ('omission', 'note', 'handover')),
+            seen_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (item_id, version, cause)
+          );
+          CREATE TABLE sync_name_backing (
+            domain TEXT NOT NULL CHECK (domain IN ('credential', 'secret')),
+            name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            PRIMARY KEY (domain, name)
+          );
+          CREATE TABLE sync_credential_labels (
+            credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(credential_id) ON DELETE CASCADE,
+            label TEXT NOT NULL
+          );
+          CREATE TABLE sync_live_peer_refs (
+            domain TEXT NOT NULL CHECK (domain IN ('credential', 'secret')),
+            name TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+            owner TEXT NOT NULL,
+            PRIMARY KEY (domain, name, item_id),
+            UNIQUE (item_id)
+          );
+          CREATE TABLE sync_held_rows (
+            domain TEXT NOT NULL CHECK (domain IN ('credential', 'secret')),
+            name TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            pairing_id TEXT NOT NULL,
+            PRIMARY KEY (domain, name, fingerprint, pairing_id)
+          );
+          CREATE TABLE sync_conditions (
+            fingerprint TEXT NOT NULL,
+            pairing_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            count INTEGER NOT NULL,
+            active INTEGER NOT NULL CHECK (active IN (0, 1)),
+            PRIMARY KEY (fingerprint, pairing_id, reason)
+          );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

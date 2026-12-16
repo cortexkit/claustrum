@@ -2672,6 +2672,7 @@ impl EncryptedStore {
                 Ok(blob) => blob,
                 Err(error) => return Ok(Err(error)),
             };
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(id))?;
             if version == 1 {
                 tx.execute(
                     "INSERT INTO credentials \
@@ -2734,6 +2735,7 @@ impl EncryptedStore {
                     rusqlite::params![id, provider_id],
                 )?;
             }
+            self.sync_local_finish_tx(tx, sync)?;
 
             // 4. The accepted marker, and 5. the audit row.
             tx.execute(

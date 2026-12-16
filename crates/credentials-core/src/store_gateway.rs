@@ -218,6 +218,7 @@ impl EncryptedStore {
             // advance grants, or append either audit row for the existing record.
             bump_grants_generation_tx(tx)?;
             clear_intent_tx(tx, credential_id)?;
+            self.sync_local_create_tx(tx, SyncName::Credential(credential_id))?;
             append_audit_tx(
                 tx,
                 &audit_key,

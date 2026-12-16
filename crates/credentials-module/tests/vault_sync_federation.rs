@@ -492,6 +492,10 @@ async fn sync_basic_ownership_edit_delete_and_offline_return() {
     assert_eq!(a.owned(KEY), [(first.clone(), 1)]);
     for reader in [&*b, &*c] {
         assert_eq!(reader.backing(KEY).as_deref(), Some(first.as_str()));
+        assert_eq!(
+            outgoing(&rig.hub, a, reader)["items"][0]["value"]["categories"],
+            json!(["llm-provider"])
+        );
         assert_eq!(reader.store.categories(KEY).unwrap(), ["llm-provider"]);
         assert_eq!(reader.applied(KEY, a), 1);
         assert!(reader.owned(KEY).is_empty());
@@ -546,6 +550,64 @@ async fn sync_basic_ownership_edit_delete_and_offline_return() {
     a.connect(&rig.hub);
     values(&[a], offline, None).await;
     wait_until(|| a.owned(offline).is_empty()).await;
+}
+
+#[tokio::test]
+async fn sync_basic_omitted_categories_use_receiver_defaults_but_empty_means_none() {
+    let mut rig = Rig::<2>::new("sync-category-defaults").await;
+    rig.mesh(2).await;
+    let [a, b] = &mut rig.vaults;
+    b.disconnect();
+    assert!(b.has(KEY, None));
+
+    let before = a.delivered(b);
+    a.create(KEY, "fixture-key");
+    wait_until(|| a.delivered(b) > before).await;
+    let mut list = outgoing(&rig.hub, a, b);
+    let item_value = list["items"][0]["value"].as_object_mut().unwrap();
+    assert_eq!(
+        item_value.remove("categories"),
+        Some(json!(["llm-provider"]))
+    );
+
+    // The local writer always sends a category array. To test omission, pass the
+    // edited list to the store, where the reader normally passes a verified list.
+    let apply = |list: &Value| {
+        let generation: u64 = list["generation"].as_str().unwrap().parse().unwrap();
+        assert!(generation > b.floor(a));
+        let context = SyncReadContext {
+            fingerprint: &a.fp,
+            stream_key: &a.fleet_public,
+            writer_box: &a.box_id,
+            own_box: &b.box_id,
+            generation,
+        };
+        assert_eq!(
+            b.store
+                .apply_current_sync_list(&context, &serde_json::to_vec(list).unwrap())
+                .unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        assert_eq!(b.floor(a), generation);
+    };
+    apply(&list);
+    assert!(b.has(KEY, Some("fixture-key")));
+    assert_eq!(b.store.categories(KEY).unwrap(), ["llm-provider"]);
+
+    let before = a.delivered(b);
+    a.store
+        .set_categories_audited(
+            KEY,
+            SetCategoryMode::Set,
+            &[],
+            AuditCtx::admin(AuditOp::SetCategory),
+        )
+        .unwrap();
+    wait_until(|| a.delivered(b) > before).await;
+    let explicit_empty = outgoing(&rig.hub, a, b);
+    assert_eq!(explicit_empty["items"][0]["value"]["categories"], json!([]));
+    apply(&explicit_empty);
+    assert!(b.store.categories(KEY).unwrap().is_empty());
 }
 
 #[tokio::test]

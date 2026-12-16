@@ -16,6 +16,7 @@ mod defaults;
 pub(crate) mod github_vocabulary;
 mod matching;
 mod narrowing;
+pub mod secret_vocabulary;
 
 pub use defaults::github_default_rule_set;
 pub(crate) use defaults::{github_release_names, github_rule_set_for_named_release};
@@ -225,6 +226,23 @@ pub fn manifest_projection(manifest: &GhManifest) -> Result<BTreeMap<String, Str
 
 pub fn policy_sha256(bytes: &[u8]) -> String {
     sha256_hex(bytes)
+}
+
+fn definition_digest<T: Serialize>(
+    definition: &[T],
+    matcher_version: Option<&str>,
+) -> Result<String, PolicyError> {
+    #[derive(Serialize)]
+    struct DigestInput<'a, T> {
+        definition: &'a [T],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        matcher_version: Option<&'a str>,
+    }
+
+    Ok(policy_sha256(&encode_jcs(&DigestInput {
+        definition,
+        matcher_version,
+    })?))
 }
 
 /// The registry id that an App creation request may attest. Existing policy

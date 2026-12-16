@@ -383,6 +383,20 @@ fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED_V1_2);
 }
 
+#[test]
+fn shared_definition_digest_preserves_a_published_github_digest() {
+    let rules = release();
+    let kind = rules
+        .kinds
+        .iter()
+        .find(|kind| kind.kind == "add_issue_comment")
+        .unwrap();
+    assert_eq!(
+        definition_digest(&[kind], Some(rules.extractor.as_str())).unwrap(),
+        "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c"
+    );
+}
+
 fn check_published_digests(bytes: &[u8]) {
     let vocabulary: Value = serde_json::from_slice(bytes).unwrap();
     assert_eq!(encode_jcs(&vocabulary).unwrap(), bytes);

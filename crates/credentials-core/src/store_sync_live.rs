@@ -192,12 +192,12 @@ pub(super) fn open_owned_value(
 }
 
 /// Safe metadata for an existing authorized inventory row; never an item value.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SyncCandidate {
     pub item_id: String,
     pub owner: String,
     pub created_at_ms: i64,
-    #[serde(skip_serializing_if = "not_in_use")]
+    #[serde(default, skip_serializing_if = "not_in_use")]
     pub in_use: bool,
 }
 
@@ -205,7 +205,7 @@ fn not_in_use(value: &bool) -> bool {
     !value
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SyncConflict {
     pub candidates: Vec<SyncCandidate>,
 }
@@ -418,6 +418,60 @@ fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
     rows.collect()
 }
 
+/// Project conflicts once for an inventory read. Callers attach them only to rows
+/// they already list, using the same read snapshot as those rows.
+pub(in crate::store) fn conflicts_from_snapshot(
+    conn: &Connection,
+    key: &MasterKey,
+    domain: Domain,
+) -> rusqlite::Result<BTreeMap<String, SyncConflict>> {
+    let mut conflicts = BTreeMap::new();
+    if !sync_schema_present(conn)? {
+        return Ok(conflicts);
+    }
+    let Some(own_box) = own_box(conn)? else {
+        return Ok(conflicts);
+    };
+    let backing = backings(conn)?;
+    if !backing.keys().any(|name| name.domain == domain) {
+        return Ok(conflicts);
+    }
+    let retained = apply::load_retained(conn, key)?;
+    let live = read_live(conn, key, &own_box, &retained)?;
+    for (name, candidates) in live.by_name {
+        if name.domain != domain {
+            continue;
+        }
+        let Some(backing) = backing.get(&name) else {
+            continue;
+        };
+        if groups(&candidates)
+            .filter(|(candidate, winner)| candidate.id == winner.id)
+            .take(2)
+            .count()
+            < 2
+            || !candidates.iter().any(|candidate| candidate.id == *backing)
+        {
+            continue;
+        }
+        conflicts.insert(
+            name.id,
+            SyncConflict {
+                candidates: candidates
+                    .into_iter()
+                    .map(|candidate| SyncCandidate {
+                        in_use: candidate.id == *backing,
+                        item_id: candidate.id,
+                        owner: candidate.owner.to_owned(),
+                        created_at_ms: candidate.created_at_ms,
+                    })
+                    .collect(),
+            },
+        );
+    }
+    Ok(conflicts)
+}
+
 impl EncryptedStore {
     /// Before building an ordinary outgoing list for this recipient, require
     /// `Ok(true)`. `Ok(false)` records `own_item_unreadable`; an error also
@@ -536,51 +590,8 @@ impl EncryptedStore {
         domain: &str,
         id: &str,
     ) -> Result<Option<SyncConflict>, StoreOpError> {
-        Ok(self.store.with_conn(|conn| {
-            let name = ItemName {
-                domain: Domain::from_db(domain)?,
-                id: id.to_owned(),
-            };
-            let sync_name = name.as_name();
-            let (domain, id) = sync_name.parts();
-            let backing: Option<String> = conn
-                .query_row(
-                    "SELECT item_id FROM sync_name_backing WHERE domain = ?1 AND name = ?2",
-                    params![domain, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(backing) = backing else {
-                return Ok(None);
-            };
-            let Some(own_box) = own_box(conn)? else {
-                return Ok(None);
-            };
-            let retained = apply::load_retained(conn, &self.key)?;
-            let live = read_live(conn, &self.key, &own_box, &retained)?;
-            let Some(candidates) = live.by_name.get(&name) else {
-                return Ok(None);
-            };
-            if groups(candidates)
-                .filter(|(candidate, winner)| candidate.id == winner.id)
-                .take(2)
-                .count()
-                < 2
-                || !candidates.iter().any(|candidate| candidate.id == backing)
-            {
-                return Ok(None);
-            }
-            Ok(Some(SyncConflict {
-                candidates: candidates
-                    .iter()
-                    .map(|candidate| SyncCandidate {
-                        item_id: candidate.id.clone(),
-                        owner: candidate.owner.to_owned(),
-                        created_at_ms: candidate.created_at_ms,
-                        in_use: candidate.id == backing,
-                    })
-                    .collect(),
-            }))
+        Ok(self.store.with_read(|conn| {
+            Ok(conflicts_from_snapshot(conn, &self.key, Domain::from_db(domain)?)?.remove(id))
         })?)
     }
 

@@ -26,6 +26,14 @@ type StoreSchemaVersion = Option<u32>;
 pub(super) fn request_admin_status_with_schema(
     global: &GlobalArgs,
 ) -> Result<(serde_json::Value, StoreSchemaVersion), CliError> {
+    let (result, schema, _) = request_inventory_report(global, false)?;
+    Ok((result, schema))
+}
+
+fn request_inventory_report(
+    global: &GlobalArgs,
+    include_conflicts: bool,
+) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
     let op = AdminOpBody::Status {
         v: ADMIN_OP_SCHEMA_V1,
     };
@@ -44,7 +52,7 @@ pub(super) fn request_admin_status_with_schema(
                 {
                     attach_inventory_creators(&mut v, &metas);
                 }
-                return Ok((v, None));
+                return Ok((v, None, false));
             }
             admin_client::RouteCommit::Refused(m) => return Err(CliError::RouteRefused(m)),
             admin_client::RouteCommit::LocalFailure(m) => return Err(CliError::LocalFailure(m)),
@@ -75,11 +83,19 @@ pub(super) fn request_admin_status_with_schema(
             global.data_dir.display()
         )));
     }
-    let (metas, meta_schema) = match credentials_core::store::list_meta_read_only_with_schema(&db) {
-        Ok((metas, schema)) => (metas, Some(schema)),
-        Err(StoreOpError::NotFound) => (Vec::new(), None),
-        Err(error) => return Err(CliError::Store(error)),
+    let key = match resolve_store_key(global) {
+        Ok(key) => Some(key),
+        Err(CliError::MasterKey(_)) => None,
+        Err(_) if !include_conflicts => None,
+        Err(error) => return Err(error),
     };
+    let inventory_key = key.as_ref().filter(|_| include_conflicts);
+    let (metas, conflicts, meta_schema) =
+        match credentials_core::store::credential_inventory_read_only(&db, inventory_key) {
+            Ok((inventory, schema)) => (inventory.rows, inventory.conflicts, Some(schema)),
+            Err(StoreOpError::NotFound) => (Vec::new(), Default::default(), None),
+            Err(error) => return Err(CliError::Store(error)),
+        };
     // A store below the selector migration still holds legacy prefix grants, which the
     // grant reader refuses rather than misreport. `list` and `status` must keep working
     // during the placement window anyway, so they show no grants and let the store-behind
@@ -102,6 +118,7 @@ pub(super) fn request_admin_status_with_schema(
     };
     let mut result =
         credentials_core::admin_ops::status_result(&metas, &grants, open_intents, false);
+    credentials_core::admin_ops::attach_sync_conflicts(&mut result, &conflicts);
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
     credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote);
     let read_condition = |id: &str, incarnation: &str| {
@@ -114,8 +131,8 @@ pub(super) fn request_admin_status_with_schema(
         read_condition,
     )
     .map_err(CliError::Store)?;
-    if let Ok(key) = resolve_store_key(global) {
-        if let Ok(plans) = credentials_core::store::detected_plans_read_only(&db, &key) {
+    if let Some(key) = key.as_ref() {
+        if let Ok(plans) = credentials_core::store::detected_plans_read_only(&db, key) {
             credentials_core::admin_ops::attach_detected_plans(&mut result, &plans);
         }
     }
@@ -128,7 +145,11 @@ pub(super) fn request_admin_status_with_schema(
         &mut result,
         credentials_core::store::settings_ref_sets_read_only(&db),
     );
-    Ok((result, meta_schema.or(grant_schema)))
+    Ok((
+        result,
+        meta_schema.or(grant_schema),
+        include_conflicts && key.is_none(),
+    ))
 }
 
 /// Say, once, that the store this read met is behind the binary.
@@ -381,7 +402,7 @@ fn inventory_has_plan(result: &serde_json::Value) -> bool {
         .is_some_and(|rows| rows.iter().any(|row| row["plan_tier"].is_string()))
 }
 
-fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value) {
+fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value, show_conflicts: bool) {
     let plan_header = if inventory_has_plan(result) {
         "  PLAN_TIER"
     } else {
@@ -390,6 +411,20 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value) {
     println!("STATE          VER   CREDENTIAL  CATEGORIES  PROVIDERS{plan_header}");
     for row in rows {
         println!("{}", render_inventory_row(row, result));
+        if show_conflicts {
+            let id = &row.2;
+            let conflict = result["credentials"]
+                .as_array()
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|entry| entry["id"].as_str() == Some(id))
+                })
+                .and_then(|entry| inventory_sync_conflict(Some(entry)));
+            if let Some(conflict) = conflict {
+                print_sync_conflict("credential", id, &conflict);
+            }
+        }
     }
     if let Some(remote) = result["remote_credentials"].as_array() {
         for row in remote {
@@ -510,7 +545,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         }
     }
     println!();
-    print_inventory(&inventory, &result);
+    print_inventory(&inventory, &result, false);
     print_read_grants(&result)?;
     // Actionable tail: name what needs the operator, like the health probe does.
     let needs: Vec<&str> = result["needs_reauth_ids"]
@@ -836,18 +871,50 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
 }
 
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    // A discovered daemon still supplies authenticated `admin.status`; when none is
-    // reachable, the same report is built from lease-free plaintext metadata readers.
-    let (result, store_schema) = request_admin_status_with_schema(global)?;
+    let (result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
     if has_flag(args, "--json") {
         print_inventory_json(&result, global)?;
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
     let rows = parse_inventory(&result)?;
-    print_inventory(&rows, &result);
+    print_inventory(&rows, &result, true);
+    if conflicts_without_key {
+        println!("{SYNC_CONFLICTS_NEED_KEY}");
+    }
     print_inventory_store_behind_note(store_schema);
     Ok(())
+}
+
+pub(super) const SYNC_CONFLICTS_NEED_KEY: &str =
+    "Sync duplicates can't be shown without the master key.";
+
+fn inventory_sync_conflict(
+    row: Option<&serde_json::Value>,
+) -> Option<credentials_core::store::SyncConflict> {
+    serde_json::from_value(row?.get("sync_conflict")?.clone()).ok()
+}
+
+pub(super) fn print_sync_conflict(
+    domain: &str,
+    id: &str,
+    conflict: &credentials_core::store::SyncConflict,
+) {
+    let candidates = conflict
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let in_use = if candidate.in_use { ", in use" } else { "" };
+            format!(
+                "{} ({} at {} UTC{in_use})",
+                candidate.item_id,
+                candidate.owner,
+                format_ts_ms(candidate.created_at_ms)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("  {} versions from different computers; pick one with `ck auth sync resolve --id {domain}:{id} --keep <item_id>`: {candidates}", conflict.candidates.len());
 }
 
 /// Print the stable machine-readable inventory for operator scripts.
@@ -947,6 +1014,9 @@ fn inventory_json_rows(
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();
+                }
+                if let Some(conflict) = inventory_sync_conflict(entry) {
+                    row["sync_conflict"] = serde_json::json!(conflict);
                 }
                 row
             },

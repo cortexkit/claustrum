@@ -143,6 +143,7 @@ pub struct ConnectorRow<T> {
     pub permissions: Vec<String>,
     pub auth_reason: Option<String>,
     pub condition: Option<store::Condition>,
+    pub sync_conflict: Option<store::SyncConflict>,
 }
 
 pub struct ConnectorInventory {

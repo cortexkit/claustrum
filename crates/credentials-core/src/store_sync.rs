@@ -22,10 +22,12 @@ mod rotation;
 mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
+pub(super) use apply::Domain as ConflictDomain;
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
 pub use handover::SyncRemovalTarget;
+pub(super) use live::conflicts_from_snapshot;
 pub use live::{SyncCandidate, SyncConflict};
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{SyncTransportCondition, SyncWrite, SyncWriteTarget};

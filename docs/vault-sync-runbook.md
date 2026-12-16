@@ -91,9 +91,14 @@ stream without treating its generation as evidence of a restored backup.
 
 If two computers create or edit the same name before they see each other's
 changes, different values can remain live. Until you choose, the vault serves
-the earliest candidate by creation time, breaking ties by item id. The listing
-shows which candidate is in use, its owning computer, and when it was created;
-it never shows any candidate value. Equal values merge without a choice.
+the earliest candidate by creation time, breaking ties by item id. Look under
+the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
+`ck auth secret list` for secrets and `ck auth list` for credentials. The
+listings show each item id, its owning computer and creation time, and mark the
+candidate in use. `ck auth list --json` exposes the same candidate metadata as
+`sync_conflict`. The human CLI lists can still show inventory without the
+master key, but say that they can't show duplicates. No listing shows any
+candidate value or value digest. Equal values merge without a choice.
 
 Pick a currently listed candidate in the desktop app, or run:
 

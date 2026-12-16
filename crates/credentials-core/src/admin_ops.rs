@@ -3154,10 +3154,16 @@ fn apply_inner(
             // subscription tier is read from its encrypted record and added to the
             // status result. This read neither quarantines unreadable rows nor writes an
             // audit entry.
-            let metas = store.list_meta()?;
+            let inventory = store.credential_inventory_metadata()?;
             let grants = store.list_read_grants()?;
             let open_intents = store.list_intents()?.len();
-            let mut result = status_result(&metas, &grants, open_intents, store.is_fenced_out());
+            let mut result = status_result(
+                &inventory.rows,
+                &grants,
+                open_intents,
+                store.is_fenced_out(),
+            );
+            attach_sync_conflicts(&mut result, &inventory.conflicts);
             let remote = store.remote_inventory()?;
             attach_remote_credentials(&mut result, &remote);
             attach_login_conditions(
@@ -3515,6 +3521,20 @@ pub fn status_result(
         result["token_ends_soon_ids"] = serde_json::json!(health.token_ends_soon_ids);
     }
     result
+}
+
+/// Attach conflict metadata from the credential snapshot, without candidate values or digests.
+pub fn attach_sync_conflicts(
+    result: &mut serde_json::Value,
+    conflicts: &std::collections::BTreeMap<String, crate::store::SyncConflict>,
+) {
+    if let Some(rows) = result["credentials"].as_array_mut() {
+        for row in rows {
+            if let Some(conflict) = row["id"].as_str().and_then(|id| conflicts.get(id)) {
+                row["sync_conflict"] = serde_json::json!(conflict);
+            }
+        }
+    }
 }
 
 /// Add each credential's detected plan to a status snapshot, but only when the plan was

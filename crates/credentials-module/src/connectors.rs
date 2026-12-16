@@ -419,6 +419,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             value["token_ends_at_ms"] = json!(ends_at_ms);
         }
         attach_condition(&mut value, entry.condition);
+        if let Some(conflict) = entry.sync_conflict {
+            value["sync_conflict"] = json!(conflict);
+        }
         rows.push(value);
     }
     for entry in inventory.remote {

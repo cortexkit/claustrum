@@ -24,6 +24,11 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 mod common;
 use common::tmp_root;
 
+#[path = "support/sync_conflict_fixture.rs"]
+mod sync_conflict_fixture;
+#[path = "support/sync_conflict_listing_cli.rs"]
+mod sync_conflict_listing_cli;
+
 #[allow(dead_code)]
 #[path = "../src/bin/cli_support/credential_client.rs"]
 mod credential_client;

@@ -26,6 +26,11 @@ mod bodies;
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
 
+#[path = "sync_conflict_fixture.rs"]
+mod sync_conflict_fixture;
+#[path = "sync_conflict_listing_samples.rs"]
+mod sync_conflict_listing_samples;
+
 fn historical_status_projection(result: &mut Value) {
     // Consumers pin the published v1 bytes. The recovery fleet samples cover the
     // new fields; only these two additive members are outside the v1 projection.

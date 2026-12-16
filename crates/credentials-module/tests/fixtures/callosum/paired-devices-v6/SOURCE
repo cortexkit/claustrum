@@ -1,0 +1,16 @@
+repository=https://github.com/cortexkit/callosum
+tag=paired-devices-vectors-v6.0
+commit=fbf09536
+path=test-vectors/paired-devices-v6
+sha256=040b01654754d799f714957166c10531a6cedee52d5e62cb24d7859d418c50f3  SHA256SUMS
+
+Vault reader: app and self_app carry both approval_key_form and
+approval_public_key_b64url, or neither in older replies. The key must be
+strict unpadded base64url and match its declared form: p256_sec1 is a 65-byte
+uncompressed on-curve SEC1 point; rsa2048_spki is a 294-byte canonical
+RSA-2048 SPKI with exponent 65537. The desktop fingerprint must equal the
+lowercase hex SHA-256 of the decoded key bytes. A phone form, when present,
+must be p256_sec1 and accompany the usual phone consent bytes. Malformed keys
+refuse the entire reply. Paired app keys are retained separately with their
+fleet-counting state; self_app keys are validated and discarded. Neither
+kind is used by fleet verification.

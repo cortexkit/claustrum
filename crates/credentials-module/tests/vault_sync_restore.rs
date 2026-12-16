@@ -4,7 +4,13 @@
 #[path = "federation/support.rs"]
 mod support;
 
-use std::{future::Future, panic::Location, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    panic::Location,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
 use credentials_core::{
@@ -13,7 +19,7 @@ use credentials_core::{
     key::MasterKey,
     record::{CredentialKind, VaultRecord},
     signing::public_key_ed25519,
-    store::{EncryptedStore, StoreOpError},
+    store::{sync_key::SYNC_KEY_RECORD_ID, EncryptedStore, StoreOpError},
     test_support::TestTempDir,
 };
 use rusqlite::{Connection, OptionalExtension, Params};
@@ -34,7 +40,8 @@ fn sqlite(path: &Path) -> cortexkit_store::SqliteStore {
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: path.to_str().unwrap().into(),
         },
-    }).unwrap()
+    })
+    .unwrap()
 }
 
 fn open(db: cortexkit_store::SqliteStore) -> Arc<EncryptedStore> {
@@ -71,43 +78,77 @@ impl Vault {
         let path = fixture.store_path();
         let db = sqlite(&path);
         if presync {
-            credentials_core::store::migrate_through_for_test(&db, 70).unwrap();
+            credentials_core::store::migrate_through_for_test(&db, 69).unwrap();
         } else {
             EncryptedStore::migrate(&db).unwrap();
         }
         let store = open(db);
-        store.set_federation_self_member_audited(
-            &fixture.member.member_id, AuditCtx::admin(AuditOp::FederationSelfSet),
-        ).unwrap();
-        store.set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet)).unwrap();
+        store
+            .set_federation_self_member_audited(
+                &fixture.member.member_id,
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .set_federation_member_mapping_audited(
+                true,
+                AuditCtx::admin(AuditOp::FederationGateSet),
+            )
+            .unwrap();
         store.ensure_fleet_keys(0).unwrap();
         let meta = store.meta(RECORD_KEY_ID).unwrap();
-        let signer = store.get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap()).unwrap();
-        let signer = public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap()).unwrap().public_key_hex;
-        Self { worker: None, fixture, callosum, store, sql: Connection::open(path).unwrap(), root, fp,
-            box_id: format!("{:032x}", index + 1), signer }
+        let signer = store
+            .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
+            .unwrap();
+        let signer =
+            public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap())
+                .unwrap()
+                .public_key_hex;
+        Self {
+            worker: None,
+            fixture,
+            callosum,
+            store,
+            sql: Connection::open(path).unwrap(),
+            root,
+            fp,
+            box_id: format!("{:032x}", index + 1),
+            signer,
+        }
     }
 
     fn answer(&self, peers: &[&Vault]) -> Value {
-        let devices: Vec<_> = peers.iter().map(|p| {
-            json!({"class":"computer", "fingerprint":p.fp, "pairing_id":"pair:1",
+        let devices: Vec<_> = peers
+            .iter()
+            .map(|p| {
+                json!({"class":"computer", "fingerprint":p.fp, "pairing_id":"pair:1",
                 "shares":[{"share":"vault", "enabled":true}]})
-        }).collect();
+            })
+            .collect();
         let keys: Vec<_> = peers.iter().map(|p| {
             json!({"class":"computer", "fingerprint":p.fp, "pairing_id":"pair:1", "machine_id":p.box_id,
                 "key_record":{"keys":{"fleet_record_ed25519":{"pub":p.signer}}}})
         }).collect();
         let body = json!({"self":{"static_public_key_hex":"00".repeat(32)}, "devices":devices, "peers":keys});
-        self.callosum.answer(TARGET_MODULE, "callosum.paired_devices_read", Reply::Ok(body.clone()));
+        self.callosum.answer(
+            TARGET_MODULE,
+            "callosum.paired_devices_read",
+            Reply::Ok(body.clone()),
+        );
         for method in [WATCH, KEYS] {
-            self.callosum.answer(TARGET_MODULE, method, Reply::Watch(body.clone()));
+            self.callosum
+                .answer(TARGET_MODULE, method, Reply::Watch(body.clone()));
         }
         body
     }
 
     fn start(&mut self, hub: &HubFixture) {
         assert!(self.worker.is_none());
-        self.worker = Some(hub.start_vault(Arc::clone(&self.store), self.fixture.outbound.clone(), &self.box_id));
+        self.worker = Some(hub.start_vault(
+            Arc::clone(&self.store),
+            self.fixture.outbound.clone(),
+            &self.box_id,
+        ));
     }
 
     fn stop(&mut self) {
@@ -118,7 +159,9 @@ impl Vault {
         let dir = self.root.join(label);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("store.db");
-        self.sql.execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+        self.sql
+            .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+            .unwrap();
         path
     }
 
@@ -143,11 +186,15 @@ impl Vault {
     }
 
     fn edit(&self, name: &str, value: &str) {
-        self.store.overwrite_unconditional_audited(name, &record(value), AuditCtx::admin(AuditOp::Put)).unwrap();
+        self.store
+            .overwrite_unconditional_audited(name, &record(value), AuditCtx::admin(AuditOp::Put))
+            .unwrap();
     }
 
     fn delete(&self, name: &str) {
-        self.store.remove_audited(name, AuditCtx::admin(AuditOp::Remove)).unwrap();
+        self.store
+            .remove_audited(name, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
     }
 
     fn serves(&self, name: &str, expected: Option<&str>) -> bool {
@@ -163,28 +210,48 @@ impl Vault {
     }
 
     fn floor(&self, writer: &Vault) -> u64 {
-        self.generation("SELECT floor FROM sync_retained_lists WHERE fingerprint=?1 AND stream_key=?2", writer)
+        self.generation(
+            "SELECT floor FROM sync_retained_lists WHERE fingerprint=?1 AND stream_key=?2",
+            writer,
+        )
     }
 
     fn delivered(&self, reader: &Vault) -> u64 {
-        self.generation("SELECT delivered_generation FROM sync_peers WHERE fingerprint=?1 AND stream_key=?2", reader)
+        self.generation(
+            "SELECT delivered_generation FROM sync_peers WHERE fingerprint=?1 AND stream_key=?2",
+            reader,
+        )
     }
 
     fn generation(&self, sql: &str, peer: &Vault) -> u64 {
-        self.sql.query_row(sql, [&peer.fp, &peer.signer], |r| r.get::<_, String>(0))
-            .optional().unwrap().map_or(0, |value| value.parse().unwrap())
+        self.sql
+            .query_row(sql, [&peer.fp, &peer.signer], |r| r.get::<_, String>(0))
+            .optional()
+            .unwrap()
+            .map_or(0, |value| value.parse().unwrap())
     }
 
     fn owned(&self, name: &str) -> Vec<Item> {
-        self.sql.prepare("SELECT item_id, version, created_at_ms, from_owner, from_item_id, from_version
-                          FROM sync_owned_items WHERE name=?1 ORDER BY item_id").unwrap()
-            .query_map([name], |r| Ok(Item {
-                id: r.get(0)?, version: r.get(1)?, created: r.get(2)?,
-                from: match r.get::<_, Option<String>>(3)? {
-                    Some(owner) => Some((owner, r.get(4)?, r.get(5)?)),
-                    None => None,
-                },
-            })).unwrap().collect::<Result<_, _>>().unwrap()
+        self.sql
+            .prepare(
+                "SELECT item_id, version, created_at_ms, from_owner, from_item_id, from_version
+                          FROM sync_owned_items WHERE name=?1 ORDER BY item_id",
+            )
+            .unwrap()
+            .query_map([name], |r| {
+                Ok(Item {
+                    id: r.get(0)?,
+                    version: r.get(1)?,
+                    created: r.get(2)?,
+                    from: match r.get::<_, Option<String>>(3)? {
+                        Some(owner) => Some((owner, r.get(4)?, r.get(5)?)),
+                        None => None,
+                    },
+                })
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     fn own(&self, name: &str) -> Item {
@@ -193,11 +260,21 @@ impl Vault {
     }
 
     fn backing(&self, name: &str) -> Option<String> {
-        self.sql.query_row("SELECT item_id FROM sync_name_backing WHERE name=?1", [name], |r| r.get(0)).optional().unwrap()
+        self.sql
+            .query_row(
+                "SELECT item_id FROM sync_name_backing WHERE name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
     }
 
     fn retired(&self, id: &str) -> bool {
-        self.scalar("SELECT EXISTS(SELECT 1 FROM sync_retired_items WHERE item_id=?1)", [id])
+        self.scalar(
+            "SELECT EXISTS(SELECT 1 FROM sync_retired_items WHERE item_id=?1)",
+            [id],
+        )
     }
 
     fn abandon(&self) -> Option<String> {
@@ -222,9 +299,19 @@ impl<const N: usize> Mesh<N> {
         for index in 0..N {
             vaults.push(Vault::new(&root, index, presync && index == 0).await);
         }
-        let mesh = Self { hub: HubFixture::default(), vaults: vaults.try_into().ok().unwrap(), _root: root };
+        let mesh = Self {
+            hub: HubFixture::default(),
+            vaults: vaults.try_into().ok().unwrap(),
+            _root: root,
+        };
         for vault in &mesh.vaults {
-            vault.answer(&mesh.vaults.iter().filter(|peer| peer.fp != vault.fp).collect::<Vec<_>>());
+            vault.answer(
+                &mesh
+                    .vaults
+                    .iter()
+                    .filter(|peer| peer.fp != vault.fp)
+                    .collect::<Vec<_>>(),
+            );
         }
         mesh
     }
@@ -233,21 +320,35 @@ impl<const N: usize> Mesh<N> {
         for v in &mut self.vaults {
             v.start(&self.hub);
         }
-        until(|| self.vaults.iter().all(|v| v.recovered() && self.vaults.iter().all(|peer| {
-            peer.fp == v.fp || v.floor(peer) > 0 && v.delivered(peer) > 0
-        }))).await;
+        until(|| {
+            self.vaults.iter().all(|v| {
+                v.recovered()
+                    && self
+                        .vaults
+                        .iter()
+                        .all(|peer| peer.fp == v.fp || v.floor(peer) > 0 && v.delivered(peer) > 0)
+            })
+        })
+        .await;
     }
 }
 
 fn record(value: &str) -> VaultRecord {
-    VaultRecord::new_static(CredentialKind::Opaque, "restore fixture", value.as_bytes().to_vec(), None)
+    VaultRecord::new_static(
+        CredentialKind::Opaque,
+        "restore fixture",
+        value.as_bytes().to_vec(),
+        None,
+    )
 }
 
 #[track_caller]
 fn bounded<F: Future>(event: F) -> impl Future<Output = F::Output> {
     let caller = Location::caller();
     async move {
-        tokio::time::timeout(Duration::from_secs(30), event).await.unwrap_or_else(|_| panic!("restore observation at {caller} did not arrive"))
+        tokio::time::timeout(Duration::from_secs(30), event)
+            .await
+            .unwrap_or_else(|_| panic!("restore observation at {caller} did not arrive"))
     }
 }
 
@@ -261,7 +362,11 @@ fn until(mut ready: impl FnMut() -> bool) -> impl Future<Output = ()> {
 }
 
 #[track_caller]
-fn values<'a>(vaults: &'a [&Vault], name: &'a str, value: Option<&'a str>) -> impl Future<Output = ()> + 'a {
+fn values<'a>(
+    vaults: &'a [&Vault],
+    name: &'a str,
+    value: Option<&'a str>,
+) -> impl Future<Output = ()> + 'a {
     until(move || vaults.iter().all(|v| v.serves(name, value)))
 }
 
@@ -270,23 +375,50 @@ fn entry(hub: &HubFixture, writer: &Vault, reader: &Vault) -> Option<Value> {
 }
 
 fn reported(list: &Value, fact: &str, id: &str, version: u64) -> bool {
-    list["for_you"][fact].as_array().is_some_and(|facts| facts.iter().any(|f| f["item_id"] == id && f["version"] == version))
+    list["for_you"][fact].as_array().is_some_and(|facts| {
+        facts
+            .iter()
+            .any(|f| f["item_id"] == id && f["version"] == version)
+    })
 }
 
 #[track_caller]
-fn feedback<'a>(hub: &'a HubFixture, peer: &'a Vault, writer: &'a Vault, fact: &'a str, id: &'a str, version: u64) -> impl Future<Output = Value> + 'a {
-    bounded(hub.wait_for_sync_entry(&peer.box_id, &writer.box_id, &writer.store, 0, move |list| reported(list, fact, id, version)))
+fn feedback<'a>(
+    hub: &'a HubFixture,
+    peer: &'a Vault,
+    writer: &'a Vault,
+    fact: &'a str,
+    id: &'a str,
+    version: u64,
+) -> impl Future<Output = Value> + 'a {
+    bounded(hub.wait_for_sync_entry(
+        &peer.box_id,
+        &writer.box_id,
+        &writer.store,
+        0,
+        move |list| reported(list, fact, id, version),
+    ))
 }
 
 #[track_caller]
-fn single<'a>(vaults: &'a [&Vault], owner: &'a Vault, name: &'a str, value: &'a str) -> impl Future<Output = ()> + 'a {
+fn single<'a>(
+    vaults: &'a [&Vault],
+    owner: &'a Vault,
+    name: &'a str,
+    value: &'a str,
+) -> impl Future<Output = ()> + 'a {
     until(move || {
         let ids = owner.owned(name);
-        ids.len() == 1 && vaults.iter().all(|v| {
-            v.serves(name, Some(value)) && v.backing(name).as_deref() == Some(&ids[0].id) &&
-                (v.fp == owner.fp || v.owned(name).is_empty()) &&
-                v.scalar::<i64>("SELECT count(*) FROM sync_live_peer_refs WHERE name=?1", [name]) == i64::from(v.fp != owner.fp)
-        })
+        ids.len() == 1
+            && vaults.iter().all(|v| {
+                v.serves(name, Some(value))
+                    && v.backing(name).as_deref() == Some(&ids[0].id)
+                    && (v.fp == owner.fp || v.owned(name).is_empty())
+                    && v.scalar::<i64>(
+                        "SELECT count(*) FROM sync_live_peer_refs WHERE name=?1",
+                        [name],
+                    ) == i64::from(v.fp != owner.fp)
+            })
     })
 }
 
@@ -295,7 +427,8 @@ async fn capture(hub: &HubFixture, key: &str) -> Vec<u8> {
     hub.rewrite_sync_entry(key, |previous| {
         bytes = previous.expect("entry to capture").to_vec();
         bytes.clone()
-    }).await;
+    })
+    .await;
     bytes
 }
 
@@ -327,11 +460,15 @@ async fn newer_peer_copies_win_and_a_never_sent_backup_item_keeps_its_value_and_
     a.start(&mesh.hub);
 
     for (name, value, original) in [(X, "later x", old_x), (Y, "later y", old_y)] {
-        until(|| b.owned(name).len() + c.owned(name).len() == 1 && a.serves(name, Some(value))).await;
+        until(|| b.owned(name).len() + c.owned(name).len() == 1 && a.serves(name, Some(value)))
+            .await;
         let owner = if b.owned(name).is_empty() { &*c } else { &*b };
         single(&[a, b, c], owner, name, value).await;
         let survived = owner.own(name);
-        assert_eq!(survived.from, Some((a.box_id.clone(), original.id.clone(), 2)));
+        assert_eq!(
+            survived.from,
+            Some((a.box_id.clone(), original.id.clone(), 2))
+        );
         assert_ne!(survived.id, original.id);
         assert!(a.retired(&original.id));
     }
@@ -402,28 +539,53 @@ async fn a_late_older_handover_loses_even_if_the_newer_handover_was_only_a_note(
             b.own(X).id
         });
         a.edit(X, "version two");
-        bounded(mesh.hub.wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
-            list["items"].as_array().is_some_and(|items| items.iter().any(|i| i["item_id"] == original.id && i["version"] == 2))
-        })).await;
+        bounded(
+            mesh.hub
+                .wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
+                    list["items"].as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|i| i["item_id"] == original.id && i["version"] == 2)
+                    })
+                }),
+        )
+        .await;
         a.stop();
         b.start(&mesh.hub);
         feedback(&mesh.hub, b, a, "held", &original.id, 2).await;
         a.restore(&backup);
         a.start(&mesh.hub);
-        until(|| a.abandon().is_some_and(|id| b.scalar::<bool>(
-            "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE abandon_id=?1)", [id],
-        ))).await;
+        until(|| {
+            a.abandon().is_some_and(|id| {
+                b.scalar::<bool>(
+                    "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE abandon_id=?1)",
+                    [id],
+                )
+            })
+        })
+        .await;
         let winner = b.own(X);
         if let Some(equal_id) = equal_id {
             assert_eq!(winner.id, equal_id);
             assert_eq!(winner.from, None);
-            bounded(mesh.hub.wait_for_sync_entry(&b.box_id, &c.box_id, &c.store, 0, |list| {
-                list["notes"].as_array().is_some_and(|notes| notes.iter().any(|note| {
-                    note["item_id"] == original.id && note["version"] == 2 && note["handover"] == true
-                }))
-            })).await;
+            bounded(
+                mesh.hub
+                    .wait_for_sync_entry(&b.box_id, &c.box_id, &c.store, 0, |list| {
+                        list["notes"].as_array().is_some_and(|notes| {
+                            notes.iter().any(|note| {
+                                note["item_id"] == original.id
+                                    && note["version"] == 2
+                                    && note["handover"] == true
+                            })
+                        })
+                    }),
+            )
+            .await;
         } else {
-            assert_eq!(winner.from, Some((a.box_id.clone(), original.id.clone(), 2)));
+            assert_eq!(
+                winner.from,
+                Some((a.box_id.clone(), original.id.clone(), 2))
+            );
         }
         assert!(c.floor(a) < a.delivered(c));
         b.stop();
@@ -433,10 +595,26 @@ async fn a_late_older_handover_loses_even_if_the_newer_handover_was_only_a_note(
         c.start(&mesh.hub);
         // C must send the old copy before seeing B's newer list. Holding back
         // B's key keeps C from validating that list even if it reads the entry.
-        let late = bounded(mesh.hub.wait_for_sync_entry(&c.box_id, &a.box_id, &a.store, 0, |list| {
-            list["items"].as_array().is_some_and(|items| items.iter().any(|i| i["from"]["item_id"] == original.id && i["from"]["version"] == 1))
-        })).await;
-        let stale_id = late["items"].as_array().unwrap().iter().find(|i| i["from"]["item_id"] == original.id).unwrap()["item_id"].as_str().unwrap();
+        let late =
+            bounded(
+                mesh.hub
+                    .wait_for_sync_entry(&c.box_id, &a.box_id, &a.store, 0, |list| {
+                        list["items"].as_array().is_some_and(|items| {
+                            items.iter().any(|i| {
+                                i["from"]["item_id"] == original.id && i["from"]["version"] == 1
+                            })
+                        })
+                    }),
+            )
+            .await;
+        let stale_id = late["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["from"]["item_id"] == original.id)
+            .unwrap()["item_id"]
+            .as_str()
+            .unwrap();
         mesh.hub.rewrite_sync_entry(&b_address, |_| b_key).await;
         b.start(&mesh.hub);
         single(&[a, b, c], b, X, "version two").await;
@@ -466,7 +644,9 @@ async fn recovery_keeps_new_ids_and_does_not_revive_a_locally_deleted_or_edited_
     a.stop();
     a.restore(&backup);
 
-    let (pending, release) = mesh.hub.start_vault_pending(Arc::clone(&a.store), a.fixture.outbound.clone(), &a.box_id);
+    let (pending, release) =
+        mesh.hub
+            .start_vault_pending(Arc::clone(&a.store), a.fixture.outbound.clone(), &a.box_id);
     a.worker = Some(pending);
     assert!(!a.recovered());
     a.create(CREATE, "created in recovery");
@@ -477,8 +657,14 @@ async fn recovery_keeps_new_ids_and_does_not_revive_a_locally_deleted_or_edited_
     let edited = a.own(Y);
     let created = a.own(CREATE);
     assert_ne!(edited.id, old_y.id);
-    assert_eq!((edited.id.as_str(), edited.version), (edited_id.as_str(), 2));
-    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM sync_retired_items", []), 2);
+    assert_eq!(
+        (edited.id.as_str(), edited.version),
+        (edited_id.as_str(), 2)
+    );
+    assert_eq!(
+        a.scalar::<i64>("SELECT count(*) FROM sync_retired_items", []),
+        2
+    );
     release.send(()).unwrap();
 
     single(&[a, b], b, Z, "later evidence").await;
@@ -528,7 +714,11 @@ async fn skipping_the_empty_list_still_hands_over_once_across_writer_and_reader_
     assert_eq!(empty["abandon_id"], abandoned);
     assert_eq!(empty["items"], json!([]));
     assert_eq!(empty["notes"], json!([]));
-    let empty_generation = empty["generation"].as_str().unwrap().parse::<u64>().unwrap();
+    let empty_generation = empty["generation"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
     bounded(next.deliver()).await;
     until(|| a.delivered(b) > empty_generation).await;
     assert_eq!(b.floor(a), b_floor);
@@ -551,7 +741,10 @@ async fn skipping_the_empty_list_still_hands_over_once_across_writer_and_reader_
     single(&[a, b], b, Y, "post-backup id").await;
     single(&[a, b], a, Z, "kept only").await;
     let handed_over = [b.own(X), b.own(Y)];
-    assert_eq!(handed_over[0].from, Some((a.box_id.clone(), original.id, 2)));
+    assert_eq!(
+        handed_over[0].from,
+        Some((a.box_id.clone(), original.id, 2))
+    );
 
     // If B applies the same abandonment again, it hands over Z from A's
     // retained normal list. Keep A offline while B sees the newer revision so
@@ -560,9 +753,17 @@ async fn skipping_the_empty_list_still_hands_over_once_across_writer_and_reader_
     let before = b.floor(a);
     let b_restart = b.snapshot("reader-restart");
     a.create("opaque:after-abandon", "next revision");
-    let next = bounded(mesh.hub.wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
-        list["items"].as_array().is_some_and(|items| items.iter().any(|i| i["name"]["id"] == "opaque:after-abandon"))
-    })).await;
+    let next = bounded(
+        mesh.hub
+            .wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
+                list["items"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|i| i["name"]["id"] == "opaque:after-abandon")
+                })
+            }),
+    )
+    .await;
     assert_eq!(next["abandon_id"], abandoned);
     let next_generation: u64 = next["generation"].as_str().unwrap().parse().unwrap();
     assert!(next_generation > before);
@@ -574,7 +775,13 @@ async fn skipping_the_empty_list_still_hands_over_once_across_writer_and_reader_
     assert!(b.owned(Z).is_empty());
     assert!(b.owned("opaque:after-abandon").is_empty());
     assert_eq!([b.own(X), b.own(Y)], handed_over);
-    assert_eq!(b.scalar::<i64>("SELECT count(*) FROM sync_peer_abandons WHERE abandon_id=?1", [abandoned]), 1);
+    assert_eq!(
+        b.scalar::<i64>(
+            "SELECT count(*) FROM sync_peer_abandons WHERE abandon_id=?1",
+            [abandoned]
+        ),
+        1
+    );
 }
 
 #[tokio::test]
@@ -600,14 +807,26 @@ async fn delayed_held_feedback_causes_late_abandonment_without_a_kept_only_copy(
     mesh.hub.rewrite_sync_entry(&b_address, |_| b_key).await;
     a.restore(&snapshot);
     a.start(&mesh.hub);
-    let ordinary = bounded(mesh.hub.wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
-        list["items"][0]["item_id"] == old.id && list["items"][0]["version"] == 1
-    })).await;
+    let ordinary = bounded(mesh.hub.wait_for_sync_entry(
+        &a.box_id,
+        &b.box_id,
+        &b.store,
+        0,
+        |list| list["items"][0]["item_id"] == old.id && list["items"][0]["version"] == 1,
+    ))
+    .await;
     assert!(a.recovered());
     assert_eq!(a.abandon(), None);
     assert_eq!(a.own(X), old);
     // The delayed report's floor by itself is not a restore signal anymore.
-    let generation = |list: &Value, pointer: &str| list.pointer(pointer).unwrap().as_str().unwrap().parse::<u64>().unwrap();
+    let generation = |list: &Value, pointer: &str| {
+        list.pointer(pointer)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
     assert!(generation(&ordinary, "/generation") >= generation(&held, "/for_you/floor"));
 
     mesh.hub.rewrite_sync_entry(&incoming, |_| report).await;
@@ -638,13 +857,20 @@ async fn a_kept_only_copy_yields_to_the_newer_handover_from_an_absent_peer() {
     let own_evidence = capture(&mesh.hub, &outgoing).await;
     mesh.hub.reset_sync();
     mesh.hub.rewrite_sync_entry(&b_address, |_| b_key).await;
-    mesh.hub.rewrite_sync_entry(&outgoing, |_| own_evidence).await;
+    mesh.hub
+        .rewrite_sync_entry(&outgoing, |_| own_evidence)
+        .await;
 
     a.restore(&snapshot);
     a.start(&mesh.hub);
-    let kept_list = bounded(mesh.hub.wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
-        list["abandon_id"].is_string() && list["items"][0]["from"]["item_id"] == old.id
-    })).await;
+    let kept_list = bounded(mesh.hub.wait_for_sync_entry(
+        &a.box_id,
+        &b.box_id,
+        &b.store,
+        0,
+        |list| list["abandon_id"].is_string() && list["items"][0]["from"]["item_id"] == old.id,
+    ))
+    .await;
     let kept = a.own(X);
     assert_ne!(kept.id, old.id);
     assert_eq!(kept.from, Some((a.box_id.clone(), old.id.clone(), 1)));
@@ -654,4 +880,58 @@ async fn a_kept_only_copy_yields_to_the_newer_handover_from_an_absent_peer() {
     single(&[a, b], b, X, "peer retained").await;
     assert_eq!(b.own(X).from, Some((a.box_id.clone(), old.id, 2)));
     assert!(a.retired(&kept.id));
+}
+
+#[tokio::test]
+async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
+    let mut mesh = Mesh::<2>::new("restore-pre-migration", true).await;
+    let a = &mut mesh.vaults[0];
+    a.create(X, "before sync");
+    let backup = a.snapshot("pre-migration-70");
+    a.restore(&a.snapshot("first-upgrade"));
+    mesh.start_all().await;
+
+    let [a, b] = &mut mesh.vaults;
+    let original = a.own(X);
+    a.edit(X, "after sync");
+    feedback(&mesh.hub, b, a, "held", &original.id, 2).await;
+    let old_hybrid_id = a.store.ensure_sync_key().unwrap().key_id();
+    b.stop();
+    a.stop();
+    let old_revision = mesh.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
+
+    a.restore(&backup);
+    assert!(a.serves(X, Some("before sync")));
+    assert!(!a.scalar::<bool>(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id=?1)",
+        [SYNC_KEY_RECORD_ID],
+    ));
+    assert!(!a.scalar::<bool>("SELECT ever_published FROM sync_state", []));
+
+    // Leave the hub intact but keep B stopped: its old feedback cannot be
+    // opened with A's new hybrid key, and B cannot reseal it during the check.
+    let presync_restore = |vault: &Vault| {
+        vault.scalar::<bool>(
+            "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active=1 AND reason='presync_restore')",
+            [],
+        )
+    };
+    a.start(&mesh.hub);
+    until(|| {
+        presync_restore(a) || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(old_revision)
+    })
+    .await;
+
+    assert!(a.scalar::<bool>(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id=?1)",
+        [SYNC_KEY_RECORD_ID],
+    ));
+    assert_ne!(a.store.ensure_sync_key().unwrap().key_id(), old_hybrid_id);
+    assert_eq!(
+        mesh.hub.sync_revision(&a.box_id, &b.box_id),
+        Some(old_revision),
+        "a pre-sync restore must not replace its previous outgoing list",
+    );
+    assert!(presync_restore(a));
+    assert_eq!(a.abandon(), None);
 }

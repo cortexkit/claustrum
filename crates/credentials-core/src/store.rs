@@ -1882,6 +1882,8 @@ mod transfer_key_fence_tests;
 
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
+#[path = "sync_key.rs"]
+pub mod sync_key;
 
 #[path = "store_flow_entries.rs"]
 pub mod flow_entries;
@@ -2390,7 +2392,8 @@ impl EncryptedStore {
     ) -> Result<T, StoreOpError> {
         let refused = std::cell::Cell::new(false);
         let outcome = self.fenced_write(|tx| {
-            if store_agent_secrets::deposit_key_write_protected(tx, credential_id)?
+            if credential_id == sync_key::SYNC_KEY_RECORD_ID
+                || store_agent_secrets::deposit_key_write_protected(tx, credential_id)?
                 || crate::federation::is_vault_transfer_id(credential_id)
                     && vault_transfer_key_fence_holds_tx(tx)?
             {

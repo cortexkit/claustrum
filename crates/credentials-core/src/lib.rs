@@ -68,6 +68,7 @@ pub mod store;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/bot-grants-switch-v1/check.rs"]
 mod switch_samples;
+pub mod sync_seal;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub use claustrum_providers::token_key::{

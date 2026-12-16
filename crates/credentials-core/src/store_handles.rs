@@ -140,10 +140,13 @@ impl EncryptedStore {
         &self,
         credential_id: &str,
     ) -> Result<(), StoreOpError> {
-        if self
-            .store
-            .with_conn(|conn| store_agent_secrets::deposit_key_write_protected(conn, credential_id))
-            .map_err(StoreOpError::from)?
+        if credential_id == sync_key::SYNC_KEY_RECORD_ID
+            || self
+                .store
+                .with_conn(|conn| {
+                    store_agent_secrets::deposit_key_write_protected(conn, credential_id)
+                })
+                .map_err(StoreOpError::from)?
         {
             return Err(StoreOpError::NotFound);
         }

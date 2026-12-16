@@ -755,6 +755,7 @@ dependencies = [
  "hmac",
  "hpke",
  "keyring",
+ "ml-kem",
  "p256",
  "proptest",
  "reqwest",

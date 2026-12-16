@@ -111,6 +111,7 @@ rusqlite = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 aws-lc-rs = { version = "1.19.0", default-features = false }
+ml-kem = { version = "=0.2.3", features = ["zeroize"] }
 chacha20poly1305 = { workspace = true }
 argon2 = { workspace = true }
 getrandom = { workspace = true }
@@ -140,6 +141,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 zbus = { version = "5.12.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 claustrum-providers = { path = "../claustrum-providers", features = ["test-support"] }
 cortexkit-fleet-records = { version = "=0.2.0", features = ["test-vectors"] }
 subc-os = { workspace = true, features = ["test-support"] }

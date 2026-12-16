@@ -1332,6 +1332,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             reason TEXT NOT NULL,
             count INTEGER NOT NULL,
             active INTEGER NOT NULL CHECK (active IN (0, 1)),
+            last_at_ms INTEGER,
             PRIMARY KEY (fingerprint, pairing_id, reason)
           );",
     },

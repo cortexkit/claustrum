@@ -1,0 +1,902 @@
+//! Derive live candidates from sealed items and materialize their winners.
+
+use super::{
+    apply::{self, Domain, ItemName, Retained},
+    *,
+};
+use crate::agent_secret::{self, SecretMaterial, SecretScope};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use rusqlite::{params, Connection, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialFields<'a> {
+    kind: CredentialKind,
+    payload: &'a str,
+    expires_at_ms: Option<i64>,
+    resource: Option<String>,
+    label: Option<String>,
+    categories: Option<Vec<String>>,
+    provider_ids: Vec<String>,
+    gateway: Option<crate::gateway::GatewaySettings>,
+    refresh_adapter: Option<serde::de::IgnoredAny>,
+    oauth: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    audit_each_signature: bool,
+    #[serde(default)]
+    operator_sign: bool,
+    agent_ssh: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretFields<'a> {
+    kind: &'a str,
+    scope: Value,
+    material: &'a str,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct CredentialValue {
+    record: VaultRecord,
+    label: Option<String>,
+    categories: Option<Vec<String>>,
+    provider_ids: Vec<String>,
+    gateway: Option<crate::gateway::GatewaySettings>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum SyncValue {
+    Credential(Box<CredentialValue>),
+    Secret(SecretScope, SecretMaterial),
+}
+
+impl SyncValue {
+    fn equal_group(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Credential(a), Self::Credential(b)) => {
+                a.record.kind == b.record.kind && a.record.payload == b.record.payload
+            }
+            (Self::Secret(a_scope, a_material), Self::Secret(b_scope, b_material)) => {
+                a_scope == b_scope && a_material == b_material
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn kind_changed(old: &Value, new: &Value) -> bool {
+    old.get("kind") != new.get("kind")
+}
+
+fn omit_empty_prefix(fields: &mut serde_json::Map<String, Value>) {
+    if fields.get("path_prefix").and_then(Value::as_str) == Some("") {
+        fields.remove("path_prefix");
+    }
+}
+
+pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
+    let id = name.id.as_str();
+    match name.domain {
+        Domain::Credential => {
+            let fields = CredentialFields::deserialize(value).ok()?;
+            let reserved_token_id = id.starts_with("tokenkey:");
+            if reserved_token_id != (fields.kind == CredentialKind::TokenKey)
+                || !sync_local::credential_kind_syncs(id, fields.kind)
+                || fields.refresh_adapter.is_some()
+                || fields.oauth.is_some()
+                || fields.agent_ssh.is_some()
+                || fields.audit_each_signature
+                || fields.operator_sign
+                || validate_deposit_credential_id(id).is_err()
+            {
+                return None;
+            }
+            let mut record = VaultRecord::new_static(
+                fields.kind,
+                "sync",
+                STANDARD.decode(fields.payload).ok()?,
+                fields.expires_at_ms,
+            );
+            record.resource = fields.resource;
+            if !sync_local::credential_syncs(id, &record)
+                || credentials::refuse_short_term_bedrock_key(&record).is_err()
+                || fields.categories.as_ref().is_some_and(|cats| {
+                    !cats.windows(2).all(|pair| pair[0] < pair[1])
+                        || !cats.iter().all(|c| crate::catalog::valid_category_name(c))
+                })
+                || fields.provider_ids.len() > crate::provider_ids::MAX_PROVIDER_IDS_PER_CREDENTIAL
+                || !fields.provider_ids.windows(2).all(|pair| pair[0] < pair[1])
+                || crate::provider_ids::check_provider_ids(&fields.provider_ids).is_err()
+            {
+                return None;
+            }
+            if let Some(gateway) = &fields.gateway {
+                if record.kind != CredentialKind::ApiKey
+                    || fields
+                        .categories
+                        .as_deref()
+                        .is_some_and(|cats| cats != ["llm-gateway"])
+                    || crate::gateway::validate_gateway_settings(id, gateway, &fields.provider_ids)
+                        .is_err()
+                {
+                    return None;
+                }
+            } else if crate::provider_ids::check_reserved_provider_ids(&fields.provider_ids)
+                .is_err()
+            {
+                return None;
+            }
+            Some(SyncValue::Credential(Box::new(CredentialValue {
+                record,
+                label: fields.label,
+                categories: fields.categories,
+                provider_ids: fields.provider_ids,
+                gateway: fields.gateway,
+            })))
+        }
+        Domain::Secret => {
+            let fields = SecretFields::deserialize(value).ok()?;
+            if !matches!(fields.kind, "agent_api_key" | "site_login")
+                || agent_secret::validate_name(id).is_err()
+            {
+                return None;
+            }
+            let mut scope_fields = fields.scope.clone();
+            let object = scope_fields.as_object_mut()?;
+            let location = object.remove("location");
+            // The sync projection spells an unrestricted path as "". Local
+            // creation spells it by omitting the input field.
+            omit_empty_prefix(object);
+            if let Some(rules) = object.get_mut("rules").and_then(Value::as_array_mut) {
+                for rule in rules {
+                    omit_empty_prefix(rule.as_object_mut()?);
+                }
+            }
+            let location = location.as_ref().and_then(Value::as_str);
+            let scope = SecretScope::from_input(fields.kind, &scope_fields, location)
+                .ok()?
+                .canonicalized()
+                .ok()?;
+            if scope.use_fields() != fields.scope {
+                return None;
+            }
+            let frame = crate::secret::Secret::new(STANDARD.decode(fields.material).ok()?);
+            let material = agent_secret::decode_deposit_plaintext(fields.kind, &frame).ok()?;
+            agent_secret::validate_material_for_scope(&scope, &material).ok()?;
+            Some(SyncValue::Secret(scope, material))
+        }
+    }
+}
+
+/// Safe metadata for an existing authorized inventory row; never an item value.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct SyncCandidate {
+    pub item_id: String,
+    pub owner: String,
+    pub created_at_ms: i64,
+    #[serde(skip_serializing_if = "not_in_use")]
+    pub in_use: bool,
+}
+
+fn not_in_use(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct SyncConflict {
+    pub candidates: Vec<SyncCandidate>,
+}
+
+struct Candidate<'a> {
+    id: String,
+    owner: &'a str,
+    created_at_ms: i64,
+    version: u64,
+    stream: Option<&'a Retained>,
+    value: SyncValue,
+}
+
+type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
+
+#[derive(Default)]
+struct Live<'a> {
+    by_name: ByName<'a>,
+    unavailable: BTreeSet<String>,
+}
+
+fn read_live<'a>(
+    conn: &Connection,
+    key: &MasterKey,
+    own_box: &'a str,
+    retained: &'a [Retained],
+) -> rusqlite::Result<Live<'a>> {
+    let mut live = Live::default();
+    let mut stmt =
+        conn.prepare("SELECT item_id, MAX(version) FROM sync_deletion_memory GROUP BY item_id")?;
+    let deleted = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, get_sql_uint::<u64>(r, 1)?))
+        })?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let mut stmt = conn.prepare("SELECT item_id, version FROM sync_replace_notes")?;
+    let mut notes = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, get_sql_uint::<u64>(r, 1)?))
+        })?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    for list in retained.iter().filter_map(|peer| peer.list.as_ref()) {
+        notes.extend(
+            list.notes_versions()
+                .map(|(id, version)| (id.to_owned(), version)),
+        );
+    }
+    let suppressed = |id: &String, version| {
+        deleted.get(id).is_some_and(|v| *v >= version) || notes.contains(&(id.clone(), version))
+    };
+    let mut stmt = conn.prepare(
+        "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt FROM sync_owned_items",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let version = get_sql_uint(row, 3)?;
+        if suppressed(&id, version) {
+            continue;
+        }
+        let domain: String = row.get(1)?;
+        let name = ItemName {
+            domain: Domain::from_db(&domain)?,
+            id: row.get(2)?,
+        };
+        let blob: Vec<u8> = row.get(5)?;
+        let corrupt: bool = row.get(6)?;
+        let binding = RecordBinding {
+            credential_id: &owned_binding_id(&id, &domain, &name.id),
+            record_version: version,
+        };
+        let value = (!corrupt)
+            .then(|| envelope::open(key, &blob, &binding).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|value| decode_value(&name, &value));
+        if let Some(value) = value {
+            live.by_name.entry(name).or_default().push(Candidate {
+                id,
+                owner: own_box,
+                version,
+                created_at_ms: row.get(4)?,
+                stream: None,
+                value,
+            });
+        } else {
+            live.unavailable.insert(id);
+        }
+    }
+    for peer in retained {
+        if let Some(list) = &peer.list {
+            for item in &list.items {
+                if suppressed(&item.item_id, item.version) {
+                    continue;
+                }
+                if let Some(value) = decode_value(&item.name, &item.value) {
+                    live.by_name
+                        .entry(item.name.clone())
+                        .or_default()
+                        .push(Candidate {
+                            id: item.item_id.clone(),
+                            owner: &item.owner,
+                            version: item.version,
+                            created_at_ms: item.created_at_ms,
+                            stream: Some(peer),
+                            value,
+                        });
+                } else {
+                    live.unavailable.insert(item.item_id.clone());
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT item_id FROM sync_item_writers WHERE fingerprint = ?1 AND omitted = 0",
+            )?;
+            for id in stmt.query_map([&peer.fingerprint], |r| r.get::<_, String>(0))? {
+                live.unavailable.insert(id?);
+            }
+        }
+    }
+    for candidates in live.by_name.values_mut() {
+        candidates.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+    }
+    Ok(live)
+}
+
+fn groups<'a>(
+    candidates: &'a [Candidate<'a>],
+) -> impl Iterator<Item = (&'a Candidate<'a>, &'a Candidate<'a>)> {
+    let mut winners: Vec<&'a Candidate<'a>> = Vec::new();
+    candidates.iter().map(move |candidate| {
+        if let Some(winner) = winners
+            .iter()
+            .find(|winner| winner.value.equal_group(&candidate.value))
+        {
+            (candidate, *winner)
+        } else {
+            winners.push(candidate);
+            (candidate, candidate)
+        }
+    })
+}
+
+fn own_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT current_box FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
+    let mut stmt = conn.prepare("SELECT domain, name, item_id FROM sync_name_backing")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            ItemName {
+                domain: Domain::from_db(&r.get::<_, String>(0)?)?,
+                id: r.get(1)?,
+            },
+            r.get(2)?,
+        ))
+    })?;
+    rows.collect()
+}
+
+impl EncryptedStore {
+    /// Retire local items masked by replace notes or equal to an earlier item
+    /// acknowledged by its current verified owner. The publisher supplies its
+    /// current listed, key-verified streams and calls this just before building
+    /// a list. A retained acknowledgement alone cannot authorize a drop.
+    pub fn prepare_sync_publish(
+        &self,
+        is_current_peer: impl Fn(&str, &str, &str) -> bool,
+    ) -> Result<bool, StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            let Some(own_box) = own_box(tx)? else {
+                return Ok(false);
+            };
+            let retained = apply::load_retained(tx, &self.key)?;
+            let live = read_live(tx, &self.key, &own_box, &retained)?;
+            let mut changed = false;
+            let mut stmt = tx.prepare(
+                "SELECT o.item_id, o.domain, o.name, o.version FROM sync_owned_items o
+                 WHERE EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = o.item_id
+                               AND d.version = o.version AND d.cause IN ('note', 'handover'))",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Domain::from_db(&r.get::<_, String>(1)?)?,
+                    r.get::<_, String>(2)?,
+                    get_sql_uint::<u64>(r, 3)?,
+                ))
+            })?;
+            for (id, domain, name, version) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+                let mut author = None;
+                for peer in &retained {
+                    if peer.list.as_ref().is_some_and(|list| {
+                        list.notes_versions()
+                            .any(|(target, v)| target == id && v == version)
+                    }) {
+                        author = tx.query_row(
+                            "SELECT box FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = ?2",
+                            params![peer.fingerprint, peer.pairing_id], |r| r.get::<_, String>(0),
+                        ).optional()?;
+                        break;
+                    }
+                }
+                retire_owned_item_tx(tx, &id)?;
+                self.sync_row_audit(
+                    tx,
+                    domain.name(&name),
+                    author.as_deref().unwrap_or(&own_box),
+                    AuditOp::SyncReplaced,
+                )?;
+                changed = true;
+            }
+            for candidates in live.by_name.values() {
+                for (candidate, winner) in groups(candidates) {
+                    if candidate.stream.is_none()
+                        && candidate.id != winner.id
+                        && winner.stream.is_none_or(|peer| {
+                            is_current_peer(&peer.fingerprint, &peer.pairing_id, winner.owner)
+                                && peer.list.as_ref().is_some_and(|list| {
+                                    list.for_you.holds(&candidate.id, candidate.version)
+                                })
+                        })
+                    {
+                        retire_owned_item_tx(tx, &candidate.id)?;
+                        changed = true;
+                    }
+                }
+            }
+            Ok(changed)
+        })?)
+    }
+
+    /// Project candidate metadata for a name that the caller may already list.
+    /// No conflict is returned for an ineligible local row, or if the row still
+    /// serves a retired item while waiting for peers to hand over replacements.
+    pub fn sync_conflict_for(
+        &self,
+        domain: &str,
+        id: &str,
+    ) -> Result<Option<SyncConflict>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let name = ItemName {
+                domain: Domain::from_db(domain)?,
+                id: id.to_owned(),
+            };
+            let sync_name = name.as_name();
+            let (domain, id) = sync_name.parts();
+            let backing: Option<String> = conn
+                .query_row(
+                    "SELECT item_id FROM sync_name_backing WHERE domain = ?1 AND name = ?2",
+                    params![domain, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(backing) = backing else {
+                return Ok(None);
+            };
+            let Some(own_box) = own_box(conn)? else {
+                return Ok(None);
+            };
+            let retained = apply::load_retained(conn, &self.key)?;
+            let live = read_live(conn, &self.key, &own_box, &retained)?;
+            let Some(candidates) = live.by_name.get(&name) else {
+                return Ok(None);
+            };
+            if groups(candidates)
+                .filter(|(candidate, winner)| candidate.id == winner.id)
+                .take(2)
+                .count()
+                < 2
+                || !candidates.iter().any(|candidate| candidate.id == backing)
+            {
+                return Ok(None);
+            }
+            Ok(Some(SyncConflict {
+                candidates: candidates
+                    .iter()
+                    .map(|candidate| SyncCandidate {
+                        item_id: candidate.id.clone(),
+                        owner: candidate.owner.to_owned(),
+                        created_at_ms: candidate.created_at_ms,
+                        in_use: candidate.id == backing,
+                    })
+                    .collect(),
+            }))
+        })?)
+    }
+
+    pub(super) fn sync_materialize_tx(
+        &self,
+        tx: &Transaction<'_>,
+        retained: &[Retained],
+        own_box: &str,
+        source: Option<&SyncReadContext<'_>>,
+        now: i64,
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut live = read_live(tx, &self.key, own_box, retained)?;
+        for candidates in live.by_name.values_mut() {
+            let mut dropped = BTreeSet::new();
+            for (candidate, winner) in groups(candidates) {
+                if candidate.id != winner.id
+                    && candidate.stream.is_none()
+                    && winner.stream.is_none()
+                {
+                    retire_owned_item_tx(tx, &candidate.id)?;
+                    dropped.insert(candidate.id.clone());
+                }
+            }
+            candidates.retain(|candidate| !dropped.contains(&candidate.id));
+        }
+        tx.execute("DELETE FROM sync_live_peer_refs", [])?;
+        let mut insert = tx.prepare(
+            "INSERT INTO sync_live_peer_refs (domain, name, item_id, version, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (name, candidates) in &live.by_name {
+            let sync_name = name.as_name();
+            let (domain, id) = sync_name.parts();
+            for candidate in candidates
+                .iter()
+                .filter(|candidate| candidate.stream.is_some())
+            {
+                insert.execute(params![
+                    domain,
+                    id,
+                    candidate.id,
+                    sql_i64(candidate.version)?,
+                    candidate.owner
+                ])?;
+            }
+        }
+        let backing = backings(tx)?;
+        let names = backing
+            .keys()
+            .chain(live.by_name.keys())
+            .collect::<BTreeSet<_>>();
+        let mut updated_credentials = Vec::new();
+        let mut collisions = BTreeSet::new();
+        for name in names {
+            let candidates = live
+                .by_name
+                .get(name)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let backing = backing.get(name);
+            let current = sync_local::row_value(tx, &self.key, name.as_name())?;
+            if matches!(current, sync_local::RowValue::Ineligible) {
+                for peer in candidates.iter().filter_map(|candidate| candidate.stream) {
+                    collisions.insert((peer.fingerprint.as_str(), peer.pairing_id.as_str()));
+                }
+                continue;
+            }
+            let held = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_held_rows WHERE domain = ?1 AND name = ?2)",
+                params![name.as_name().parts().0, name.id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            let can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
+            if !held
+                && self.sync_materialize_name_tx(
+                    tx,
+                    name,
+                    candidates.first(),
+                    &current,
+                    ApplyRow {
+                        can_remove,
+                        writer_box: source
+                            .map(|ctx| ctx.writer_box)
+                            .or_else(|| candidates.first().map(|candidate| candidate.owner))
+                            .unwrap_or(own_box),
+                        now,
+                    },
+                )?
+                && name.domain == Domain::Credential
+            {
+                updated_credentials.push(name.id.clone());
+            }
+        }
+        for peer in retained {
+            if peer.list.is_none() {
+                set_active_once(
+                    tx,
+                    &peer.fingerprint,
+                    &peer.pairing_id,
+                    "retained_unreadable",
+                )?;
+            }
+        }
+        let mut stmt = tx.prepare("SELECT fingerprint, pairing_id FROM sync_conditions WHERE active = 1 AND reason = 'ineligible_collision'")?;
+        let active = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (fingerprint, pairing) in active {
+            if !collisions.contains(&(fingerprint.as_str(), pairing.as_str())) {
+                tx.execute("UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND pairing_id = ?2 AND reason = 'ineligible_collision'",
+                    params![fingerprint, pairing])?;
+            }
+        }
+        for (fingerprint, pairing) in collisions {
+            set_active_once(tx, fingerprint, pairing, "ineligible_collision")?;
+        }
+        Ok(updated_credentials)
+    }
+
+    pub(in crate::store) fn sync_uncover_collision_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<()> {
+        let (domain, id) = name.parts();
+        let exists = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_live_peer_refs WHERE domain = ?1 AND name = ?2)",
+            params![domain, id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !exists {
+            return Ok(());
+        }
+        if let Some(own_box) = own_box(tx)? {
+            let retained = apply::load_retained(tx, &self.key)?;
+            self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?;
+        }
+        Ok(())
+    }
+}
+
+struct ApplyRow<'a> {
+    can_remove: bool,
+    writer_box: &'a str,
+    now: i64,
+}
+
+impl EncryptedStore {
+    fn sync_materialize_name_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: &ItemName,
+        winner: Option<&Candidate<'_>>,
+        current: &sync_local::RowValue,
+        apply: ApplyRow<'_>,
+    ) -> rusqlite::Result<bool> {
+        use sync_local::RowValue;
+        let id = name.id.as_str();
+        let Some(winner) = winner else {
+            if !apply.can_remove {
+                return Ok(false);
+            }
+            let changed = match name.domain {
+                Domain::Credential => credentials::remove_credential_rows_tx(tx, id)?.is_some(),
+                Domain::Secret => delete_secret_tx(tx, id)?,
+            };
+            let sync_name = name.as_name();
+            let (domain, id) = sync_name.parts();
+            tx.execute(
+                "DELETE FROM sync_name_backing WHERE domain = ?1 AND name = ?2",
+                params![domain, id],
+            )?;
+            if changed {
+                self.sync_row_audit(tx, name.as_name(), apply.writer_box, AuditOp::SyncApply)?;
+            }
+            return Ok(changed);
+        };
+        let current_value = match current {
+            RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
+                .ok()
+                .and_then(|value| decode_value(name, &value)),
+            _ => None,
+        };
+        let changed = match &winner.value {
+            SyncValue::Credential(value) => {
+                let old_value = match &current_value {
+                    Some(SyncValue::Credential(old)) => Some(old.as_ref()),
+                    _ => None,
+                };
+                self.sync_credential_tx(tx, id, winner.owner, value, old_value, apply.now)?
+            }
+            SyncValue::Secret(scope, material) => {
+                if current_value
+                    .as_ref()
+                    .is_some_and(|old| old.equal_group(&winner.value))
+                {
+                    false
+                } else {
+                    delete_secret_tx(tx, id)?;
+                    self.sync_create_secret_tx(tx, id, scope, material, apply.now)?;
+                    true
+                }
+            }
+        };
+        associate_backing_tx(tx, name.as_name(), &winner.id)?;
+        if changed {
+            let op = if matches!(current, RowValue::Unreadable) {
+                AuditOp::SyncRepair
+            } else {
+                AuditOp::SyncApply
+            };
+            self.sync_row_audit(tx, name.as_name(), apply.writer_box, op)?;
+        }
+        Ok(changed)
+    }
+
+    fn sync_row_audit(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+        owner: &str,
+        op: AuditOp,
+    ) -> rusqlite::Result<()> {
+        let target = match name {
+            SyncName::Credential(id) => id.to_owned(),
+            SyncName::Secret(name) => format!("secret|{name}"),
+        };
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op,
+                credential_id: Some(target),
+                payload_hash: None,
+                actor: format!("sync:{owner}"),
+                alarm: None,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn sync_create_secret_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let incarnation = mint_sync_id()?;
+        let blob = agent_secret::seal(&self.key, &incarnation, name, scope, material)
+            .map_err(|_| rusqlite_err("sync secret seal failed"))?;
+        let scope_json = scope
+            .scope_json()
+            .map_err(|_| rusqlite_err("sync scope encoding failed"))?;
+        let (host, prefix, location, origin) = store_agent_secrets::phone::columns(scope);
+        tx.execute(
+            "INSERT INTO agent_secrets (name, kind, incarnation, state, host, path_prefix, location, origin,
+             record_version, key_id, envelope, created_at_ms, scope_json) VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11)",
+            params![name, scope.kind(), incarnation, host, prefix, location, origin, self.key_id.to_hex(), blob, now, scope_json],
+        )?;
+        Ok(())
+    }
+
+    fn sync_credential_tx(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        owner: &str,
+        next: &CredentialValue,
+        old: Option<&CredentialValue>,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let defaults;
+        let categories = if let Some(categories) = &next.categories {
+            categories
+        } else {
+            defaults = if next.gateway.is_some() {
+                vec!["llm-gateway".to_owned()]
+            } else {
+                registered_providers::category_defaults(tx, id)?
+            };
+            &defaults
+        };
+        let existing = old.filter(|old| old.record.kind == next.record.kind);
+        let mut record = next.record.clone();
+        if let Some(old) = existing {
+            let equal_payload = old.record.payload == record.payload;
+            if equal_payload
+                && old.record.expires_at_ms == record.expires_at_ms
+                && old.record.resource == record.resource
+                && old.categories.as_ref() == Some(categories)
+                && old.label == next.label
+                && old.provider_ids == next.provider_ids
+                && old.gateway == next.gateway
+            {
+                return Ok(false);
+            }
+            let (version, blob): (u64, Vec<u8>) = tx.query_row(
+                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                [id],
+                |r| Ok((get_sql_uint(r, 0)?, r.get(1)?)),
+            )?;
+            let old = envelope::open(
+                &self.key,
+                &blob,
+                &RecordBinding {
+                    credential_id: id,
+                    record_version: version,
+                },
+            )
+            .ok()
+            .and_then(|bytes| VaultRecord::decode(&bytes).ok())
+            .ok_or_else(|| rusqlite_err("sync credential disappeared during apply"))?;
+            record.record_version = version
+                .checked_add(1)
+                .ok_or_else(|| rusqlite_err("sync credential version exhausted"))?;
+            record.source = old.source;
+            if equal_payload {
+                record.identity = old.identity;
+                record.detected_plan = old.detected_plan;
+                record.detected_plan_tier_observed_at_ms = old.detected_plan_tier_observed_at_ms;
+            }
+            let blob = self
+                .seal_record(id, &record)
+                .map_err(|_| rusqlite_err("sync credential seal failed"))?;
+            tx.execute(
+                "UPDATE credentials SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, envelope = ?4, updated_at_ms = ?5
+                 WHERE credential_id = ?1",
+                params![id, sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now],
+            )?;
+            write_token_end_tx(tx, id, &record)?;
+            credentials::write_mcp_resource(tx, id, &record)?;
+            clear_intent_tx(tx, id)?;
+            delete_local_condition_tx(tx, id)?;
+            if existing.and_then(|old| old.categories.as_ref()) != Some(categories) {
+                tx.execute(
+                    "DELETE FROM credential_categories WHERE credential_id = ?1",
+                    [id],
+                )?;
+                for category in categories {
+                    tx.execute(
+                        "INSERT INTO credential_categories VALUES (?1, ?2)",
+                        params![id, category],
+                    )?;
+                }
+                bump_grants_generation_tx(tx)?;
+            }
+        } else {
+            credentials::remove_credential_rows_tx(tx, id)?;
+            self.insert_prepared_record_in_tx(tx, id, &record, now, Some(categories))?
+                .map_err(|_| rusqlite_err("sync credential insert failed"))?;
+            tx.execute(
+                "UPDATE credentials SET created_by = ?2 WHERE credential_id = ?1",
+                params![id, format!("sync:{owner}")],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
+            [id],
+        )?;
+        if let Some(label) = &next.label {
+            tx.execute(
+                "INSERT INTO sync_credential_labels VALUES (?1, ?2)",
+                params![id, label],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM credential_provider_ids WHERE credential_id = ?1",
+            [id],
+        )?;
+        for provider in &next.provider_ids {
+            tx.execute(
+                "INSERT INTO credential_provider_ids (credential_id, provider_id) VALUES (?1, ?2)",
+                params![id, provider],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM credential_gateway_settings WHERE credential_id = ?1",
+            [id],
+        )?;
+        if let Some(gateway) = &next.gateway {
+            let headers = Zeroizing::new(
+                serde_json::to_string(&gateway.headers)
+                    .map_err(|_| rusqlite_err("sync gateway encoding failed"))?,
+            );
+            tx.execute(
+                "INSERT INTO credential_gateway_settings (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json)
+                 SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials WHERE credential_id = ?1",
+                params![id, gateway.base_url, gateway.auth.header, gateway.auth.scheme, headers.as_str()],
+            )?;
+        }
+        Ok(true)
+    }
+}
+
+fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {
+    let incarnation: Option<String> = tx
+        .query_row(
+            "SELECT incarnation FROM agent_secrets WHERE name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(incarnation) = incarnation {
+        store_agent_secrets::delete_secret_rows_tx(tx, name, &incarnation)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn set_active_once(
+    tx: &Transaction<'_>,
+    fingerprint: &str,
+    pairing: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active) VALUES (?1, ?2, ?3, 1, 1)
+         ON CONFLICT DO UPDATE SET count = count + 1, active = 1 WHERE active = 0",
+        params![fingerprint, pairing, reason],
+    )?;
+    Ok(())
+}

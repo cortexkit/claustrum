@@ -7,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
 
-enum RowValue {
+pub(super) enum RowValue {
     Missing,
     Ineligible,
     Unreadable,
@@ -24,7 +24,7 @@ pub(super) struct LocalSyncWrite<'a> {
     before: Option<RowValue>,
 }
 
-fn credential_kind_syncs(id: &str, kind: CredentialKind) -> bool {
+pub(super) fn credential_kind_syncs(id: &str, kind: CredentialKind) -> bool {
     matches!(
         kind,
         CredentialKind::ApiKey
@@ -101,9 +101,6 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
     let Some((version, blob, state, created_at_ms, label)) = row else {
         return Ok(RowValue::Missing);
     };
-    if RecordState::from_str(&state) == RecordState::Corrupt {
-        return Ok(RowValue::Unreadable);
-    }
     let binding = RecordBinding {
         credential_id: id,
         record_version: version,
@@ -116,6 +113,9 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
     };
     if !credential_syncs(id, &record) {
         return Ok(RowValue::Ineligible);
+    }
+    if RecordState::from_str(&state) == RecordState::Corrupt {
+        return Ok(RowValue::Unreadable);
     }
     let categories = {
         let mut stmt = conn.prepare(
@@ -204,7 +204,11 @@ fn secret_value(conn: &Connection, key: &MasterKey, name: &str) -> rusqlite::Res
     )
 }
 
-fn row_value(conn: &Connection, key: &MasterKey, name: SyncName<'_>) -> rusqlite::Result<RowValue> {
+pub(super) fn row_value(
+    conn: &Connection,
+    key: &MasterKey,
+    name: SyncName<'_>,
+) -> rusqlite::Result<RowValue> {
     match name {
         SyncName::Credential(id) => credential_value(conn, key, id),
         SyncName::Secret(name) => secret_value(conn, key, name),
@@ -261,6 +265,9 @@ impl EncryptedStore {
             return Ok(());
         };
         let after = row_value(tx, &self.key, write.name)?;
+        if matches!(before, RowValue::Ineligible) && matches!(after, RowValue::Missing) {
+            return self.sync_uncover_collision_tx(tx, write.name);
+        }
         let next = match (&before, &after) {
             (RowValue::Eligible { bytes: old, .. }, RowValue::Eligible { bytes: new, .. })
                 if old == new =>
@@ -616,7 +623,7 @@ pub(super) mod tests {
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([31; 32])).unwrap();
         let own = item_meta(&store, SyncName::Credential(ID)).unwrap();
         assert_eq!(own.1, 1);
-        assert!(is_lower_hex_32(&own.0));
+        assert!(crate::federation::is_lower_hex_16_bytes(&own.0));
         let secret = item_meta(&store, SyncName::Secret(&put.name)).unwrap();
         assert_eq!(secret.1, 1);
         assert_eq!(count(&store, "sync_owned_items"), 2);

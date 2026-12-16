@@ -921,7 +921,7 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(super) fn columns(
+pub(in crate::store) fn columns(
     scope: &SecretScope,
 ) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>) {
     match scope {

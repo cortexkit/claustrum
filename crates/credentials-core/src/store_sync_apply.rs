@@ -1,0 +1,1274 @@
+//! Authenticate at the transport boundary; validate and apply the entire plaintext here.
+
+use super::{live, *};
+use crate::federation::is_lower_hex_16_bytes;
+use rusqlite::{params, Connection, Transaction};
+use serde::{Deserialize, Serialize};
+
+/// Identity from the current, listed binding and generation from the verified
+/// envelope. The caller must check the binding, pairing, keys and envelope
+/// before calling the store, and serialize changes to the binding with delivery.
+pub struct SyncReadContext<'a> {
+    pub fingerprint: &'a str,
+    pub pairing_id: &'a str,
+    pub writer_box: &'a str,
+    pub own_box: &'a str,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncApplyOutcome {
+    Applied,
+    Replay,
+    Ended,
+    HandOverPending,
+    Rejected(SyncRejection),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncRejection {
+    InvalidList,
+    HistoryRegressed,
+}
+
+impl SyncRejection {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidList => "list_rejected",
+            Self::HistoryRegressed => "history_regressed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Domain {
+    Credential,
+    Secret,
+}
+
+impl Domain {
+    pub(super) fn from_db(domain: &str) -> rusqlite::Result<Self> {
+        match domain {
+            "credential" => Ok(Self::Credential),
+            "secret" => Ok(Self::Secret),
+            _ => Err(rusqlite_err("unknown sync domain")),
+        }
+    }
+
+    pub(super) fn name(self, id: &str) -> SyncName<'_> {
+        match self {
+            Self::Credential => SyncName::Credential(id),
+            Self::Secret => SyncName::Secret(id),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ItemName {
+    pub(super) domain: Domain,
+    pub(super) id: String,
+}
+
+impl ItemName {
+    pub(super) fn as_name(&self) -> SyncName<'_> {
+        self.domain.name(&self.id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Item {
+    pub(super) item_id: String,
+    pub(super) owner: String,
+    pub(super) name: ItemName,
+    pub(super) version: u64,
+    pub(super) created_at_ms: i64,
+    from: Option<ItemSource>,
+    pub(super) value: serde_json::Value,
+}
+
+#[derive(Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ItemSource {
+    owner: String,
+    item_id: String,
+    version: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    owner: String,
+    item_id: String,
+    version: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    handover: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ItemVersion {
+    item_id: String,
+    version: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Regression {
+    item_id: String,
+    version: u64,
+    kind: RegressionKind,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RegressionKind {
+    Held,
+    Deleted,
+}
+
+/// Feedback about one recipient, ready to serialize as `for_you`. It never
+/// carries a value. A peer can still hold an item id that the recipient created
+/// after its backup and no longer knows about after restoring that backup.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncFeedback {
+    floor: String,
+    held: Vec<ItemVersion>,
+    deleted: Vec<ItemVersion>,
+    notes_done: Vec<Note>,
+    regressed: Vec<Regression>,
+}
+
+impl SyncFeedback {
+    pub(super) fn holds(&self, id: &str, version: u64) -> bool {
+        self.held
+            .iter()
+            .any(|entry| entry.item_id == id && entry.version == version)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Plaintext {
+    List(Box<List>),
+    Ended {},
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct List {
+    generation: String,
+    abandon_id: Option<String>,
+    pub(super) items: Vec<Item>,
+    notes: Vec<Note>,
+    pub(super) for_you: SyncFeedback,
+}
+
+impl List {
+    pub(super) fn notes_versions(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.notes
+            .iter()
+            .map(|note| (note.item_id.as_str(), note.version))
+    }
+}
+
+impl Plaintext {
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+}
+
+pub(super) struct Retained {
+    pub(super) fingerprint: String,
+    pub(super) pairing_id: String,
+    floor: u64,
+    pub(super) list: Option<List>,
+}
+
+fn generation(text: &str) -> Option<u64> {
+    let n: u64 = text.parse().ok()?;
+    (n.to_string() == text).then_some(n)
+}
+
+fn address(id: &str, version: u64) -> bool {
+    is_lower_hex_16_bytes(id) && (1..=MAX_ITEM_VERSION).contains(&version)
+}
+
+fn well_formed_notes(notes: &[Note]) -> bool {
+    let mut keys = BTreeSet::new();
+    notes.iter().all(|note| {
+        is_lower_hex_16_bytes(&note.owner)
+            && address(&note.item_id, note.version)
+            && keys.insert((&note.item_id, note.version))
+    })
+}
+
+pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Result<Vec<Retained>> {
+    let mut stmt = conn.prepare(
+        "SELECT fingerprint, pairing_id, floor, envelope, corrupt FROM sync_retained_lists
+         ORDER BY fingerprint",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let fingerprint: String = row.get(0)?;
+        let pairing_id = row.get(1)?;
+        let floor = generation(&row.get::<_, String>(2)?)
+            .ok_or_else(|| rusqlite_err("invalid retained sync floor"))?;
+        let blob: Vec<u8> = row.get(3)?;
+        let corrupt: bool = row.get(4)?;
+        let list = if corrupt {
+            None
+        } else {
+            let binding = retained_binding_id(&fingerprint);
+            envelope::open(
+                key,
+                &blob,
+                &RecordBinding {
+                    credential_id: &binding,
+                    record_version: 1,
+                },
+            )
+            .ok()
+            .and_then(|bytes| match Plaintext::decode(&bytes) {
+                Some(Plaintext::List(list)) => Some(*list),
+                _ => None,
+            })
+        };
+        Ok(Retained {
+            fingerprint,
+            pairing_id,
+            floor,
+            list,
+        })
+    })?;
+    rows.collect()
+}
+
+fn is_peer_id(conn: &Connection, item_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_item_writers WHERE item_id = ?1)",
+        [item_id],
+        |r| r.get(0),
+    )
+}
+
+fn validate_feedback(conn: &Connection, feedback: &SyncFeedback) -> rusqlite::Result<bool> {
+    if generation(&feedback.floor).is_none() || !well_formed_notes(&feedback.notes_done) {
+        return Ok(false);
+    }
+    for entries in [
+        feedback
+            .held
+            .iter()
+            .map(|x| (x.item_id.as_str(), x.version))
+            .collect::<Vec<_>>(),
+        feedback
+            .deleted
+            .iter()
+            .map(|x| (x.item_id.as_str(), x.version))
+            .collect(),
+        feedback
+            .regressed
+            .iter()
+            .map(|x| (x.item_id.as_str(), x.version))
+            .collect(),
+    ] {
+        let mut ids = BTreeSet::new();
+        for (id, version) in entries {
+            // An unknown id can be evidence of a restored local backup. An id
+            // this vault already knows belongs to another writer never can be.
+            if !address(id, version) || !ids.insert(id) || is_peer_id(conn, id)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn validate_list(
+    tx: &Transaction<'_>,
+    ctx: &SyncReadContext<'_>,
+    list: &List,
+    prior: Option<&List>,
+) -> rusqlite::Result<Result<Vec<Regression>, SyncRejection>> {
+    let invalid = Ok(Err(SyncRejection::InvalidList));
+    if generation(&list.generation) != Some(ctx.generation)
+        || list
+            .abandon_id
+            .as_deref()
+            .is_some_and(|id| !is_lower_hex_16_bytes(id))
+        || !well_formed_notes(&list.notes)
+        || !validate_feedback(tx, &list.for_you)?
+    {
+        return invalid;
+    }
+    let mut ids = BTreeSet::new();
+    let mut regressions = Vec::new();
+    let prior = prior
+        .into_iter()
+        .flat_map(|list| &list.items)
+        .map(|item| (item.item_id.as_str(), item))
+        .collect::<BTreeMap<_, _>>();
+    let mut known = tx.prepare(
+        "SELECT fingerprint, last_version, omitted FROM sync_item_writers WHERE item_id = ?1",
+    )?;
+    let mut local = tx.prepare(
+        "SELECT EXISTS(SELECT 1 FROM sync_owned_items WHERE item_id = ?1
+                       UNION ALL SELECT 1 FROM sync_retired_items WHERE item_id = ?1)",
+    )?;
+    for item in &list.items {
+        if item.owner != ctx.writer_box
+            || !address(&item.item_id, item.version)
+            || !ids.insert(item.item_id.as_str())
+            || !(0..=MAX_ITEM_VERSION as i64).contains(&item.created_at_ms)
+            || item.from.as_ref().is_some_and(|source| {
+                item.version != 1
+                    || source.item_id == item.item_id
+                    || !is_lower_hex_16_bytes(&source.owner)
+                    || !address(&source.item_id, source.version)
+            })
+            || local.query_row([&item.item_id], |r| r.get::<_, bool>(0))?
+        {
+            return invalid;
+        }
+        let Some(value) = live::decode_value(&item.name, &item.value) else {
+            return invalid;
+        };
+        if let Some((fingerprint, version, omitted)) = known
+            .query_row([&item.item_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    get_sql_uint::<u64>(r, 1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })
+            .optional()?
+        {
+            if fingerprint != ctx.fingerprint {
+                return invalid;
+            }
+            let changed = prior.get(item.item_id.as_str()).is_some_and(|old| {
+                item.name != old.name
+                    || item.created_at_ms != old.created_at_ms
+                    || (item.version == version
+                        && (item.from != old.from
+                            || live::decode_value(&old.name, &old.value).as_ref() != Some(&value)))
+                    || (item.version > version && live::kind_changed(&old.value, &item.value))
+            });
+            let kind = if omitted {
+                Some(RegressionKind::Deleted)
+            } else if item.version < version || changed {
+                Some(RegressionKind::Held)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                regressions.push(Regression {
+                    item_id: item.item_id.clone(),
+                    version,
+                    kind,
+                });
+            }
+        }
+    }
+    // Include ids in the incoming list in the scope check, even on first receipt.
+    let feedback = &list.for_you;
+    if feedback
+        .held
+        .iter()
+        .chain(&feedback.deleted)
+        .any(|x| ids.contains(x.item_id.as_str()))
+        || feedback
+            .regressed
+            .iter()
+            .any(|x| ids.contains(x.item_id.as_str()))
+    {
+        return invalid;
+    }
+    regressions.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+    Ok(Ok(regressions))
+}
+
+fn record_peer(tx: &Transaction<'_>, ctx: &SyncReadContext<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sync_peers (fingerprint, pairing_id, box, read_generation)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(fingerprint, pairing_id) DO UPDATE SET
+         box = excluded.box, read_generation = excluded.read_generation",
+        params![
+            ctx.fingerprint,
+            ctx.pairing_id,
+            ctx.writer_box,
+            ctx.generation.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn set_condition(
+    tx: &Transaction<'_>,
+    fingerprint: &str,
+    pairing: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active)
+         VALUES (?1, ?2, ?3, 1, 1) ON CONFLICT DO UPDATE SET count = count + 1, active = 1",
+        params![fingerprint, pairing, reason],
+    )?;
+    Ok(())
+}
+
+fn reject(
+    tx: &Transaction<'_>,
+    ctx: &SyncReadContext<'_>,
+    reason: SyncRejection,
+    regressions: &[Regression],
+) -> rusqlite::Result<SyncApplyOutcome> {
+    record_peer(tx, ctx)?;
+    set_condition(tx, ctx.fingerprint, ctx.pairing_id, reason.reason())?;
+    let regressions = serde_json::to_string(regressions)
+        .map_err(|_| rusqlite_err("sync feedback encoding failed"))?;
+    tx.execute(
+        "UPDATE sync_peers SET regressions = ?3 WHERE fingerprint = ?1 AND pairing_id = ?2",
+        params![ctx.fingerprint, ctx.pairing_id, regressions],
+    )?;
+    Ok(SyncApplyOutcome::Rejected(reason))
+}
+
+pub(super) fn remember_deletion(
+    tx: &Transaction<'_>,
+    id: &str,
+    version: u64,
+    cause: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sync_deletion_memory (item_id, version, cause, seen_at_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(item_id, version, cause) DO UPDATE SET seen_at_ms = MAX(seen_at_ms, excluded.seen_at_ms)",
+        params![id, sql_i64(version)?, cause, now],
+    )?;
+    Ok(())
+}
+
+fn remember_history(
+    tx: &Transaction<'_>,
+    ctx: &SyncReadContext<'_>,
+    list: &List,
+    new_abandon: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let incoming = list
+        .items
+        .iter()
+        .map(|item| &item.item_id)
+        .collect::<BTreeSet<_>>();
+    let mut stmt = tx.prepare(
+        "SELECT item_id, last_version FROM sync_item_writers WHERE fingerprint = ?1 AND omitted = 0",
+    )?;
+    let known = stmt.query_map([ctx.fingerprint], |r| {
+        Ok((r.get::<_, String>(0)?, get_sql_uint::<u64>(r, 1)?))
+    })?;
+    let known = known.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, version) in known {
+        if !incoming.contains(&id) {
+            remember_deletion(
+                tx,
+                &id,
+                version,
+                if new_abandon { "handover" } else { "omission" },
+                now,
+            )?;
+            tx.execute(
+                "UPDATE sync_item_writers SET omitted = 1 WHERE item_id = ?1",
+                [&id],
+            )?;
+        }
+    }
+    for item in &list.items {
+        tx.execute(
+            "INSERT INTO sync_item_writers (item_id, fingerprint, last_version) VALUES (?1, ?2, ?3)
+             ON CONFLICT(item_id) DO UPDATE SET last_version = excluded.last_version",
+            params![item.item_id, ctx.fingerprint, sql_i64(item.version)?],
+        )?;
+    }
+    for note in &list.notes {
+        remember_deletion(
+            tx,
+            &note.item_id,
+            note.version,
+            if note.handover { "handover" } else { "note" },
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// Runs only after whole-list and history validation, and before replacing the
+/// writer's retained list. The hook must perform hand-over using the old list
+/// in this transaction; an error rolls back both hand-over and receipt. No
+/// retained row means first contact; a retained row with no decoded list means
+/// the old list is unreadable.
+pub(super) type HandOverHook<'a> =
+    dyn FnMut(&Transaction<'_>, &str, Option<&Retained>) -> rusqlite::Result<()> + 'a;
+
+impl EncryptedStore {
+    /// Apply a verified envelope's plaintext. All serving effects commit with
+    /// the retained list and its floor. Refusals only update diagnostics and
+    /// regression feedback. A writer's new abandonment id signals that the
+    /// writer restored a backup; receipt waits for hand-over of its old items.
+    pub fn apply_verified_sync_list(
+        &self,
+        ctx: &SyncReadContext<'_>,
+        plaintext: &[u8],
+    ) -> Result<SyncApplyOutcome, StoreOpError> {
+        let (outcome, _) = self.fenced_write_after_commit(
+            |tx| self.apply_verified_sync_list_tx(tx, ctx, plaintext, None),
+            |(_, credentials)| {
+                for id in credentials {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(outcome)
+    }
+
+    pub(super) fn apply_verified_sync_list_tx(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &SyncReadContext<'_>,
+        plaintext: &[u8],
+        hand_over: Option<&mut HandOverHook<'_>>,
+    ) -> rusqlite::Result<(SyncApplyOutcome, Vec<String>)> {
+        let mut retained = load_retained(tx, &self.key)?;
+        let prior_index = retained
+            .iter()
+            .position(|peer| peer.fingerprint == ctx.fingerprint);
+        let prior = prior_index.map(|index| &retained[index]);
+        if prior
+            .is_some_and(|peer| peer.pairing_id == ctx.pairing_id && ctx.generation <= peer.floor)
+        {
+            return Ok((SyncApplyOutcome::Replay, Vec::new()));
+        }
+        let list = match Plaintext::decode(plaintext) {
+            Some(Plaintext::Ended {}) => return Ok((SyncApplyOutcome::Ended, Vec::new())),
+            Some(Plaintext::List(list)) if ctx.generation != 0 => *list,
+            _ => {
+                return Ok((
+                    reject(tx, ctx, SyncRejection::InvalidList, &[])?,
+                    Vec::new(),
+                ))
+            }
+        };
+        let prior_list = prior.and_then(|peer| peer.list.as_ref());
+        match validate_list(tx, ctx, &list, prior_list)? {
+            Err(reason) => return Ok((reject(tx, ctx, reason, &[])?, Vec::new())),
+            Ok(regressions) if !regressions.is_empty() => {
+                return Ok((
+                    reject(tx, ctx, SyncRejection::HistoryRegressed, &regressions)?,
+                    Vec::new(),
+                ));
+            }
+            Ok(_) => {}
+        }
+        let mut new_abandon = false;
+        if let Some(id) = &list.abandon_id {
+            new_abandon = !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE fingerprint = ?1 AND abandon_id = ?2)",
+                params![ctx.fingerprint, id], |r| r.get::<_, bool>(0),
+            )?;
+            if new_abandon {
+                let Some(hand_over) = hand_over else {
+                    return Ok((SyncApplyOutcome::HandOverPending, Vec::new()));
+                };
+                hand_over(tx, id, prior)?;
+                tx.execute(
+                    "INSERT INTO sync_peer_abandons VALUES (?1, ?2)",
+                    params![ctx.fingerprint, id],
+                )?;
+            }
+        }
+
+        let now = now_ms();
+        if prior.is_some_and(|peer| peer.list.is_none()) {
+            tx.execute(
+                "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active, last_at_ms)
+                 VALUES (?1, ?2, 'retained_repaired', 1, 0, ?3) ON CONFLICT DO UPDATE SET
+                 count = count + 1, last_at_ms = excluded.last_at_ms",
+                params![ctx.fingerprint, ctx.pairing_id, now],
+            )?;
+        }
+        remember_history(tx, ctx, &list, new_abandon, now)?;
+        record_peer(tx, ctx)?;
+        tx.execute(
+            "UPDATE sync_peers SET regressions = NULL WHERE fingerprint = ?1 AND pairing_id = ?2",
+            params![ctx.fingerprint, ctx.pairing_id],
+        )?;
+        tx.execute(
+            "UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND active = 1
+             AND reason IN ('list_rejected', 'history_regressed', 'retained_unreadable')",
+            [ctx.fingerprint],
+        )?;
+        tx.execute(
+            "UPDATE sync_state SET previous_box = current_box, current_box = ?1
+             WHERE singleton = 1 AND current_box IS NOT ?1",
+            [ctx.own_box],
+        )?;
+        let binding = retained_binding_id(ctx.fingerprint);
+        let blob = envelope::seal(
+            &self.key,
+            plaintext,
+            &RecordBinding {
+                credential_id: &binding,
+                record_version: 1,
+            },
+        )
+        .map_err(|_| rusqlite_err("sync retained list seal failed"))?;
+        tx.execute(
+            "DELETE FROM sync_retained_lists WHERE fingerprint = ?1",
+            [ctx.fingerprint],
+        )?;
+        tx.execute(
+            "INSERT INTO sync_retained_lists (fingerprint, pairing_id, floor, envelope)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![ctx.fingerprint, ctx.pairing_id, list.generation, blob],
+        )?;
+        if let Some(index) = prior_index {
+            retained.remove(index);
+        }
+        retained.push(Retained {
+            fingerprint: ctx.fingerprint.to_owned(),
+            pairing_id: ctx.pairing_id.to_owned(),
+            floor: ctx.generation,
+            list: Some(list),
+        });
+        let updated = self.sync_materialize_tx(tx, &retained, ctx.own_box, Some(ctx), now)?;
+        Ok((SyncApplyOutcome::Applied, updated))
+    }
+
+    /// Assemble local facts for the verified recipient's stream. The floor is
+    /// per pairing; item bindings survive re-pairing.
+    pub fn sync_feedback_for(
+        &self,
+        fingerprint: &str,
+        pairing: &str,
+    ) -> Result<SyncFeedback, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let retained = load_retained(conn, &self.key)?;
+            let peer = retained.iter().find(|peer| peer.fingerprint == fingerprint);
+            let floor = peer.filter(|peer| peer.pairing_id == pairing).map_or(0, |peer| peer.floor);
+            let mut held = Vec::new();
+            let mut notes_done = Vec::new();
+            if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
+                held.extend(list.items.iter().map(|item| ItemVersion { item_id: item.item_id.clone(), version: item.version }));
+                held.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+                let mut remembered = conn.prepare(
+                    "SELECT EXISTS(SELECT 1 FROM sync_deletion_memory WHERE item_id = ?1 AND version >= ?2)",
+                )?;
+                for note in &list.notes {
+                    if remembered.query_row(params![note.item_id, sql_i64(note.version)?], |r| r.get::<_, bool>(0))? {
+                        notes_done.push(note.clone());
+                    }
+                }
+                notes_done.sort_by(|a, b| (&a.item_id, a.version).cmp(&(&b.item_id, b.version)));
+            }
+            let mut stmt = conn.prepare(
+                "SELECT d.item_id, max(d.version) FROM sync_deletion_memory d JOIN sync_item_writers w USING(item_id)
+                 WHERE w.fingerprint = ?1 GROUP BY d.item_id ORDER BY d.item_id",
+            )?;
+            let deleted = stmt.query_map([fingerprint], |r| Ok(ItemVersion {
+                item_id: r.get(0)?, version: get_sql_uint::<u64>(r, 1)?,
+            }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let regressed = conn.query_row(
+                "SELECT regressions FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = ?2",
+                params![fingerprint, pairing], |r| r.get::<_, Option<String>>(0),
+            ).optional()?.flatten().map(|data| serde_json::from_str(&data)
+                .map_err(|_| rusqlite_err("invalid stored sync regressions"))).transpose()?.unwrap_or_default();
+            Ok(SyncFeedback { floor: floor.to_string(), held, deleted, notes_done, regressed })
+        })?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{
+        sync_local::tests::{count, item_meta},
+        taxonomy_tests::rig,
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde_json::{json, Value};
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const HERE: &str = "cccccccccccccccccccccccccccccccc";
+    const X: &str = "11111111111111111111111111111111";
+    const Y: &str = "22222222222222222222222222222222";
+    const Z: &str = "33333333333333333333333333333333";
+    const ID: &str = "apikey:example";
+    const OTHER: &str = "apikey:other";
+
+    fn credential(item_id: &str, owner: &str, id: &str, version: u64, payload: &[u8]) -> Value {
+        json!({"item_id":item_id,"owner":owner,"name":{"domain":"credential","id":id},
+            "version":version,"created_at_ms":10,"value":{"kind":"api_key","payload":STANDARD.encode(payload),"provider_ids":[]}})
+    }
+
+    fn secret(owner: &str, version: u64, path: &str, material: &[u8]) -> Value {
+        let material = crate::agent_secret::SecretMaterial::ApiKey(material.to_vec().into());
+        let frame = crate::agent_secret::deposit_plaintext(&material);
+        json!({"item_id":if owner == A { X } else { Y },"owner":owner,"name":{"domain":"secret","id":"demo"},
+            "version":version,"created_at_ms":10,"value":{"kind":"agent_api_key","scope":{
+                "host":"x.test","path_prefix":path,"location":"authorization_bearer"},"material":STANDARD.encode(frame.expose())}})
+    }
+
+    fn list(generation: u64, items: &[Value], notes: &[Value]) -> Value {
+        json!({"kind":"list","generation":generation.to_string(),"items":items,"notes":notes,
+           "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}})
+    }
+
+    fn receive(
+        store: &EncryptedStore,
+        owner: &str,
+        generation: u64,
+        value: &Value,
+    ) -> SyncApplyOutcome {
+        receive_as(store, owner, owner, "pair", generation, value).unwrap()
+    }
+
+    fn receive_as(
+        store: &EncryptedStore,
+        owner: &str,
+        fingerprint: &str,
+        pairing: &str,
+        generation: u64,
+        value: &Value,
+    ) -> Result<SyncApplyOutcome, StoreOpError> {
+        store.apply_verified_sync_list(
+            &SyncReadContext {
+                fingerprint,
+                pairing_id: pairing,
+                writer_box: owner,
+                own_box: HERE,
+                generation,
+            },
+            &serde_json::to_vec(value).unwrap(),
+        )
+    }
+
+    fn feedback(store: &EncryptedStore, owner: &str) -> Value {
+        serde_json::to_value(store.sync_feedback_for(owner, "pair").unwrap()).unwrap()
+    }
+
+    fn text(store: &EncryptedStore, sql: &str) -> String {
+        store
+            .with_raw_conn(|conn| conn.query_row(sql, [], |r| r.get(0)))
+            .unwrap()
+    }
+
+    fn payload(store: &EncryptedStore, id: &str, expected: &[u8]) {
+        assert!(store.get(id).unwrap().payload.expose() == expected);
+    }
+
+    #[test]
+    fn whole_list_rejections_preserve_state_and_report_versions() {
+        let (_root, store) = rig("sync-list-rejections", 61);
+        let item = credential(X, A, ID, 2, b"original");
+        let omitted = credential(Y, A, OTHER, 4, b"second");
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                1,
+                &list(1, &[item.clone(), omitted.clone()], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            receive(&store, A, 2, &list(2, std::slice::from_ref(&item), &[])),
+            SyncApplyOutcome::Applied
+        );
+        let mut malformed = credential(Z, A, OTHER, 1, b"ignored");
+        malformed["value"]["payload"] = json!("$");
+        let mut ineligible = credential(Z, A, OTHER, 1, b"ignored");
+        ineligible["value"]["kind"] = json!("oauth");
+        let foreign = credential(Z, B, OTHER, 1, b"ignored");
+        let prefix = credential(X, A, ID, 3, b"must not apply");
+        let mut unrelated_feedback = list(3, std::slice::from_ref(&prefix), &[]);
+        unrelated_feedback["for_you"]["held"] = json!([{"item_id":Y,"version":1}]);
+        for invalid in [
+            list(3, &[prefix.clone(), malformed], &[]),
+            list(3, &[prefix.clone(), foreign], &[]),
+            list(3, &[prefix, ineligible], &[]),
+            unrelated_feedback,
+        ] {
+            assert_eq!(
+                receive(&store, A, 3, &invalid),
+                SyncApplyOutcome::Rejected(SyncRejection::InvalidList)
+            );
+        }
+        assert_eq!(
+            receive(
+                &store,
+                B,
+                1,
+                &list(1, &[credential(X, B, ID, 2, b"original")], &[])
+            ),
+            SyncApplyOutcome::Rejected(SyncRejection::InvalidList)
+        );
+        for (generation, reverted) in [
+            (4, credential(X, A, ID, 1, b"original")),
+            (5, credential(X, A, ID, 2, b"not original")),
+        ] {
+            assert_eq!(
+                receive(
+                    &store,
+                    A,
+                    generation,
+                    &list(generation, &[reverted, omitted.clone()], &[])
+                ),
+                SyncApplyOutcome::Rejected(SyncRejection::HistoryRegressed)
+            );
+            assert_eq!(
+                feedback(&store, A)["regressed"],
+                json!([
+                    {"item_id":X,"version":2,"kind":"held"}, {"item_id":Y,"version":4,"kind":"deleted"}
+                ])
+            );
+        }
+        assert_eq!(
+            receive(&store, A, 2, &list(2, &[], &[])),
+            SyncApplyOutcome::Replay
+        );
+        assert_eq!(feedback(&store, A)["floor"], "2");
+        assert_eq!(feedback(&store, B)["floor"], "0");
+        assert_eq!(count(&store, "sync_item_writers"), 2);
+        payload(&store, ID, b"original");
+        assert!(matches!(store.get(OTHER), Err(StoreOpError::NotFound)));
+    }
+
+    #[test]
+    fn new_abandon_waits_without_consuming_the_retained_list_or_floor() {
+        let (_root, store) = rig("sync-pending-abandon", 62);
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                1,
+                &list(1, &[credential(X, A, ID, 1, b"kept")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        let mut abandon = list(2, &[], &[json!({"owner": B, "item_id": Y, "version": 2})]);
+        abandon["abandon_id"] = json!(Z);
+        assert_eq!(
+            receive(&store, A, 2, &abandon),
+            SyncApplyOutcome::HandOverPending
+        );
+        assert_eq!(count(&store, "sync_peer_abandons"), 0);
+        assert_eq!(count(&store, "sync_deletion_memory"), 0);
+        assert_eq!(count(&store, "sync_conditions"), 0);
+        assert_eq!(feedback(&store, A)["floor"], "1");
+        assert_eq!(
+            feedback(&store, A)["held"],
+            json!([{"item_id":X,"version":1}])
+        );
+        payload(&store, ID, b"kept");
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                3,
+                &list(3, &[credential(X, A, ID, 2, b"ordinary")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(feedback(&store, A)["floor"], "3");
+        payload(&store, ID, b"ordinary");
+    }
+
+    #[test]
+    fn unseen_note_is_acknowledged_and_delayed_list_cannot_revive_its_target() {
+        let (_root, store) = rig("sync-notes-before-items", 63);
+        let note = json!({"owner":A,"item_id":X,"version":2,"handover":true});
+        assert_eq!(
+            receive(&store, B, 1, &list(1, &[], std::slice::from_ref(&note))),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(feedback(&store, B)["notes_done"], json!([note]));
+        assert_eq!(
+            text(&store, "SELECT cause FROM sync_deletion_memory"),
+            "handover"
+        );
+        assert_eq!(
+            receive(&store, B, 2, &list(2, &[], &[])),
+            SyncApplyOutcome::Applied
+        );
+        for version in [1, 2] {
+            assert_eq!(
+                receive(
+                    &store,
+                    A,
+                    version,
+                    &list(version, &[credential(X, A, ID, version, b"hidden")], &[])
+                ),
+                SyncApplyOutcome::Applied
+            );
+            assert!(matches!(store.get(ID), Err(StoreOpError::NotFound)));
+        }
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                3,
+                &list(3, &[credential(X, A, ID, 3, b"concurrent")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        payload(&store, ID, b"concurrent");
+        assert_eq!(
+            receive(&store, A, 4, &list(4, &[], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            text(
+                &store,
+                "SELECT cause FROM sync_deletion_memory WHERE version = 3"
+            ),
+            "omission"
+        );
+        assert!(matches!(store.get(ID), Err(StoreOpError::NotFound)));
+    }
+
+    #[test]
+    fn equal_groups_wait_for_the_latest_verified_ack_and_list_only_metadata_for_duplicates() {
+        let (_root, store) = rig("sync-equal-groups", 64);
+        let record =
+            VaultRecord::new_static(CredentialKind::ApiKey, "local", b"same".to_vec(), None);
+        store.create(ID, &record).unwrap();
+        let (local, version) = item_meta(&store, SyncName::Credential(ID)).unwrap();
+        assert!(is_lower_hex_16_bytes(&local));
+        let incumbent = store.credential_incarnation(ID).unwrap();
+        let mut earlier = credential(X, A, ID, 1, b"same");
+        earlier["value"]["label"] = json!("earlier");
+        let message = |generation, held: bool| {
+            let mut value = list(generation, std::slice::from_ref(&earlier), &[]);
+            if held {
+                value["for_you"]["held"] = json!([{"item_id":local,"version":version}]);
+            }
+            value
+        };
+        let current_peer = |f: &str, p: &str, b: &str| (f, p, b) == (A, "pair", A);
+        assert_eq!(
+            receive(&store, A, 1, &message(1, false)),
+            SyncApplyOutcome::Applied
+        );
+        assert!(!store.prepare_sync_publish(current_peer).unwrap());
+        assert_eq!(
+            text(&store, "SELECT label FROM sync_credential_labels"),
+            "earlier"
+        );
+        assert_eq!(store.credential_incarnation(ID).unwrap(), incumbent);
+        assert_eq!(
+            receive(&store, A, 2, &message(2, true)),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            receive(&store, A, 3, &message(3, false)),
+            SyncApplyOutcome::Applied
+        );
+        assert!(!store.prepare_sync_publish(current_peer).unwrap());
+        assert_eq!(count(&store, "sync_owned_items"), 1);
+        assert_eq!(
+            receive(&store, A, 4, &message(4, true)),
+            SyncApplyOutcome::Applied
+        );
+        assert!(!store.prepare_sync_publish(|_, _, _| false).unwrap());
+        assert!(store.prepare_sync_publish(current_peer).unwrap());
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert_eq!(
+            text(&store, "SELECT item_id FROM sync_retired_items"),
+            local
+        );
+        assert!(store.sync_conflict_for("credential", ID).unwrap().is_none());
+        assert_eq!(
+            receive(
+                &store,
+                B,
+                1,
+                &list(1, &[credential(Y, B, ID, 1, b"other")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            serde_json::to_value(store.sync_conflict_for("credential", ID).unwrap().unwrap())
+                .unwrap(),
+            json!({"candidates":[
+                {"item_id": X,"owner": A,"created_at_ms": 10,"in_use": true},
+                {"item_id": Y,"owner": B,"created_at_ms": 10}
+            ]})
+        );
+        payload(&store, ID, b"same");
+    }
+
+    #[test]
+    fn secret_scope_and_material_replacements_clear_incarnation_state_but_equal_backing_keeps_it() {
+        let (_root, store) = rig("sync-secret-row-effects", 65);
+        let incarnation = || {
+            text(
+                &store,
+                "SELECT incarnation FROM agent_secrets WHERE name = 'demo'",
+            )
+        };
+        let seed_grant_and_pending = |incarnation: &str| {
+            store.fenced_write(|tx| {
+                tx.execute("INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+                   scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256)
+                   VALUES ('grant', 'demo', ?1, 'owner', 'head', 'ref', 'scope', 'once', 0, 0, 'hash')", [incarnation])?;
+                tx.execute("INSERT INTO secret_pending_requests (request_id, request_kind, secret_name, incarnation,
+                   member_id, statement_bytes, statement_sha256, request_expires_at_ms)
+                   VALUES ('req', 'delete', 'demo', ?1, 'member', x'00', 'hash', 0)", [incarnation])?;
+                Ok(())
+            }).unwrap();
+        };
+        assert_eq!(
+            receive(&store, B, 1, &list(1, &[secret(B, 1, "", b"same")], &[])),
+            SyncApplyOutcome::Applied
+        );
+        let first = incarnation();
+        seed_grant_and_pending(&first);
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[secret(A, 1, "", b"same")], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(text(&store, "SELECT item_id FROM sync_name_backing"), X);
+        assert_eq!(incarnation(), first);
+        assert_eq!(count(&store, "secret_grants"), 1);
+        assert_eq!(count(&store, "secret_pending_requests"), 1);
+        for (generation, prefix, material) in [
+            (2, "/scope", b"same".as_slice()),
+            (3, "/scope", b"new".as_slice()),
+        ] {
+            let prior = incarnation();
+            assert_eq!(
+                receive(
+                    &store,
+                    A,
+                    generation,
+                    &list(generation, &[secret(A, generation, prefix, material)], &[])
+                ),
+                SyncApplyOutcome::Applied
+            );
+            let next = incarnation();
+            assert_ne!(next, prior);
+            assert_eq!(count(&store, "secret_grants"), 0);
+            assert_eq!(count(&store, "secret_pending_requests"), 0);
+            seed_grant_and_pending(&next);
+        }
+        assert_eq!(
+            receive(&store, B, 2, &list(2, &[], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            receive(&store, A, 4, &list(4, &[], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(count(&store, "agent_secrets"), 0);
+        assert_eq!(count(&store, "secret_grants"), 0);
+        assert_eq!(count(&store, "secret_pending_requests"), 0);
+    }
+
+    #[test]
+    fn credential_replaces_in_place_but_kind_change_and_removal_clear_handles() {
+        let (_root, store) = rig("sync-credential-row-effects", 66);
+        let mut first = credential(X, A, ID, 1, b"first");
+        first["value"]["expires_at_ms"] = json!(1700000000000_i64);
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[first], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            text(&store, "SELECT created_by FROM credentials"),
+            format!("sync:{A}")
+        );
+        assert_eq!(store.get(ID).unwrap().source, "sync");
+        let incarnation = store.credential_incarnation(ID).unwrap();
+        // Static keys have an envelope expiry, not a projected token end. A
+        // pre-existing stale projection must be cleared on replacement.
+        store.fenced_write(|tx| tx.execute(
+            "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms)
+             SELECT credential_id, incarnation, record_version, 42 FROM credentials WHERE credential_id = ?1", [ID],
+        )).unwrap();
+        store
+            .put_handle_hash("deadbeef", ID, AuditCtx::vault(AuditOp::MintHandle))
+            .unwrap();
+        let mut changed = credential(X, A, ID, 2, b"changed");
+        changed["value"]["expires_at_ms"] = json!(1800000000000_i64);
+        assert_eq!(
+            receive(&store, A, 2, &list(2, &[changed], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(count(&store, "handles"), 1);
+        assert_eq!(store.credential_incarnation(ID).unwrap(), incarnation);
+        assert_eq!(store.get(ID).unwrap().expires_at_ms, Some(1800000000000));
+        assert_eq!(count(&store, "credential_token_ends"), 0);
+        let mut new_kind = credential(Y, A, ID, 1, b"new kind");
+        new_kind["value"]["kind"] = json!("opaque");
+        assert_eq!(
+            receive(&store, A, 3, &list(3, &[new_kind], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_ne!(store.credential_incarnation(ID).unwrap(), incarnation);
+        assert_eq!(count(&store, "handles"), 0);
+        assert_eq!(count(&store, "credential_token_ends"), 0);
+        store
+            .put_handle_hash("feedface", ID, AuditCtx::vault(AuditOp::MintHandle))
+            .unwrap();
+        assert_eq!(
+            receive(&store, A, 4, &list(4, &[], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(count(&store, "handles"), 0);
+        assert!(matches!(store.get(ID), Err(StoreOpError::NotFound)));
+    }
+
+    #[test]
+    fn removing_an_ineligible_collision_materializes_the_waiting_item() {
+        let (_root, store) = rig("sync-collision", 67);
+        let oauth = VaultRecord::new_oauth(
+            "local",
+            "stub",
+            crate::oauth::OAuthCredential {
+                access_token: "local access".to_owned().into(),
+                refresh_token: "local refresh".to_owned().into(),
+                expires_at_ms: None,
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                scopes: Vec::new(),
+            },
+            vec![],
+        );
+        store.create(ID, &oauth).unwrap();
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                1,
+                &list(1, &[credential(X, A, ID, 1, b"peer")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(store.get(ID).unwrap().kind, CredentialKind::Oauth);
+        assert_eq!(
+            text(
+                &store,
+                "SELECT reason FROM sync_conditions WHERE active = 1"
+            ),
+            "ineligible_collision"
+        );
+        store
+            .remove_audited(ID, AuditCtx::vault(AuditOp::Remove))
+            .unwrap();
+        payload(&store, ID, b"peer");
+        assert_eq!(text(&store, "SELECT CAST(active AS TEXT) FROM sync_conditions WHERE reason = 'ineligible_collision'"), "0");
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+    }
+
+    #[test]
+    fn a_failure_after_the_first_effect_rolls_back_rows_notes_audit_and_floor() {
+        let (_root, store) = rig("sync-apply-rollback", 68);
+        let note = json!({"owner":B,"item_id":Z,"version":1});
+        let change = list(
+            1,
+            &[
+                credential(X, A, ID, 1, b"first"),
+                credential(Y, A, OTHER, 1, b"second"),
+            ],
+            &[note],
+        );
+        store.fenced_write(|tx| tx.execute_batch(
+            "CREATE TRIGGER stop_second_sync_row BEFORE INSERT ON credentials WHEN NEW.credential_id = 'apikey:other'
+             BEGIN SELECT RAISE(ABORT, 'stop second sync row'); END;",
+        )).unwrap();
+        let audit = count(&store, "audit_log");
+        assert!(receive_as(&store, A, A, "pair", 1, &change).is_err());
+        for table in [
+            "credentials",
+            "sync_retained_lists",
+            "sync_item_writers",
+            "sync_deletion_memory",
+            "sync_name_backing",
+            "sync_live_peer_refs",
+            "sync_peers",
+        ] {
+            assert_eq!(count(&store, table), 0, "{table}");
+        }
+        assert_eq!(count(&store, "audit_log"), audit);
+        store
+            .fenced_write(|tx| tx.execute_batch("DROP TRIGGER stop_second_sync_row"))
+            .unwrap();
+        assert_eq!(receive(&store, A, 1, &change), SyncApplyOutcome::Applied);
+        assert_eq!(receive(&store, A, 1, &change), SyncApplyOutcome::Replay);
+        assert_eq!(count(&store, "credentials"), 2);
+        assert_eq!(count(&store, "audit_log"), audit + 2);
+        assert_eq!(
+            text(&store, "SELECT cause FROM sync_deletion_memory"),
+            "note"
+        );
+    }
+
+    #[test]
+    fn re_pair_and_move_keep_history_and_unreadable_stream_can_repair_at_same_version() {
+        let (_root, store) = rig("sync-repair-stream", 69);
+        let item = credential(X, A, ID, 2, b"first");
+        assert_eq!(
+            receive(&store, A, 10, &list(10, &[item], &[])),
+            SyncApplyOutcome::Applied
+        );
+        let incarnation = store.credential_incarnation(ID).unwrap();
+        let mut moved = credential(X, B, ID, 2, b"first");
+        moved["value"]["audit_each_signature"] = json!(false);
+        assert_eq!(
+            receive_as(&store, B, A, "re-paired", 1, &list(1, &[moved], &[])).unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(store.credential_incarnation(ID).unwrap(), incarnation);
+        assert_eq!(store.get(ID).unwrap().record_version, 1);
+        assert_eq!(count(&store, "sync_retained_lists"), 1);
+        store
+            .fenced_write(|tx| tx.execute_batch("UPDATE sync_retained_lists SET corrupt = 1"))
+            .unwrap();
+        assert_eq!(
+            receive_as(
+                &store,
+                B,
+                A,
+                "re-paired",
+                2,
+                &list(2, &[credential(X, B, ID, 1, b"before")], &[])
+            )
+            .unwrap(),
+            SyncApplyOutcome::Rejected(SyncRejection::HistoryRegressed)
+        );
+        assert_eq!(
+            receive_as(
+                &store,
+                B,
+                A,
+                "re-paired",
+                3,
+                &list(3, &[credential(X, B, ID, 2, b"first")], &[])
+            )
+            .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(text(&store, "SELECT reason FROM sync_conditions WHERE count = 1 AND last_at_ms > 0 AND active = 0"), "retained_repaired");
+        assert_eq!(store.get(ID).unwrap().record_version, 1);
+    }
+}

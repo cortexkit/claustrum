@@ -67,6 +67,9 @@ use crate::resolver::ResolverConfig;
 mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
+pub use sync::{
+    SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncReadContext, SyncRejection,
+};
 #[path = "store_sync_local.rs"]
 mod sync_local;
 use sync::SyncName;

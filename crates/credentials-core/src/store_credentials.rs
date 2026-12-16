@@ -91,7 +91,7 @@ pub(super) fn refuse_incoming_agent_ssh(record: &VaultRecord) -> Result<(), Stor
     Ok(())
 }
 
-fn write_mcp_resource(
+pub(super) fn write_mcp_resource(
     tx: &rusqlite::Transaction<'_>,
     credential_id: &str,
     record: &VaultRecord,
@@ -2228,138 +2228,150 @@ impl EncryptedStore {
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let audit_key = self.audit_key.clone();
-        let (removed, handles) = self.fenced_write_or_refuse(|tx| {
+        let handles = self.fenced_write_or_refuse(|tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
-            // Count before deleting the parent: foreign-key cascades may remove the rows.
-            let categories: usize = tx.query_row(
-                "SELECT COUNT(*) FROM credential_categories WHERE credential_id = ?1",
-                [credential_id],
-                |row| super::get_sql_uint(row, 0),
-            )?;
-            let companion = managed_github_app_companion(tx, credential_id)?;
             let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
-            clear_agent_ssh_state_tx(tx, credential_id)?;
-            let n = tx.execute(
-                "DELETE FROM credentials WHERE credential_id = ?1",
-                rusqlite::params![credential_id],
+            let Some(handles) = remove_credential_rows_tx(tx, credential_id)? else {
+                return Ok(Ok(None));
+            };
+            append_audit_tx(
+                tx,
+                &audit_key,
+                &AuditRecord {
+                    op: ctx.op,
+                    credential_id: Some(credential_id.to_string()),
+                    payload_hash: None,
+                    actor: ctx.actor.to_string(),
+                    alarm: ctx.alarm,
+                },
             )?;
-            let mut handles = 0usize;
-            if n > 0 {
-                self.sync_local_finish_tx(tx, sync)?;
-                if sync::sync_schema_present(tx)? {
-                    tx.execute(
-                        "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
-                        [credential_id],
-                    )?;
-                }
-                if let Some(companion) = companion {
-                    tx.execute(
-                        "DELETE FROM credentials WHERE credential_id = ?1",
-                        [&companion],
-                    )?;
-                    delete_token_end_tx(tx, &companion)?;
-                }
-                clear_intent_tx(tx, credential_id)?;
-                // Handle rows are deleted outright (not just revoked): the credential
-                // is gone, so retaining hash rows would only grow an unusable table.
-                // The mint/revoke history stays in the audit chain.
-                handles = tx.query_row(
-                    "SELECT COUNT(*) FROM handles WHERE credential_id = ?1 AND revoked = 0",
-                    [credential_id],
-                    |row| super::get_sql_uint(row, 0),
-                )?;
-                tx.execute(
-                    "DELETE FROM handles WHERE credential_id = ?1",
-                    rusqlite::params![credential_id],
-                )?;
-                // Do not depend on connection-level foreign-key enforcement: category
-                // rows must not survive an id that can later be deposited again.
-                tx.execute(
-                    "DELETE FROM credential_categories WHERE credential_id = ?1",
-                    rusqlite::params![credential_id],
-                )?;
-                for _ in 0..categories {
-                    bump_grants_generation_tx(tx)?;
-                }
-                if read_schema_version(tx)? >= 16 {
-                    tx.execute(
-                        "DELETE FROM credential_plan_tiers WHERE credential_id = ?1",
-                        [credential_id],
-                    )?;
-                }
-                // The same holds for provider ids: a later deposit of this id must
-                // start with none. Removal writes no `set_providers` entry; its own
-                // audit row below records the whole credential going.
-                if read_schema_version(tx)? >= PROVIDER_ID_SCHEMA_VERSION {
-                    tx.execute(
-                        "DELETE FROM credential_provider_ids WHERE credential_id = ?1",
-                        rusqlite::params![credential_id],
-                    )?;
-                }
-                // Explicit cleanup also covers connections with foreign keys disabled.
-                delete_token_end_tx(tx, credential_id)?;
-                if read_schema_version(tx)? >= GATEWAY_SETTINGS_SCHEMA_VERSION {
-                    tx.execute(
-                        "DELETE FROM credential_gateway_settings WHERE credential_id = ?1",
-                        [credential_id],
-                    )?;
-                }
-                delete_local_condition_tx(tx, credential_id)?;
-                // Diagnostic events go WITH the credential, and this is the one
-                // place they can go.
-                //
-                // `auth_events` is capped per credential, but the trim runs on
-                // insert -- and a removed credential never gets another insert, so
-                // without this its rows would be the one thing in the store nothing
-                // can ever reclaim. Small per removal and driven by an operator
-                // rather than by traffic, so this is tidiness rather than a bound,
-                // but it is also the difference between `ck auth events` showing a
-                // live vault and showing a graveyard.
-                //
-                // Nothing forensic is lost: the chain holds this credential's whole
-                // history including the removal itself, and it is the chain that is
-                // evidence -- these rows are explanation, and there is nothing left
-                // to explain once the credential is gone. A removal ordered BECAUSE
-                // a credential was failing is the case to think about, and there the
-                // events were read before the removal, not after.
-                tx.execute(
-                    "DELETE FROM auth_events WHERE credential_id = ?1",
-                    rusqlite::params![credential_id],
-                )?;
-                // The record of which materials were issued to members goes with the
-                // material. A later credential under this id restarts at version 1, and
-                // its first issue to a member must be audited, not matched against the
-                // removed record's rows. The `remote_issue` audit rows themselves stay
-                // in the chain. Migration 23 added the table.
-                if read_schema_version(tx)? >= 23 {
-                    tx.execute(
-                        "DELETE FROM remote_issue_seen WHERE credential_id = ?1",
-                        rusqlite::params![credential_id],
-                    )?;
-                }
-                append_audit_tx(
-                    tx,
-                    &audit_key,
-                    &AuditRecord {
-                        op: ctx.op,
-                        credential_id: Some(credential_id.to_string()),
-                        payload_hash: None,
-                        actor: ctx.actor.to_string(),
-                        alarm: ctx.alarm,
-                    },
-                )?;
-            }
-            Ok(Ok((n, handles)))
+            self.sync_local_finish_tx(tx, sync)?;
+            Ok(Ok(Some(handles)))
         })?;
-        if removed == 0 {
-            return Err(StoreOpError::NotFound);
-        }
+        let handles = handles.ok_or(StoreOpError::NotFound)?;
         self.prune_token_key_runtime(credential_id);
         Ok(handles)
     }
+}
 
+/// Delete serving state without appending an audit entry or creating a local sync item.
+/// Callers enforce admission and write their own audit entry in the same transaction.
+pub(super) fn remove_credential_rows_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+) -> rusqlite::Result<Option<usize>> {
+    // Count before deleting the parent: foreign-key cascades may remove the rows.
+    let categories: usize = tx.query_row(
+        "SELECT COUNT(*) FROM credential_categories WHERE credential_id = ?1",
+        [credential_id],
+        |row| super::get_sql_uint(row, 0),
+    )?;
+    let companion = managed_github_app_companion(tx, credential_id)?;
+    clear_agent_ssh_state_tx(tx, credential_id)?;
+    let n = tx.execute(
+        "DELETE FROM credentials WHERE credential_id = ?1",
+        rusqlite::params![credential_id],
+    )?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if sync::sync_schema_present(tx)? {
+        tx.execute(
+            "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
+            [credential_id],
+        )?;
+    }
+    if let Some(companion) = companion {
+        tx.execute(
+            "DELETE FROM credentials WHERE credential_id = ?1",
+            [&companion],
+        )?;
+        delete_token_end_tx(tx, &companion)?;
+    }
+    clear_intent_tx(tx, credential_id)?;
+    // Handle rows are deleted outright (not just revoked): the credential
+    // is gone, so retaining hash rows would only grow an unusable table.
+    // The mint/revoke history stays in the audit chain.
+    let handles = tx.query_row(
+        "SELECT COUNT(*) FROM handles WHERE credential_id = ?1 AND revoked = 0",
+        [credential_id],
+        |row| super::get_sql_uint(row, 0),
+    )?;
+    tx.execute(
+        "DELETE FROM handles WHERE credential_id = ?1",
+        rusqlite::params![credential_id],
+    )?;
+    // Do not depend on connection-level foreign-key enforcement: category
+    // rows must not survive an id that can later be deposited again.
+    tx.execute(
+        "DELETE FROM credential_categories WHERE credential_id = ?1",
+        rusqlite::params![credential_id],
+    )?;
+    for _ in 0..categories {
+        bump_grants_generation_tx(tx)?;
+    }
+    if read_schema_version(tx)? >= 16 {
+        tx.execute(
+            "DELETE FROM credential_plan_tiers WHERE credential_id = ?1",
+            [credential_id],
+        )?;
+    }
+    // The same holds for provider ids: a later deposit of this id must
+    // start with none. Removal writes no `set_providers` entry; its own
+    // audit row below records the whole credential going.
+    if read_schema_version(tx)? >= PROVIDER_ID_SCHEMA_VERSION {
+        tx.execute(
+            "DELETE FROM credential_provider_ids WHERE credential_id = ?1",
+            rusqlite::params![credential_id],
+        )?;
+    }
+    // Explicit cleanup also covers connections with foreign keys disabled.
+    delete_token_end_tx(tx, credential_id)?;
+    if read_schema_version(tx)? >= GATEWAY_SETTINGS_SCHEMA_VERSION {
+        tx.execute(
+            "DELETE FROM credential_gateway_settings WHERE credential_id = ?1",
+            [credential_id],
+        )?;
+    }
+    delete_local_condition_tx(tx, credential_id)?;
+    // Diagnostic events go WITH the credential, and this is the one
+    // place they can go.
+    //
+    // `auth_events` is capped per credential, but the trim runs on
+    // insert -- and a removed credential never gets another insert, so
+    // without this its rows would be the one thing in the store nothing
+    // can ever reclaim. Small per removal and driven by an operator
+    // rather than by traffic, so this is tidiness rather than a bound,
+    // but it is also the difference between `ck auth events` showing a
+    // live vault and showing a graveyard.
+    //
+    // Nothing forensic is lost: the chain holds this credential's whole
+    // history including the removal itself, and it is the chain that is
+    // evidence -- these rows are explanation, and there is nothing left
+    // to explain once the credential is gone. A removal ordered BECAUSE
+    // a credential was failing is the case to think about, and there the
+    // events were read before the removal, not after.
+    tx.execute(
+        "DELETE FROM auth_events WHERE credential_id = ?1",
+        rusqlite::params![credential_id],
+    )?;
+    // The record of which materials were issued to members goes with the
+    // material. A later credential under this id restarts at version 1, and
+    // its first issue to a member must be audited, not matched against the
+    // removed record's rows. The `remote_issue` audit rows themselves stay
+    // in the chain. Migration 23 added the table.
+    if read_schema_version(tx)? >= 23 {
+        tx.execute(
+            "DELETE FROM remote_issue_seen WHERE credential_id = ?1",
+            rusqlite::params![credential_id],
+        )?;
+    }
+    Ok(Some(handles))
+}
+
+impl EncryptedStore {
     /// Quarantine a record (`corrupt`). Used by the read path on a decrypt/parse
     /// failure; idempotent. Does NOT clear a refresh intent or audit — quarantine is
     /// an internal integrity flip, not a recorded mutation, and a corrupt record's

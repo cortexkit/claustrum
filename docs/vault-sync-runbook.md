@@ -71,6 +71,12 @@ secret values. `sync_degraded` means at least one current condition holds.
 | `generation_exhausted` | The sender cannot advance that recipient's generation. Escalate rather than editing counters or hub entries. |
 | `presync_restore` | The restored copy predates sync and cannot publish. Follow the [restore instructions](#restore-a-vault-abandonment). |
 
+| Audit operation | When it is written |
+| --- | --- |
+| `sync_apply` | A verified list creates, updates or removes a local row. |
+| `sync_repair` | A live sync item repairs an unreadable local row. |
+| `sync_replaced` | A peer's replacement note causes the vault to retire an item it owned. |
+
 ## Choose between duplicates
 
 If two computers create or edit the same name before they see each other's

@@ -150,6 +150,12 @@ pub enum AuditOp {
     RefreshCommit,
     /// A provider JWT made from a token key; no credential version changes.
     TokenKeyMint,
+    /// Applying a verified sync list created, changed or removed a local row.
+    SyncApply,
+    /// A live sync item repaired an unreadable local row.
+    SyncRepair,
+    /// A peer's replace note retired an item this vault owned.
+    SyncReplaced,
     FlowGrantBind,
     FlowPinsCarried,
     /// A consumer-reported auth failure that marked the credential needs_reauth.
@@ -375,6 +381,9 @@ impl AuditOp {
             AuditOp::RecoveryDerivedKeyServed => "recovery_derived_key_served",
             AuditOp::RefreshCommit => "refresh_commit",
             AuditOp::TokenKeyMint => "token_key_mint",
+            AuditOp::SyncApply => "sync_apply",
+            AuditOp::SyncRepair => "sync_repair",
+            AuditOp::SyncReplaced => "sync_replaced",
             AuditOp::FlowGrantBind => "flow_grant_bind",
             AuditOp::FlowPinsCarried => "flow_pins_carried",
             AuditOp::ReportAuthFailure => "report_auth_failure",
@@ -1193,6 +1202,9 @@ mod vocabulary_documentation_tests {
                 AuditOp::RecoveryDerivedKeyServed => AuditOp::RecoveryDerivedKeyServed.as_str(),
                 AuditOp::RefreshCommit => AuditOp::RefreshCommit.as_str(),
                 AuditOp::TokenKeyMint => AuditOp::TokenKeyMint.as_str(),
+                AuditOp::SyncApply => AuditOp::SyncApply.as_str(),
+                AuditOp::SyncRepair => AuditOp::SyncRepair.as_str(),
+                AuditOp::SyncReplaced => AuditOp::SyncReplaced.as_str(),
                 AuditOp::FlowGrantBind => AuditOp::FlowGrantBind.as_str(),
                 AuditOp::FlowPinsCarried => AuditOp::FlowPinsCarried.as_str(),
                 AuditOp::ReportAuthFailure => AuditOp::ReportAuthFailure.as_str(),

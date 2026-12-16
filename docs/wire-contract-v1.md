@@ -3453,6 +3453,10 @@ regression, a different value at the same version, or the return of an id the
 writer previously omitted is `history_regressed`. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
 its floor, deletion memory, and any hand-over together.
+If the previous retained list cannot be opened, the vault still checks the
+authenticated writer, last known version and omissions, but cannot compare the
+lost value at the same version. A fresh valid list can repair that retained
+stream; status counts repairs and records the last repair time.
 
 Synthetic list plaintext, for generation `"42"`, from box `1111…1111` to
 `2222…2222`. The writer carries a hand-over item and its source note; the

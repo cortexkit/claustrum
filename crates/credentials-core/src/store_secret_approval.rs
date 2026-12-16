@@ -895,7 +895,7 @@ impl EncryptedStore {
 
 /// Delete every row owned by one secret incarnation. Each caller writes the audit
 /// appropriate to its own authorization path.
-pub(super) fn delete_secret_rows_tx(
+pub(in crate::store) fn delete_secret_rows_tx(
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     incarnation: &str,

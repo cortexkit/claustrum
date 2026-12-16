@@ -2,7 +2,21 @@
 
 use super::*;
 
+#[path = "store_sync_apply.rs"]
+mod apply;
+#[path = "store_sync_live.rs"]
+pub(super) mod live;
+
+pub use apply::{SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection};
+pub use live::{SyncCandidate, SyncConflict};
+
 pub(super) const MAX_ITEM_VERSION: u64 = (1 << 53) - 1;
+
+fn mint_sync_id() -> rusqlite::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes).map_err(|_| rusqlite_err("sync id generation failed"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum SyncName<'a> {
@@ -92,7 +106,7 @@ pub(super) fn insert_owned_item_tx(
 ) -> rusqlite::Result<String> {
     let (domain, id) = name.parts();
     loop {
-        let item_id = mint_hex_32_sqlite()?;
+        let item_id = mint_sync_id()?;
         let blob = seal_owned_value(key, name, &item_id, 1, value)?;
         let inserted = tx.execute(
             "INSERT INTO sync_owned_items (item_id, domain, name, version, created_at_ms, recovery_id, envelope)
@@ -301,7 +315,14 @@ pub(super) mod tests {
         ),
         (
             "sync_conditions",
-            &["fingerprint", "pairing_id", "reason", "count", "active"],
+            &[
+                "fingerprint",
+                "pairing_id",
+                "reason",
+                "count",
+                "active",
+                "last_at_ms",
+            ],
         ),
     ];
 

@@ -3304,13 +3304,8 @@ fn mint_signing_key_advertises_audit_each_signature_in_help_and_flags_table() {
     }
 }
 
-#[test]
-fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
-    use ring::signature::{UnparsedPublicKey, ED25519};
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let vault = GrantCliVault::new("operator-sign-json");
+fn operator_sign_cli_vault(tag: &str) -> GrantCliVault {
+    let vault = GrantCliVault::new(tag);
     write_operator_master_key(&vault.key_path, &"11".repeat(32));
     vault.bootstrap();
     let mint = vault.run(&[
@@ -3324,6 +3319,10 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
         "{}",
         String::from_utf8_lossy(&mint.stderr)
     );
+    vault
+}
+
+fn open_operator_sign_cli_store(vault: &GrantCliVault) -> EncryptedStore {
     let descriptor = StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
@@ -3336,11 +3335,42 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
                 .into_owned(),
         },
     };
-    let store = EncryptedStore::open(
+    EncryptedStore::open(
         open_sqlite(&descriptor).unwrap(),
         MasterKey::from_bytes([0x11; 32]),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn operator_sign_stdout(output: &std::process::Output) -> &str {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "success is exactly one JSON line");
+    assert!(text.ends_with('\n'));
+    text
+}
+
+#[test]
+fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Mirror ck-account's machine signer: published readers reject unknown fields.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Signature<'a> {
+        key_id: &'a str,
+        public_key_hex: &'a str,
+        signature_hex: &'a str,
+    }
+
+    let vault = operator_sign_cli_vault("operator-sign-json");
+    let store = open_operator_sign_cli_store(&vault);
     let record = store.get("signing:machine:1").unwrap();
     assert!(record.operator_sign);
     assert!(
@@ -3372,29 +3402,21 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
         .unwrap();
     child.stdin.take().unwrap().write_all(payload).unwrap();
     let stdin_output = child.wait_with_output().unwrap();
-    let mut audit_seqs = Vec::new();
-    let mut signatures_hex = Vec::new();
     for output in [&file_output, &stdin_output] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = std::str::from_utf8(&output.stdout).unwrap();
-        assert_eq!(text.lines().count(), 1, "success is exactly one JSON line");
-        assert!(text.ends_with('\n'));
-        let result: serde_json::Value = serde_json::from_str(text).unwrap();
+        let text = operator_sign_stdout(output);
+        let Signature {
+            key_id,
+            public_key_hex,
+            signature_hex,
+        } = serde_json::from_str(text).expect("ck-account must accept the default sign reply");
         assert_eq!(
-            result
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            ["audit_seq", "key_id", "public_key_hex", "signature_hex"]
+            text,
+            format!(
+                "{{\"key_id\":\"{key_id}\",\"public_key_hex\":\"{public_key_hex}\",\"signature_hex\":\"{signature_hex}\"}}\n"
+            ),
+            "the default reply must preserve the published key order and bytes"
         );
-        let decode = |name: &str, len: usize| {
-            let value = result[name].as_str().unwrap();
+        let decode = |value: &str, len: usize| {
             assert_eq!(value.len(), len);
             assert!(value
                 .bytes()
@@ -3404,46 +3426,24 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
                 .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
                 .collect::<Vec<u8>>()
         };
-        let public = decode("public_key_hex", 64);
+        let public = decode(public_key_hex, 64);
         UnparsedPublicKey::new(&ED25519, &public)
-            .verify(payload, &decode("signature_hex", 128))
+            .verify(payload, &decode(signature_hex, 128))
             .unwrap();
         assert_eq!(
-            result["key_id"],
+            key_id,
             credentials_core::signing::key_id_for_public(&public)
         );
-        // The reply names the audit row committed with the signature.
-        let audit_seq = result["audit_seq"]
-            .as_i64()
-            .expect("audit_seq is an integer");
-        audit_seqs.push(audit_seq);
-        signatures_hex.push(result["signature_hex"].as_str().unwrap().to_owned());
     }
-    // The payload determines the signature, so file and stdin agree on the
-    // signature while naming their own consecutive audit rows.
     assert_eq!(
-        signatures_hex[0], signatures_hex[1],
+        file_output.stdout, stdin_output.stdout,
         "stdin preserves exact bytes"
     );
-    assert_ne!(
-        audit_seqs[0], audit_seqs[1],
-        "each signature commits its own audit row"
-    );
-    let store = EncryptedStore::open(
-        open_sqlite(&descriptor).unwrap(),
-        MasterKey::from_bytes([0x11; 32]),
-    )
-    .unwrap();
+    let store = open_operator_sign_cli_store(&vault);
     let rows = store.read_audit(None).unwrap();
     let signatures: Vec<_> = rows.iter().filter(|row| row.op == "sign").collect();
     assert_eq!(signatures.len(), 2);
     assert!(signatures.iter().all(|row| row.actor == "offline-cli"));
-    // Each returned seq matches the row recorded in the audit log.
-    let mut recorded: Vec<i64> = signatures.iter().map(|row| row.seq).collect();
-    recorded.sort_unstable();
-    let mut returned = audit_seqs.clone();
-    returned.sort_unstable();
-    assert_eq!(returned, recorded, "audit_seq names the recorded row");
     // The audit listing carries that row's payload hash as its final column.
     let expected_hash: String = credentials_core::store::payload_hash(payload)
         .iter()
@@ -3460,11 +3460,15 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
         String::from_utf8_lossy(&audit_output.stderr)
     );
     let audit_text = String::from_utf8_lossy(&audit_output.stdout);
-    for seq in &returned {
+    for row in signatures {
+        let seq = row.seq;
         let line = audit_text
             .lines()
             .find(|line| {
-                line.contains(" sign signing:machine:1 ") && line.contains(&seq.to_string())
+                let mut columns = line.split_whitespace();
+                columns.next().and_then(|column| column.parse().ok()) == Some(seq)
+                    && columns.next() == Some("sign")
+                    && columns.next() == Some("signing:machine:1")
             })
             .unwrap_or_else(|| panic!("audit must list the sign row {seq}: {audit_text}"));
         assert!(
@@ -3472,6 +3476,37 @@ fn operator_sign_cli_returns_exact_json_and_seals_mandatory_auditing() {
             "the sign row must end with its payload hash: {line}"
         );
     }
+}
+
+#[test]
+fn operator_sign_cli_audit_seq_adds_only_the_committed_row_seq() {
+    let vault = operator_sign_cli_vault("operator-sign-audit-seq");
+    let path = vault.root.join("challenge.bin");
+    std::fs::write(&path, b"challenge\0\xff \n").unwrap();
+    let mut args = vec![
+        "sign",
+        "--id",
+        "signing:machine:1",
+        "--payload-file",
+        path.to_str().unwrap(),
+    ];
+    let default_output = vault.run(&args);
+    args.push("--audit-seq");
+    let flagged_output = vault.run(&args);
+
+    let store = open_operator_sign_cli_store(&vault);
+    let rows = store.read_audit(None).unwrap();
+    let signatures: Vec<_> = rows.iter().filter(|row| row.op == "sign").collect();
+    assert_eq!(signatures.len(), 2);
+    let seq = signatures.iter().map(|row| row.seq).max().unwrap();
+    let default_fields = operator_sign_stdout(&default_output)
+        .strip_prefix('{')
+        .expect("default stdout starts with a JSON object");
+    assert_eq!(
+        operator_sign_stdout(&flagged_output),
+        format!("{{\"audit_seq\":{seq},{default_fields}"),
+        "the opt-in must only add the seq of the second signature's audit row"
+    );
 }
 
 #[test]
@@ -3505,12 +3540,15 @@ fn operator_sign_cli_refuses_keys_minted_without_the_flag() {
 fn operator_sign_cli_help_and_flags_are_discoverable() {
     assert!(accepted_help_flags("mint-signing-key").contains(&"--operator-sign".to_string()));
     assert!(!accepted_help_flags("mint-kem-key").contains(&"--operator-sign".to_string()));
-    assert_eq!(accepted_help_flags("sign"), ["--id", "--payload-file"]);
+    assert_eq!(
+        accepted_help_flags("sign"),
+        ["--id", "--payload-file", "--audit-seq"]
+    );
     for args in [["help", "sign"], ["sign", "--help"]] {
         let output = cli().args(args).output().unwrap();
         assert!(output.status.success());
         let page = String::from_utf8(output.stdout).unwrap();
-        assert!(page.starts_with("ck auth sign --id <id> --payload-file <path>\n"));
+        assert!(page.starts_with("ck auth sign --id <id> --payload-file <path> [--audit-seq]\n"));
         assert!(page.contains("- reads stdin"));
         assert!(page.contains("signature_hex"));
         assert!(page.contains("audit_seq"));
@@ -3527,7 +3565,7 @@ fn operator_sign_cli_help_and_flags_are_discoverable() {
     let output = cli().arg("help").output().unwrap();
     assert!(String::from_utf8_lossy(&output.stdout)
         .lines()
-        .any(|line| line.trim_start().starts_with("sign ")));
+        .any(|line| line.trim_start().starts_with("sign ") && line.contains("--audit-seq")));
 }
 
 #[test]

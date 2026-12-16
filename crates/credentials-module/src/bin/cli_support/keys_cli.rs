@@ -195,7 +195,11 @@ pub(super) fn policy_root_help(verb: &str) -> &'static str {
     }
 }
 
-pub(super) fn cmd_sign(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+pub(super) fn cmd_sign(
+    global: &GlobalArgs,
+    args: &[String],
+    include_audit_seq: bool,
+) -> Result<(), CliError> {
     use std::io::Read;
 
     let id = required(args, "--id")?;
@@ -223,6 +227,16 @@ pub(super) fn cmd_sign(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
             payload_b64: base64::engine::general_purpose::STANDARD.encode(&payload),
         },
     )?;
+    // Published ck-account binaries reject any extra fields in the default reply.
+    let result = if include_audit_seq {
+        result
+    } else {
+        serde_json::json!({
+            "key_id": result["key_id"],
+            "public_key_hex": result["public_key_hex"],
+            "signature_hex": result["signature_hex"],
+        })
+    };
     println!("{}", serde_json::to_string(&result).expect("JSON result"));
     Ok(())
 }

@@ -715,7 +715,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "mint-signing-key" => cmd_mint_signing_key(&global, &args),
         "public-key" => keys_cli::cmd_public_key(&global, &args),
         "ssh-key" => cli_support::ssh_key::cmd_ssh_key(&global, &args),
-        "sign" => cmd_sign(&global, &args),
+        "sign" => cmd_sign(&global, &args, options.has_flag("--audit-seq")),
         "mint-kem-key" => cmd_mint_kem_key(&global, &args),
         "import" => cmd_import(&global, &args),
         "set-identity" => cmd_set_identity(&global, &args),
@@ -910,6 +910,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "set-providers" => &["--set", "--add", "--remove"],
         "put" => &["--replace"],
         "mint-signing-key" => &["--replace", "--audit-each-signature", "--operator-sign"],
+        "sign" => &["--audit-seq"],
         "mint-kem-key" => &["--replace"],
         "import" => &["--replace", "--clear-identity"],
         "set-identity" | "set-plan" => &["--clear"],
@@ -1261,7 +1262,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
            public-key          show an existing Ed25519 signing key's public half\n\
            ssh-key             allow or deny agent SSH use of a signing key\n\
-           sign                sign payload bytes with an operator-enabled key\n\
+           sign                sign payload bytes (use --audit-seq to include row seq)\n\
           mint-kem-key        generate and custody a new X25519 recipient key\n\
          import              import from opencode/pi/gemini-cli/antigravity\n\
          set-identity        attach non-secret account metadata to one credential\n\
@@ -1867,7 +1868,10 @@ fn help_verb(verb: &str) -> String {
               Signature auditing is off by default. Opt in for publish keys whose complete\n\
               signing history must survive compromise; the audit chain cannot be trimmed.\n\
                A replacement is a fresh key: pass the policy flags again to keep them.\n\
-               Operator signing is for machine account keys. Root keys must never carry it."
+                Operator signing lets any operator script sign any bytes with this key, and\n\
+                each signature is audited. Don't enable it on a key whose signatures need a\n\
+                separate approval, such as the GitHub permissions root\n\
+                signing:gh-manifest-root:1; it would then sign without that approval."
         }
         "public-key" => {
             "ck auth public-key --id <id>\n\
@@ -1880,19 +1884,22 @@ fn help_verb(verb: &str) -> String {
              Does not change the vault or append an audit row. KEM keys are not accepted."
         }
         "sign" => {
-            "ck auth sign --id <id> --payload-file <path>\n\
+            "ck auth sign --id <id> --payload-file <path> [--audit-seq]\n\
              \n\
              \x20 --id <id>              signing key minted with --operator-sign\n\
              \x20 --payload-file <path>  exact payload bytes to sign; - reads stdin\n\
+             \x20 --audit-seq            include audit_seq, the seq of the sign audit row\n\
              \n\
              NOTES\n\
              Uses authenticated operator admin access, not a capability or grant.\n\
              Every signature commits the payload's plain SHA-256 before signing.\n\
              Signed bytes are published with the signature, so anyone can check the row.\n\
-             Payloads are limited to 64 KiB. Prints exactly one JSON line with key_id,\n\
-             public_key_hex, signature_hex (lowercase hex) and audit_seq, the seq\n\
-             of the sign audit row committed with the signature. Root keys must\n\
-             never be enabled for this path."
+             Payloads are limited to 64 KiB. By default, prints one JSON line with only\n\
+             key_id, public_key_hex and signature_hex (lowercase hex), in that order.\n\
+             With --audit-seq, audit_seq is the first field.\n\
+             Use it only with keys minted with --operator-sign; a key whose signatures\n\
+             need a separate approval, such as signing:gh-manifest-root:1, must not\n\
+             carry that mark."
         }
         "verify-github-apps" => {
             "ck auth verify-github-apps\n\

@@ -913,19 +913,22 @@ not the challenge bytes. The actor is `route-admin` online and `offline-cli` off
 
 `sign` uses the same operator master-key authentication as other `ck auth` admin
 commands, or the offline single-writer lease when the daemon is stopped. It needs
-no capability handle or enrollment token. Success prints one JSON line with
-`key_id`, `public_key_hex`, `signature_hex` (128 lowercase hex characters) and
-`audit_seq`, the `seq` of the `sign` audit row committed with the signature.
+no capability handle or enrollment token. By default, success prints exactly one
+JSON line with `key_id`, `public_key_hex`, and `signature_hex` (128 lowercase hex
+characters), in that order. Pass `--audit-seq` to add `audit_seq` as the first
+field, so a script can find the matching row in `ck auth audit`. The vault writes
+the audit row whether or not the flag is passed.
 Refusal exits 1 and prints no signature. The 64 KiB decoded payload cap and
-exact-byte signing apply to both files and stdin. An operator script can read
-`audit_seq` from that line and find the matching row in `ck auth audit`.
+exact-byte signing apply to both files and stdin.
 
-Keys minted without the flag cannot use this path. **Root keys
-`signing:cortexkit-root:1` and `signing:gh-manifest-root:1` must never carry
-`operator_sign`.** Use a separate machine key, not a root key. Replacement is a
-fresh key and requires `--operator-sign` again. Older binaries can read the sealed
-record but drop operator permission if they rewrite it. Consumer bus signing,
-grants and capability handles otherwise retain their existing behavior.
+Keys minted without `--operator-sign` cannot use this path. Operator signing lets
+any operator script sign any bytes with this key, and each signature is audited.
+Don't enable it on a key whose signatures need a separate approval, such as the
+GitHub permissions root `signing:gh-manifest-root:1`; it would then sign without
+that approval. Replacement is a fresh key and requires `--operator-sign` again.
+Older binaries can read the sealed record but drop operator permission if they
+rewrite it. Consumer bus signing, grants and capability handles otherwise retain
+their existing behavior.
 
 ### Which providers rotate refresh tokens
 
@@ -1680,8 +1683,8 @@ brackets. Every admin write is flagged `[admin_write]` by design, so scan for
 the reason, not the flag: `[fetch_rate_anomaly]` and `[overwrite_without_cas]`
 are the detection signals. A `sign` row carries the signed bytes' plain SHA-256
 (lowercase hex) as its final column, so an operator script can compare it with
-the challenge bytes and with the `audit_seq` from `ck auth sign`. An alarm row
-is a durable record surfaced on demand, not a live notification.
+the challenge bytes and use `ck auth sign --audit-seq` to identify the row. An
+alarm row is a durable record surfaced on demand, not a live notification.
 
 ### Why a credential stopped working
 

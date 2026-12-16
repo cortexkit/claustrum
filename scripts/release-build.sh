@@ -354,8 +354,11 @@ fi
 #                              asks the kernel for (port 0); login arms skip under
 #                              CRED_CLI_BIN
 #   3  github_apps.rs          GitHub API redirect; its arms skip under CRED_CLI_BIN
-#   2  google_login.rs         fake Google endpoints and the port-0 callback; covered by
-#                              the login-arm skips
+#   4  google_login.rs         fake Google endpoints and the port-0 callback, covered by
+#                              the login-arm skips; and the Google Workspace sign-in's
+#                              recorded replies and userinfo address, exercised only by
+#                              the login oracle (tests/login_oracle.rs), which always
+#                              runs the Cargo-built debug CLI, never the staged artifact
 #   5  login_cli.rs            swapping a provider's OAuth endpoints for a test's fake
 #                              ones, and the port-0 callback; covered by the login-arm
 #                              skips. Also a fixed wall clock and recorded provider
@@ -395,7 +398,7 @@ fi
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the
 # seam -- rather than discovering the narrowing at some later deploy.
-KNOWN_DEBUG_SEAMS=52
+KNOWN_DEBUG_SEAMS=54
 seams="$(grep -rcE 'cfg\(.*debug_assertions' crates/*/src --include='*.rs' 2>/dev/null \
   | awk -F: '{n += $2} END {print n + 0}')"
 if [ "$seams" -ne "$KNOWN_DEBUG_SEAMS" ]; then

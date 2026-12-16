@@ -3225,6 +3225,390 @@ again. Forwarded reports retain the existing `report_auth_failure` hash format a
 actor: every report adds diagnostics, at most the first state-changing report at a version
 adds a chain row. B records only diagnostics for its forward.
 
+### Vault item sync (v1)
+
+This contract is for the `vault-synced-items` bucket, not `vault-shared-logins`.
+It defines the sync format before deployment; it does not change `secret.use`,
+`secret.home`, grants, approvals, or the phone deposit wire.
+
+With member mapping and login sharing enabled, a vault publishes its public key
+at `<own box>.key` and a sealed entry for each bound, listed `vault`-share peer at
+`<writer box>.<recipient box>`. It reads and applies lists only from such peers.
+Box ids are the daemons' machine ids, both 32 lowercase hex digits. Unlisted
+peers get `ended`, not a list. A confirmed removal can receive `ended` at its
+unclaimed former box using its last verified key; no write is made to a
+reassigned box or without that verified target. `ended`, losing a binding, and
+turning sharing off freeze the retained list; none means the writer deleted its
+items. With sharing off the vault also stops applying lists and moving floors.
+
+#### Signed sync entries and key verification
+
+Both kinds of hub value use the exact JSON wrapper
+`{v, body, signature_b64, key_id}`, where `v` is the integer `1`, `body` is a
+JSON **string**, and `key_id` is the **fleet signing** key id (first 8 bytes of
+SHA-256 of the raw Ed25519 public key, as 16 lowercase hex digits). All base64
+fields in vault item sync use the strict, padded standard alphabet. The
+signature is 64 raw Ed25519 bytes, encoded as `signature_b64`. It covers the
+purpose's signing separator followed immediately by the exact UTF-8 bytes of
+the decoded `body` string; verify the received bytes, not a reserialization.
+The writer serializes `body` as compact JSON. The wrapper, its body and the
+AEAD associated data (AAD) reject duplicate fields, missing required fields,
+and unknown fields. In this section `?` denotes a field omitted when absent,
+not a JSON `null`.
+
+A key entry's body is
+`{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64}`. The public
+halves are the raw FIPS 203 ML-KEM-768 encapsulation key (1,184 bytes) and the raw
+X25519 public key (32 bytes). Here the **body's** `key_id` identifies the hybrid
+key. It is the first 16 bytes of
+`SHA-256(key-id separator ‖ ML-KEM-768 public ‖ X25519 public)`, encoded as 32
+lowercase hex digits. Hash the raw bytes in that order, not the base64 strings.
+The key entry must identify its box in the hub key and its bound machine, match
+the recomputed hybrid id, and verify under the current binding's
+`fleet_record_ed25519`, not a signing key supplied by the entry. A vault does
+not publish lists to or read lists from a peer whose sync key has not verified
+(`key_unverified`). It verifies again when the entry or binding changes and
+seals anew on a verified recipient key change.
+
+A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
+JSON **string**; the writer encodes it once as compact JSON with these fields
+in order: `writer_box`, `recipient_box`, `writer_machine_id`,
+`recipient_machine_id`, `generation`, `writer_key_id`, `recipient_key_id`.
+The last two fields identify the endpoints' hybrid keys. The AEAD and key
+derivation use the exact UTF-8 bytes of the decoded `aad` string. `generation`
+is a decimal JSON string with no sign or leading zero, in
+`1..=9223372036854775807`; compare it numerically. A writer advances its
+persisted generation on each write to that recipient. At the maximum it
+cannot write again on that stream (`generation_exhausted`).
+
+The reader verifies the envelope's fleet signature against the current
+binding for the writer's box before opening it. The writer fields must match
+the hub entry key and that binding, and the writer's hybrid key id must match
+the verified key entry. The recipient fields and hybrid key id must match the
+reader's own current values. The reader ignores unbound writers and replays,
+and rejects misaddressed, forged, or tampered entries without moving the floor.
+The size cap is **262,144 bytes inclusive on the entire encoded hub value**,
+not the plaintext or the decoded ciphertext. The writer does not write an
+over-cap value (`list_too_large`).
+
+#### Binding and stream identity
+
+The wire carries **no `pairing_id`**. As in [Hub login lists](#hub-login-lists),
+the binding is a local join for the same peer fingerprint: the paired-computer
+view and peer-key view must agree on that peer's pairing id
+([`HubBindings::join`](../crates/credentials-module/src/federation/hub_binding.rs#L84-L109)).
+That check does not supply a mutually known pairing id for use on the wire;
+the shared-login [`LoginAad`](../crates/credentials-module/src/federation/hub_logins.rs#L18-L26)
+does not transmit one either.
+
+The stream identity is the member fingerprint **and the verified fleet-record
+Ed25519 public key**, not the pairing id or box. A reader keys a writer's
+retained list, floor and applied `abandon_id`s by that identity; a writer keys
+its per-recipient state by the recipient's identity from its binding.
+
+* Re-pairing the same machine with unchanged keys continues the stream. An
+  entry from before re-pairing at or below the floor is a replay, not an applied
+  list or a restore signal. The generation and floor do not restart.
+* Changing the fleet-record key starts a new stream with a fresh floor. A value
+  signed with the old key no longer verifies against the current binding.
+* A later occupant of the same box has a different fingerprint and shares no
+  state with the earlier occupant.
+* Moving the same identity to a new box does not reset its stream. New entries
+  identify the new box; entries addressed to or from the old box do not match
+  the current binding. Items keep their ids, versions, creation times, values
+  and `from` references; only the item `owner` box changes.
+
+#### Hybrid seal and vault key record
+
+`enc_b64` decodes to the 1,088-byte ML-KEM-768 ciphertext followed by the
+32-byte ephemeral X25519 public key. Derive a 32-byte key with HKDF-SHA256:
+
+* Salt: `SHA-256(AAD)`.
+* Input keying material: ML-KEM shared secret ‖ X25519 shared secret ‖ ephemeral
+  X25519 public key ‖ recipient X25519 public key (32 raw bytes each).
+* Info: the seal separator.
+
+`ciphertext_b64` decodes to a fresh random 24-byte nonce, the XChaCha20-Poly1305
+ciphertext of the UTF-8 list or `ended` JSON, and its 16-byte tag, in that order.
+Use the received AAD bytes for AEAD authentication as well as key derivation.
+
+The vault-held `kem_key` record `kem:vault-sync:1` has a sealed **binary**
+payload: the record marker below, then the 32-byte raw X25519 private key, then
+the 64-byte ML-KEM-768 seed (`d ‖ z`, 32 bytes each). There are no length fields,
+other fields or trailing bytes. The vault derives both public halves and the
+hybrid `key_id` from the payload; it never stores the expanded decapsulation
+key. `credential.get` never returns this record's material, and
+`credential.open` and `credential.seal` refuse the marked payload. Existing
+X25519 PKCS#8 PEM `kem_key` payloads are unchanged. Master-key rotation re-seals
+the record without changing its `key_id`. If the record becomes unreadable,
+the vault replaces the pair and publishes a key entry with a new hybrid id.
+
+The following byte strings are format parameters. In the table `\0` means one
+trailing zero byte; neither the backslash nor the digit is transmitted. All
+other bytes are ASCII, with no trailing newline.
+
+| Purpose | Exact bytes |
+|---|---|
+| Key entry signing separator | `ck-vault-hub/sync-key/v1\0` |
+| Sealed list and `ended` signing separator | `ck-vault-hub/sync-list/v1\0` |
+| Hybrid key-id separator | `cortexkit/claustrum/sync-key-id/v1` |
+| Hybrid seal HKDF info separator | `cortexkit/claustrum/sync-seal/v1` |
+| Private key record marker | `claustrum/vault-sync-key/v1\0` |
+
+#### Synthetic hub entries
+
+Both samples below use the synthetic writer at box `11111111111111111111111111111111`.
+For signature verification, its test-only raw Ed25519 public key in standard
+base64 is `86m/5hY4MBHYfDFJPsqusWJmi7Jyg1h1pF6S6iFZBkc=`. These are examples, not
+production keys or deterministic seal vectors.
+
+Key entry at `11111111111111111111111111111111.key`:
+
+```json
+{
+  "v": 1,
+  "body": "{\"box\":\"11111111111111111111111111111111\",\"machine_id\":\"11111111111111111111111111111111\",\"key_id\":\"711afea0ff0f39839a56ca596d02d803\",\"ml_kem_768_public_b64\":\"G+Q0+WWq+YwK3oh6CPNye/aiSXe+7EQh8joKiIw5YNHFquNTSOlSllKF0BMvb8KqhcWfnkU/XvNCYMShx6G3D5cM9fo6RHYuEFRDvnTHEACONGlkR1kuItYevRNjH1cbwggDLNcEAHeo9iGArJGISeJY4qsZB2hOEZOmShrBkOqE3EqJ40m8YJPMSbIM7uFvp9lBXxAvHIBalMaZlcFfo3cWAyvEiZI6M4Yx8Xchmeg/zsN9rNxgSlR+BDaFg0mZr8OhKKMeiOkHKhUftkkKRCAng0t50ncj0+mmnNSq4GAdELpJgMwR0SLDleHNbVagzGdHgmdC1DNd3iCrbQOKW4ubuRa8fAxU9tnJFPEYUsIndWgyB7A0xyqbYBaQihg1lGsn4ioHY+SNUDAhEhpkw+aiLjg4dmjDHBDCZCQulyOHAdBHJ+XIu8YdBRODkhQt/nohhCVHrKNek3aypulYQHqljHML3hqAk3nCgNUP44ghOEas85sk6eRrl1idD3ceWuNIs4KN2YULN4NSMsInJnqILuCL/2VRqtCCjDygEzi3OIINE8SZh4BlyhNpmpavdpdBWPcw2OMeGvuL20ovFfhQxFh7PjVKOelRU9hexIKC0Lanhip/1WdtzdEnwXaLrRqbszkne1WbSylTo2O7wYJnkwNjAbmnA9QtLcSjyFangJCbx7u0DsCjcrBP7vgIVjIlsyCiWFMIS+Av8QYwv2O8z7bMp1bK/CMxyYUpaRaKf5IboNl8MxszNpSdf/cydoY/RKied3tct7CWoPacsJYB3Aeik+Ju68ukd3YhX/KGMiaX76cTKLkN+6VHHugIjpwMsubFCVVa1FvJzCU3ynA9lttvCNeM2AFPOWiBd1c4RMV96qx7qqsbbJDORbATKaJI2sgF+kpQnFwB9IVQ/6h6tBEi8doakuvMNpmR4oCEZWEl9dGRt1y8lbEksZjBwWKnt+AMaGGdUcWs2uEen3GgqpcR32JhUgUMMVV7NXqnVIW6DrhDGIIFAvU9BnOK25pz+XgjfNcMjEiMS2q/APIxoAFBk+GohcOp25VPfRUEpuIRFSfBcbMXWnl+HCdyj6Ogq9FerVQlHbkTYGJxtkmIqCnAB1UQC0ZQnAejEjChdeOgJqR9AiIA1yyN4+YHOkMR72g3YMojFbMuuWljp2FazFlNVMc+3uxPJ+pIFyWOSWmh1ZbK3rp6FKiVLUG5KbQ/JbFlciC2a0NNorCZUuQUI8cdFfwd3DROwnhFWMId/6MUkhlvATnC32urY+Vhl8hg+euCqWg1rfNp3cONUyBzScCtoRu4oIpiK7UBGdiPdIjHT1cT3qw6lhS6FggURmQiMaRa74YniYZHPQYwlGht93x0RiS6UoZFRGhwQpdvSGsVtbdpXAgxlshA1osq25FrEVI3FBzAW/Qn+hqs8DKx5ZkjJXaCuQMfw5EWShQUz3qC0tcl6bR45MA5GEM8cRIbzmZM+zVLn/YFrNudmUOJEnh/WRuZsKExlMTJ7atmyRaZecuATmuKO8Jt7gIJ9KZOoSWQ5vut7bkvTCXrR1czl6PnyXBjox44iw4XT1M=\",\"x25519_public_b64\":\"Ff2UuS9a8gZmfV8S1qXi6rgggg6ALUYSalHhSvFKMiI=\"}",
+  "signature_b64": "u0SHpbUmZia0UYHwM6kxqCfRoqoY3f7NAgXzXoNXjGnhhLcb0SiUXISuEUBYTQKOwutTT5LSMBODux108ZXWCQ==",
+  "key_id": "25c628cfb7c6cca3"
+}
+```
+
+An `ended` entry, after generation `"42"`, at
+`11111111111111111111111111111111.22222222222222222222222222222222`.
+Its entire decrypted plaintext is `{"kind":"ended"}`:
+
+```json
+{
+  "v": 1,
+  "body": "{\"aad\":\"{\\\"writer_box\\\":\\\"11111111111111111111111111111111\\\",\\\"recipient_box\\\":\\\"22222222222222222222222222222222\\\",\\\"writer_machine_id\\\":\\\"11111111111111111111111111111111\\\",\\\"recipient_machine_id\\\":\\\"22222222222222222222222222222222\\\",\\\"generation\\\":\\\"43\\\",\\\"writer_key_id\\\":\\\"711afea0ff0f39839a56ca596d02d803\\\",\\\"recipient_key_id\\\":\\\"a4a4f5498c2815941ea129c4eb5e3c4e\\\"}\",\"enc_b64\":\"EQdz/oXaZzLkoiTBhfNHBVN+xvk8t/0hqSxHS5WAK0cSwXxYq1bNzwCAY5Xofev2tE9bnl/mY1sbUX5cTn9XY2o6tCOtvPfpx6wQeXp1wlxexzVudR/dwVsWl1TydMs6TyrrR55a9FaiP1Xvv+M+TdAH+NmCZCHi93ObDvJK9GUPf5lMedaps6y2o/Y+0NZs39kpwsP82wFyjbDlo9RHFuZy8IrEhxOFwAtSJK4bhPvwgF8RrvgGWeay5NfLxJ5rDLDigOWZ6nCfpoKnrSJglHHXqZOIT/7pRebGSTuwxB705lOuoZhb4sInLKqOAFmkj2bbfme0RxOWMg3HOvApLUisu3HqbL53Z/pXQxU5MaKR1h3vEIybD+/xUGymLlyfCbA/jIQW2QI1uzdcOCcvCgH2IMuJ9i3CZToI5VaHIJ8pWneDr1EePpQHbCO+OJOZzs4NHDPAQTMlv1bg/hdxARNyxJYMuMRj7ZABV2dqC48KvgWPq+cbi3No4Mq3tvGV85wUtrJfbXbETE/KpXGSzID/KQi5zRa8TkkjigGmBl9UEfTcfQuo30gLU4Z6iCgfqWDA0yyqUyVtjxOTCGbguvQ7G9bFhmPff8g6jmUnq+6vl1VBcW+1UT1EpDrif2kAq65s6DihlCnVOOI4LwGuRPa80MDp8LDAok6noy6Bc7laj7BumOFvhacEeI6GL/8JpGUEbR1IE49f6uc3k6VRqp+4w6gnqJmCkeUhRSns2XDg1Y5c3YHFyEw+MeQEcYnTT6B4hxZjBlQSTPw/m2NxIe7E5VAcsJn2PutGI9NNJ1JYgEuWtK/S0Oxbg0CnEUMjKfbdjSMljiz7ToPlm9Lj1oKLdDeu61Ow6P2DpEkpaWyPCrnj8RRgO/07vyi5dBkPlxRuozXyAiKKcrpcRxyDVv+Lv3qJtErpYYniXX8vJtr0tmAdOuGibvNhYeaqJQr0FBlI2s6K6jxrBOymhgMJWgEvw1ukCvQQTVyLuv5LLH1lG8NE0kgDtKdtIoKGisyOkxr2J/OepphVbPrh/rxXn0en14msPh+EXd0Q+0BQFKRF36d6p5kZc40BK6CIQWBazwPcfcpX/yyZPCqfMUSgzK2oC8SwN4FwVmOMpMdXEzvpxTzygJWA/jdgHJnBOpM2RfeTFy4G0XjDgaWyrR5/zFpTyYuqA96oUCOOdiXmuOTZRBdYEW+RRZfZUgVArMrnaAPoP0IbjMN0Ngbe4vD3hM1gIehRlxBMnZIvNuyN5VlGuYkjgIfOomlBdK7/6ymCiTKmJFuHgs8znkdXG/MzAOkx//w394uaql6UMfVH7HpMehzPRwRrtWUIHaxS3zk+dG00iIBjlSdjFu5kJYoXBBYUlrS5K/MOTRPyxshKssueOHf9/bzmDyd9RW1G5gU1DDEhH8Svpeusvrd2kLtLgKhskLwOW4C6DPnhgnxQUYhAa6LppEe+uHOgPmDItWsktXtc8nQ2tEQ05iS6UKDFCw==\",\"ciphertext_b64\":\"NErnn4VAy9SOYUhGYuafCbPppuAqJGXcImAeAK91hMNK7Mo+Y3AkEl0fx210j6XWuKJAMXaUF1k=\"}",
+  "signature_b64": "lGqHaIuwXP14YpJo/yL7eJSUGAElZyEIuFiOha2oyeqh/vip66M/j/iSXXV0hUnQJITAZSzfMBqrwClwa8VNCQ==",
+  "key_id": "25c628cfb7c6cca3"
+}
+```
+
+#### List plaintext
+
+The plaintext is UTF-8 JSON with one of two shapes:
+
+* `{kind: "list", generation, abandon_id?, items, notes, for_you}`. Its
+  `generation` must equal the authenticated AAD generation. `items` and `notes`
+  are arrays, present even when empty.
+* Exactly `{"kind":"ended"}`. It uses the same signed and sealed envelope,
+  with the generation carried in the AAD only. It is not an empty list and
+  does not replace the retained items or consume the applied-list floor.
+
+`abandon_id` is a random 128-bit id encoded as 32 lowercase hex digits. It is
+absent before the writer has abandoned. After abandonment, the writer includes
+it on every list, starting with a list with no items or notes. A reader acts on
+each new id once per writer stream, using only its own retained list of that
+writer for hand-over before applying the new list. Missing the empty list does
+not skip the hand-over: the next normal list still carries the id.
+
+| Item member | Meaning |
+|---|---|
+| `item_id` | Random 128-bit id, as 32 lowercase hex digits. Bound at first receipt to the writer's member fingerprint, not its box. A retired id is never used again. |
+| `owner` | Current box id of the vault that owns this item; must equal the writer's box. |
+| `name` | `{domain, id}`: `domain` is `secret` or `credential`; `id` is the secret name or credential id respectively. |
+| `version` | Owner-raised integer in `1..=9007199254740991` (`2^53−1`). New items start at `1`. An edit at the maximum retires the id and creates a new item. |
+| `created_at_ms` | Creation time in Unix milliseconds, a nonnegative safe JSON integer. An edit does not change it. |
+| `from?` | `{owner, item_id, version}` of the source of a hand-over or kept-only item. Allowed only at version `1`; an edit or resolve that raises this item clears `from`. The source's owner box is the one the writer saw, not necessarily its current box. |
+| `value` | The fields for `name.domain` below. |
+
+Each replace note is `{owner, item_id, version, handover?}`. It targets the
+exact version the writer saw; `owner` is the box it saw and matching uses
+`item_id`, not the current box. `handover` is `true` for a hand-over note and
+omitted for an ordinary note. It remains meaningful even when the item made
+during hand-over has been dropped or when the hand-over made only a note. The
+list carries only the writer's own items. Omission from the owner's latest
+valid list deletes the omitted item; no vault publishes or raises another
+owner's item. A note or local deletion memory can suppress a retained item
+without changing the original owner's list.
+
+`for_you` contains **only feedback about the recipient**. All five members
+are required; the last four are arrays, empty when there is nothing to report.
+
+| Member | Shape and meaning |
+|---|---|
+| `floor` | Highest generation of the recipient's list this writer applied, using the generation encoding above or `"0"` if none. |
+| `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds. |
+| `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. |
+| `notes_done` | The recipient's replace notes, each in the note shape above, whose target is in this writer's deletion memory at or above the note's version. |
+| `regressed` | `[{item_id, version, kind}]`: items that caused this writer to reject the recipient's latest list as `history_regressed`. `kind: "held"` reports the version this writer holds; `kind: "deleted"` reports the version at which the recipient had omitted the id. |
+
+An id in feedback may be unknown to a restored recipient. Only current,
+listed, key-verified peers whose lists verify can supply acknowledgements or
+restore signals. Feedback never imports an item value, adds a replace note,
+or supplies a fact about a third vault. A change to `floor` alone rides on a
+later write and does not trigger a write.
+
+A writer drops a note only after every recipient's latest list acknowledges
+it and the latest applied list from the target's owner omits the item or
+shows it above the named version. Notes targeting a removed owner's items
+are never dropped.
+
+Before applying, the reader validates the **whole** list, including its values
+and eligibility, unique ids and well-formed unique notes, and the scope of
+`for_you`. It rejects an item bound to a different fingerprint. A version
+regression, a different value at the same version, or the return of an id the
+writer previously omitted is `history_regressed`. No rejection moves the floor,
+changes a row, or applies a valid prefix of the list. A valid list commits with
+its floor, deletion memory, and any hand-over together.
+
+Synthetic list plaintext, for generation `"42"`, from box `1111…1111` to
+`2222…2222`. The writer carries a hand-over item and its source note; the
+feedback is about the recipient, not a second list of values.
+
+```json
+{
+  "kind": "list",
+  "generation": "42",
+  "abandon_id": "ffffffffffffffffffffffffffffffff",
+  "items": [
+    {
+      "item_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "owner": "11111111111111111111111111111111",
+      "name": {"domain":"credential","id":"opaque:example"},
+      "version": 1,
+      "created_at_ms": 1700000000000,
+      "from": {"owner":"22222222222222222222222222222222","item_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":2},
+      "value": {"kind":"opaque","payload":"ZXhhbXBsZQ==","provider_ids":[]}
+    }
+  ],
+  "notes": [
+    {"owner":"22222222222222222222222222222222","item_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":2,"handover":true}
+  ],
+  "for_you": {
+    "floor": "7",
+    "held": [{"item_id":"cccccccccccccccccccccccccccccccc","version":3}],
+    "deleted": [{"item_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":2}],
+    "notes_done": [{"owner":"33333333333333333333333333333333","item_id":"dddddddddddddddddddddddddddddddd","version":1}],
+    "regressed": [
+      {"item_id":"cccccccccccccccccccccccccccccccc","version":3,"kind":"held"},
+      {"item_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":2,"kind":"deleted"}
+    ]
+  }
+}
+```
+
+#### Synced values and local fields
+
+`secret` values are `{kind, scope, material}`. `kind` is `agent_api_key` or
+`site_login`. `scope` is the canonical object emitted by
+[`SecretScope::use_fields`](../crates/claustrum-model/src/agent_secret_validation.rs#L215-L251):
+
+| `kind` | `scope` |
+|---|---|
+| `agent_api_key` | `{host, path_prefix, location}` or `{rules: [{host, path_prefix}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix)`. |
+| `site_login` | `{origin}` or `{origins: [...]}`, sorted by origin in the array form. |
+
+`material` is base64 of the framed plaintext in [§ 15, Binary byte layouts](#binary-byte-layouts):
+the plaintext tag and either the key bytes or the username, password and
+optional `otpauth` URI. Scope and material must pass the local create
+validation. No `local_program` secret is eligible. A removal or a change to
+kind, scope or material deletes the old row and its incarnation's grants and
+pending requests. A changed value is installed with a new incarnation. Switching
+the backing item without changing the value keeps the existing row, grants and
+pending requests.
+
+`credential` values have the following shape:
+
+| Member | Meaning |
+|---|---|
+| `kind` | One of `api_key`, `cookie`, `dsn`, `opaque`, `token_key`. |
+| `payload` | The exact stored payload bytes, base64-encoded. In particular a `token_key` carries the stored fields, not a minted token. |
+| `expires_at_ms?` | Stored expiration time in Unix milliseconds, when set. |
+| `resource?` | Stored resource string, when set. |
+| `label?` | Stored operator label, when set; not observed identity. |
+| `categories?` | Sorted, distinct category names. When absent, the reader applies its own [default categories for a local create](../crates/credentials-core/src/store_registered_providers.rs#L200-L216) of that credential; `[]` explicitly means no categories, not defaults. |
+| `provider_ids` | Sorted, distinct stored routing provider ids, present as `[]` when there are none. |
+| `gateway?` | Stored `{base_url, auth: {header, scheme}, headers: [{name, value}]}` when configured, with normalized settings and headers sorted by name. `base_url` is only inside `gateway`. The existing remote-read and transfer rules for gateways are unchanged. |
+
+No OAuth, signing or KEM credential is eligible. Writers omit the
+ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
+`operator_sign` and `agent_ssh`. A non-default value for any of these fields
+rejects the list (the first two and `agent_ssh` default to absent, the two
+flags to `false`). Received credential values pass the same field validation
+as local creates. A removal or kind change deletes the old row through the
+[local removal path](../crates/credentials-core/src/store_credentials.rs#L2207),
+including removal of its handles and token-end projection. A same-kind
+credential replacement is in place and updates the token-end projection in the
+same transaction.
+
+Local-only fields include row incarnation, `record_version`, `source`,
+`created_by`, `identity`, `detected_plan` and
+`detected_plan_tier_observed_at_ms`. They are not item value members. A row
+created by sync uses source `sync` and creator `sync:<owner machine id>` where
+applicable, with no observations. Replacement keeps the row's source and
+creator. It keeps observed fields only if the credential payload is unchanged.
+Thus a sync-created cookie cannot be replaced by a local deposit
+(`DepositCookieNotPermitted`), but an existing locally deposited cookie remains
+replaceable by its original creator after a sync update. A local observation
+alone does not publish an item. Grants, pending requests, settings, receipts
+and vault keys never sync. Owned item values, retained lists and duplicate
+candidate values are sealed at rest under the vault master key. Sync never
+exposes values in listings or diagnostics.
+
+#### Listing duplicates and resolving a candidate
+
+For one name, the equality projection is kind, scope and material for a
+secret, or kind and payload for a credential. One group does not make a
+duplicate. When more than one group is live, the vault serves the earliest
+item (least `created_at_ms`, then least `item_id`). An existing authorized
+inventory row for the name may add `sync_conflict: {candidates: [...]}`; the
+member is omitted when there is no duplicate. Readers also accept listings
+from vaults that do not send this member. There is no new inventory or visibility
+grant. Each candidate carries `item_id`, `owner` and `created_at_ms`.
+Exactly one, the item being served, also carries `in_use: true`; other
+candidates omit `in_use`. List every live candidate, including the one being
+served. Candidate values, versions, and value digests are never listed.
+
+For example, the following is the optional member on an inventory row, not a
+standalone listing response:
+
+```json
+{
+  "sync_conflict": {
+    "candidates": [
+      {"item_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","owner":"11111111111111111111111111111111","created_at_ms":1700000000000,"in_use":true},
+      {"item_id":"cccccccccccccccccccccccccccccccc","owner":"22222222222222222222222222222222","created_at_ms":1700000001000}
+    ]
+  }
+}
+```
+
+`sync.resolve` is a mutation on the existing trusted desktop operator carrier
+(see [§ 20](#20-operatorop--desktop-vault-operations)). It accepts exactly
+`{id, keep}`: `id` is `secret:<name>` or `credential:<id>` and `keep` is the
+candidate's `item_id`. Success is `Response.result: {"status":"resolved"}`.
+The vault checks that the id is still a live candidate of that name in the
+write transaction. Resolving is an edit with the kept value: raise the kept
+item if owned, or create an owned item if not. When a version cannot rise, or
+the kept item existed before the current recovery mode (from startup or bucket
+reset until the startup check finishes), retire the owned id and create a new
+one instead. Retire the other owned items and write exact-version notes for all
+peer-owned live items of the name, including the kept item if it was owned by a
+peer. The resolve never writes an item owned by someone else.
+
+| Refusal | Where | When |
+|---|---|---|
+| `operator_carrier_required` | Classless route `Error` (§ 20) | The route lacks the required trusted operator carrier, before parameters or candidates are inspected. |
+| `invalid_params` | Classless route `Error` (§ 1a) | The request is malformed, including an invalid selector or a `keep` that is not 32 lowercase hex digits. |
+| `not_found` / `permanent` | `Response.result.error` | No such live candidate of that name; stale and wrong-name picks are indistinguishable and write nothing. |
+
+The local operator command `ck auth sync resolve --id <selector> --keep <item_id>`
+uses the same validation, transaction, and usual CLI exit codes for permanent
+refusals.
+
+Example request parameters and complete success response body:
+
+```json
+{"id":"credential:opaque:example","keep":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+```
+
+```json
+{"result":{"status":"resolved"}}
+```
+
 ## 15. Agent secrets
 
 An agent can use a password or API key without the model ever seeing it, and a scheduled

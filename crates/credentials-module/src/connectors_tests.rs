@@ -1317,6 +1317,8 @@ mod connectors_contract {
                 | "gateway.create"
                 | "apikey.create"
                 | "key.create"
+                // Desktop picks a same-name key version on the trusted operator carrier.
+                | "sync.resolve"
                 | "operator.request"
                 | "operator.request_status"
                 // Read on the same routes as `connectors.list`: names and states only, no grant.

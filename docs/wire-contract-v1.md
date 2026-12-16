@@ -8404,16 +8404,25 @@ For verification, startup, a key change and a retry, the vault calls
 first supplies `devices` rows identified by `class`, `fingerprint` and
 `pairing_id`; approval-key rows carry `approval_key_fingerprint`,
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
-`vouched_by`. Only a `phone` row with approval metadata may also carry
-`approval_public_key_b64url`, the Connected Devices consent key as strict
-unpadded base64url of a 65-byte, uncompressed, on-curve SEC1 P-256 point.
-When present, the vault uses those bytes only if their SHA-256 matches
-`approval_key_fingerprint` and never consults the vault registration for that row.
+`vouched_by`. The vault accepts paired-devices v6 (and older replies).
+A `phone` row with approval metadata may carry `approval_public_key_b64url`,
+the Connected Devices consent key as strict unpadded base64url of a 65-byte,
+uncompressed, on-curve SEC1 P-256 point. If `approval_key_form` is present on
+a phone row, it must be `p256_sec1` and accompany those bytes. The vault uses
+the consent key only if its SHA-256 matches `approval_key_fingerprint` and
+never consults the vault registration for that row.
 For `phone` rows without the member and for `app` rows, the vault still requires
 a vault-registered approval key with a matching fingerprint.
 The local desktop appears as a separate optional `self_app`, with an approval
-fingerprint, source `self`, `fleet_records: true` and a `fleet_since_ms`. The
-second supplies `peers`; computer rows with a `machine_id` can announce a
+fingerprint, source `self`, `fleet_records: true` and a `fleet_since_ms`.
+An `app` or `self_app` may include both `approval_key_form` and
+`approval_public_key_b64url`, or omit both. The bytes use strict unpadded
+base64url; the form is `p256_sec1` (as for phones) or `rsa2048_spki` (294-byte
+canonical RSA-2048 SPKI, exponent 65537). A malformed key refuses the whole
+reply. The vault validates desktop keys from this reply but does not use them
+for fleet verification.
+
+`peer_keys_read` supplies `peers`; computer rows with a `machine_id` can announce a
 single current `fleet_record_ed25519` entry in `key_record.keys`, with `pub`
 (32 bytes in lowercase hex) and `version` (decimal string). The vault can use
 previously observed versions only for computers still listed. A restore clears

@@ -1014,6 +1014,7 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
     let local_snapshot = &named(&paired, "local_approval_key_read")["reply"];
     let local_row = keybook::decode_devices(local_snapshot)
         .unwrap()
+        .fleet_snapshot
         .self_app
         .unwrap();
     assert_eq!(
@@ -1023,6 +1024,7 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
     assert_eq!(local_row.fleet_since_ms, 10);
     assert!(keybook::decode_devices(local_snapshot)
         .unwrap()
+        .fleet_snapshot
         .devices
         .is_empty());
     assert!(read(local_snapshot, &peers, 120).is_some());
@@ -1140,6 +1142,12 @@ fn fleet_guard_replays_callosum_paired_devices_v5() {
 }
 
 fn v5_devices(name: &str, body: &Value) -> DeviceSnapshot {
+    let decoded = paired_devices(name, body);
+    assert!(decoded.desktop_approvals.is_empty(), "{name}");
+    decoded.fleet_snapshot
+}
+
+fn paired_devices(name: &str, body: &Value) -> keybook::DecodedDevices {
     keybook::decode_devices(body).unwrap_or_else(|| panic!("{name}: fleet snapshot rejected"))
 }
 
@@ -1299,6 +1307,275 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
     assert_eq!(book.len(), 2, "{name}: remove");
     assert_eq!(book[first].removed_after, Some(210), "{name}: remove");
     assert_eq!(book[second].removed_after, Some(220), "{name}: remove");
+}
+
+fn paired_devices_v6() -> Value {
+    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v6/cases.json");
+    assert_eq!(
+        fingerprint(bytes),
+        "cea4110cb2c1fc5c81e85a939787877aff40e785c32b2004d1ecd22c3e0affbc"
+    );
+    let paired: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(paired["version"], 6);
+    paired
+}
+
+#[test]
+fn fleet_guard_replays_callosum_paired_devices_v6() {
+    use keybook::ApprovalKeyForm::{P256Sec1, Rsa2048Spki};
+
+    let paired = paired_devices_v6();
+    let cases = paired["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 25);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let body = &case["reply"];
+        match name {
+            "empty" | "all_classes" | "tombstones" => v6_no_remote_key(name, body, None),
+            "occipital_caller"
+            | "wrong_caller"
+            | "watch_wrong_caller"
+            | "watch_occipital"
+            | "watch_missing_caller" => v5_refusal(case, "fed_not_authorized"),
+            "nonempty_params"
+            | "missing_params"
+            | "watch_nonempty_params"
+            | "watch_missing_params"
+            | "watch_bad_params_before_caller" => {
+                v5_refusal(case, "fed_bad_request");
+            }
+            "watch_not_ready" => v5_refusal(case, "fed_not_ready"),
+            "watch_initial" | "watch_tombstones" => {
+                let [notice] = v5_notices(case) else {
+                    panic!("{name}: expected one notice");
+                };
+                let (devices, tombstones) = if name == "watch_initial" {
+                    (4, 0)
+                } else {
+                    (2, 3)
+                };
+                v5_sharing_notice(name, notice, devices, tombstones);
+                v6_no_remote_key(name, notice, None);
+            }
+            "ckbus_read" | "ckbus_watch" => {
+                assert_eq!(case["caller"], "reserved:ckbus");
+                let projection = if name == "ckbus_read" {
+                    body
+                } else {
+                    let [notice] = v5_notices(case) else {
+                        panic!("{name}: expected one notice");
+                    };
+                    notice
+                };
+                // The bus projection omits pairing ids; it is not a vault snapshot.
+                assert!(keybook::decode_devices(projection).is_none(), "{name}");
+            }
+            "local_approval_key_read" => v6_no_remote_key(name, body, Some(10)),
+            "local_approval_key_ckbus_watch" => {
+                let [notice] = v5_notices(case) else {
+                    panic!("{name}: expected one notice");
+                };
+                v5_sharing_notice(name, notice, 0, 0);
+                v6_no_remote_key(name, notice, Some(10));
+            }
+            "local_approval_key_watch" => {
+                let notices = v5_notices(case);
+                let expected = [None, Some(10), Some(20), None];
+                assert_eq!(notices.len(), expected.len(), "{name}");
+                for (notice, since) in notices.iter().zip(expected) {
+                    v5_sharing_notice(name, notice, 0, 0);
+                    v6_no_remote_key(name, notice, since);
+                }
+            }
+            "paired_desktop_approval_key" => {
+                v6_no_remote_key(name, &json!({"devices":[case["device_before"]]}), None);
+                for (stage, since) in [
+                    ("device_after", Some(100)),
+                    ("device_after_permission_removed", None),
+                ] {
+                    let reply = json!({"devices":[case[stage]]});
+                    v6_desktop_observation(stage, &reply, Rsa2048Spki, since);
+                }
+            }
+            "phone_approval_key_read" => {
+                let snapshot = v5_devices(name, body);
+                v5_phone_observation(name, body, &snapshot, 100);
+            }
+            "phone_approval_key_watch" | "paired_desktop_approval_key_watch" => {
+                let [initial, register, replace, remove] = v5_notices(case) else {
+                    panic!("{name}: expected four notices");
+                };
+                for notice in [initial, register, replace, remove] {
+                    v5_sharing_notice(name, notice, 2, 0);
+                }
+                v6_no_remote_key(name, initial, None);
+                v6_no_remote_key(name, remove, None);
+                if name == "phone_approval_key_watch" {
+                    for (notice, since) in [(register, 100), (replace, 200)] {
+                        let snapshot = v5_devices(name, notice);
+                        v5_phone_observation(name, notice, &snapshot, since);
+                    }
+                } else {
+                    v6_desktop_observation(name, register, P256Sec1, Some(100));
+                    v6_desktop_observation(name, replace, Rsa2048Spki, Some(200));
+                }
+            }
+            _ => panic!("no replay expectations for {name}"),
+        }
+    }
+}
+
+fn v6_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
+    let snapshot = v5_devices(name, body);
+    assert!(snapshot.devices.is_empty(), "{name}");
+    assert_eq!(
+        snapshot.self_app.as_ref().map(|app| app.fleet_since_ms),
+        since,
+        "{name}"
+    );
+    if let Some(app) = snapshot.self_app {
+        assert_eq!(
+            app.approval_key_fingerprint, body["self_app"]["approval_key_fingerprint"],
+            "{name}"
+        );
+    }
+}
+
+fn v6_desktop_observation(
+    name: &str,
+    body: &Value,
+    form: keybook::ApprovalKeyForm,
+    since: Option<u64>,
+) {
+    let decoded = paired_devices(name, body);
+    let [app] = decoded.desktop_approvals.as_slice() else {
+        panic!("{name}: expected one paired desktop approval");
+    };
+    let row = &body["devices"][0];
+    assert_eq!(app.device_fingerprint, row["fingerprint"], "{name}");
+    assert_eq!(app.pairing_id, row["pairing_id"], "{name}");
+    assert_eq!(
+        app.approval_key_fingerprint, row["approval_key_fingerprint"],
+        "{name}"
+    );
+    assert_eq!(app.form, form, "{name}");
+    assert_eq!(
+        app.public_key,
+        URL_SAFE_NO_PAD
+            .decode(row["approval_public_key_b64url"].as_str().unwrap())
+            .unwrap(),
+        "{name}"
+    );
+    assert_eq!(app.fleet_records, since.is_some(), "{name}");
+    assert_eq!(app.fleet_since_ms, since, "{name}");
+    assert!(decoded.fleet_snapshot.self_app.is_none(), "{name}");
+    if let Some(since) = since {
+        let [counting] = decoded.fleet_snapshot.devices.as_slice() else {
+            panic!("{name}: expected a fleet observation");
+        };
+        assert_eq!(
+            counting.approval_key_fingerprint, app.approval_key_fingerprint,
+            "{name}"
+        );
+        assert_eq!(counting.fleet_since_ms, since, "{name}");
+        assert!(
+            counting.approval_public_key.is_none(),
+            "{name}: desktop key in phone path"
+        );
+    } else {
+        assert!(decoded.fleet_snapshot.devices.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn fleet_guard_keybook_rejects_one_byte_short_v6_desktop_key() {
+    let paired = paired_devices_v6();
+    let case = named(&paired, "paired_desktop_approval_key");
+    for stage in ["device_after", "device_after_permission_removed"] {
+        let mut row = case[stage].clone();
+        paired_devices(stage, &json!({"devices":[row]}));
+        let mut key = URL_SAFE_NO_PAD
+            .decode(row["approval_public_key_b64url"].as_str().unwrap())
+            .unwrap();
+        key.pop().unwrap();
+        row["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(key));
+        assert!(
+            keybook::decode_devices(&json!({"devices":[row]})).is_none(),
+            "{stage}: one-byte-short desktop key was accepted"
+        );
+    }
+}
+
+#[test]
+fn fleet_guard_keybook_rejects_non_p256_v6_phone_form() {
+    let paired = paired_devices_v6();
+    let body = &named(&paired, "phone_approval_key_read")["reply"];
+    paired_devices("valid v6 phone", body);
+    let mut wrong_form = body.clone();
+    wrong_form["devices"][0]["approval_key_form"] = json!("rsa2048_spki");
+    assert!(
+        keybook::decode_devices(&wrong_form).is_none(),
+        "phone with valid P-256 bytes but RSA form was accepted"
+    );
+    let mut missing_bytes = body.clone();
+    missing_bytes["devices"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval_public_key_b64url")
+        .unwrap();
+    assert!(keybook::decode_devices(&missing_bytes).is_none());
+}
+
+#[test]
+fn fleet_guard_keybook_rejects_invalid_v6_desktop_projections() {
+    let paired = paired_devices_v6();
+    let read = named(&paired, "paired_desktop_approval_key");
+    let watch = named(&paired, "paired_desktop_approval_key_watch");
+    let local = named(&paired, "local_approval_key_read");
+    for (row, wrong_form, local) in [
+        (&read["device_after"], "p256_sec1", false),
+        (&v5_notices(watch)[1]["devices"][0], "rsa2048_spki", false),
+        (&local["reply"]["self_app"], "p256_sec1", true),
+    ] {
+        let wrap = |row: &Value| {
+            if local {
+                json!({"devices":[], "self_app":row})
+            } else {
+                json!({"devices":[row]})
+            }
+        };
+        paired_devices("valid v6 desktop", &wrap(row));
+        for field in ["approval_key_form", "approval_public_key_b64url"] {
+            let mut absent = row.clone();
+            absent.as_object_mut().unwrap().remove(field).unwrap();
+            assert!(
+                keybook::decode_devices(&wrap(&absent)).is_none(),
+                "missing {field}"
+            );
+        }
+        for form in [json!(wrong_form), json!("unknown_form"), Value::Null] {
+            let mut invalid = row.clone();
+            invalid["approval_key_form"] = form.clone();
+            assert!(
+                keybook::decode_devices(&wrap(&invalid)).is_none(),
+                "wrong form {form}"
+            );
+        }
+        let encoded = row["approval_public_key_b64url"].as_str().unwrap();
+        let mut invalid = row.clone();
+        invalid["approval_public_key_b64url"] = json!(format!("{encoded}="));
+        assert!(
+            keybook::decode_devices(&wrap(&invalid)).is_none(),
+            "padded base64"
+        );
+        let mut corrupt = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        corrupt[0] = 0;
+        invalid["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(corrupt));
+        assert!(
+            keybook::decode_devices(&wrap(&invalid)).is_none(),
+            "invalid key at the right length"
+        );
+    }
 }
 
 #[test]

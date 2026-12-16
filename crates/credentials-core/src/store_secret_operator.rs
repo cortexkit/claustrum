@@ -545,8 +545,7 @@ pub fn list_agent_secret_grants_read_only(
 
 /// One agent secret as the read-only listing renders it.
 ///
-/// Deliberately holds no material, no digest of it and no requested target path: every
-/// field is a scope column or an id that is already plaintext in the store file.
+/// Deliberately holds no material, no digest of it and no requested target path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorSecretRow {
     pub name: String,
@@ -563,6 +562,7 @@ pub struct OperatorSecretRow {
     pub grants: Vec<OperatorGrantRow>,
     /// Flow holders are separate because they have no agent scope or coverage.
     pub flow_grants: Vec<OperatorFlowGrantRow>,
+    pub sync_conflict: Option<SyncConflict>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -620,7 +620,7 @@ pub struct OperatorPhoneRow {
     pub observed_pairing_id: Option<String>,
 }
 
-/// Everything `ck auth secret list` prints, read without a lease or the master key.
+/// Everything `ck auth secret list` prints, read without a writer lease.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OperatorSecretListing {
     pub secrets: Vec<OperatorSecretRow>,
@@ -639,12 +639,21 @@ pub struct OperatorSecretListing {
 pub fn list_agent_secrets_read_only(
     store_path: &std::path::Path,
 ) -> Result<Option<OperatorSecretListing>, StoreOpError> {
+    agent_secret_inventory_read_only(store_path, None)
+}
+
+/// With the key, include sync conflicts from the same snapshot as the secret rows.
+pub fn agent_secret_inventory_read_only(
+    store_path: &std::path::Path,
+    key: Option<&MasterKey>,
+) -> Result<Option<OperatorSecretListing>, StoreOpError> {
     let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let conn = rusqlite::Connection::open_with_flags(
         store_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(map)?;
+    let conn = conn.unchecked_transaction().map_err(map)?;
     let schema_version = read_schema_version(&conn).map_err(map)?;
     if schema_version < AGENT_SECRET_SCHEMA_VERSION {
         return Ok(None);
@@ -670,6 +679,7 @@ pub fn list_agent_secrets_read_only(
                 scope_json: r.get(8)?,
                 grants: Vec::new(),
                 flow_grants: Vec::new(),
+                sync_conflict: None,
             })
         })
         .map_err(map)?
@@ -704,7 +714,14 @@ pub fn list_agent_secrets_read_only(
             local_use: raw.as_deref().map(phone::listing_local_use).transpose()?,
         })
     };
+    let mut conflicts = match key {
+        Some(key) => {
+            sync::conflicts_from_snapshot(&conn, key, sync::ConflictDomain::Secret).map_err(map)?
+        }
+        None => Default::default(),
+    };
     for secret in &mut secrets {
+        secret.sync_conflict = conflicts.remove(&secret.name);
         secret.grants = conn
             .prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,{asking_member},{local_use} FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id"))
             .map_err(map)?

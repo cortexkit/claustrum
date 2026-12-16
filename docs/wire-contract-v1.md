@@ -3566,6 +3566,13 @@ Exactly one, the item being served, also carries `in_use: true`; other
 candidates omit `in_use`. List every live candidate, including the one being
 served. Candidate values, versions, and value digests are never listed.
 
+The member appears on `result.secrets[]` for the [trusted desktop
+`secret.list`](#secretlist), on `result.rows[]` for [`connectors.list`](#16-vault-connectors-connectorslist-connectorswatch),
+and on `result.credentials[]` for authenticated `admin.status` (including
+[`operator.op`](#20-operatorop--desktop-vault-operations)). `ck auth list --json`
+passes it through on `credentials[]`. The human `ck auth list` and `ck auth secret list`
+print the candidates under the existing row. See the [desktop exchanges](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1/).
+
 For example, the following is the optional member on an inventory row, not a
 standalone listing response:
 
@@ -5808,7 +5815,10 @@ changes the version. The projected `fusiform_provider_id` is part of the canonic
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
 changes the version. Changes to `resource` or `token_ends_at_ms`, including
-appearance or omission, also change the version. Notices may be
+appearance or omission, also change the version. Adding, changing, or resolving
+a [sync conflict](#listing-duplicates-and-resolving-a-candidate) changes the
+version as well. `auth.watch_scoped` hashes its separate scoped inventory and key
+versions; it does not track the conflict member. Notices may be
 dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.

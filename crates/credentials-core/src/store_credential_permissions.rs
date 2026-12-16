@@ -92,6 +92,8 @@ impl EncryptedStore {
         let permissions = PermissionIndex::new(visible_grants_for_runtime(conn, &runtime)?);
         let mut local = Vec::new();
         let schema_version = read_schema_version(conn)?;
+        let mut conflicts =
+            sync::conflicts_from_snapshot(conn, &self.key, sync::ConflictDomain::Credential)?;
         let token_end = metadata::token_ends_at_column(schema_version);
         let provider_ids = metadata::provider_ids_column(schema_version);
         let install_pending = github_app_store::install_pending_column(schema_version);
@@ -154,6 +156,7 @@ impl EncryptedStore {
                 None
             };
             local.push(ConnectorRow {
+                sync_conflict: conflicts.remove(&id),
                 permissions: permissions.ids_for(&id, &categories),
                 auth_reason: if state == RecordState::Active {
                     None
@@ -182,6 +185,7 @@ impl EncryptedStore {
             let id = &entry.record.credential_id;
             if !runtime.contains(id) {
                 remote.push(ConnectorRow {
+                    sync_conflict: None,
                     permissions: permissions.ids_for(id, &entry.categories),
                     auth_reason: connector_auth_reason(conn, id)?,
                     condition: conditions::remote_condition_conn(

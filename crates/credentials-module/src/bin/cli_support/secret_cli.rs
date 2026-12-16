@@ -13,7 +13,10 @@
 //! process on the machine and lands in shell history, and this command's whole purpose is
 //! to place a credential the operator does not want to leak. A refusal names the path and
 //! the rule that failed, never a byte of what was read.
-use crate::{commit_admin, optional, required, store_path, CliError, GlobalArgs};
+use crate::{
+    commit_admin, optional, required, resolve_store_key, status_cli, store_path, CliError,
+    GlobalArgs,
+};
 use base64::Engine;
 use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V2};
 use credentials_core::agent_secret::{self, ValidationError};
@@ -813,7 +816,16 @@ fn secret_name(args: &[String]) -> Result<String, CliError> {
 }
 
 fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
-    let Some(listing) = read_listing(global)? else {
+    let db = listing_path(global)?;
+    let key = match resolve_store_key(global) {
+        Ok(key) => Some(key),
+        Err(CliError::MasterKey(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let Some(listing) =
+        credentials_core::store::agent_secret_inventory_read_only(&db, key.as_ref())
+            .map_err(CliError::Store)?
+    else {
         println!("{NO_TABLES}");
         return Ok(());
     };
@@ -882,6 +894,9 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             Err(_) => "scope=unreadable".into(),
         };
         println!("{} {} {} {scope}", secret.name, secret.kind, secret.state);
+        if let Some(conflict) = &secret.sync_conflict {
+            status_cli::print_sync_conflict("secret", &secret.name, conflict);
+        }
         for grant in &secret.grants {
             print_list_grant(grant, &stamp);
         }
@@ -920,6 +935,9 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             "phone {} pairing {} {state}",
             phone.fingerprint, phone.pairing_id
         );
+    }
+    if key.is_none() {
+        println!("{}", status_cli::SYNC_CONFLICTS_NEED_KEY);
     }
     Ok(())
 }
@@ -1041,6 +1059,11 @@ fn print_grant(grant: &credentials_core::store::OperatorGrantRow, subject: &str)
 fn read_listing(
     global: &GlobalArgs,
 ) -> Result<Option<credentials_core::store::OperatorSecretListing>, CliError> {
+    credentials_core::store::list_agent_secrets_read_only(&listing_path(global)?)
+        .map_err(CliError::Store)
+}
+
+fn listing_path(global: &GlobalArgs) -> Result<std::path::PathBuf, CliError> {
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -1048,7 +1071,7 @@ fn read_listing(
             global.data_dir.display()
         )));
     }
-    credentials_core::store::list_agent_secrets_read_only(&db).map_err(CliError::Store)
+    Ok(db)
 }
 
 fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {

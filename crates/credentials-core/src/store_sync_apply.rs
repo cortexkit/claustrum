@@ -42,7 +42,7 @@ impl SyncRejection {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Domain {
+pub(in crate::store) enum Domain {
     Credential,
     Secret,
 }

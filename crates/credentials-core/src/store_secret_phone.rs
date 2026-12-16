@@ -441,7 +441,19 @@ impl EncryptedStore {
             {
                 return Ok(refusal);
             }
-            self.secret_list_tx(tx, clock()).map(Ok)
+            let mut reply = self.secret_list_tx(tx, clock())?;
+            let mut conflicts =
+                sync::conflicts_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
+            for row in reply["secrets"]
+                .as_array_mut()
+                .expect("desktop secret rows")
+            {
+                if let Some(conflict) = row["name"].as_str().and_then(|name| conflicts.remove(name))
+                {
+                    row["sync_conflict"] = json!(conflict);
+                }
+            }
+            Ok(Ok(reply))
         })
         .map_err(|_| SecretError::StoreError)?
     }

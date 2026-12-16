@@ -158,8 +158,9 @@ pub use grants::{list_read_grants_read_only, list_read_grants_read_only_with_sch
 pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
-    detected_plans_read_only, list_meta_read_only, list_meta_read_only_with_schema,
-    listed_auth_read_only, restore_resurrection_read_only, ListedAuth,
+    credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
+    list_meta_read_only_with_schema, listed_auth_read_only, restore_resurrection_read_only,
+    ListedAuth,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
@@ -2040,8 +2041,9 @@ pub use registered_providers::{
 
 /// Operator writes for agent secrets and the lease-free `ck auth secret` listing.
 pub use store_agent_secrets::{
-    list_agent_secret_grants_read_only, list_agent_secrets_read_only, OperatorFlowGrantRow,
-    OperatorGrantRow, OperatorPhoneRow, OperatorSecretListing, OperatorSecretRow,
+    agent_secret_inventory_read_only, list_agent_secret_grants_read_only,
+    list_agent_secrets_read_only, OperatorFlowGrantRow, OperatorGrantRow, OperatorPhoneRow,
+    OperatorSecretListing, OperatorSecretRow,
 };
 
 /// Where agent secrets live: the `secrets.home_member` setting and the role it resolves to.

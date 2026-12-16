@@ -737,18 +737,35 @@ pub(super) fn list_meta_from_conn(
 pub fn list_meta_read_only_with_schema(
     store_path: &std::path::Path,
 ) -> Result<(Vec<(String, RecordMeta)>, u32), StoreOpError> {
+    let (inventory, schema) = credential_inventory_read_only(store_path, None)?;
+    Ok((inventory.rows, schema))
+}
+
+/// Local credential rows plus any conflict metadata read from their snapshot.
+pub struct CredentialInventoryMetadata {
+    pub rows: Vec<(String, RecordMeta)>,
+    pub conflicts: std::collections::BTreeMap<String, SyncConflict>,
+}
+
+/// Read inventory without taking a writer lease or migrating the store. A key is
+/// needed to distinguish different values from equal copies of the same item.
+pub fn credential_inventory_read_only(
+    store_path: &std::path::Path,
+    key: Option<&MasterKey>,
+) -> Result<(CredentialInventoryMetadata, u32), StoreOpError> {
     let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let conn = rusqlite::Connection::open_with_flags(
         store_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(map)?;
-    let schema_version = read_schema_version(&conn).map_err(map)?;
+    let tx = conn.unchecked_transaction().map_err(map)?;
+    let schema_version = read_schema_version(&tx).map_err(map)?;
     #[cfg(all(windows, debug_assertions, feature = "test-support"))]
     crate::test_support::windows_runtime_pause("reader")
         .map_err(|e| StoreOpError::from(StoreError::Io(e)))?;
-    list_meta_from_conn(&conn, schema_version)
-        .map(|rows| (rows, schema_version))
+    credential_inventory_from_snapshot(&tx, schema_version, key)
+        .map(|inventory| (inventory, schema_version))
         .map_err(map)
         .map_err(|error| match error {
             StoreOpError::Store(message) if message.contains("no such table: credentials") => {
@@ -756,6 +773,19 @@ pub fn list_meta_read_only_with_schema(
             }
             other => other,
         })
+}
+
+fn credential_inventory_from_snapshot(
+    conn: &rusqlite::Connection,
+    schema_version: u32,
+    key: Option<&MasterKey>,
+) -> rusqlite::Result<CredentialInventoryMetadata> {
+    let rows = list_meta_from_conn(conn, schema_version)?;
+    let conflicts = match key {
+        Some(key) => sync::conflicts_from_snapshot(conn, key, sync::ConflictDomain::Credential)?,
+        None => Default::default(),
+    };
+    Ok(CredentialInventoryMetadata { rows, conflicts })
 }
 
 /// List credential metadata from a store file WITHOUT a lease or a master key.
@@ -927,5 +957,13 @@ impl EncryptedStore {
         self.store
             .with_read(|conn| list_meta_from_conn(conn, read_schema_version(conn)?))
             .map_err(StoreOpError::from)
+    }
+
+    pub(crate) fn credential_inventory_metadata(
+        &self,
+    ) -> Result<CredentialInventoryMetadata, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            credential_inventory_from_snapshot(conn, read_schema_version(conn)?, Some(&self.key))
+        })?)
     }
 }

@@ -1090,6 +1090,60 @@ fn migration_60_preserves_existing_grants_and_admits_only_exact_installation_gra
 }
 
 #[test]
+fn migration_71_preserves_grants_and_admits_only_fixed_audience_account_identity() {
+    let (_root, store) = sqlite("account-identity-grants-upgrade", 73);
+    migrate_through_for_test(&store, 72).unwrap();
+    let insert = "INSERT INTO read_grants VALUES ('reserved', 'wernicke', ?1, ?2, ?3, 1234)";
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                insert,
+                params!["audience", "cortexkit-account", "account_token"],
+            )?;
+            conn.execute(
+                insert,
+                params!["exact", "opaque:fixture", "installation_token"],
+            )?;
+            assert!(conn
+                .execute(
+                    insert,
+                    params!["audience", "cortexkit-account", "account_identity"]
+                )
+                .is_err());
+            Ok(())
+        })
+        .unwrap();
+    let before = every_table_row(&store);
+    let before_columns = columns_of(&store, "read_grants");
+
+    migrate_through_for_test(&store, 73).unwrap();
+    assert_eq!(every_table_row(&store), before);
+    assert_eq!(columns_of(&store, "read_grants"), before_columns);
+    store
+        .with_conn(|conn| {
+            for (kind, selector, operation) in [
+                ("exact", "cortexkit-account", "account_identity"),
+                ("category", "cortexkit-account", "account_identity"),
+                ("audience", "cortexkit-runners", "account_identity"),
+                ("audience", "cortexkit-account", "read"),
+            ] {
+                assert!(conn
+                    .execute(insert, params![kind, selector, operation])
+                    .is_err());
+            }
+            assert_eq!(
+                conn.execute(
+                    insert,
+                    params!["audience", "cortexkit-account", "account_identity"]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row() {
     let (_root, sqlite) = sqlite("declarations-upgrade", 227);
     migrate_through_for_test(&sqlite, 44).unwrap();
@@ -2349,6 +2403,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         ("open", GrantOperation::Open),
         ("list", GrantOperation::List),
         ("installation_token", GrantOperation::InstallationToken),
+        ("account_identity", GrantOperation::AccountIdentity),
     ] {
         assert_eq!(text.parse::<GrantOperation>(), Ok(operation));
         assert_eq!(operation.as_str(), text);
@@ -2356,7 +2411,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
     assert_eq!(
             "other".parse::<GrantOperation>(),
             Err(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
                     .to_string()
             )
         );
@@ -2393,7 +2448,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         .to_string();
     assert!(
             error.contains(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
             ),
             "{error}"
         );

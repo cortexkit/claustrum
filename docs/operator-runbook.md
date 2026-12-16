@@ -2902,9 +2902,8 @@ ids. An already accepted identical envelope still deduplicates after either key 
 
 `ck auth grant` and `revoke-grant` accept `--selector-kind audience --selector
 cortexkit-runners --operation account_token` for reserved or enrolled principals.
-`account_token` is valid only with `audience`; `audience` is valid only with
-`account_token`. Selectors are exact, never wildcard or category coverage. For the
-first consumer:
+`account_token` is valid only with `audience`. Selectors are exact, never wildcard
+or category coverage. For the runner module `ck-motor`:
 
 ```sh
 ck auth grant --principal reserved:ck-motor --selector-kind audience --selector cortexkit-runners --operation account_token
@@ -2920,6 +2919,18 @@ login`; an `account_login_required` refusal means re-run that command. Service
 operator re-login. Periodic mints are in-memory only; first uses and mint refusals
 are trimmable `auth_events`, not repeated HMAC-chain appends. Full wire and retry
 semantics are in [the account-token wire contract](wire-contract-v1.md#12-account-worker-token-credentialaccount_token).
+
+### Account identity grant for the chat gateway
+
+To let Wernicke read only the account this computer is signed into, grant:
+
+```sh
+ck auth grant --principal reserved:wernicke --selector-kind audience --selector cortexkit-account --operation account_identity
+```
+
+This grants `account.identity`, not a worker token or signing authority. It is a
+local read and uses the same enrollment as `ck account login`. `ck auth grants`
+shows `account` in REACHES. Revoke with `ck auth revoke-grant` and the same tuple.
 
 ## Desktop confirmation
 

@@ -1250,6 +1250,10 @@ mod connectors_contract {
                     Some((GrantOperation::Deposit, "category browser-session", true))
                 }
                 OP_ACCOUNT_TOKEN => Some((GrantOperation::AccountToken, "audience", true)),
+                OP_ACCOUNT_IDENTITY => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
+                    Some((GrantOperation::AccountIdentity, "audience cortexkit-account", false))
+                }
                 "credential.policy_token"
                 | "policy.request_action"
                 | "credential.installation_repositories" => {
@@ -1356,7 +1360,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 18);
+        assert_eq!(scoped.len(), 19);
     }
 
     #[tokio::test(flavor = "current_thread")]

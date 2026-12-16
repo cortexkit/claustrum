@@ -450,11 +450,12 @@ fn declaration_skips_whole_entries_before_hand_grant_validation() {
         null,
         {"category":"llm-provider","operation":"read"},
         {"category":"browser-session","operation":"deposit"},
-        {"audience":"cortexkit-account","operation":"account_token"}
+        {"audience":"cortexkit-account","operation":"account_token"},
+        {"audience":"cortexkit-account","operation":"account_identity"}
     ]));
     assert_eq!(set.grants().len(), 3);
     assert_eq!(diagnostics.whole_reason, None);
-    assert_eq!(diagnostics.skipped_count, 15);
+    assert_eq!(diagnostics.skipped_count, 16);
     assert_eq!(
         diagnostics
             .skipped
@@ -476,7 +477,8 @@ fn declaration_skips_whole_entries_before_hand_grant_validation() {
             (11, "operation"),
             (12, "tuple"),
             (13, "field"),
-            (14, "entry")
+            (14, "entry"),
+            (18, "operation"),
         ]
     );
     for audience in [

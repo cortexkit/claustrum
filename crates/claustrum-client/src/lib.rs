@@ -107,6 +107,8 @@ const CREDENTIAL_SEAL_OP: &str = "credential.seal";
 #[cfg(any(feature = "transport", test))]
 const CREDENTIAL_LIST_SCOPED_OP: &str = "credential.list_scoped";
 #[cfg(feature = "transport")]
+const ACCOUNT_IDENTITY_OP: &str = "account.identity";
+#[cfg(feature = "transport")]
 const CREDENTIAL_READ_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(feature = "transport")]
 const CREDENTIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -549,6 +551,14 @@ impl Drop for ResolvedCredential {
 }
 
 pub trait CredentialResolver: Send + Sync {
+    /// Reads the local machine's enrolled CortexKit account as a canonical ULID.
+    /// Requires an `account_identity` grant; it does not mint a token.
+    fn account_identity(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<String, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
     /// `raw_handle` is the capability stored only in module configuration. Callers
     /// must use the config's public credential name in reports and diagnostics.
     fn resolve<'a>(
@@ -695,6 +705,12 @@ impl CredentialResolver for UnavailableCredentialResolver {
 
 #[doc(hidden)]
 pub trait CredentialGetTarget: Send + Sync {
+    fn account_identity(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
     fn credential_get<'a>(
         &'a self,
         raw_handle: &'a str,
@@ -947,6 +963,17 @@ impl ClaustrumCredentialResolver {
 
 #[cfg(feature = "transport")]
 impl CredentialResolver for ClaustrumCredentialResolver {
+    fn account_identity(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<String, CredentialResolverError>> {
+        Box::pin(async move {
+            self.target
+                .account_identity()
+                .await
+                .and_then(decode_account_identity_reply)
+        })
+    }
+
     fn watch_scoped<'a>(
         &'a self,
         enrollment_token: Option<&'a str>,
@@ -1424,6 +1451,17 @@ impl LiveCredentialGetTarget {
 
 #[cfg(feature = "transport")]
 impl CredentialGetTarget for LiveCredentialGetTarget {
+    fn account_identity(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(self.unary_call(ACCOUNT_IDENTITY_OP, (), |consumer, &()| {
+            consumer.credential_request(
+                json!({"method": ACCOUNT_IDENTITY_OP, "params": {}}),
+                ACCOUNT_IDENTITY_OP,
+            )
+        }))
+    }
+
     fn credential_watch_scoped<'a>(
         &'a self,
         enrollment_token: Option<&'a str>,
@@ -2441,6 +2479,28 @@ fn reply_result(value: Value) -> Result<Value, CredentialResolverError> {
     Ok(result)
 }
 
+/// Decodes the canonical account ULID returned by `account.identity`.
+pub fn decode_account_identity_reply(value: Value) -> Result<String, CredentialResolverError> {
+    let result = reply_result(value)?;
+    result
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            value.len() == 26
+                && (b'0'..=b'7').contains(&value.as_bytes()[0])
+                && value
+                    .bytes()
+                    .all(|byte| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&byte))
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            CredentialResolverError::new(
+                CredentialErrorClass::InvalidResponse,
+                "account identity reply has no canonical account ULID",
+            )
+        })
+}
+
 fn valid_lower_hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
@@ -2749,6 +2809,85 @@ mod condition_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn account_identity_decoder_checks_the_ulid_and_preserves_refusals() {
+        use super::*;
+
+        let account = "01K00000000000000000000080";
+        assert_eq!(
+            decode_account_identity_reply(json!({"result":{"account":account}})).unwrap(),
+            account
+        );
+        for malformed in [
+            json!({}),
+            json!({"account": 42}),
+            json!({"account": "01K0"}),
+            json!({"account": account.to_ascii_lowercase()}),
+            json!({"account": format!("8{}", &account[1..])}),
+            json!({"account": format!("{}I", &account[..25])}),
+        ] {
+            assert_eq!(
+                decode_account_identity_reply(malformed).unwrap_err().class,
+                CredentialErrorClass::InvalidResponse
+            );
+        }
+        for (code, wire_class, expected) in [
+            (
+                "account_login_required",
+                "auth_required",
+                CredentialErrorClass::AuthRequired,
+            ),
+            (
+                "not_found",
+                "permanent",
+                CredentialErrorClass::CredentialAbsent,
+            ),
+            ("store_error", "transient", CredentialErrorClass::Transient),
+        ] {
+            let err = decode_account_identity_reply(
+                json!({"result":{"error":{"code":code,"class":wire_class}}}),
+            )
+            .unwrap_err();
+            assert_eq!(err.class, expected);
+            assert!(err.to_string().ends_with(code), "{err}");
+        }
+    }
+
+    #[cfg(feature = "transport")]
+    #[tokio::test]
+    async fn account_identity_resolver_sends_only_an_empty_params_object() {
+        use super::*;
+
+        const ACCOUNT: &str = "01K00000000000000000000080";
+
+        struct IdentityConsumer;
+        impl CredentialConsumerConnection for IdentityConsumer {
+            fn credential_request<'a>(
+                &'a mut self,
+                request: Value,
+                operation: &'a str,
+            ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
+                Box::pin(async move {
+                    assert_eq!(operation, "account.identity");
+                    assert_eq!(request, json!({"method":"account.identity","params":{}}));
+                    Ok(json!({"result":{"account":ACCOUNT}}))
+                })
+            }
+        }
+
+        let dials = Arc::new(AtomicUsize::new(0));
+        let target = Arc::new(LiveCredentialGetTarget::new(
+            Arc::new(DeadlineConnector {
+                dials: dials.clone(),
+            }),
+            CREDENTIAL_CALL_DEADLINE,
+        ));
+        *target.consumer.lock().await = Some(Box::new(IdentityConsumer));
+        let resolver = ClaustrumCredentialResolver::with_target(target, 0);
+        assert_eq!(resolver.account_identity().await.unwrap(), ACCOUNT);
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+    }
+
     #[cfg(feature = "transport")]
     use std::sync::atomic::{AtomicUsize, Ordering};
 

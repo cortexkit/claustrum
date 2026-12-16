@@ -1240,6 +1240,25 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE credentials ADD COLUMN google_workspace_scopes TEXT; \
                      ALTER TABLE credentials ADD COLUMN google_workspace_client_fingerprint TEXT;",
     },
+    Migration {
+        version: 73,
+        statements: "CREATE TABLE read_grants_v73 (\
+            principal_kind TEXT NOT NULL CHECK (principal_kind IN ('reserved','enrolled')), \
+            principal_id TEXT NOT NULL, \
+            selector_kind TEXT NOT NULL CHECK (selector_kind IN ('exact','category','audience')), \
+            selector TEXT NOT NULL, \
+            operation TEXT NOT NULL CHECK (operation IN ('read','sign','open','list','deposit','account_token','seal','policy_token','installation_token','account_identity')), \
+            created_at_ms INTEGER NOT NULL, \
+            CHECK ((operation IN ('account_token','account_identity')) = (selector_kind = 'audience')), \
+            CHECK (operation != 'account_identity' OR selector = 'cortexkit-account'), \
+            CHECK (operation NOT IN ('seal','policy_token','installation_token') OR selector_kind = 'exact'), \
+            PRIMARY KEY (principal_kind, principal_id, selector_kind, selector, operation)\
+         ); \
+         INSERT INTO read_grants_v73 (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms) \
+             SELECT principal_kind, principal_id, selector_kind, selector, operation, created_at_ms FROM read_grants; \
+         DROP TABLE read_grants; \
+         ALTER TABLE read_grants_v73 RENAME TO read_grants;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

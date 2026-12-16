@@ -71,6 +71,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `invalid_credential_id` | permanent | an id begins with reserved `category:` or contains `|` |
 | `invalid_principal` | permanent | a grant principal is not `reserved` or contains `|` |
 | `hub_audience_reserved` | permanent | an `account_token` grant for `cortexkit-hub` names any principal other than `reserved:ckbus`; no grant or audit row is written |
+| `account_login_required` | auth_required | this computer needs a valid local account enrollment; run `ck account login` |
 | `enrollment_name_has_grants` | permanent | enrollment approval needs explicit consent to inherit existing name-bound grants; revoke them first or pass `--keep-grants` |
 | `invalid_plan_tier` | permanent | a plan tier set with `ck auth set-plan` is outside `^[a-z][a-z0-9_]{0,31}$` |
 | `charge_basis_override_not_allowed` | permanent | the credential does not authenticate as `apikey` or `gateway` |
@@ -337,6 +338,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
 | `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by signed policy or fleet grants according to mode, `policy.request_action` limited by signed policy, and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
+| `account_identity` | [`account.identity`](#121-account-identity-accountidentity) with audience `cortexkit-account` | token issuance, signing, or any credential read |
 
 An operator can add or revoke `policy_token` with `ck auth grant` or
 `ck auth revoke-grant`, using `--selector-kind exact --selector <credential-id>` and
@@ -2528,6 +2530,36 @@ records `scoped_read_refusal` with the account-service code and status. These ar
 trimmable diagnostics, not HMAC-chain appends: periodic mints never grow the
 untrimmable audit chain. The chain still records operator grant changes.
 
+### 12.1. Account identity (`account.identity`)
+
+```json
+{"method":"account.identity","params":{}}
+{"result":{"account":"01K00000000000000000000080"}}
+```
+
+The only parameter shape is an empty object. The caller must be a supervised
+reserved module with a manual `account_identity` grant for selector kind `audience`
+and the exact selector `cortexkit-account`. Module declarations cannot request
+this grant. An `account_token` grant does not confer this read, and an
+`account_identity` grant does not confer `credential.account_token`, even for the
+same audience.
+
+The vault reads the same owner-only `machine.json` enrollment pointer and checks
+it against the highest live `signing:ck-account-machine:<n>` vault key, including
+its public key, just as when preparing to mint an account worker token. It returns
+only the account, a canonical 26-character ULID. It does not sign, mint a token,
+or contact the account service. The answer describes local enrollment, not whether
+the account service would accept a token request now.
+
+| Error code | Class | Meaning |
+|---|---|---|
+| `not_found` | `permanent` | The caller is unknown or lacks the identity grant. The vault does not check local enrollment. |
+| `account_login_required` | `auth_required` | Local enrollment is missing, unsafe, malformed, or does not match the live vault key. Run `ck account login`. |
+| `store_error` | `transient` | The vault could not read the grants or the key store. |
+
+Byte-for-byte handler samples are in
+`crates/credentials-module/tests/fixtures/account-identity-v1/`.
+
 ## 13. `credential.seal`
 
 `credential.seal` seals one message to a caller-named X25519 public key in RFC 9180
@@ -3449,12 +3481,13 @@ the label may come from a fixed table of CortexKit plugin names. Module holders
 never receive a vault label: apps get module names from the module's catalog entry.
 Neither holder includes its principal prefix. Other principal kinds are not listed.
 The `scope` is the stored operation: `read`, `list`, `sign`, `open`, `seal`,
-`deposit`, `account_token`, `policy_token`, or `installation_token`. The timestamp is
+`deposit`, `account_token`, `policy_token`, `installation_token`, or `account_identity`. The timestamp is
 the grant's creation time.
 
 The `subject_label` describes the selector without a reach count. An exact selector
-uses the credential id, and an audience selector uses
-`CortexKit account tokens for <audience>`. Category labels are:
+uses the credential id. Audience grants for `account_token` use
+`CortexKit account tokens for <audience>`; `account_identity` uses
+`This computer's CortexKit account`. Category labels are:
 
 | Category | Subject label |
 | --- | --- |

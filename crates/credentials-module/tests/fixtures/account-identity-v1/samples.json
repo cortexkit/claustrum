@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "name": "success",
+      "reply": "{\"result\":{\"account\":\"01K00000000000000000000080\"}}",
+      "request": {
+        "method": "account.identity",
+        "params": {}
+      }
+    },
+    {
+      "name": "account_login_required",
+      "reply": "{\"result\":{\"error\":{\"class\":\"auth_required\",\"code\":\"account_login_required\"}}}",
+      "request": {
+        "method": "account.identity",
+        "params": {}
+      }
+    },
+    {
+      "name": "ungranted",
+      "reply": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"not_found\"}}}",
+      "request": {
+        "method": "account.identity",
+        "params": {}
+      }
+    },
+    {
+      "name": "account_token_only",
+      "reply": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"not_found\"}}}",
+      "request": {
+        "method": "account.identity",
+        "params": {}
+      }
+    }
+  ]
+}

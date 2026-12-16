@@ -171,6 +171,24 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
     }
 }
 
+fn open_owned_value(
+    key: &MasterKey,
+    id: &str,
+    name: &ItemName,
+    version: u64,
+    blob: &[u8],
+) -> Option<SyncValue> {
+    let sync_name = name.as_name();
+    let (domain, name_id) = sync_name.parts();
+    let binding = RecordBinding {
+        credential_id: &owned_binding_id(id, domain, name_id),
+        record_version: version,
+    };
+    let plaintext = envelope::open(key, blob, &binding).ok()?;
+    let value = serde_json::from_slice(&plaintext).ok()?;
+    decode_value(name, &value)
+}
+
 /// Safe metadata for an existing authorized inventory row; never an item value.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct SyncCandidate {
@@ -253,15 +271,9 @@ fn read_live<'a>(
         };
         let blob: Vec<u8> = row.get(5)?;
         let corrupt: bool = row.get(6)?;
-        let binding = RecordBinding {
-            credential_id: &owned_binding_id(&id, &domain, &name.id),
-            record_version: version,
-        };
         let value = (!corrupt)
-            .then(|| envelope::open(key, &blob, &binding).ok())
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .and_then(|value| decode_value(&name, &value));
+            .then(|| open_owned_value(key, &id, &name, version, &blob))
+            .flatten();
         if let Some(value) = value {
             live.by_name.entry(name).or_default().push(Candidate {
                 id,
@@ -352,6 +364,42 @@ fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
 }
 
 impl EncryptedStore {
+    /// Before building an ordinary outgoing list for this recipient, require
+    /// `Ok(true)`. `Ok(false)` records `own_item_unreadable`; an error also
+    /// blocks publication. Do not gate key entries, `ended`, or empty abandon
+    /// lists on this check. A check does not clear an earlier refusal: only a
+    /// successful ordinary write to this recipient may do that.
+    ///
+    /// This is a preflight, not a snapshot for a later read. The list builder
+    /// must still fail if any owned value in its own snapshot cannot be read.
+    pub fn check_sync_owned_items_for_publish(
+        &self,
+        fingerprint: &str,
+        pairing_id: &str,
+    ) -> Result<bool, StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT item_id, domain, name, version, envelope, corrupt FROM sync_owned_items",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let name = ItemName {
+                    domain: Domain::from_db(&row.get::<_, String>(1)?)?,
+                    id: row.get(2)?,
+                };
+                let version = get_sql_uint(row, 3)?;
+                let blob: Vec<u8> = row.get(4)?;
+                let corrupt: bool = row.get(5)?;
+                if corrupt || open_owned_value(&self.key, &id, &name, version, &blob).is_none() {
+                    set_active_once(tx, fingerprint, pairing_id, "own_item_unreadable")?;
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?)
+    }
+
     /// Retire local items masked by replace notes or equal to an earlier item
     /// acknowledged by its current verified owner. The publisher supplies its
     /// current listed, key-verified streams and calls this just before building
@@ -885,18 +933,4 @@ fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> 
     } else {
         Ok(false)
     }
-}
-
-fn set_active_once(
-    tx: &Transaction<'_>,
-    fingerprint: &str,
-    pairing: &str,
-    reason: &str,
-) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active) VALUES (?1, ?2, ?3, 1, 1)
-         ON CONFLICT DO UPDATE SET count = count + 1, active = 1 WHERE active = 0",
-        params![fingerprint, pairing, reason],
-    )?;
-    Ok(())
 }

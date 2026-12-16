@@ -6,9 +6,12 @@ use super::*;
 mod apply;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
+#[path = "store_sync_rotation.rs"]
+mod rotation;
 
 pub use apply::{SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection};
 pub use live::{SyncCandidate, SyncConflict};
+pub(super) use rotation::rotate_sync_values_tx;
 
 pub(super) const MAX_ITEM_VERSION: u64 = (1 << 53) - 1;
 
@@ -149,88 +152,18 @@ pub(super) fn retire_owned_item_tx(
     Ok(())
 }
 
-pub(super) fn rotate_sync_values_tx(
+fn set_active_once(
     tx: &rusqlite::Transaction<'_>,
-    old_key: &MasterKey,
-    new_key: &MasterKey,
+    fingerprint: &str,
+    pairing: &str,
+    reason: &str,
 ) -> rusqlite::Result<()> {
-    if !sync_schema_present(tx)? {
-        return Ok(());
-    }
-    let owned = {
-        let mut stmt = tx.prepare("SELECT item_id, domain, name, version, envelope FROM sync_owned_items WHERE corrupt = 0")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                get_sql_uint::<u64>(row, 3)?,
-                row.get::<_, Vec<u8>>(4)?,
-            ))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for (item_id, domain, name, version, blob) in owned {
-        let binding = RecordBinding {
-            credential_id: &owned_binding_id(&item_id, &domain, &name),
-            record_version: version,
-        };
-        let rotated = reseal_sync_value(old_key, new_key, &binding, &blob)?;
-        tx.execute(
-            "UPDATE sync_owned_items SET envelope = COALESCE(?2, envelope), corrupt = (?2 IS NULL) WHERE item_id = ?1",
-            rusqlite::params![item_id, rotated],
-        )?;
-    }
-    let retained = {
-        let mut stmt = tx.prepare(
-            "SELECT fingerprint, pairing_id, envelope FROM sync_retained_lists WHERE corrupt = 0",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for (fingerprint, pairing_id, blob) in retained {
-        let binding = RecordBinding {
-            credential_id: &retained_binding_id(&fingerprint),
-            record_version: 1,
-        };
-        let rotated = reseal_sync_value(old_key, new_key, &binding, &blob)?;
-        tx.execute(
-            "UPDATE sync_retained_lists SET envelope = COALESCE(?3, envelope), corrupt = (?3 IS NULL)
-             WHERE fingerprint = ?1 AND pairing_id = ?2",
-            rusqlite::params![fingerprint, pairing_id, rotated],
-        )?;
-        if rotated.is_none() {
-            // These items no longer supply live candidates. Keep the row's backing
-            // reference so applying a different writer can repair the name later.
-            tx.execute(
-                "DELETE FROM sync_live_peer_refs WHERE item_id IN (
-                    SELECT item_id FROM sync_item_writers WHERE fingerprint = ?1
-                 )",
-                [&fingerprint],
-            )?;
-        }
-    }
+    tx.execute(
+        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active) VALUES (?1, ?2, ?3, 1, 1)
+         ON CONFLICT DO UPDATE SET count = count + 1, active = 1 WHERE active = 0",
+        rusqlite::params![fingerprint, pairing, reason],
+    )?;
     Ok(())
-}
-
-fn reseal_sync_value(
-    old_key: &MasterKey,
-    new_key: &MasterKey,
-    binding: &RecordBinding<'_>,
-    blob: &[u8],
-) -> rusqlite::Result<Option<Vec<u8>>> {
-    let Ok(value) = envelope::open(old_key, blob, binding) else {
-        return Ok(None);
-    };
-    envelope::seal(new_key, &value, binding)
-        .map(Some)
-        .map_err(|_| rusqlite_err("sync value re-seal failed"))
 }
 
 #[cfg(test)]

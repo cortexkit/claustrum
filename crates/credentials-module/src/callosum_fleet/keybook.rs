@@ -11,6 +11,7 @@ use credentials_core::{
     store::fleet_records::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey},
     EncryptedStore,
 };
+use ring::digest::{digest, SHA256};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -151,7 +152,10 @@ pub(super) struct DecodedDevices {
 const APPROVAL_KEY_FORM: &str = "approval_key_form";
 const APPROVAL_PUBLIC_KEY: &str = "approval_public_key_b64url";
 
-fn decode_desktop_key(row: &Value) -> Option<Option<(ApprovalKeyForm, Vec<u8>)>> {
+fn decode_desktop_key(
+    row: &Value,
+    approval_key_fingerprint: &str,
+) -> Option<Option<(ApprovalKeyForm, Vec<u8>)>> {
     let (form, encoded) = match (row.get(APPROVAL_KEY_FORM), row.get(APPROVAL_PUBLIC_KEY)) {
         (None, None) => return Some(None),
         (Some(form), Some(encoded)) => (ApprovalKeyForm::deserialize(form).ok()?, encoded),
@@ -166,6 +170,14 @@ fn decode_desktop_key(row: &Value) -> Option<Option<(ApprovalKeyForm, Vec<u8>)>>
         return None;
     }
     validate_approval_key(key).ok()?;
+    let fingerprint: String = digest(&SHA256, key)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if approval_key_fingerprint != fingerprint {
+        return None;
+    }
     Some(Some((form, key.to_vec())))
 }
 
@@ -222,7 +234,9 @@ pub(super) fn decode_devices(body: &Value) -> Option<DecodedDevices> {
                 None => None,
             }
         } else {
-            if let Some((form, public_key)) = decode_desktop_key(row)? {
+            if let Some((form, public_key)) =
+                decode_desktop_key(row, &approval.approval_key_fingerprint)?
+            {
                 desktop_approvals.push(PairedDesktopApproval {
                     device_fingerprint: fingerprint.into(),
                     pairing_id: pairing.into(),
@@ -247,12 +261,12 @@ pub(super) fn decode_devices(body: &Value) -> Option<DecodedDevices> {
         }
     }
     let self_app = if let Some(row) = body.get("self_app") {
-        // Validate the local projection without replacing the vault's own registered key.
-        let _ = decode_desktop_key(row)?;
         let approval = Approval::deserialize(row).ok()?;
         if !approval.valid() || approval.approval_key_source != Source::SelfRegistered {
             return None;
         }
+        // Validate the self_app entry without replacing the vault's own registered key.
+        let _ = decode_desktop_key(row, &approval.approval_key_fingerprint)?;
         Some(LocalDeviceObservation {
             approval_key_fingerprint: approval.approval_key_fingerprint,
             fleet_since_ms: approval.fleet_since_ms?,

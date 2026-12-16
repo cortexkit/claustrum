@@ -1488,6 +1488,38 @@ fn v6_desktop_observation(
 }
 
 #[test]
+fn fleet_guard_keybook_rejects_mismatched_v6_desktop_fingerprint() {
+    let paired = paired_devices_v6();
+    let app = &named(&paired, "paired_desktop_approval_key")["device_after"];
+    let local = &named(&paired, "local_approval_key_read")["reply"];
+    for (name, mut body) in [
+        ("app", json!({"devices":[app]})),
+        ("self_app", local.clone()),
+    ] {
+        paired_devices(name, &body);
+        let row = if name == "app" {
+            &mut body["devices"][0]
+        } else {
+            &mut body["self_app"]
+        };
+        let mut fingerprint = row["approval_key_fingerprint"].as_str().unwrap().to_owned();
+        fingerprint.replace_range(
+            ..1,
+            if fingerprint.starts_with('0') {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        row["approval_key_fingerprint"] = json!(fingerprint);
+        assert!(
+            keybook::decode_devices(&body).is_none(),
+            "{name}: fingerprint differing by one hex digit was accepted"
+        );
+    }
+}
+
+#[test]
 fn fleet_guard_keybook_rejects_one_byte_short_v6_desktop_key() {
     let paired = paired_devices_v6();
     let case = named(&paired, "paired_desktop_approval_key");

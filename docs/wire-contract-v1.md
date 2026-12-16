@@ -8418,9 +8418,11 @@ fingerprint, source `self`, `fleet_records: true` and a `fleet_since_ms`.
 An `app` or `self_app` may include both `approval_key_form` and
 `approval_public_key_b64url`, or omit both. The bytes use strict unpadded
 base64url; the form is `p256_sec1` (as for phones) or `rsa2048_spki` (294-byte
-canonical RSA-2048 SPKI, exponent 65537). A malformed key refuses the whole
-reply. The vault validates desktop keys from this reply but does not use them
-for fleet verification.
+canonical RSA-2048 Subject Public Key Info, exponent 65537). The desktop
+`approval_key_fingerprint` must equal the lowercase hex SHA-256 of the exact
+decoded key bytes. A malformed key or mismatched desktop fingerprint refuses the
+whole reply. The vault validates desktop keys from this reply but does not use
+them for fleet verification.
 
 `peer_keys_read` supplies `peers`; computer rows with a `machine_id` can announce a
 single current `fleet_record_ed25519` entry in `key_record.keys`, with `pub`

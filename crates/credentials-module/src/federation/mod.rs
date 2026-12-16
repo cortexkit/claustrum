@@ -48,6 +48,8 @@ pub mod manifest_watch_ingress;
 pub mod outbound;
 pub mod remote_read;
 pub mod sharing;
+mod sync_reader;
+pub(crate) mod sync_writer;
 pub mod transfer;
 
 pub use ingress::{

@@ -10,6 +10,8 @@ mod apply;
 pub(super) mod live;
 #[path = "store_sync_rotation.rs"]
 mod rotation;
+#[path = "store_sync_transport.rs"]
+mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer};
 pub use apply::{
@@ -17,6 +19,7 @@ pub use apply::{
 };
 pub use live::{SyncCandidate, SyncConflict};
 pub(super) use rotation::rotate_sync_values_tx;
+pub use transport::{SyncTransportCondition, SyncWrite, SyncWriteTarget};
 
 pub(super) const MAX_ITEM_VERSION: u64 = (1 << 53) - 1;
 

@@ -9,6 +9,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
+use crate::federation::sync_writer::SYNC_BUCKET;
 
 type Delivery = Result<HubEvent, HubError>;
 type WriteResult = Result<u64, HubError>;
@@ -86,7 +87,7 @@ impl StandIn {
     pub(crate) fn new() -> Self {
         Self(Arc::new(Mutex::new(State {
             online: true,
-            buckets: [SHARED_LOGINS, MANIFEST_ACTIVE, RECOVERY_KEY]
+            buckets: [SHARED_LOGINS, MANIFEST_ACTIVE, RECOVERY_KEY, SYNC_BUCKET]
                 .into_iter()
                 .map(|name| (name.into(), Bucket::default()))
                 .collect(),

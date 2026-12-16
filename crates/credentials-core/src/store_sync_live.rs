@@ -172,7 +172,7 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
     }
 }
 
-fn open_owned_value(
+pub(super) fn open_owned_value(
     key: &MasterKey,
     id: &str,
     name: &ItemName,

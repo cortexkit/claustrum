@@ -11,7 +11,7 @@ use crate::federation::{
     hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
     hub_member_watcher, hub_recovery_key,
     manifest_watch_ingress::ManifestWatchHub,
-    sharing, OutboundClient,
+    sharing, sync_writer, OutboundClient,
 };
 
 /// Owns a task for the lifetime of the daemon's registration loop.
@@ -104,6 +104,12 @@ pub(crate) fn start(
             track_hub_identity(&store, hub.as_ref()),
             hub_binding::run_binding_feed(hub.box_id(), outbound, pairings_rx.clone(), joined_tx),
             hub_home_writer::run(Arc::clone(&store), Arc::clone(&hub), joined_rx.clone()),
+            sync_writer::run(
+                Arc::clone(&store),
+                Arc::clone(&hub),
+                joined_rx.clone(),
+                pairings_rx.clone()
+            ),
             hub_member_watcher::run(
                 Arc::clone(&store),
                 Arc::clone(&hub),

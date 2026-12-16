@@ -45,12 +45,15 @@ row stops being eligible, the vault removes it from sync but keeps the local
 row. An ineligible local row can also block an incoming item of the same name;
 the item appears once the local row is gone.
 
-**To pause:** turning off mapping or login sharing stops sending and applying
-item lists; it does not delete synced item rows. The last good lists stay frozen.
-Turning off the `vault` share for a peer freezes that peer's list as well. This
-is different from the cleanup of automatic shared-login copies. After sharing
-resumes, the vault runs any pending startup check and catches up from current
-lists without needing to replay every missed update.
+**To pause:** turning off mapping or login sharing stops sending item values and
+applying lists; it does not delete synced item rows. The last good lists stay
+frozen. If an empty abandonment list already has a reserved generation, the
+vault sends that value-free list before `ended`. If a startup check is pending,
+the vault leaves any existing outgoing entry in place rather than letting
+`ended` erase evidence of a restore. Turning off the `vault` share for a peer
+freezes that peer's list as well. This is different from the cleanup of automatic
+shared-login copies. After sharing resumes, the vault runs any pending startup
+check and catches up from current lists without replaying every missed update.
 
 ### Read sync status
 

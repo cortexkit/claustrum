@@ -40,7 +40,7 @@ impl SyncRejection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Domain {
     Credential,
@@ -64,7 +64,7 @@ impl Domain {
     }
 }
 
-#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ItemName {
     pub(super) domain: Domain,
@@ -77,7 +77,7 @@ impl ItemName {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Item {
     pub(super) item_id: String,
@@ -85,26 +85,27 @@ pub(super) struct Item {
     pub(super) name: ItemName,
     pub(super) version: u64,
     pub(super) created_at_ms: i64,
-    from: Option<ItemSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) from: Option<ItemSource>,
     pub(super) value: serde_json::Value,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct ItemSource {
-    owner: String,
-    item_id: String,
-    version: u64,
+pub(super) struct ItemSource {
+    pub(super) owner: String,
+    pub(super) item_id: String,
+    pub(super) version: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Note {
-    owner: String,
-    item_id: String,
-    version: u64,
+pub(super) struct Note {
+    pub(super) owner: String,
+    pub(super) item_id: String,
+    pub(super) version: u64,
     #[serde(default, skip_serializing_if = "is_false")]
-    handover: bool,
+    pub(super) handover: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -139,7 +140,7 @@ enum RegressionKind {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncFeedback {
-    floor: String,
+    pub(super) floor: String,
     held: Vec<ItemVersion>,
     deleted: Vec<ItemVersion>,
     notes_done: Vec<Note>,
@@ -154,20 +155,21 @@ impl SyncFeedback {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Plaintext {
     List(Box<List>),
     Ended {},
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct List {
-    generation: String,
-    abandon_id: Option<String>,
+    pub(super) generation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) abandon_id: Option<String>,
     pub(super) items: Vec<Item>,
-    notes: Vec<Note>,
+    pub(super) notes: Vec<Note>,
     pub(super) for_you: SyncFeedback,
 }
 
@@ -744,39 +746,75 @@ impl EncryptedStore {
         fingerprint: &str,
         stream_key: &str,
     ) -> Result<SyncFeedback, StoreOpError> {
-        Ok(self.store.with_conn(|conn| {
-            let retained = load_retained(conn, &self.key)?;
-            let peer = retained.iter().find(|peer| peer.fingerprint == fingerprint);
-            let floor = peer.filter(|peer| peer.stream_key == stream_key).map_or(0, |peer| peer.floor);
-            let mut held = Vec::new();
-            let mut notes_done = Vec::new();
-            if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
-                held.extend(list.items.iter().map(|item| ItemVersion { item_id: item.item_id.clone(), version: item.version }));
-                held.sort_by(|a, b| a.item_id.cmp(&b.item_id));
-                let mut remembered = conn.prepare(
+        Ok(self
+            .store
+            .with_conn(|conn| self.sync_feedback_from_conn(conn, fingerprint, stream_key))?)
+    }
+
+    pub(super) fn sync_feedback_from_conn(
+        &self,
+        conn: &Connection,
+        fingerprint: &str,
+        stream_key: &str,
+    ) -> rusqlite::Result<SyncFeedback> {
+        let retained = load_retained(conn, &self.key)?;
+        let peer = retained.iter().find(|peer| peer.fingerprint == fingerprint);
+        let floor = peer
+            .filter(|peer| peer.stream_key == stream_key)
+            .map_or(0, |peer| peer.floor);
+        let mut held = Vec::new();
+        let mut notes_done = Vec::new();
+        if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
+            held.extend(list.items.iter().map(|item| ItemVersion {
+                item_id: item.item_id.clone(),
+                version: item.version,
+            }));
+            held.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+            let mut remembered = conn.prepare(
                     "SELECT EXISTS(SELECT 1 FROM sync_deletion_memory WHERE item_id = ?1 AND version >= ?2)",
                 )?;
-                for note in &list.notes {
-                    if remembered.query_row(params![note.item_id, sql_i64(note.version)?], |r| r.get::<_, bool>(0))? {
-                        notes_done.push(note.clone());
-                    }
+            for note in &list.notes {
+                if remembered.query_row(params![note.item_id, sql_i64(note.version)?], |r| {
+                    r.get::<_, bool>(0)
+                })? {
+                    notes_done.push(note.clone());
                 }
-                notes_done.sort_by(|a, b| (&a.item_id, a.version).cmp(&(&b.item_id, b.version)));
             }
-            let mut stmt = conn.prepare(
+            notes_done.sort_by(|a, b| (&a.item_id, a.version).cmp(&(&b.item_id, b.version)));
+        }
+        let mut stmt = conn.prepare(
                 "SELECT d.item_id, max(d.version) FROM sync_deletion_memory d JOIN sync_item_writers w USING(item_id)
                  WHERE w.fingerprint = ?1 GROUP BY d.item_id ORDER BY d.item_id",
             )?;
-            let deleted = stmt.query_map([fingerprint], |r| Ok(ItemVersion {
-                item_id: r.get(0)?, version: get_sql_uint::<u64>(r, 1)?,
-            }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let regressed = conn.query_row(
+        let deleted = stmt
+            .query_map([fingerprint], |r| {
+                Ok(ItemVersion {
+                    item_id: r.get(0)?,
+                    version: get_sql_uint::<u64>(r, 1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let regressed = conn
+            .query_row(
                 "SELECT regressions FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
-                params![fingerprint, stream_key], |r| r.get::<_, Option<String>>(0),
-            ).optional()?.flatten().map(|data| serde_json::from_str(&data)
-                .map_err(|_| rusqlite_err("invalid stored sync regressions"))).transpose()?.unwrap_or_default();
-            Ok(SyncFeedback { floor: floor.to_string(), held, deleted, notes_done, regressed })
-        })?)
+                params![fingerprint, stream_key],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(|data| {
+                serde_json::from_str(&data)
+                    .map_err(|_| rusqlite_err("invalid stored sync regressions"))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(SyncFeedback {
+            floor: floor.to_string(),
+            held,
+            deleted,
+            notes_done,
+            regressed,
+        })
     }
 }
 

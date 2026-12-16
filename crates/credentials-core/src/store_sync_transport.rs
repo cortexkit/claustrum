@@ -1,0 +1,702 @@
+//! Vault-side snapshots and delivery state for the sync hub transport.
+
+use super::{apply, live, *};
+use crate::{hub_counters::HubGeneration, sync_seal::PublicKey};
+use apply::{Domain, Item, ItemName, ItemSource, List, Note, Plaintext};
+use rusqlite::{params, Connection};
+
+pub struct SyncWriteTarget<'a> {
+    pub fingerprint: &'a str,
+    pub stream_key: &'a str,
+    pub box_id: &'a str,
+    pub key: &'a PublicKey,
+}
+
+#[derive(Clone, Copy)]
+pub enum SyncTransportCondition {
+    KeyUnverified,
+    ListTooLarge,
+    ListRejected,
+}
+
+impl SyncTransportCondition {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::KeyUnverified => "key_unverified",
+            Self::ListTooLarge => "list_too_large",
+            Self::ListRejected => "list_rejected",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    List,
+    EmptyAbandon,
+    Ended,
+}
+
+/// A point-in-time plaintext. Only the transport may send it, after checking
+/// the fully encoded envelope size and reserving the generation.
+pub struct SyncWrite {
+    plaintext: Zeroizing<Vec<u8>>,
+    digest: [u8; 32],
+    generation: HubGeneration,
+    written: i64,
+    kind: Kind,
+    active: bool,
+}
+
+impl SyncWrite {
+    pub fn plaintext(&self) -> &[u8] {
+        &self.plaintext
+    }
+
+    pub fn generation(&self) -> HubGeneration {
+        self.generation
+    }
+
+    pub fn is_empty_abandon(&self) -> bool {
+        self.kind == Kind::EmptyAbandon
+    }
+}
+
+struct Stream {
+    written: i64,
+    delivered: i64,
+    first_abandon: Option<i64>,
+    digest: Option<Vec<u8>>,
+}
+
+fn stream(conn: &Connection, target: &SyncWriteTarget<'_>) -> rusqlite::Result<Option<Stream>> {
+    conn.query_row(
+        "SELECT written_generation, delivered_generation, first_abandon_generation, last_written_digest
+         FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 0",
+        params![target.fingerprint, target.stream_key, target.box_id],
+        |r| {
+            let parse = |s: String| {
+                apply::generation(&s).and_then(|g| i64::try_from(g).ok())
+                    .ok_or_else(|| rusqlite_err("invalid stored sync generation"))
+            };
+            Ok(Stream {
+                written: parse(r.get(0)?)?,
+                delivered: parse(r.get(1)?)?,
+                first_abandon: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+                digest: r.get(3)?,
+            })
+        },
+    ).optional()
+}
+
+fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
+    use crate::federation::MEMBER_MAPPING_SETTING;
+    use federation_store::read_setting;
+
+    // These are the applied values, not the file setting or a pairing notice.
+    Ok(
+        read_setting(conn, MEMBER_MAPPING_SETTING)?.as_deref() == Some("true")
+            && matches!(
+                read_setting(conn, "federation.login_sharing")?.as_deref(),
+                None | Some("true")
+            ),
+    )
+}
+
+fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Result<bool> {
+    Ok(can_exchange(conn)?
+        && conn.query_row(
+            "SELECT recovery_id IS NULL AND (current_box IS NULL OR current_box = ?1)
+                AND NOT EXISTS (SELECT 1 FROM sync_conditions WHERE active = 1
+                                AND reason IN ('presync_restore', 'abandon_blocked_unreadable'))
+         FROM sync_state WHERE singleton = 1",
+            [own_box],
+            |r| r.get(0),
+        )?)
+}
+
+struct WriteState {
+    kind: Kind,
+    abandon_id: Option<String>,
+    reserved_empty: Option<i64>,
+}
+
+fn write_state(
+    conn: &Connection,
+    own_box: &str,
+    active: bool,
+    stream: &Stream,
+) -> rusqlite::Result<Option<WriteState>> {
+    let abandon_id: Option<String> = conn.query_row(
+        "SELECT abandon_id FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    let reserved_empty = stream
+        .first_abandon
+        .filter(|first| stream.delivered < *first);
+    let kind = if !active {
+        // An empty abandonment carries no values and must land at its
+        // reserved generation before a higher generation can end the stream.
+        if reserved_empty.is_some() && abandon_id.is_some() {
+            Kind::EmptyAbandon
+        } else {
+            Kind::Ended
+        }
+    } else if !ready_for_items(conn, own_box)? {
+        return Ok(None);
+    } else if abandon_id.is_some() && (reserved_empty.is_some() || stream.first_abandon.is_none()) {
+        Kind::EmptyAbandon
+    } else {
+        Kind::List
+    };
+    Ok(Some(WriteState {
+        kind,
+        abandon_id,
+        reserved_empty,
+    }))
+}
+
+impl EncryptedStore {
+    pub fn sync_transport_enabled(&self) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(can_exchange)?)
+    }
+
+    pub fn sync_transport_ready(&self, own_box: &str) -> Result<bool, StoreOpError> {
+        if self.sync_abandonment_blocks_lists()? {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .with_conn(|conn| ready_for_items(conn, own_box))?)
+    }
+
+    pub fn sync_transport_recovery_pending(&self) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT recovery_id IS NOT NULL FROM sync_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+        })?)
+    }
+
+    /// Record the last verified public target independently of delivery. A box
+    /// move, or a stream already marked removed, is handled by peer lifecycle.
+    pub fn record_verified_sync_target(
+        &self,
+        target: &SyncWriteTarget<'_>,
+    ) -> Result<(), StoreOpError> {
+        let public = [
+            target.key.ml_kem_768.as_slice(),
+            target.key.x25519.as_slice(),
+        ]
+        .concat();
+        Ok(self.fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO sync_peers (fingerprint, stream_key, box, verified_target) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(fingerprint, stream_key) DO UPDATE SET verified_target = excluded.verified_target
+                 WHERE box = excluded.box AND removed = 0 AND verified_target IS NOT excluded.verified_target",
+                params![target.fingerprint, target.stream_key, target.box_id, public],
+            )?;
+            Ok(())
+        })?)
+    }
+
+    pub fn record_sync_transport_condition(
+        &self,
+        fingerprint: &str,
+        stream_key: &str,
+        condition: SyncTransportCondition,
+    ) -> Result<(), StoreOpError> {
+        Ok(self.fenced_write(|tx| match condition {
+            SyncTransportCondition::ListRejected => {
+                apply::set_condition(tx, fingerprint, stream_key, condition.reason())
+            }
+            _ => set_active_once(tx, fingerprint, stream_key, condition.reason()),
+        })?)
+    }
+
+    /// Applies only while the local sync gates still permit exchange. An off
+    /// toggle that wins the store transaction cannot be followed by a late apply.
+    pub fn apply_current_sync_list(
+        &self,
+        ctx: &SyncReadContext<'_>,
+        plaintext: &[u8],
+    ) -> Result<Option<SyncApplyOutcome>, StoreOpError> {
+        let (outcome, _) = self.fenced_write_after_commit(
+            |tx| {
+                if !ready_for_items(tx, ctx.own_box)? {
+                    return Ok((None, Vec::new()));
+                }
+                let (outcome, credentials) =
+                    self.apply_verified_sync_list_tx(tx, ctx, plaintext, None)?;
+                Ok((Some(outcome), credentials))
+            },
+            |(_, credentials)| {
+                for id in credentials {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(outcome)
+    }
+
+    /// In particular, an eligible write can contain zero items without being
+    /// an `ended`. `active` comes from the current bound/listed peer predicate.
+    pub fn prepare_sync_write(
+        &self,
+        target: &SyncWriteTarget<'_>,
+        own_box: &str,
+        own_key_id: &str,
+        active: bool,
+        force: bool,
+    ) -> Result<Option<SyncWrite>, StoreOpError> {
+        let preliminary = self.store.with_conn(|conn| {
+            let Some(stream) = stream(conn, target)? else {
+                return Ok(None);
+            };
+            write_state(conn, own_box, active, &stream)
+        })?;
+        let ordinary_preflight = match preliminary {
+            None => return Ok(None),
+            Some(WriteState {
+                kind: Kind::List, ..
+            }) => self.check_sync_owned_items_for_publish(target.fingerprint, target.stream_key)?,
+            _ => false,
+        };
+        Ok(self.fenced_write(|tx| {
+            let Some(stream) = stream(tx, target)? else {
+                return Ok(None);
+            };
+            let Some(WriteState {
+                kind,
+                abandon_id,
+                reserved_empty,
+            }) = write_state(tx, own_box, active, &stream)?
+            else {
+                return Ok(None);
+            };
+            if kind == Kind::List && !ordinary_preflight {
+                return Ok(None);
+            }
+            let mut plain = match kind {
+                Kind::Ended => Plaintext::Ended {},
+                _ => {
+                    let (items, notes) = if kind == Kind::List {
+                        let Some(items) = owned_items(tx, &self.key, own_box)? else {
+                            set_active_once(
+                                tx,
+                                target.fingerprint,
+                                target.stream_key,
+                                "own_item_unreadable",
+                            )?;
+                            return Ok(None);
+                        };
+                        (items, notes(tx)?)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    Plaintext::List(Box::new(List {
+                        generation: "0".into(),
+                        abandon_id,
+                        items,
+                        notes,
+                        for_you: self.sync_feedback_from_conn(
+                            tx,
+                            target.fingerprint,
+                            target.stream_key,
+                        )?,
+                    }))
+                }
+            };
+            let floor = without_floor(&mut plain);
+            let digest = {
+                let content = Zeroizing::new(
+                    serde_json::to_vec(&(
+                        own_box,
+                        own_key_id,
+                        target.box_id,
+                        target.key.key_id(),
+                        &plain,
+                    ))
+                    .map_err(|_| rusqlite_err("cannot encode sync content"))?,
+                );
+                audit::payload_fingerprint(&self.audit_key, &content)
+            };
+            if kind != Kind::EmptyAbandon && !force && stream.digest.as_deref() == Some(&digest) {
+                return Ok(None);
+            }
+            let next = if kind == Kind::EmptyAbandon {
+                reserved_empty
+            } else {
+                None
+            }
+            .or_else(|| stream.written.checked_add(1))
+            .and_then(HubGeneration::new);
+            let Some(generation) = next else {
+                set_active_once(
+                    tx,
+                    target.fingerprint,
+                    target.stream_key,
+                    "generation_exhausted",
+                )?;
+                return Ok(None);
+            };
+            if let Plaintext::List(list) = &mut plain {
+                list.generation = generation.get().to_string();
+                list.for_you.floor = floor;
+            }
+            let plaintext = Zeroizing::new(
+                serde_json::to_vec(&plain)
+                    .map_err(|_| rusqlite_err("cannot encode sync plaintext"))?,
+            );
+            Ok(Some(SyncWrite {
+                plaintext,
+                digest,
+                generation,
+                written: stream.written,
+                kind,
+                active,
+            }))
+        })?)
+    }
+
+    /// Reserve after encoding and checking the cap. A failed hub put does not
+    /// spend a delivery, and a reserved empty abandon list retries in place.
+    pub fn reserve_sync_write(
+        &self,
+        target: &SyncWriteTarget<'_>,
+        own_box: &str,
+        write: &SyncWrite,
+    ) -> Result<bool, StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            let Some(stream) = stream(tx, target)? else { return Ok(false) };
+            let Some(WriteState { kind, reserved_empty, .. }) = write_state(tx, own_box, write.active, &stream)?
+            else { return Ok(false) };
+            if stream.written != write.written || kind != write.kind { return Ok(false); }
+            if reserved_empty == Some(write.generation.get()) { return Ok(true); }
+            let next = write.generation.get().to_string();
+            tx.execute(
+                "UPDATE sync_peers SET written_generation = ?3,
+                    first_abandon_generation = CASE WHEN ?4 THEN ?3 ELSE first_abandon_generation END
+                 WHERE fingerprint = ?1 AND stream_key = ?2",
+                params![target.fingerprint, target.stream_key, next, kind == Kind::EmptyAbandon],
+            )?;
+            Ok(true)
+        })?)
+    }
+
+    /// Call only after hub success, before processing another incoming list.
+    /// Retrying this transaction is safe and does not send another hub entry.
+    pub fn record_sync_delivery(
+        &self,
+        target: &SyncWriteTarget<'_>,
+        own_box: &str,
+        write: &SyncWrite,
+    ) -> Result<(), StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            let Some(stream) = stream(tx, target)? else {
+                return Err(rusqlite_err("sync stream disappeared during delivery"));
+            };
+            let generation = write.generation.get();
+            if stream.written != generation || stream.delivered > generation {
+                return Err(rusqlite_err("sync delivery does not match reservation"));
+            }
+            if stream.delivered == generation { return Ok(()); }
+            tx.execute(
+                "UPDATE sync_peers SET delivered_generation = ?3, last_written_digest = ?4
+                 WHERE fingerprint = ?1 AND stream_key = ?2",
+                params![target.fingerprint, target.stream_key, generation.to_string(), &write.digest[..]],
+            )?;
+            if write.kind != Kind::Ended {
+                tx.execute(
+                    "UPDATE sync_state SET ever_published = 1, current_box = COALESCE(current_box, ?1)
+                     WHERE singleton = 1",
+                    [own_box],
+                )?;
+            }
+            tx.execute(
+                "UPDATE sync_conditions SET active = 0
+                 WHERE fingerprint = ?1 AND stream_key = ?2 AND active = 1
+                   AND (reason IN ('key_unverified', 'list_too_large', 'generation_exhausted')
+                        OR (reason = 'own_item_unreadable' AND ?3))",
+                params![target.fingerprint, target.stream_key, write.kind == Kind::List],
+            )?;
+            Ok(())
+        })?)
+    }
+}
+
+fn without_floor(plain: &mut Plaintext) -> String {
+    match plain {
+        Plaintext::Ended {} => String::new(),
+        Plaintext::List(list) => std::mem::replace(&mut list.for_you.floor, "0".into()),
+    }
+}
+
+fn owned_items(
+    conn: &Connection,
+    key: &MasterKey,
+    own_box: &str,
+) -> rusqlite::Result<Option<Vec<Item>>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_id, domain, name, version, created_at_ms, from_owner, from_item_id,
+                from_version, envelope, corrupt FROM sync_owned_items ORDER BY item_id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let name = ItemName {
+            domain: Domain::from_db(&row.get::<_, String>(1)?)?,
+            id: row.get(2)?,
+        };
+        let version = get_sql_uint(row, 3)?;
+        let corrupt: bool = row.get(9)?;
+        let blob: Vec<u8> = row.get(8)?;
+        if corrupt {
+            return Ok(None);
+        }
+        let Some((bytes, _)) = live::open_owned_value(key, &id, &name, version, &blob) else {
+            return Ok(None);
+        };
+        let value =
+            serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("invalid owned sync value"))?;
+        let from = row
+            .get::<_, Option<String>>(5)?
+            .map(|owner| -> rusqlite::Result<_> {
+                Ok(ItemSource {
+                    owner,
+                    item_id: row.get(6)?,
+                    version: get_sql_uint(row, 7)?,
+                })
+            })
+            .transpose()?;
+        items.push(Item {
+            item_id: id,
+            owner: own_box.into(),
+            name,
+            version,
+            created_at_ms: row.get(4)?,
+            from,
+            value,
+        });
+    }
+    Ok(Some(items))
+}
+
+fn notes(conn: &Connection) -> rusqlite::Result<Vec<Note>> {
+    let mut stmt = conn.prepare(
+        "SELECT owner, item_id, version, handover FROM sync_replace_notes ORDER BY item_id, version",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Note {
+            owner: row.get(0)?,
+            item_id: row.get(1)?,
+            version: get_sql_uint(row, 2)?,
+            handover: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::taxonomy_tests::rig;
+    use serde_json::Value;
+
+    const OWN: &str = "11111111111111111111111111111111";
+    const PEER: &str = "22222222222222222222222222222222";
+    const STREAM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    const ABANDON: &str = "44444444444444444444444444444444";
+
+    fn setup(label: &str) -> (crate::test_support::TestTempDir, EncryptedStore, PublicKey) {
+        let (root, store) = rig(label, 49);
+        store
+            .fenced_write(|tx| {
+                federation_store::write_setting_tx(
+                    tx,
+                    crate::federation::MEMBER_MAPPING_SETTING,
+                    "true",
+                )
+            })
+            .unwrap();
+        let public = store.ensure_sync_key().unwrap();
+        store.record_verified_sync_target(&target(&public)).unwrap();
+        (root, store, public)
+    }
+
+    fn target(key: &PublicKey) -> SyncWriteTarget<'_> {
+        SyncWriteTarget {
+            fingerprint: PEER,
+            stream_key: STREAM,
+            box_id: PEER,
+            key,
+        }
+    }
+
+    fn startup_complete(store: &EncryptedStore) {
+        store
+            .fenced_write(|tx| {
+                let token = recovery_id_tx(tx)?.unwrap();
+                assert!(end_sync_recovery_tx(tx, &token)?);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn snapshot(store: &EncryptedStore, key: &PublicKey, active: bool) -> Option<SyncWrite> {
+        store
+            .prepare_sync_write(&target(key), OWN, &key.key_id(), active, false)
+            .unwrap()
+    }
+
+    fn deliver(store: &EncryptedStore, key: &PublicKey, write: &SyncWrite) {
+        assert!(store.reserve_sync_write(&target(key), OWN, write).unwrap());
+        store
+            .record_sync_delivery(&target(key), OWN, write)
+            .unwrap();
+    }
+
+    #[test]
+    fn sync_transport_blocks_lists_during_startup_and_durable_abandonment_refusal() {
+        let (_root, store, key) = setup("sync-transport-startup");
+        assert!(snapshot(&store, &key, true).is_none());
+        let ended = snapshot(&store, &key, false).unwrap();
+        assert_eq!(ended.plaintext(), br#"{"kind":"ended"}"#);
+        deliver(&store, &key, &ended);
+        startup_complete(&store);
+        assert!(snapshot(&store, &key, true).is_some());
+        store
+            .fenced_write(|tx| set_active_once(tx, PEER, STREAM, "presync_restore"))
+            .unwrap();
+        assert!(snapshot(&store, &key, true).is_none());
+    }
+
+    #[test]
+    fn sync_transport_corrupt_owned_item_blocks_only_lists_and_clears_after_delivery() {
+        let (_root, store, key) = setup("sync-transport-corrupt");
+        startup_complete(&store);
+        store
+            .create(
+                "apikey:example",
+                &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"own".to_vec(), None),
+            )
+            .unwrap();
+        store
+            .fenced_write(|tx| tx.execute("UPDATE sync_owned_items SET corrupt = 1", []))
+            .unwrap();
+        assert!(snapshot(&store, &key, true).is_none());
+        let ended = snapshot(&store, &key, false).unwrap();
+        deliver(&store, &key, &ended);
+        let unreadable = || {
+            store
+                .store
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT active FROM sync_conditions WHERE reason = 'own_item_unreadable'",
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )
+                })
+                .unwrap()
+        };
+        assert!(unreadable());
+        store
+            .fenced_write(|tx| tx.execute("UPDATE sync_owned_items SET corrupt = 0", []))
+            .unwrap();
+        let list = snapshot(&store, &key, true).unwrap();
+        let body: Value = serde_json::from_slice(list.plaintext()).unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["owner"], OWN);
+        assert!(body["items"][0].get("from").is_none());
+        assert!(body.get("abandon_id").is_none());
+        assert!(store.reserve_sync_write(&target(&key), OWN, &list).unwrap());
+        assert!(unreadable());
+        store
+            .record_sync_delivery(&target(&key), OWN, &list)
+            .unwrap();
+        assert!(!unreadable());
+    }
+
+    #[test]
+    fn sync_transport_retries_exact_empty_abandon_before_ordinary_even_for_new_recipient() {
+        let (_root, store, key) = setup("sync-transport-empty-abandon");
+        startup_complete(&store);
+        store
+            .create(
+                "apikey:example",
+                &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"own".to_vec(), None),
+            )
+            .unwrap();
+        store
+            .fenced_write(|tx| tx.execute("UPDATE sync_state SET abandon_id = ?1", [ABANDON]))
+            .unwrap();
+        let first = snapshot(&store, &key, true).unwrap();
+        assert!(first.is_empty_abandon());
+        assert!(store
+            .reserve_sync_write(&target(&key), OWN, &first)
+            .unwrap());
+        let published = || {
+            store
+                .store
+                .with_conn(|conn| {
+                    conn.query_row("SELECT ever_published FROM sync_state", [], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                })
+                .unwrap()
+        };
+        assert!(!published());
+        let retry = snapshot(&store, &key, true).unwrap();
+        assert_eq!(retry.generation(), first.generation());
+        assert_eq!(retry.plaintext(), first.plaintext());
+        let body: Value = serde_json::from_slice(retry.plaintext()).unwrap();
+        assert_eq!(body["abandon_id"], ABANDON);
+        assert_eq!(body["items"].as_array().unwrap().len(), 0);
+        assert_eq!(body["notes"].as_array().unwrap().len(), 0);
+        deliver(&store, &key, &retry);
+        assert!(published());
+        let normal = snapshot(&store, &key, true).unwrap();
+        assert!(!normal.is_empty_abandon());
+        assert_eq!(
+            normal.generation(),
+            first.generation().checked_next().unwrap()
+        );
+        let body: Value = serde_json::from_slice(normal.plaintext()).unwrap();
+        assert_eq!(body["abandon_id"], ABANDON);
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sync_transport_finishes_an_empty_reservation_before_ending_a_paused_stream() {
+        let (_root, store, key) = setup("sync-transport-pause-abandon");
+        startup_complete(&store);
+        store
+            .fenced_write(|tx| tx.execute("UPDATE sync_state SET abandon_id = ?1", [ABANDON]))
+            .unwrap();
+        let first = snapshot(&store, &key, true).unwrap();
+        assert!(store
+            .reserve_sync_write(&target(&key), OWN, &first)
+            .unwrap());
+        store
+            .fenced_write(|tx| {
+                federation_store::write_setting_tx(tx, "federation.login_sharing", "false")
+            })
+            .unwrap();
+        let paused = snapshot(&store, &key, false).unwrap();
+        assert!(paused.is_empty_abandon());
+        assert_eq!(paused.generation(), first.generation());
+        assert_eq!(paused.plaintext(), first.plaintext());
+        deliver(&store, &key, &paused);
+        let ended = snapshot(&store, &key, false).unwrap();
+        assert_eq!(
+            ended.generation(),
+            paused.generation().checked_next().unwrap()
+        );
+        assert_eq!(ended.plaintext(), br#"{"kind":"ended"}"#);
+        deliver(&store, &key, &ended);
+        assert!(snapshot(&store, &key, false).is_none());
+    }
+}

@@ -16,7 +16,8 @@ pub struct DeviceObservation {
     pub device_fingerprint: String,
     pub pairing_id: String,
     pub approval_key_fingerprint: String,
-    /// Phone consent key from Connected Devices, if supplied instead of a vault registration.
+    /// Phone or paired Desktop approval key supplied by Connected Devices.
+    /// A row without key bytes falls back to the vault registration for its pairing.
     pub approval_public_key: Option<Vec<u8>>,
     pub fleet_records: bool,
     pub fleet_since_ms: u64,

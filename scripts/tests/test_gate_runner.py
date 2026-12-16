@@ -172,7 +172,10 @@ exit "$SCENARIO"
         self.assertEqual(sum("--platform windows" in line for line in submissions), 1)
         self.assertIn("Windows CI", result.stdout)
         self.assertIn("Windows job", result.stdout)
-        self.assertIn("--vcpus 8", "\n".join(calls))
+        linux = next(line for line in submissions if "--platform windows" not in line)
+        windows = next(line for line in submissions if "--platform windows" in line)
+        self.assertIn("--vcpus 8", linux)
+        self.assertIn("--vcpus 4", windows)
         self.assertIn("--sibling ../subconscious", "\n".join(calls))
         self.assertTrue(any(line == "cargo build --release --locked --offline -p credentials-module --bin ck-auth" for line in calls))
 

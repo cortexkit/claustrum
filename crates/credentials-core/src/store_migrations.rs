@@ -1262,7 +1262,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
           );
           CREATE TABLE sync_peers (
             fingerprint TEXT NOT NULL,
-            pairing_id TEXT NOT NULL,
+            stream_key TEXT NOT NULL,
             box TEXT NOT NULL,
             verified_target BLOB,
             written_generation TEXT NOT NULL DEFAULT '0',
@@ -1272,15 +1272,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             last_written_digest BLOB,
             regressions TEXT,
             removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
-            PRIMARY KEY (fingerprint, pairing_id)
+            PRIMARY KEY (fingerprint, stream_key)
           );
           CREATE TABLE sync_retained_lists (
             fingerprint TEXT NOT NULL,
-            pairing_id TEXT NOT NULL,
+            stream_key TEXT NOT NULL,
             floor TEXT NOT NULL,
             envelope BLOB NOT NULL,
             corrupt INTEGER NOT NULL DEFAULT 0 CHECK (corrupt IN (0, 1)),
-            PRIMARY KEY (fingerprint, pairing_id)
+            PRIMARY KEY (fingerprint, stream_key)
           );
           CREATE TABLE sync_peer_abandons (
             fingerprint TEXT NOT NULL,
@@ -1323,17 +1323,17 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             domain TEXT NOT NULL CHECK (domain IN ('credential', 'secret')),
             name TEXT NOT NULL,
             fingerprint TEXT NOT NULL,
-            pairing_id TEXT NOT NULL,
-            PRIMARY KEY (domain, name, fingerprint, pairing_id)
+            stream_key TEXT NOT NULL,
+            PRIMARY KEY (domain, name, fingerprint, stream_key)
           );
           CREATE TABLE sync_conditions (
             fingerprint TEXT NOT NULL,
-            pairing_id TEXT NOT NULL,
+            stream_key TEXT NOT NULL,
             reason TEXT NOT NULL,
             count INTEGER NOT NULL,
             active INTEGER NOT NULL CHECK (active IN (0, 1)),
             last_at_ms INTEGER,
-            PRIMARY KEY (fingerprint, pairing_id, reason)
+            PRIMARY KEY (fingerprint, stream_key, reason)
           );",
     },
 ];

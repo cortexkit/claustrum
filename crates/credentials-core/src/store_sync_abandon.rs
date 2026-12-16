@@ -8,10 +8,10 @@ const PRESYNC_RESTORE: &str = "presync_restore";
 const UNREADABLE: &str = "abandon_blocked_unreadable";
 
 /// A current bound, listed, key-verified stream. An absent latest entry (or one
-/// that does not verify) contributes no feedback. Old pairings are not streams.
+/// that does not verify) contributes no feedback. Use the current signing key's stream.
 pub struct SyncAbandonPeer<'a> {
     pub fingerprint: &'a str,
-    pub pairing_id: &'a str,
+    pub stream_key: &'a str,
     pub writer_box: &'a str,
     pub observed_own_generation: Option<u64>,
     pub feedback: Option<&'a SyncRestoreFeedback>,
@@ -100,7 +100,7 @@ impl EncryptedStore {
                     || peer.feedback.is_some_and(|facts| {
                         facts.own_box != own_box
                             || facts.fingerprint != peer.fingerprint
-                            || facts.pairing_id != peer.pairing_id
+                            || facts.stream_key != peer.stream_key
                             || facts.writer_box != peer.writer_box
                     })
             })
@@ -109,7 +109,7 @@ impl EncryptedStore {
         }
         if !ever_published {
             for peer in peers {
-                set_active_once(tx, peer.fingerprint, peer.pairing_id, PRESYNC_RESTORE)?;
+                set_active_once(tx, peer.fingerprint, peer.stream_key, PRESYNC_RESTORE)?;
             }
             return Ok((SyncAbandonOutcome::PresyncRestore, Vec::new()));
         }
@@ -129,7 +129,7 @@ impl EncryptedStore {
                 let Some((bytes, _)) = item.open(&self.key) else {
                     // Preflight all kept-only copies before changing any items or generations.
                     for peer in peers {
-                        set_active_once(tx, peer.fingerprint, peer.pairing_id, UNREADABLE)?;
+                        set_active_once(tx, peer.fingerprint, peer.stream_key, UNREADABLE)?;
                     }
                     return Ok((SyncAbandonOutcome::BlockedUnreadable, Vec::new()));
                 };
@@ -146,8 +146,8 @@ impl EncryptedStore {
         for (item, report, _) in &abandoned {
             if let Some(report) = report {
                 if !report.held_by.is_empty() {
-                    for (fingerprint, pairing_id) in &report.held_by {
-                        hold_backed_row_tx(tx, item, fingerprint, pairing_id)?;
+                    for (fingerprint, stream_key) in &report.held_by {
+                        hold_backed_row_tx(tx, item, fingerprint, stream_key)?;
                     }
                 } else if report.deleted
                     && self.sync_remove_abandoned_backing_tx(tx, item, own_box, now)?
@@ -205,11 +205,11 @@ fn abandon_observations<'a>(
     let mut greatest_seen = 0;
     let mut reports = BTreeMap::<_, Report<'_>>::new();
     let mut stored = tx.prepare(
-        "SELECT written_generation, delivered_generation FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = ?2",
+        "SELECT written_generation, delivered_generation FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
     )?;
     for peer in peers {
         if let Some((written, delivered)) = stored
-            .query_row(params![peer.fingerprint, peer.pairing_id], |r| {
+            .query_row(params![peer.fingerprint, peer.stream_key], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .optional()?
@@ -222,7 +222,7 @@ fn abandon_observations<'a>(
         if let Some(facts) = peer.feedback {
             if retained.iter().any(|r| {
                 r.fingerprint == peer.fingerprint
-                    && r.pairing_id == peer.pairing_id
+                    && r.stream_key == peer.stream_key
                     && r.floor > facts.generation
             }) {
                 return Err(rusqlite_err("stale sync abandonment feedback"));
@@ -230,7 +230,7 @@ fn abandon_observations<'a>(
             greatest_seen = greatest_seen.max(facts.floor());
             for (id, version) in facts.held() {
                 let report = reports.entry(id).or_default();
-                report.held_by.push((peer.fingerprint, peer.pairing_id));
+                report.held_by.push((peer.fingerprint, peer.stream_key));
                 report.version = report.version.max(version);
             }
             for (id, version) in facts.deleted() {
@@ -251,15 +251,15 @@ fn hold_backed_row_tx(
     tx: &Transaction<'_>,
     item: &live::LiveOwnedItem,
     fingerprint: &str,
-    pairing_id: &str,
+    stream_key: &str,
 ) -> rusqlite::Result<()> {
     let sync_name = item.name.as_name();
     let (domain, name) = sync_name.parts();
     tx.execute(
-        "INSERT INTO sync_held_rows (domain, name, fingerprint, pairing_id)
+        "INSERT INTO sync_held_rows (domain, name, fingerprint, stream_key)
          SELECT domain, name, ?4, ?5 FROM sync_name_backing WHERE domain = ?1 AND name = ?2 AND item_id = ?3
          ON CONFLICT DO NOTHING",
-        params![domain, name, item.id, fingerprint, pairing_id],
+        params![domain, name, item.id, fingerprint, stream_key],
     )?;
     Ok(())
 }
@@ -294,8 +294,8 @@ fn reserve_abandon_generation_tx(
 ) -> rusqlite::Result<()> {
     // written_generation includes reservations; delivered_generation advances only after hub success.
     let mut reserve = tx.prepare(
-        "INSERT INTO sync_peers (fingerprint, pairing_id, box, written_generation, first_abandon_generation)
-         VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(fingerprint, pairing_id) DO UPDATE SET
+        "INSERT INTO sync_peers (fingerprint, stream_key, box, written_generation, first_abandon_generation)
+         VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(fingerprint, stream_key) DO UPDATE SET
          box = excluded.box, written_generation = excluded.written_generation,
          first_abandon_generation = excluded.first_abandon_generation, last_written_digest = NULL, removed = 0",
     )?;
@@ -303,7 +303,7 @@ fn reserve_abandon_generation_tx(
     for peer in peers {
         reserve.execute(params![
             peer.fingerprint,
-            peer.pairing_id,
+            peer.stream_key,
             peer.writer_box,
             first
         ])?;
@@ -321,8 +321,8 @@ pub(super) fn release_sync_holds_tx(
     let first = tx
         .query_row(
             "SELECT first_abandon_generation, delivered_generation FROM sync_peers
-         WHERE fingerprint = ?1 AND pairing_id = ?2 AND first_abandon_generation IS NOT NULL",
-            params![ctx.fingerprint, ctx.pairing_id],
+         WHERE fingerprint = ?1 AND stream_key = ?2 AND first_abandon_generation IS NOT NULL",
+            params![ctx.fingerprint, ctx.stream_key],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?;
@@ -330,8 +330,8 @@ pub(super) fn release_sync_holds_tx(
         let first = generation(&first)?;
         if generation(&delivered)? >= first && generation(floor)? >= first {
             tx.execute(
-                "DELETE FROM sync_held_rows WHERE fingerprint = ?1 AND pairing_id = ?2",
-                params![ctx.fingerprint, ctx.pairing_id],
+                "DELETE FROM sync_held_rows WHERE fingerprint = ?1 AND stream_key = ?2",
+                params![ctx.fingerprint, ctx.stream_key],
             )?;
         }
     }
@@ -359,7 +359,7 @@ mod tests {
     fn ctx(peer: &str, generation: u64) -> SyncReadContext<'_> {
         SyncReadContext {
             fingerprint: peer,
-            pairing_id: "pair",
+            stream_key: "pair",
             writer_box: peer,
             own_box: OWN,
             generation,
@@ -369,7 +369,7 @@ mod tests {
     fn peer<'a>(box_id: &'a str, feedback: Option<&'a SyncRestoreFeedback>) -> SyncAbandonPeer<'a> {
         SyncAbandonPeer {
             fingerprint: box_id,
-            pairing_id: "pair",
+            stream_key: "pair",
             writer_box: box_id,
             observed_own_generation: None,
             feedback,
@@ -441,14 +441,14 @@ mod tests {
 
     fn stream(store: &EncryptedStore, fingerprint: &str) -> (String, String, Option<String>) {
         store.with_raw_conn(|conn| conn.query_row(
-            "SELECT written_generation, delivered_generation, first_abandon_generation FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = 'pair'",
+            "SELECT written_generation, delivered_generation, first_abandon_generation FROM sync_peers WHERE fingerprint = ?1 AND stream_key = 'pair'",
             [fingerprint], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )).unwrap()
     }
 
     fn seed_stream(store: &EncryptedStore) {
         store.fenced_write(|tx| tx.execute(
-            "INSERT INTO sync_peers (fingerprint, pairing_id, box, written_generation, delivered_generation, last_written_digest)
+            "INSERT INTO sync_peers (fingerprint, stream_key, box, written_generation, delivered_generation, last_written_digest)
              VALUES (?1, 'pair', ?1, '20', '19', X'01')", [B],
         )).unwrap();
     }
@@ -680,7 +680,7 @@ mod tests {
 
     fn condition_is_active(store: &EncryptedStore, peer: &str, reason: &str) -> bool {
         store.with_raw_conn(|conn| conn.query_row(
-            "SELECT active FROM sync_conditions WHERE fingerprint = ?1 AND pairing_id = 'pair' AND reason = ?2",
+            "SELECT active FROM sync_conditions WHERE fingerprint = ?1 AND stream_key = 'pair' AND reason = ?2",
             params![peer, reason], |r| r.get(0),
         )).unwrap()
     }

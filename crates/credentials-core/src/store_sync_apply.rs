@@ -6,11 +6,11 @@ use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
 /// Identity from the current, listed binding and generation from the verified
-/// envelope. The caller must check the binding, pairing, keys and envelope
-/// before calling the store, and serialize changes to the binding with delivery.
+/// envelope. The caller must check the binding, keys and envelope before calling
+/// the store, and serialize changes to the binding with delivery.
 pub struct SyncReadContext<'a> {
     pub fingerprint: &'a str,
-    pub pairing_id: &'a str,
+    pub stream_key: &'a str,
     pub writer_box: &'a str,
     pub own_box: &'a str,
     pub generation: u64,
@@ -187,7 +187,7 @@ impl Plaintext {
 
 pub(super) struct Retained {
     pub(super) fingerprint: String,
-    pub(super) pairing_id: String,
+    pub(super) stream_key: String,
     pub(super) floor: u64,
     pub(super) list: Option<List>,
 }
@@ -212,12 +212,12 @@ fn well_formed_notes(notes: &[Note]) -> bool {
 
 pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Result<Vec<Retained>> {
     let mut stmt = conn.prepare(
-        "SELECT fingerprint, pairing_id, floor, envelope, corrupt FROM sync_retained_lists
+        "SELECT fingerprint, stream_key, floor, envelope, corrupt FROM sync_retained_lists
          ORDER BY fingerprint",
     )?;
     let rows = stmt.query_map([], |row| {
         let fingerprint: String = row.get(0)?;
-        let pairing_id = row.get(1)?;
+        let stream_key = row.get(1)?;
         let floor = generation(&row.get::<_, String>(2)?)
             .ok_or_else(|| rusqlite_err("invalid retained sync floor"))?;
         let blob: Vec<u8> = row.get(3)?;
@@ -242,7 +242,7 @@ pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Res
         };
         Ok(Retained {
             fingerprint,
-            pairing_id,
+            stream_key,
             floor,
             list,
         })
@@ -398,7 +398,7 @@ fn validate_list(
 /// Only restore facts from a verified peer list; no item values or replace notes.
 pub struct SyncRestoreFeedback {
     pub(super) fingerprint: String,
-    pub(super) pairing_id: String,
+    pub(super) stream_key: String,
     pub(super) writer_box: String,
     pub(super) own_box: String,
     pub(super) generation: u64,
@@ -430,12 +430,12 @@ impl SyncRestoreFeedback {
 
 fn record_peer(tx: &Transaction<'_>, ctx: &SyncReadContext<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO sync_peers (fingerprint, pairing_id, box, read_generation)
-         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(fingerprint, pairing_id) DO UPDATE SET
+        "INSERT INTO sync_peers (fingerprint, stream_key, box, read_generation)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(fingerprint, stream_key) DO UPDATE SET
          box = excluded.box, read_generation = excluded.read_generation",
         params![
             ctx.fingerprint,
-            ctx.pairing_id,
+            ctx.stream_key,
             ctx.writer_box,
             ctx.generation.to_string()
         ],
@@ -446,13 +446,13 @@ fn record_peer(tx: &Transaction<'_>, ctx: &SyncReadContext<'_>) -> rusqlite::Res
 pub(super) fn set_condition(
     tx: &Transaction<'_>,
     fingerprint: &str,
-    pairing: &str,
+    stream_key: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active)
+        "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active)
          VALUES (?1, ?2, ?3, 1, 1) ON CONFLICT DO UPDATE SET count = count + 1, active = 1",
-        params![fingerprint, pairing, reason],
+        params![fingerprint, stream_key, reason],
     )?;
     Ok(())
 }
@@ -464,12 +464,12 @@ fn reject(
     regressions: &[Regression],
 ) -> rusqlite::Result<SyncApplyOutcome> {
     record_peer(tx, ctx)?;
-    set_condition(tx, ctx.fingerprint, ctx.pairing_id, reason.reason())?;
+    set_condition(tx, ctx.fingerprint, ctx.stream_key, reason.reason())?;
     let regressions = serde_json::to_string(regressions)
         .map_err(|_| rusqlite_err("sync feedback encoding failed"))?;
     tx.execute(
-        "UPDATE sync_peers SET regressions = ?3 WHERE fingerprint = ?1 AND pairing_id = ?2",
-        params![ctx.fingerprint, ctx.pairing_id, regressions],
+        "UPDATE sync_peers SET regressions = ?3 WHERE fingerprint = ?1 AND stream_key = ?2",
+        params![ctx.fingerprint, ctx.stream_key, regressions],
     )?;
     Ok(SyncApplyOutcome::Rejected(reason))
 }
@@ -552,7 +552,7 @@ pub(super) type HandOverHook<'a> =
 
 impl EncryptedStore {
     /// Validate the latest entry for a current peer before using its restore facts.
-    /// The caller must verify the binding, pairing, keys and envelope as for receipt.
+    /// The caller must verify the binding, keys and envelope before using the entry.
     /// This does not apply the entry, advance its floor or acknowledge row holds.
     pub fn sync_restore_feedback_from_verified_list(
         &self,
@@ -571,13 +571,13 @@ impl EncryptedStore {
                 .iter()
                 .find(|peer| peer.fingerprint == ctx.fingerprint);
             let prior_list = prior.and_then(|peer| peer.list.as_ref());
-            if prior.is_some_and(|p| p.pairing_id == ctx.pairing_id && ctx.generation < p.floor)
+            if prior.is_some_and(|p| p.stream_key == ctx.stream_key && ctx.generation < p.floor)
                 || !matches!(validate_list(conn, ctx, &list, prior_list)?, Ok(r) if r.is_empty())
             {
                 return Ok(None);
             }
             let facts = if prior
-                .is_some_and(|p| p.pairing_id == ctx.pairing_id && ctx.generation == p.floor)
+                .is_some_and(|p| p.stream_key == ctx.stream_key && ctx.generation == p.floor)
             {
                 // A replay cannot replace the feedback that was already applied at this generation.
                 let Some(prior) = prior_list else {
@@ -591,7 +591,7 @@ impl EncryptedStore {
                 .ok_or_else(|| rusqlite_err("invalid sync feedback floor"))?;
             Ok(Some(SyncRestoreFeedback {
                 fingerprint: ctx.fingerprint.to_owned(),
-                pairing_id: ctx.pairing_id.to_owned(),
+                stream_key: ctx.stream_key.to_owned(),
                 writer_box: ctx.writer_box.to_owned(),
                 own_box: ctx.own_box.to_owned(),
                 generation: ctx.generation,
@@ -636,7 +636,7 @@ impl EncryptedStore {
             .position(|peer| peer.fingerprint == ctx.fingerprint);
         let prior = prior_index.map(|index| &retained[index]);
         if prior
-            .is_some_and(|peer| peer.pairing_id == ctx.pairing_id && ctx.generation <= peer.floor)
+            .is_some_and(|peer| peer.stream_key == ctx.stream_key && ctx.generation <= peer.floor)
         {
             return Ok((SyncApplyOutcome::Replay, Vec::new()));
         }
@@ -682,17 +682,17 @@ impl EncryptedStore {
         let now = now_ms();
         if prior.is_some_and(|peer| peer.list.is_none()) {
             tx.execute(
-                "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active, last_at_ms)
+                "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active, last_at_ms)
                  VALUES (?1, ?2, 'retained_repaired', 1, 0, ?3) ON CONFLICT DO UPDATE SET
                  count = count + 1, last_at_ms = excluded.last_at_ms",
-                params![ctx.fingerprint, ctx.pairing_id, now],
+                params![ctx.fingerprint, ctx.stream_key, now],
             )?;
         }
         remember_history(tx, ctx, &list, new_abandon, now)?;
         record_peer(tx, ctx)?;
         tx.execute(
-            "UPDATE sync_peers SET regressions = NULL WHERE fingerprint = ?1 AND pairing_id = ?2",
-            params![ctx.fingerprint, ctx.pairing_id],
+            "UPDATE sync_peers SET regressions = NULL WHERE fingerprint = ?1 AND stream_key = ?2",
+            params![ctx.fingerprint, ctx.stream_key],
         )?;
         tx.execute(
             "UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND active = 1
@@ -719,9 +719,9 @@ impl EncryptedStore {
             [ctx.fingerprint],
         )?;
         tx.execute(
-            "INSERT INTO sync_retained_lists (fingerprint, pairing_id, floor, envelope)
+            "INSERT INTO sync_retained_lists (fingerprint, stream_key, floor, envelope)
              VALUES (?1, ?2, ?3, ?4)",
-            params![ctx.fingerprint, ctx.pairing_id, list.generation, blob],
+            params![ctx.fingerprint, ctx.stream_key, list.generation, blob],
         )?;
         super::abandon::release_sync_holds_tx(tx, ctx, &list.for_you.floor)?;
         if let Some(index) = prior_index {
@@ -729,7 +729,7 @@ impl EncryptedStore {
         }
         retained.push(Retained {
             fingerprint: ctx.fingerprint.to_owned(),
-            pairing_id: ctx.pairing_id.to_owned(),
+            stream_key: ctx.stream_key.to_owned(),
             floor: ctx.generation,
             list: Some(list),
         });
@@ -738,16 +738,16 @@ impl EncryptedStore {
     }
 
     /// Assemble local facts for the verified recipient's stream. The floor is
-    /// per pairing; item bindings survive re-pairing.
+    /// per stream; item bindings survive a key change.
     pub fn sync_feedback_for(
         &self,
         fingerprint: &str,
-        pairing: &str,
+        stream_key: &str,
     ) -> Result<SyncFeedback, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             let retained = load_retained(conn, &self.key)?;
             let peer = retained.iter().find(|peer| peer.fingerprint == fingerprint);
-            let floor = peer.filter(|peer| peer.pairing_id == pairing).map_or(0, |peer| peer.floor);
+            let floor = peer.filter(|peer| peer.stream_key == stream_key).map_or(0, |peer| peer.floor);
             let mut held = Vec::new();
             let mut notes_done = Vec::new();
             if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
@@ -771,8 +771,8 @@ impl EncryptedStore {
                 item_id: r.get(0)?, version: get_sql_uint::<u64>(r, 1)?,
             }))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let regressed = conn.query_row(
-                "SELECT regressions FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = ?2",
-                params![fingerprint, pairing], |r| r.get::<_, Option<String>>(0),
+                "SELECT regressions FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
+                params![fingerprint, stream_key], |r| r.get::<_, Option<String>>(0),
             ).optional()?.flatten().map(|data| serde_json::from_str(&data)
                 .map_err(|_| rusqlite_err("invalid stored sync regressions"))).transpose()?.unwrap_or_default();
             Ok(SyncFeedback { floor: floor.to_string(), held, deleted, notes_done, regressed })
@@ -830,14 +830,14 @@ mod tests {
         store: &EncryptedStore,
         owner: &str,
         fingerprint: &str,
-        pairing: &str,
+        stream_key: &str,
         generation: u64,
         value: &Value,
     ) -> Result<SyncApplyOutcome, StoreOpError> {
         store.apply_verified_sync_list(
             &SyncReadContext {
                 fingerprint,
-                pairing_id: pairing,
+                stream_key,
                 writer_box: owner,
                 own_box: HERE,
                 generation,
@@ -1310,7 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn re_pair_and_move_keep_history_and_unreadable_stream_can_repair_at_same_version() {
+    fn key_change_and_move_keep_history_and_unreadable_stream_can_repair_at_same_version() {
         let (_root, store) = rig("sync-repair-stream", 69);
         let item = credential(X, A, ID, 2, b"first");
         assert_eq!(
@@ -1321,7 +1321,7 @@ mod tests {
         let mut moved = credential(X, B, ID, 2, b"first");
         moved["value"]["audit_each_signature"] = json!(false);
         assert_eq!(
-            receive_as(&store, B, A, "re-paired", 1, &list(1, &[moved], &[])).unwrap(),
+            receive_as(&store, B, A, "changed-key", 1, &list(1, &[moved], &[])).unwrap(),
             SyncApplyOutcome::Applied
         );
         assert_eq!(store.credential_incarnation(ID).unwrap(), incarnation);
@@ -1335,7 +1335,7 @@ mod tests {
                 &store,
                 B,
                 A,
-                "re-paired",
+                "changed-key",
                 2,
                 &list(2, &[credential(X, B, ID, 1, b"before")], &[])
             )
@@ -1347,7 +1347,7 @@ mod tests {
                 &store,
                 B,
                 A,
-                "re-paired",
+                "changed-key",
                 3,
                 &list(3, &[credential(X, B, ID, 2, b"first")], &[])
             )

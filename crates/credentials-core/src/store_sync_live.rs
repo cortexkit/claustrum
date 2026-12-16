@@ -418,7 +418,7 @@ impl EncryptedStore {
     pub fn check_sync_owned_items_for_publish(
         &self,
         fingerprint: &str,
-        pairing_id: &str,
+        stream_key: &str,
     ) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| {
             let mut stmt = tx.prepare(
@@ -435,7 +435,7 @@ impl EncryptedStore {
                 let blob: Vec<u8> = row.get(4)?;
                 let corrupt: bool = row.get(5)?;
                 if corrupt || open_owned_value(&self.key, &id, &name, version, &blob).is_none() {
-                    set_active_once(tx, fingerprint, pairing_id, "own_item_unreadable")?;
+                    set_active_once(tx, fingerprint, stream_key, "own_item_unreadable")?;
                     return Ok(false);
                 }
             }
@@ -479,8 +479,8 @@ impl EncryptedStore {
                             .any(|(target, v)| target == id && v == version)
                     }) {
                         author = tx.query_row(
-                            "SELECT box FROM sync_peers WHERE fingerprint = ?1 AND pairing_id = ?2",
-                            params![peer.fingerprint, peer.pairing_id], |r| r.get::<_, String>(0),
+                            "SELECT box FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
+                            params![peer.fingerprint, peer.stream_key], |r| r.get::<_, String>(0),
                         ).optional()?;
                         break;
                     }
@@ -499,7 +499,7 @@ impl EncryptedStore {
                     if candidate.stream.is_none()
                         && candidate.id != winner.id
                         && winner.stream.is_none_or(|peer| {
-                            is_current_peer(&peer.fingerprint, &peer.pairing_id, winner.owner)
+                            is_current_peer(&peer.fingerprint, &peer.stream_key, winner.owner)
                                 && peer.list.as_ref().is_some_and(|list| {
                                     list.for_you.holds(&candidate.id, candidate.version)
                                 })
@@ -629,7 +629,7 @@ impl EncryptedStore {
             let current = sync_local::row_value(tx, &self.key, name.as_name())?;
             if matches!(current, sync_local::RowValue::Ineligible) {
                 for peer in candidates.iter().filter_map(|candidate| candidate.stream) {
-                    collisions.insert((peer.fingerprint.as_str(), peer.pairing_id.as_str()));
+                    collisions.insert((peer.fingerprint.as_str(), peer.stream_key.as_str()));
                 }
                 continue;
             }
@@ -664,23 +664,23 @@ impl EncryptedStore {
                 set_active_once(
                     tx,
                     &peer.fingerprint,
-                    &peer.pairing_id,
+                    &peer.stream_key,
                     "retained_unreadable",
                 )?;
             }
         }
-        let mut stmt = tx.prepare("SELECT fingerprint, pairing_id FROM sync_conditions WHERE active = 1 AND reason = 'ineligible_collision'")?;
+        let mut stmt = tx.prepare("SELECT fingerprint, stream_key FROM sync_conditions WHERE active = 1 AND reason = 'ineligible_collision'")?;
         let active = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (fingerprint, pairing) in active {
-            if !collisions.contains(&(fingerprint.as_str(), pairing.as_str())) {
-                tx.execute("UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND pairing_id = ?2 AND reason = 'ineligible_collision'",
-                    params![fingerprint, pairing])?;
+        for (fingerprint, stream_key) in active {
+            if !collisions.contains(&(fingerprint.as_str(), stream_key.as_str())) {
+                tx.execute("UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND stream_key = ?2 AND reason = 'ineligible_collision'",
+                    params![fingerprint, stream_key])?;
             }
         }
-        for (fingerprint, pairing) in collisions {
-            set_active_once(tx, fingerprint, pairing, "ineligible_collision")?;
+        for (fingerprint, stream_key) in collisions {
+            set_active_once(tx, fingerprint, stream_key, "ineligible_collision")?;
         }
         Ok(updated_credentials)
     }

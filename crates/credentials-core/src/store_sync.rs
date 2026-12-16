@@ -81,7 +81,7 @@ pub(super) fn owned_binding_id(item_id: &str, domain: &str, name: &str) -> Strin
 }
 
 pub(super) fn retained_binding_id(fingerprint: &str) -> String {
-    // Keep the last list readable when the peer changes its hub address or pairing.
+    // Keep the last list readable when the peer changes its hub address or signing key.
     format!("sync-retained\0{fingerprint}")
 }
 
@@ -160,13 +160,13 @@ pub(super) fn retire_owned_item_tx(
 fn set_active_once(
     tx: &rusqlite::Transaction<'_>,
     fingerprint: &str,
-    pairing: &str,
+    stream_key: &str,
     reason: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO sync_conditions (fingerprint, pairing_id, reason, count, active) VALUES (?1, ?2, ?3, 1, 1)
+        "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active) VALUES (?1, ?2, ?3, 1, 1)
          ON CONFLICT DO UPDATE SET count = count + 1, active = 1 WHERE active = 0",
-        rusqlite::params![fingerprint, pairing, reason],
+        rusqlite::params![fingerprint, stream_key, reason],
     )?;
     Ok(())
 }
@@ -216,7 +216,7 @@ pub(super) mod tests {
             "sync_peers",
             &[
                 "fingerprint",
-                "pairing_id",
+                "stream_key",
                 "box",
                 "verified_target",
                 // Highest generation reserved or written. Delivery advances only after hub success.
@@ -231,7 +231,7 @@ pub(super) mod tests {
         ),
         (
             "sync_retained_lists",
-            &["fingerprint", "pairing_id", "floor", "envelope", "corrupt"],
+            &["fingerprint", "stream_key", "floor", "envelope", "corrupt"],
         ),
         ("sync_peer_abandons", &["fingerprint", "abandon_id"]),
         (
@@ -250,13 +250,13 @@ pub(super) mod tests {
         ),
         (
             "sync_held_rows",
-            &["domain", "name", "fingerprint", "pairing_id"],
+            &["domain", "name", "fingerprint", "stream_key"],
         ),
         (
             "sync_conditions",
             &[
                 "fingerprint",
-                "pairing_id",
+                "stream_key",
                 "reason",
                 "count",
                 "active",
@@ -322,7 +322,7 @@ pub(super) mod tests {
         };
         let blob = envelope::seal(&store.key, retained_body, &binding).unwrap();
         store.fenced_write(|tx| {
-            tx.execute("INSERT INTO sync_retained_lists (fingerprint, pairing_id, floor, envelope)
+            tx.execute("INSERT INTO sync_retained_lists (fingerprint, stream_key, floor, envelope)
                         VALUES ('good-writer', 'pair', '9', ?1), ('bad-writer', 'pair', '11', X'00')", [blob])?;
             tx.execute_batch("UPDATE sync_owned_items SET envelope = X'00' WHERE name = 'apikey:corrupt-sync-item';
                 INSERT INTO sync_item_writers VALUES ('bad-item', 'bad-writer', 1, 0);

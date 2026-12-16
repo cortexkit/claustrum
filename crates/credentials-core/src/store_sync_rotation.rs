@@ -36,7 +36,7 @@ pub(in crate::store) fn rotate_sync_values_tx(
     }
     let retained = {
         let mut stmt = tx.prepare(
-            "SELECT fingerprint, pairing_id, envelope FROM sync_retained_lists WHERE corrupt = 0",
+            "SELECT fingerprint, stream_key, envelope FROM sync_retained_lists WHERE corrupt = 0",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -47,7 +47,7 @@ pub(in crate::store) fn rotate_sync_values_tx(
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (fingerprint, pairing_id, blob) in retained {
+    for (fingerprint, stream_key, blob) in retained {
         let binding = RecordBinding {
             credential_id: &retained_binding_id(&fingerprint),
             record_version: 1,
@@ -55,8 +55,8 @@ pub(in crate::store) fn rotate_sync_values_tx(
         let rotated = reseal_sync_value(old_key, new_key, &binding, &blob)?;
         tx.execute(
             "UPDATE sync_retained_lists SET envelope = COALESCE(?3, envelope), corrupt = (?3 IS NULL)
-             WHERE fingerprint = ?1 AND pairing_id = ?2",
-            rusqlite::params![fingerprint, pairing_id, rotated],
+             WHERE fingerprint = ?1 AND stream_key = ?2",
+            rusqlite::params![fingerprint, stream_key, rotated],
         )?;
         if rotated.is_none() {
             // An unreadable list is not a deletion. Drop this writer's live
@@ -68,7 +68,7 @@ pub(in crate::store) fn rotate_sync_values_tx(
                  )",
                 [&fingerprint],
             )?;
-            set_active_once(tx, &fingerprint, &pairing_id, "retained_unreadable")?;
+            set_active_once(tx, &fingerprint, &stream_key, "retained_unreadable")?;
         }
     }
     Ok(())
@@ -126,7 +126,7 @@ mod tests {
             .apply_verified_sync_list(
                 &SyncReadContext {
                     fingerprint: writer,
-                    pairing_id: "pair",
+                    stream_key: "pair",
                     writer_box: writer,
                     own_box: HERE,
                     generation,
@@ -138,7 +138,7 @@ mod tests {
 
     fn condition(store: &EncryptedStore, writer: &str, reason: &str) -> Option<(i64, bool)> {
         store.with_raw_conn(|conn| conn.query_row(
-            "SELECT count, active FROM sync_conditions WHERE fingerprint = ?1 AND pairing_id = 'pair' AND reason = ?2",
+            "SELECT count, active FROM sync_conditions WHERE fingerprint = ?1 AND stream_key = 'pair' AND reason = ?2",
             params![writer, reason],
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()).unwrap()

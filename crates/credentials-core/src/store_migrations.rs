@@ -1218,6 +1218,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: 70,
         statements: include_str!("agent_policy_migration.sql"),
     },
+    Migration {
+        version: GOOGLE_WORKSPACE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN google_workspace_scopes TEXT; \
+                     ALTER TABLE credentials ADD COLUMN google_workspace_client_fingerprint TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

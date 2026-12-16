@@ -1,0 +1,426 @@
+{
+  "connectors_list_after_reconsent": {
+    "added_at_ms": 1755000000000,
+    "category": "connector",
+    "groups": [
+      "connector",
+      "google-workspace-native"
+    ],
+    "id": "oauth:google-workspace",
+    "identity": "fixture@example.test",
+    "incarnation": "00000000000000000000000000000000",
+    "kind": "account",
+    "name": "Google Workspace",
+    "permissions": [],
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/userinfo.email",
+      "openid"
+    ],
+    "setup": [
+      {
+        "state": "done",
+        "step": "sign_in",
+        "where": "computer"
+      }
+    ],
+    "status": {
+      "state": "ok"
+    }
+  },
+  "first_sign_in": {
+    "complete": {
+      "body": {
+        "result": {}
+      },
+      "frame": "Response"
+    },
+    "start": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "02020202020202020202020202020202",
+          "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response"
+    },
+    "watch": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "oauth:google-workspace",
+          "identity": {
+            "account_id": "fixture-google-subject",
+            "email": "fixture@example.test"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "get_scoped": {
+    "body": {
+      "result": {
+        "account_id": "fixture-google-subject",
+        "credential_id": "oauth:google-workspace",
+        "email": "fixture@example.test",
+        "expires_at_ms": 3902483647000,
+        "hosts": [
+          "calendarmcp.googleapis.com",
+          "chatmcp.googleapis.com",
+          "docsmcp.googleapis.com",
+          "drivemcp.googleapis.com",
+          "gmailmcp.googleapis.com",
+          "people.googleapis.com",
+          "sheetsmcp.googleapis.com",
+          "slidesmcp.googleapis.com",
+          "tasksmcp.googleapis.com"
+        ],
+        "payload": [
+          102,
+          105,
+          120,
+          116,
+          117,
+          114,
+          101,
+          45,
+          119,
+          111,
+          114,
+          107,
+          115,
+          112,
+          97,
+          99,
+          101,
+          45,
+          97,
+          99,
+          99,
+          101,
+          115,
+          115
+        ],
+        "record_version": 2
+      }
+    },
+    "frame": "Response"
+  },
+  "list_scoped": {
+    "account_id": "fixture-google-subject",
+    "auth_method": "oauth",
+    "categories": [
+      "connector",
+      "google-workspace-native"
+    ],
+    "email": "fixture@example.test",
+    "hosts": [
+      "calendarmcp.googleapis.com",
+      "chatmcp.googleapis.com",
+      "docsmcp.googleapis.com",
+      "drivemcp.googleapis.com",
+      "gmailmcp.googleapis.com",
+      "people.googleapis.com",
+      "sheetsmcp.googleapis.com",
+      "slidesmcp.googleapis.com",
+      "tasksmcp.googleapis.com"
+    ],
+    "id": "oauth:google-workspace",
+    "incarnation": "00000000000000000000000000000000",
+    "operations": [
+      "read",
+      "list"
+    ],
+    "plan_tier_observed_at_ms": null,
+    "provider": "google-workspace",
+    "provider_ids": [],
+    "record_version": 2,
+    "refresh_adapter": "google-workspace",
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/userinfo.email",
+      "openid"
+    ],
+    "serves": [],
+    "state": "active",
+    "type": "oauth"
+  },
+  "reconsent_added_calendar": {
+    "complete": {
+      "body": {
+        "result": {}
+      },
+      "frame": "Response"
+    },
+    "start": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "06060606060606060606060606060606",
+          "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response"
+    },
+    "watch": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "oauth:google-workspace",
+          "identity": {
+            "account_id": "fixture-google-subject",
+            "email": "fixture@example.test"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "refusals": {
+    "account_changed": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "04040404040404040404040404040404",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "account_changed"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "client_mismatch": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "05050505050505050505050505050505",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-other-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "client_mismatch"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "identity_missing": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "identity_missing"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "invalid_params": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "operator_carrier_required": {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "frame": "Error"
+    },
+    "refresh_token_missing": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "00000000000000000000000000000000",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "refresh_token_missing"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "scope_not_allowed": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "scope_not_allowed",
+            "message": "Request at most 64 allowed Google Workspace scopes."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "scope_not_granted": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "missing_scopes": [
+              "https://www.googleapis.com/auth/calendar.events"
+            ],
+            "reason": "scope_not_granted"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  }
+}

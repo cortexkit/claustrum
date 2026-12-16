@@ -293,6 +293,35 @@ fn list_scoped_decodes_login_hosts_without_static_auth() {
 }
 
 #[test]
+fn list_scoped_decodes_optional_workspace_scopes_and_refuses_malformed_arrays() {
+    let mut reply = producer_vector_reply("list-scoped-v2.json", "descriptor_presence");
+    let scopes = [
+        "email",
+        "https://www.googleapis.com/auth/gmail.send",
+        "openid",
+    ];
+    reply["result"]["credentials"][0]["scopes"] = json!(scopes);
+    let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+    assert_eq!(
+        listing.credentials[0].scopes,
+        Some(scopes.map(str::to_owned).to_vec())
+    );
+    assert!(listing.credentials[1].scopes.is_none());
+    reply["result"]["credentials"][0]["scopes"] = Value::Null;
+    assert!(
+        decode_list_scoped_reply(reply.clone()).unwrap().credentials[0]
+            .scopes
+            .is_none()
+    );
+    for bad in [json!("openid"), json!(["openid", 9]), json!({})] {
+        reply["result"]["credentials"][0]["scopes"] = bad;
+        let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+        assert_eq!(listing.credentials.len(), 2);
+        assert_eq!(listing.undecodable_credentials.len(), 1);
+    }
+}
+
+#[test]
 fn provider_catalog_decodes_empty_hosts_missing_from_vectors() {
     let mut reply = producer_vector_reply("list-scoped-v2.json", "descriptor_presence");
     // The vectors omit explicitly empty host lists; exercise that presence separately.
@@ -608,6 +637,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     github_app: None,
                     fusiform_provider_id: Some("google".into()),
                     resource: None,
+                    scopes: None,
                     hosts: Some(vec![
                         "cloudcode-pa.googleapis.com".into(),
                         "daily-cloudcode-pa.googleapis.com".into(),
@@ -639,6 +669,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     github_app: None,
                     fusiform_provider_id: Some("openrouter".into()),
                     resource: None,
+                    scopes: None,
                     hosts: Some(vec!["openrouter.ai".into()]),
                     id: "apikey:openrouter".into(),
                     categories: vec!["llm-provider".into()],
@@ -687,6 +718,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     github_app: None,
                     fusiform_provider_id: Some("openai".into()),
                     resource: None,
+                    scopes: None,
                     hosts: Some(vec!["chatgpt.com".into()]),
                     id: "chatgpt:openai".into(),
                     categories: vec!["llm-provider".into()],
@@ -721,6 +753,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     }),
                     fusiform_provider_id: None,
                     resource: None,
+                    scopes: None,
                     hosts: None,
                     id: "github_app:plex-alfonso".into(),
                     categories: vec!["github-app-native".into()],
@@ -749,6 +782,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     github_app: None,
                     fusiform_provider_id: Some("anthropic".into()),
                     resource: None,
+                    scopes: None,
                     hosts: Some(vec!["api.anthropic.com".into()]),
                     id: "oauth:anthropic".into(),
                     categories: vec!["anthropic-native".into(), "llm-provider".into()],
@@ -957,6 +991,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 github_app: None,
                 fusiform_provider_id: Some("anthropic".into()),
                 resource: None,
+                scopes: None,
                 hosts: Some(vec!["api.anthropic.com".into()]),
                 id: "oauth:anthropic".into(),
                 categories: vec!["llm-provider".into()],

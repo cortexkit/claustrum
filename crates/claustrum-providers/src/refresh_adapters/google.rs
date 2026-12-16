@@ -125,9 +125,9 @@ impl GoogleAdapter {
         }
     }
 
-    /// Gmail grants belong to the operator's Desktop client, never Gemini's
+    /// Workspace grants belong to the operator's Desktop client, never Gemini's
     /// public client. Do not even load environment/default clients in this mode.
-    pub fn gmail() -> Self {
+    pub fn workspace() -> Self {
         Self {
             client_id: String::new(),
             client_secret: String::new(),
@@ -143,15 +143,19 @@ impl GoogleAdapter {
         let (client_id, client_secret) = if self.record_client_only {
             let client_id = client_id.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
                 RefreshError::InvalidGrant(
-                    "gmail refresh requires record client_id; login again with --client-id".into(),
+                    "Google Workspace refresh requires the record client_id".into(),
                 )
             })?;
-            let client_secret = cred.client_secret.as_ref()
+            let client_secret = cred
+                .client_secret
+                .as_ref()
                 .map(|secret| secret.expose().as_str())
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| RefreshError::InvalidGrant(
-                    "gmail refresh requires record client_secret; login again with --client-secret-file".into()
-                ))?;
+                .ok_or_else(|| {
+                    RefreshError::InvalidGrant(
+                        "Google Workspace refresh requires the record client_secret".into(),
+                    )
+                })?;
             (client_id, client_secret)
         } else {
             (
@@ -181,7 +185,7 @@ impl GoogleAdapter {
 impl RefreshAdapter for GoogleAdapter {
     fn name(&self) -> &str {
         if self.record_client_only {
-            "gmail"
+            crate::google_workspace::PROVIDER
         } else {
             ADAPTER_NAME
         }
@@ -221,7 +225,7 @@ impl RefreshAdapter for GoogleAdapter {
             return Err(RefreshError::Status(
                 resp.status,
                 if self.record_client_only {
-                    "Gmail token endpoint rejected refresh".into()
+                    "Google Workspace token endpoint rejected refresh".into()
                 } else {
                     text.into_owned()
                 },
@@ -231,15 +235,20 @@ impl RefreshAdapter for GoogleAdapter {
             return Err(RefreshError::Status(
                 resp.status,
                 if self.record_client_only {
-                    "Gmail token endpoint rejected refresh".into()
+                    "Google Workspace token endpoint rejected refresh".into()
                 } else {
                     String::from_utf8_lossy(&resp.body).into_owned()
                 },
             ));
         }
 
-        let parsed: RefreshResponseBody =
-            serde_json::from_slice(&resp.body).map_err(|e| RefreshError::Decode(e.to_string()))?;
+        let parsed: RefreshResponseBody = serde_json::from_slice(&resp.body).map_err(|e| {
+            RefreshError::Decode(if self.record_client_only {
+                "Google Workspace token endpoint returned invalid token data".into()
+            } else {
+                e.to_string()
+            })
+        })?;
         let expires_at_ms =
             crate::oauth_login::relative_expiry_ms(now_ms(), Some(parsed.expires_in));
         Ok(RefreshedTokens {
@@ -286,15 +295,15 @@ mod tests {
     const RECORDED_SUCCESS: &str = r#"{"access_token":"ya29.new-access","expires_in":3599,"scope":"https://www.googleapis.com/auth/cloud-platform","token_type":"Bearer"}"#;
 
     #[tokio::test]
-    async fn gmail_refresh_uses_only_record_client_and_exact_form() {
+    async fn workspace_refresh_uses_only_record_client_and_exact_form() {
         let http = FixtureTransport::ok(200, RECORDED_SUCCESS);
         let mut credential = cred();
         credential.client_id = Some("test-client-id".into());
         credential.client_secret = Some("test-client-secret".to_string().into());
-        // A Gmail record must never redirect its client secret to a stored override.
+        // Workspace always sends the stored client's secret to Google's endpoint.
         credential.token_url = "https://example.test/not-google".into();
-        let adapter = GoogleAdapter::gmail();
-        assert_eq!(adapter.name(), "gmail");
+        let adapter = GoogleAdapter::workspace();
+        assert_eq!(adapter.name(), "google-workspace");
         adapter.refresh(&credential, &http).await.unwrap();
         let requests = http.requests();
         assert_eq!(requests.len(), 1);
@@ -308,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gmail_missing_client_fails_closed_without_http() {
+    async fn workspace_missing_client_fails_closed_without_http() {
         for missing in ["client_id", "client_secret"] {
             for empty in [None, Some(""), Some(" ")] {
                 let http = FixtureTransport::ok(200, RECORDED_SUCCESS);
@@ -320,7 +329,7 @@ mod tests {
                 } else {
                     credential.client_secret = empty.map(|s| s.to_string().into());
                 }
-                let error = GoogleAdapter::gmail()
+                let error = GoogleAdapter::workspace()
                     .refresh(&credential, &http)
                     .await
                     .unwrap_err();
@@ -337,16 +346,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gmail_invalid_grant_is_dead_token_and_errors_do_not_echo_secrets() {
+    async fn workspace_invalid_grant_is_dead_token_and_errors_do_not_echo_secrets() {
         let mut credential = cred();
         credential.client_secret = Some("test-client-secret".to_string().into());
         let http = FixtureTransport::ok(400, br#"{"error":"invalid_grant"}"#);
         assert!(matches!(
-            GoogleAdapter::gmail().refresh(&credential, &http).await,
+            GoogleAdapter::workspace().refresh(&credential, &http).await,
             Err(RefreshError::InvalidGrant(_))
         ));
         let http = FixtureTransport::ok(503, b"test-client-secret");
-        let error = GoogleAdapter::gmail()
+        let error = GoogleAdapter::workspace()
             .refresh(&credential, &http)
             .await
             .unwrap_err();

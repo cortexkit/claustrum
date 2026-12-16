@@ -3,7 +3,7 @@
 //! `categories` is authorization data: a mistaken value can widen a category grant.
 //! `serves` is advisory consumer metadata: it never participates in authorization.
 
-use crate::{google_login as google, refresh_adapters};
+use crate::{google_login as google, google_workspace as workspace, refresh_adapters};
 use std::borrow::Cow;
 use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
@@ -834,18 +834,18 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         default_provider_ids: &[],
     },
     LoginProvider {
-        key: "gmail",
-        connector_display_name: Some("Gmail"),
-        connector_category: Some("communication"),
+        key: "google-workspace",
+        connector_display_name: Some("Google Workspace"),
+        connector_category: None,
         fusiform_provider_id: None,
-        authorize_url: google::AUTHORIZE_URL,
-        token_url: google::TOKEN_URL,
-        client_id: "", // operator-owned Desktop client; supplied by the login flags
-        redirect_uri: google::GMAIL_REDIRECT_URI,
-        scopes: google::GMAIL_SCOPES,
-        extra_authorize_params: google::AUTHORIZE_EXTRA_PARAMS,
-        adapter_name: "gmail",
-        default_id: "oauth:gmail",
+        authorize_url: workspace::AUTHORIZE_URL,
+        token_url: workspace::TOKEN_URL,
+        client_id: "", // sign-in supplies the user's Desktop client
+        redirect_uri: workspace::REDIRECT_URI,
+        scopes: workspace::IDENTITY_SCOPES,
+        extra_authorize_params: workspace::AUTH_PARAMS,
+        adapter_name: workspace::PROVIDER,
+        default_id: workspace::DEFAULT_ID,
         exchange: ExchangeWire::RfcForm,
         needs_oidc_nonce: false,
         exchange_echoes_challenge: false,
@@ -853,9 +853,19 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         code_redirect_uri: None,
         code_paste_prompt: None,
         device: None,
-        categories: NO_CATEGORIES,
+        categories: &[CredentialCategory::Connector],
         serves: &[],
-        hosts: &[],
+        hosts: &[
+            "calendarmcp.googleapis.com",
+            "chatmcp.googleapis.com",
+            "docsmcp.googleapis.com",
+            "drivemcp.googleapis.com",
+            "gmailmcp.googleapis.com",
+            "people.googleapis.com",
+            "sheetsmcp.googleapis.com",
+            "slidesmcp.googleapis.com",
+            "tasksmcp.googleapis.com",
+        ],
         default_provider_ids: &[],
     },
     LoginProvider {
@@ -1605,7 +1615,6 @@ mod tests {
             ("github-copilot", &[]),
             ("kimi", &[]),
             ("google", &[]),
-            ("gmail", &[]),
             ("cursor", &[]),
             ("github_app", &[]),
             ("devin", &[]),
@@ -3456,7 +3465,7 @@ mod tests {
                 ("oauth:kimi", vec!["llm-provider"]),
                 ("oauth:meta", vec!["llm-provider"]),
                 ("oauth:google", vec!["llm-provider"]),
-                ("oauth:gmail", vec![]),
+                ("oauth:google-workspace", vec!["connector"]),
                 ("antigravity:google", vec!["llm-provider"]),
                 ("oauth:cursor", vec!["llm-provider"]),
                 ("oauth:devin", vec![]),
@@ -5158,7 +5167,7 @@ mod source_ownership_tests {
                 ("oauth:kimi", vec!["moonshot"]),
                 ("oauth:meta", vec!["meta"]),
                 ("oauth:google", vec!["google"]),
-                ("oauth:gmail", vec![]),
+                ("oauth:google-workspace", vec![]),
                 ("antigravity:google", vec!["google", "anthropic", "openai"]),
                 ("oauth:cursor", vec!["anthropic", "openai", "google", "xai"]),
                 ("oauth:devin", vec![]),

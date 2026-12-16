@@ -57,7 +57,7 @@ impl ListAuthMethod {
 /// | `ApiKey` | `None` or any string | `apikey` |
 /// | `Oauth` | `openai` | `chatgpt` |
 /// | `Oauth` | `antigravity` | `antigravity` |
-/// | `Oauth` | `anthropic`, `google`, `xai`, `kimi`, `meta`, `cursor`, `github-copilot`, `hosted-mcp`, `mcp` | `oauth` |
+/// | `Oauth` | `anthropic`, `google`, `google-workspace`, `xai`, `kimi`, `meta`, `cursor`, `github-copilot`, `hosted-mcp`, `mcp` | `oauth` |
 /// | `Oauth` | `github_app`, `devin`, `digitalocean`, `snowflake`, `None`, any other | omitted |
 /// | `Dsn`, `Cookie`, `Opaque`, `SigningKey`, `KemKey`, `TokenKey` | anything | omitted |
 pub fn list_auth_method(
@@ -71,6 +71,7 @@ pub fn list_auth_method(
             antigravity::ADAPTER_NAME => Some(ListAuthMethod::Antigravity),
             anthropic::ADAPTER_NAME
             | google::ADAPTER_NAME
+            | crate::google_workspace::PROVIDER
             | xai::ADAPTER_NAME
             | kimi::ADAPTER_NAME
             | crate::refresh_adapters::meta::ADAPTER_NAME
@@ -125,11 +126,12 @@ mod tests {
 
     /// Every adapter name the crate defines, with the value an OAuth record using it
     /// reports. Spelled out literally so a change to the table reddens here.
-    const OAUTH_TABLE: [(&str, Option<&str>); 15] = [
+    const OAUTH_TABLE: [(&str, Option<&str>); 16] = [
         ("meta", Some("oauth")),
         (anthropic::ADAPTER_NAME, Some("oauth")),
         (openai::ADAPTER_NAME, Some("chatgpt")),
         (google::ADAPTER_NAME, Some("oauth")),
+        ("google-workspace", Some("oauth")),
         (xai::ADAPTER_NAME, Some("oauth")),
         (kimi::ADAPTER_NAME, Some("oauth")),
         (cursor::ADAPTER_NAME, Some("oauth")),
@@ -183,16 +185,16 @@ mod tests {
     }
 
     #[test]
-    fn the_fifteen_adapters_yield_eleven_values_and_four_omissions() {
+    fn the_sixteen_adapters_yield_twelve_values_and_four_omissions() {
         let values = OAUTH_TABLE
             .iter()
             .filter(|(name, _)| wire(CredentialKind::Oauth, Some(name)).is_some())
             .count();
-        assert_eq!(values, 11);
+        assert_eq!(values, 12);
         let mut names: Vec<&str> = OAUTH_TABLE.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 15, "each adapter name is listed once");
+        assert_eq!(names.len(), 16, "each adapter name is listed once");
     }
 
     /// The wire contract's table is what consumers code against, so every adapter here

@@ -343,6 +343,7 @@ mod tests {
         (
             id.to_string(),
             RecordMeta {
+                google_workspace: None,
                 resource: None,
                 incarnation: None,
                 plan_tier_observed_at_ms: None,

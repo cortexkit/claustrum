@@ -451,6 +451,28 @@ pub(crate) fn plan_login_wire(
     })
 }
 
+pub(crate) fn plan_workspace_login_wire(
+    wire: &LoginProvider,
+    sign_in: &credentials_core::google_workspace::SignIn,
+    authorize_endpoint: &str,
+    redirect_uri: String,
+    challenge: &str,
+    state: &str,
+) -> Result<LoginWirePlan, LoginError> {
+    let authorize_url =
+        sign_in.authorize_url(authorize_endpoint, &redirect_uri, challenge, state)?;
+    Ok(LoginWirePlan {
+        authorize_url,
+        redirect_uri: redirect_uri.into(),
+        paste_prompt: wire.paste_prompt,
+        registration: None,
+    })
+}
+
+pub(crate) fn bound_redirect(template: &str, port: u16) -> String {
+    format!("http://127.0.0.1:{port}{}", redirect_path(template))
+}
+
 pub(crate) enum McpTarget<'a> {
     Hosted(mcp::Profile),
     Generic(&'a mcp::Resource),
@@ -466,10 +488,7 @@ pub(crate) async fn plan_mcp_login_wire(
 ) -> Result<LoginWirePlan, mcp::GenericLoginError> {
     // Paste-only approval still needs a registered URI, but does not bind a socket.
     let port = listener_addr.map_or(54545, |addr| addr.port());
-    let redirect = format!(
-        "http://127.0.0.1:{port}{}",
-        redirect_path(wire.redirect_uri)
-    );
+    let redirect = bound_redirect(wire.redirect_uri, port);
     let registration = match target {
         McpTarget::Hosted(profile) => mcp::register(profile, redirect, http)
             .await

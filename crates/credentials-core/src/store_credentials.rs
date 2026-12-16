@@ -3,6 +3,7 @@
 use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::github_app_store::managed_github_app_companion;
 use super::*;
+use crate::google_workspace as workspace;
 use crate::settings::MediaKeysForNewKeys;
 
 enum CreateCategories<'a> {
@@ -104,6 +105,81 @@ fn write_mcp_resource(
                 crate::refresh_adapters::mcp::generic_record_resource(record)
             ],
         )?;
+    }
+    Ok(())
+}
+
+fn write_workspace_metadata(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    record: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? < GOOGLE_WORKSPACE_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let scopes = workspace::granted_scopes(record)
+        .map(|scopes| serde_json::to_string(&scopes))
+        .transpose()
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let fingerprint = workspace::credential(record)
+        .and_then(|oauth| oauth.client_id.as_deref())
+        .map(metadata::workspace_client_fingerprint);
+    tx.execute(
+        "UPDATE credentials SET google_workspace_scopes = ?2, google_workspace_client_fingerprint = ?3 \
+         WHERE credential_id = ?1 AND (google_workspace_scopes IS NOT ?2 OR google_workspace_client_fingerprint IS NOT ?3)",
+        rusqlite::params![id, scopes, fingerprint],
+    )?;
+    Ok(())
+}
+
+fn merge_workspace_login(
+    incoming: &mut VaultRecord,
+    previous: Option<&VaultRecord>,
+) -> Result<(), StoreOpError> {
+    if incoming.refresh_adapter.as_deref() != Some(workspace::PROVIDER) {
+        return Ok(());
+    }
+    let subject = incoming
+        .identity
+        .account_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(StoreOpError::WorkspaceIdentityMissing)?;
+    let oauth = incoming
+        .oauth
+        .as_mut()
+        .ok_or(StoreOpError::WorkspaceClientMismatch)?;
+    if oauth.client_id.as_ref().is_none_or(|s| s.trim().is_empty())
+        || oauth
+            .client_secret
+            .as_ref()
+            .is_none_or(|s| s.expose().trim().is_empty())
+    {
+        return Err(StoreOpError::WorkspaceClientMismatch);
+    }
+    let mut required: Vec<_> = workspace::IDENTITY_SCOPES
+        .iter()
+        .map(|s| (*s).into())
+        .collect();
+    if let Some(previous) = previous {
+        let old = workspace::credential(previous).ok_or(StoreOpError::WorkspaceIdInUse)?;
+        if old.client_id != oauth.client_id || old.client_secret != oauth.client_secret {
+            return Err(StoreOpError::WorkspaceClientMismatch);
+        }
+        if previous.identity.account_id.as_deref() != Some(subject) {
+            return Err(StoreOpError::WorkspaceAccountChanged);
+        }
+        required.extend(old.scopes.iter().cloned());
+        if oauth.refresh_token.expose().trim().is_empty() {
+            oauth.refresh_token = old.refresh_token.clone();
+        }
+    }
+    let missing = workspace::missing_scopes(&required, &oauth.scopes);
+    if !missing.is_empty() {
+        return Err(StoreOpError::WorkspaceScopeNotGranted(missing));
+    }
+    if oauth.refresh_token.expose().trim().is_empty() {
+        return Err(StoreOpError::WorkspaceRefreshTokenMissing);
     }
     Ok(())
 }
@@ -226,6 +302,31 @@ pub(super) fn retain_detected_plan(incoming: &mut VaultRecord, old: Option<&Vaul
 }
 
 impl EncryptedStore {
+    /// Reopen only the Desktop client fields needed to re-consent a Workspace
+    /// login. An expired or revoked login still needs its client for operator
+    /// repair, so this is not a consumer token read and does not change state.
+    pub fn workspace_login_client(
+        &self,
+        id: &str,
+    ) -> Result<(String, crate::secret::SecretString), StoreOpError> {
+        let row: Option<(i64, Vec<u8>)> = self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        let (version, envelope) = row.ok_or(StoreOpError::NotFound)?;
+        let plaintext = open_credential_read_only(&self.key, id, version, &envelope)?;
+        let record = VaultRecord::decode(&plaintext).map_err(|_| StoreOpError::Quarantined)?;
+        let oauth = workspace::credential(&record).ok_or(StoreOpError::WorkspaceIdInUse)?;
+        oauth
+            .client_id
+            .clone()
+            .zip(oauth.client_secret.clone())
+            .ok_or(StoreOpError::WorkspaceClientMismatch)
+    }
     /// Model an out-of-band envelope rewrite while keeping the original row and its identity.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace_envelope_for_test(&self, id: &str, mut record: VaultRecord) {
@@ -599,6 +700,7 @@ impl EncryptedStore {
             }
         }
         validate_record_identity(&record)?;
+        merge_workspace_login(&mut record, None)?;
         record.record_version = 1;
         retain_detected_plan(&mut record, None);
         Ok(record)
@@ -787,6 +889,7 @@ impl EncryptedStore {
             if n > 0 {
                 write_token_end_tx(tx, credential_id, record)?;
                 write_mcp_resource(tx, credential_id, record)?;
+                write_workspace_metadata(tx, credential_id, record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -1018,6 +1121,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 write_mcp_resource(tx, credential_id, &record)?;
+                write_workspace_metadata(tx, credential_id, &record)?;
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1161,6 +1265,14 @@ impl EncryptedStore {
                 .filter(|identity| identity.validate().is_ok())
                 .map(RecordIdentity::normalized);
             let mut sealed = incoming.clone();
+            if ctx.op == AuditOp::Login && sealed.refresh_adapter.as_deref() == Some(workspace::PROVIDER) {
+                let Some(previous) = existing_record.as_ref() else {
+                    return Ok(Err(StoreOpError::WorkspaceIdInUse));
+                };
+                if let Err(error) = merge_workspace_login(&mut sealed, Some(previous)) {
+                    return Ok(Err(error));
+                }
+            }
             if preserve_existing_identity && sealed.identity.is_empty() {
                 if let Some(identity) = existing_identity.clone() {
                     if let (Some(retained_account_id), Some(incoming_account_id)) =
@@ -1208,6 +1320,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
+                write_workspace_metadata(tx, credential_id, &sealed)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
                     tx,

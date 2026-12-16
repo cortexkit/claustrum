@@ -838,6 +838,7 @@ export interface ScopedInventoryRow {
   readonly hosts?: readonly string[]
   /** Exact audience URL for a remote MCP login. */
   readonly resource?: string
+  readonly scopes?: readonly string[]
   readonly incarnation?: string
   /** First observation of the effective tier; absent when unknown. */
   readonly planTierObservedAtMs?: number
@@ -1005,6 +1006,7 @@ export function decodeScopedInventory(
     const fusiformProviderId = row.fusiform_provider_id ?? undefined
     const hosts = row.hosts ?? undefined
     const resource = row.resource ?? undefined
+    const scopes = row.scopes ?? undefined
     const incarnation = row.incarnation ?? undefined
     const planTierObservedAtMs = row.plan_tier_observed_at_ms ?? undefined
     const planTierSinceMs = row.plan_tier_since_ms
@@ -1038,6 +1040,7 @@ export function decodeScopedInventory(
     if (
       !isOptionalString(provider) || !isOptionalString(fusiformProviderId) || !isOptionalString(resource) ||
       (hosts !== undefined && !isStringArray(hosts)) || !isOptionalString(incarnation) ||
+      (scopes !== undefined && !isStringArray(scopes)) ||
       (planTierObservedAtMs !== undefined &&
         (typeof planTierObservedAtMs !== 'number' || !Number.isSafeInteger(planTierObservedAtMs)))
     ) {
@@ -1072,6 +1075,7 @@ export function decodeScopedInventory(
       fusiformProviderId,
       hosts,
       ...(resource === undefined ? {} : { resource }),
+      ...(scopes === undefined ? {} : { scopes }),
       incarnation,
       planTierObservedAtMs,
       planTierSinceMs,

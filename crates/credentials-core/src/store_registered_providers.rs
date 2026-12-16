@@ -559,7 +559,7 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 70);
+        assert_eq!(newest_migration_version(), 71);
         let after = snapshot(&store);
         assert_eq!(
             after.0.len(),
@@ -573,14 +573,14 @@ mod tests {
                 "sealed credential columns stay byte-identical"
             );
             assert_eq!(
-                after[before.len()..after.len() - 2],
+                after[before.len()..after.len() - 4],
                 [const { rusqlite::types::Value::Null }; 5]
             );
-            assert_eq!(after[after.len() - 2], rusqlite::types::Value::Integer(0));
+            assert_eq!(after[after.len() - 4], rusqlite::types::Value::Integer(0));
             assert_eq!(
-                after.last(),
-                Some(&rusqlite::types::Value::Null),
-                "resource"
+                after[after.len() - 3..],
+                [const { rusqlite::types::Value::Null }; 3],
+                "resource, Workspace scopes and Workspace client fingerprint"
             );
         }
         assert_eq!(after.1, before.1, "grant rows stay byte-identical");
@@ -937,7 +937,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 70);
+        assert_eq!(newest_migration_version(), 71);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

@@ -44,6 +44,7 @@ pub use claustrum_model::fusiform_providers;
 pub mod gateway;
 pub mod gh_manifest;
 pub use claustrum_providers::google_login;
+pub use claustrum_providers::google_workspace;
 pub mod health;
 pub mod hub_counters;
 pub use claustrum_providers::http;
@@ -131,6 +132,7 @@ pub struct ConnectorRecordMetadata {
     pub provider_ids: Vec<String>,
     pub kind: &'static str,
     pub resource: Option<String>,
+    pub scopes: Option<Vec<String>>,
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,

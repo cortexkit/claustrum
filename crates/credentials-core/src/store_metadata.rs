@@ -186,6 +186,62 @@ fn mcp_resource_column(schema_version: u32) -> &'static str {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct GoogleWorkspaceMetadata {
+    pub scopes: Vec<String>,
+    client_fingerprint: String,
+}
+
+impl std::fmt::Debug for GoogleWorkspaceMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleWorkspaceMetadata")
+            .field("scopes", &self.scopes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoogleWorkspaceMetadata {
+    pub fn client_matches(&self, client_id: &str) -> bool {
+        self.client_fingerprint == workspace_client_fingerprint(client_id)
+    }
+}
+
+pub(super) fn workspace_client_fingerprint(client_id: &str) -> String {
+    sha256_hex_of_bytes(client_id.as_bytes())[..16].to_owned()
+}
+
+fn workspace_columns(schema_version: u32) -> &'static str {
+    if schema_version >= GOOGLE_WORKSPACE_SCHEMA_VERSION {
+        "google_workspace_scopes, google_workspace_client_fingerprint"
+    } else {
+        "NULL, NULL"
+    }
+}
+
+fn workspace_metadata(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<GoogleWorkspaceMetadata>> {
+    let columns = row
+        .get::<_, Option<String>>(index)?
+        .zip(row.get::<_, Option<String>>(index + 1)?);
+    columns
+        .map(|(scopes, client_fingerprint)| {
+            let scopes = serde_json::from_str(&scopes).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            Ok(GoogleWorkspaceMetadata {
+                scopes,
+                client_fingerprint,
+            })
+        })
+        .transpose()
+}
+
 /// Synchronize the stored deadline after a successful versioned envelope write,
 /// using the incarnation and version of the row just written in this transaction.
 pub(super) fn write_token_end_tx(
@@ -680,10 +736,11 @@ pub(super) fn list_meta_from_conn(
     let token_end = token_ends_at_column(schema_version);
     let install_pending = super::github_app_store::install_pending_column(schema_version);
     let mcp_resource = mcp_resource_column(schema_version);
+    let workspace = workspace_columns(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {workspace} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -716,6 +773,7 @@ pub(super) fn list_meta_from_conn(
                     waiting_for_install: row.get(13)?,
                     gateway: None,
                     resource: row.get(14)?,
+                    google_workspace: workspace_metadata(row, 15)?,
                 },
             ))
         })?
@@ -873,14 +931,15 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                       )), ''), created_by, {}, {}, {}, {}, {}, {} \
+                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {} \
                        FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
                       plan_tier_since_column(schema_version),
                        token_ends_at_column(schema_version),
                         super::github_app_store::install_pending_column(schema_version),
-                        mcp_resource_column(schema_version)),
+                         mcp_resource_column(schema_version),
+                         workspace_columns(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -899,7 +958,8 @@ impl EncryptedStore {
                             token_ends_at_ms: row.get(9)?,
                             waiting_for_install: row.get(10)?,
                             gateway: None,
-                            resource: row.get(11)?,
+                             resource: row.get(11)?,
+                             google_workspace: workspace_metadata(row, 12)?,
                         })
                     },
                 )

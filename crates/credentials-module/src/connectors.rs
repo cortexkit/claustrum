@@ -399,6 +399,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
         if let Some(resource) = record.resource {
             value["resource"] = json!(resource);
         }
+        if let Some(scopes) = record.scopes {
+            value["scopes"] = json!(scopes);
+        }
         labels(
             &mut value,
             &record.identity,

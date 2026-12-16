@@ -22,6 +22,9 @@ use credentials_core::gateway::{
     GATEWAY_KINDS,
 };
 use credentials_core::google_login::GoogleLoginProvider;
+use credentials_core::google_workspace::{
+    self as workspace, SignIn as WorkspaceSignIn, WorkspaceError,
+};
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
@@ -125,6 +128,7 @@ enum Refusal {
     Retired,
     NotFound,
     ProviderRequired,
+    ScopeNotAllowed,
 }
 
 impl Refusal {
@@ -207,6 +211,11 @@ impl Refusal {
                 "permanent",
                 "The vault cannot tell which provider signs in to this id; name the provider.",
             ),
+            Self::ScopeNotAllowed => (
+                "scope_not_allowed",
+                "permanent",
+                "Request at most 64 allowed Google Workspace scopes.",
+            ),
             Self::Retired | Self::NotFound => return uniform_not_found(),
         };
         wrap_result(json!({"error": {"code": code, "class": class, "message": message}}))
@@ -230,6 +239,12 @@ struct StartParams {
     media: Option<bool>,
     device: Option<bool>,
     account_id: Option<String>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    client_id: Option<String>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    client_secret: Option<SecretString>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    scopes: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -284,7 +299,16 @@ struct Target {
 enum Selection {
     Key(&'static ApiKeyProvider, Option<String>),
     Device(&'static LoginProvider, DeviceKind),
-    Browser(&'static LoginProvider, Option<mcp::Resource>),
+    Browser(
+        &'static LoginProvider,
+        Option<mcp::Resource>,
+        Option<WorkspaceInput>,
+    ),
+}
+
+struct WorkspaceInput {
+    client: Option<(String, SecretString)>,
+    scopes: Vec<String>,
 }
 
 impl StartParams {
@@ -294,6 +318,25 @@ impl StartParams {
         sessions: &LoginSessions,
     ) -> Result<(Target, Selection), Refusal> {
         let provider = self.provider.as_deref().ok_or(Refusal::InvalidParams)?;
+        let workspace = if provider == workspace::PROVIDER {
+            let client = match (self.client_id, self.client_secret) {
+                (Some(id), Some(secret))
+                    if !id.trim().is_empty() && !secret.expose().trim().is_empty() =>
+                {
+                    Some((id, secret))
+                }
+                (None, None) => None,
+                _ => return Err(Refusal::InvalidParams),
+            };
+            let scopes = self.scopes.unwrap_or_default();
+            workspace::requested_scopes(&scopes, &[]).map_err(|_| Refusal::ScopeNotAllowed)?;
+            Some(WorkspaceInput { client, scopes })
+        } else {
+            if self.client_id.is_some() || self.client_secret.is_some() || self.scopes.is_some() {
+                return Err(Refusal::InvalidParams);
+            }
+            None
+        };
         let wire = login_provider(provider);
         let resource = match (provider, self.resource) {
             (mcp::GENERIC_ADAPTER_NAME, Some(resource)) => {
@@ -335,6 +378,7 @@ impl StartParams {
             let default = default.ok_or(Refusal::ProviderUnknown)?;
             if !login_id_is_valid(default, &id)
                 || self.account_id.is_some()
+                || (workspace.is_some() && device)
                 || (resource.is_some()
                     && credentials_core::store::validate_deposit_credential_id(&id).is_err())
             {
@@ -349,7 +393,7 @@ impl StartParams {
             if login_shared::uses_device_login(wire, device) {
                 Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
             } else {
-                Selection::Browser(wire, resource)
+                Selection::Browser(wire, resource, workspace)
             }
         };
         Ok((
@@ -401,6 +445,7 @@ struct Browser {
     state: String,
     verifier: SecretString,
     challenge: String,
+    workspace: Option<WorkspaceSignIn>,
 }
 
 enum InputMode {
@@ -710,18 +755,18 @@ impl Registry {
         }
     }
 
-    fn fail_live(&mut self, key: &SessionKey, reason: &'static str, now: Instant) {
+    fn fail_live(&mut self, key: &SessionKey, event: Value, now: Instant) {
         if let Some(Entry {
             phase: Phase::Live(live),
             ..
         }) = self.entry(key)
         {
-            let reason = if now >= live.deadline {
-                "expired"
+            let event = if now >= live.deadline {
+                failure("expired")
             } else {
-                reason
+                event
             };
-            self.terminal(&key.id, failure(reason));
+            self.terminal(&key.id, event);
         }
     }
 
@@ -1209,6 +1254,9 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
             media: None,
             device: None,
             account_id,
+            client_id: None,
+            client_secret: None,
+            scopes: None,
         }
         .resolve("catalog", &sessions)
         .ok()
@@ -1222,7 +1270,9 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
         let resource_required = matches!(entry.exchange, ExchangeWire::GenericMcp);
         let mode = match probe(entry.key, entry.default_id, None) {
             _ if resource_required => "browser",
-            Some(Selection::Browser(wire, None)) if (wire.key, wire.default_id) == own => "browser",
+            Some(Selection::Browser(wire, None, _)) if (wire.key, wire.default_id) == own => {
+                "browser"
+            }
             Some(Selection::Device(wire, _)) if (wire.key, wire.default_id) == own => "device",
             _ => continue,
         };
@@ -1329,24 +1379,24 @@ async fn start(
     let store = Arc::clone(admin.login_engine().store());
     let id = target.id.clone();
     let resource = match &selection {
-        Selection::Browser(_, Some(resource)) => Some(resource.as_str()),
+        Selection::Browser(_, Some(resource), _) => Some(resource.as_str()),
         _ => None,
     };
-    let exists = tokio::select! {
+    let existing = tokio::select! {
         biased;
         _ = abort.changed() => return Err(Refusal::Retired),
-        result = tokio::task::spawn_blocking(move || store.meta(&id)) => match result {
+        result = tokio::task::spawn_blocking({ let store = Arc::clone(&store); move || store.meta(&id) }) => match result {
             Ok(Ok(meta)) => {
                 if resource.is_some() && meta.resource.as_deref() != resource {
                     return Err(Refusal::IdInUse);
                 }
-                true
+                Some(meta)
             }
-            Ok(Err(StoreOpError::NotFound)) => false,
+            Ok(Err(StoreOpError::NotFound)) => None,
             _ => return Err(Refusal::StartFailed),
         }
     };
-    if exists && !target.replace {
+    if existing.is_some() && !target.replace {
         return Err(Refusal::Exists);
     }
 
@@ -1367,13 +1417,44 @@ async fn start(
             tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
             Ok(json!({"session": key.id, "mode": "key"}))
         }
-        Selection::Browser(wire, resource) => {
+        Selection::Browser(wire, resource, workspace_input) => {
             let mcp_target = match (wire.exchange, resource.as_ref()) {
                 (ExchangeWire::HostedMcp(profile), _) => Some(McpTarget::Hosted(profile)),
                 (ExchangeWire::GenericMcp, Some(resource)) => Some(McpTarget::Generic(resource)),
                 _ => None,
             };
-            let (reply, deadline, path) = if let Some(mcp_target) = mcp_target {
+            let (reply, deadline, path) = if let Some(input) = workspace_input {
+                let previous = existing
+                    .as_ref()
+                    .map(|meta| meta.google_workspace.as_ref().ok_or(Refusal::IdInUse))
+                    .transpose()?;
+                let stored_client = if previous.is_some() && input.client.is_none() {
+                    let id = target.id.clone();
+                    Some(tokio::select! {
+                        biased;
+                        _ = abort.changed() => return Err(Refusal::Retired),
+                        result = tokio::task::spawn_blocking(move || store.workspace_login_client(&id)) => {
+                            result.map_err(|_| Refusal::StartFailed)?.map_err(|_| Refusal::StartFailed)?
+                        }
+                    })
+                } else {
+                    None
+                };
+                let sign_in = WorkspaceSignIn::new(
+                    input.client,
+                    &input.scopes,
+                    previous.map(|meta| meta.scopes.as_slice()),
+                    stored_client,
+                )
+                .map_err(|error| match error {
+                    WorkspaceError::ScopeNotAllowed => Refusal::ScopeNotAllowed,
+                    _ => Refusal::InvalidParams,
+                })?;
+                bind.while_live(&routes.0, || {
+                    start_workspace_browser(sessions, key, target, wire, sign_in)
+                })
+                .ok_or(Refusal::Retired)??
+            } else if let Some(mcp_target) = mcp_target {
                 let listener = bind
                     .while_live(&routes.0, || sessions.bind(wire.redirect_uri))
                     .ok_or(Refusal::Retired)?
@@ -1399,6 +1480,7 @@ async fn start(
                     state,
                     verifier,
                     challenge: pkce.challenge,
+                    workspace: None,
                 };
                 bind.while_live(&routes.0, || {
                     publish_browser(sessions, key, target, browser, Some(listener))
@@ -1467,6 +1549,41 @@ async fn start(
     }
 }
 
+fn start_workspace_browser(
+    sessions: &LoginSessions,
+    key: &SessionKey,
+    target: Target,
+    wire: &'static LoginProvider,
+    sign_in: WorkspaceSignIn,
+) -> Result<(Value, Instant, Option<String>), Refusal> {
+    let listener = sessions.bind(wire.redirect_uri).ok_or(Refusal::PortBusy)?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| Refusal::StartFailed)?
+        .port();
+    let redirect = login_shared::bound_redirect(wire.redirect_uri, port);
+    let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
+    let state = generate_state().map_err(|_| Refusal::StartFailed)?;
+    let plan = login_shared::plan_workspace_login_wire(
+        wire,
+        &sign_in,
+        wire.authorize_url,
+        redirect,
+        &pkce.challenge,
+        &state,
+    )
+    .map_err(|_| Refusal::StartFailed)?;
+    let browser = Browser {
+        wire: *wire,
+        plan,
+        state,
+        verifier: pkce.verifier.into(),
+        challenge: pkce.challenge,
+        workspace: Some(sign_in),
+    };
+    publish_browser(sessions, key, target, browser, Some(listener))
+}
+
 fn start_browser(
     sessions: &LoginSessions,
     key: &SessionKey,
@@ -1501,6 +1618,7 @@ fn start_browser(
         state,
         verifier,
         challenge: pkce.challenge,
+        workspace: None,
     };
     publish_browser(sessions, key, target, browser, listener)
 }
@@ -1532,12 +1650,16 @@ fn publish_browser(
 }
 
 fn fail_live(routes: &RouteEpochs, key: &SessionKey, reason: &'static str) {
+    fail_live_with(routes, key, failure(reason));
+}
+
+fn fail_live_with(routes: &RouteEpochs, key: &SessionKey, event: Value) {
     let (channel, epoch) = key.route;
     while_live(&routes.0, channel, epoch, || {
         routes
             .3
             .registry()
-            .fail_live(key, reason, routes.3.clock().now());
+            .fail_live(key, event, routes.3.clock().now());
     });
 }
 
@@ -1686,14 +1808,14 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, cl
         tokio::select! {
             biased;
             _ = abort.changed() => return,
-            _ = routes.3.clock().sleep_until(deadline) => Err("expired"),
+            _ = routes.3.clock().sleep_until(deadline) => Err("expired".into()),
             result = prepare_record(&routes.3, input, &aborted) => result,
         }
     };
     let prepared = match prepared {
         Ok(record) => record,
-        Err(reason) => {
-            fail_live(&routes, &session, reason);
+        Err(error) => {
+            fail_live_with(&routes, &session, error.event());
             return;
         }
     };
@@ -1723,24 +1845,67 @@ struct PreparedRecord {
     notes: Vec<&'static str>,
 }
 
+enum PrepareError {
+    Reason(&'static str),
+    Workspace(WorkspaceError),
+}
+
+impl From<&'static str> for PrepareError {
+    fn from(reason: &'static str) -> Self {
+        Self::Reason(reason)
+    }
+}
+
+impl PrepareError {
+    fn event(self) -> Value {
+        match self {
+            Self::Reason(reason) => failure(reason),
+            Self::Workspace(WorkspaceError::ScopeNotGranted(missing)) => {
+                missing_scope_event(missing)
+            }
+            Self::Workspace(error) => failure(error.code()),
+        }
+    }
+}
+
+fn missing_scope_event(missing: Vec<String>) -> Value {
+    json!({"event": "failed", "reason": "scope_not_granted", "missing_scopes": missing})
+}
+
 async fn prepare_record(
     sessions: &LoginSessions,
     input: ClaimedInput,
     aborted: &credentials_core::device_flow::DeviceAbort<'_>,
-) -> Result<PreparedRecord, &'static str> {
+) -> Result<PreparedRecord, PrepareError> {
     if aborted() {
-        return Err("cancelled");
+        return Err("cancelled".into());
     }
     let mut notes = Vec::new();
     let key = matches!(&input, ClaimedInput::Key(..));
     let record = match input {
-        ClaimedInput::Denied => return Err("provider_denied"),
+        ClaimedInput::Denied => return Err("provider_denied".into()),
         ClaimedInput::Browser(browser, code) => {
             let http = sessions.transport().map_err(|_| "provider_error")?;
             let callback = Callback {
                 code: code.expose().clone(),
                 state: browser.state.clone(),
             };
+            if let Some(sign_in) = browser.workspace {
+                let record = sign_in
+                    .exchange(
+                        http.as_ref(),
+                        browser.wire.token_url,
+                        workspace::USERINFO_URL,
+                        &browser.plan.redirect_uri,
+                        &callback,
+                        &browser.state,
+                        browser.verifier.expose(),
+                        sessions.clock().now_ms(),
+                    )
+                    .await
+                    .map_err(PrepareError::Workspace)?;
+                return Ok(PreparedRecord { record, key, notes });
+            }
             let tokens = login_shared::exchange_code_with_pkce(
                 http.as_ref(),
                 &browser.wire,
@@ -1766,7 +1931,7 @@ async fn prepare_record(
                 _ => "provider_error",
             })?;
             if aborted() {
-                return Err("cancelled");
+                return Err("cancelled".into());
             }
             let login_shared::BrowserRecord {
                 mut record,
@@ -1791,7 +1956,7 @@ async fn prepare_record(
             // is empty or only whitespace must not reach the probe below: refuse it
             // here, before any request carrying it is made.
             if key.trim().is_empty() {
-                return Err("key_rejected");
+                return Err("key_rejected".into());
             }
             if matches!(row.validation, KeyValidation::Unvalidated { .. }) {
                 notes.push("key_unvalidated");
@@ -1805,7 +1970,7 @@ async fn prepare_record(
                 )
                 .await
                 {
-                    ValidationOutcome::Invalid(_) => return Err("key_rejected"),
+                    ValidationOutcome::Invalid(_) => return Err("key_rejected".into()),
                     ValidationOutcome::Warning(_) => notes.push("key_check_incomplete"),
                     ValidationOutcome::Unchecked(_) => notes.push("key_unchecked"),
                     ValidationOutcome::Valid => {}
@@ -1987,9 +2152,20 @@ fn commit_locked(
         })
     })();
     match result {
-        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::McpIdInUse))) => {
-            return failure("id_in_use")
+        Err(DepositError::Store(AdminApplyError::Store(
+            StoreOpError::McpIdInUse | StoreOpError::WorkspaceIdInUse,
+        ))) => return failure("id_in_use"),
+        Err(DepositError::Store(AdminApplyError::Store(
+            StoreOpError::WorkspaceScopeNotGranted(missing),
+        ))) => {
+            return missing_scope_event(missing);
         }
+        Err(DepositError::Store(AdminApplyError::Store(
+            error @ (StoreOpError::WorkspaceClientMismatch
+            | StoreOpError::WorkspaceAccountChanged
+            | StoreOpError::WorkspaceRefreshTokenMissing
+            | StoreOpError::WorkspaceIdentityMissing),
+        ))) => return failure(error.wire_code().expect("Workspace refusals have codes")),
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
         }

@@ -66,7 +66,7 @@ impl DeviceClock for LoginClock {
     }
 }
 
-fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
+pub(super) fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
     #[cfg(all(debug_assertions, feature = "test-support"))]
     if let Some(path) = std::env::var_os("CK_AUTH_TEST_LOGIN_REPLIES") {
         return reply_replay::from_path(path.into());
@@ -201,7 +201,6 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("kimi", "Kimi Code"),
     ("meta", "Meta Muse (coding subscription)"),
     ("google", "Google Gemini CLI (Code Assist)"),
-    ("gmail", "Gmail (send as you)"),
     ("antigravity", "Antigravity (Gemini 3)"),
     ("cursor", "Cursor"),
     ("devin", "Devin"),
@@ -853,8 +852,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
 pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
-    // Gmail's client flags are refused for every other named provider before any
-    // provider-specific flag check, so the refusal never depends on the provider.
+    // Refuse Workspace-only flags before entering another provider's login flow.
     if let Some(provider) = optional(args, "--provider") {
         google_login::validate_client_flags(args, &provider)?;
     }
@@ -921,6 +919,11 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         None => interactive.provider.clone(),
     };
     google_login::validate_client_flags(args, &provider)?;
+    if provider != credentials_core::google_workspace::PROVIDER && has_flag(args, "--json") {
+        return Err(CliError::Usage(
+            "login --json requires --provider google-workspace".into(),
+        ));
+    }
 
     // Resolve the target credential id BEFORE routing so the dispatch can key on the
     // credential METHOD, not the bare provider name. openai/xai/google each name both
@@ -967,6 +970,10 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
     if let Some(choice) = other.as_ref().filter(|_| apikey_row.is_none()) {
         return cmd_other_api_key_login(global, args, choice);
+    }
+
+    if provider == credentials_core::google_workspace::PROVIDER {
+        return google_login::cmd_workspace(global, args, target_id);
     }
 
     if !route_api_key && google_login::is_provider(&provider) {

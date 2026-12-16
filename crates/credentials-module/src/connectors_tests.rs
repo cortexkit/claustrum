@@ -1868,7 +1868,7 @@ mod connectors_contract {
             ("oauth:anthropic:work", "anthropic"),
             ("chatgpt:openai:work", "openai"),
             ("antigravity:google", "antigravity"),
-            ("oauth:gmail", "gmail"),
+            ("oauth:uncatalogued", "uncatalogued"),
         ] {
             store.create(id, &oauth_record_with_adapter(adapter)).unwrap();
             grant_for(&store, reader, id, GrantOperation::List);
@@ -1903,7 +1903,7 @@ mod connectors_contract {
             ("oauth:anthropic:work", Some(json!("anthropic"))),
             ("chatgpt:openai:work", Some(json!("openai"))),
             ("antigravity:google", Some(json!("google"))),
-            ("oauth:gmail", None),
+            ("oauth:uncatalogued", None),
         ] {
             let scoped_row = scoped["result"]["credentials"]
                 .as_array()
@@ -2032,18 +2032,23 @@ mod connectors_contract {
     #[tokio::test]
     async fn connectors_categories_identity_plan_and_permission_ids_match_permission_list() {
         let (surface, admin, store, db, _root) = rig(220);
-        let mut record = oauth_record_with_adapter("gmail");
+        const ID: &str = "oauth:google-workspace";
+        let mut record = oauth_record_with_adapter("google-workspace");
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.client_id = Some("fixture-desktop-client".into());
+        oauth.client_secret = Some("fixture-private-workspace-client".to_owned().into());
+        oauth.scopes = vec!["openid".into(), "email".into()];
         record.identity = RecordIdentity {
             account_id: Some("account-1".into()),
             email: Some("é".repeat(127)),
             org_name: Some("Org".into()),
             ..Default::default()
         };
-        store.create("oauth:gmail", &record).unwrap();
+        store.create(ID, &record).unwrap();
         let conn = rusqlite::Connection::open(db).unwrap();
         assert_eq!(
             reply(&surface, &admin).await["rows"][0]["category"],
-            "communication"
+            "connector"
         );
         assert_eq!(
             reply(&surface, &admin).await["rows"][0]["identity"]
@@ -2071,12 +2076,12 @@ mod connectors_contract {
             (vec!["llm-provider"], "ai_models"),
         ] {
             conn.execute(
-                "DELETE FROM credential_categories WHERE credential_id='oauth:gmail'",
-                [],
+                "DELETE FROM credential_categories WHERE credential_id=?1",
+                [ID],
             )
             .unwrap();
             for group in groups {
-                conn.execute("INSERT INTO credential_categories (credential_id,category) VALUES ('oauth:gmail',?1)", [group]).unwrap();
+                conn.execute("INSERT INTO credential_categories (credential_id,category) VALUES (?1,?2)", [ID, group]).unwrap();
             }
             assert_eq!(
                 reply(&surface, &admin).await["rows"][0]["category"],
@@ -2084,7 +2089,7 @@ mod connectors_contract {
             );
         }
         for (selector, kind) in [
-            ("oauth:gmail", SelectorKind::Exact),
+            (ID, SelectorKind::Exact),
             ("llm-provider", SelectorKind::Category),
         ] {
             store
@@ -2113,11 +2118,11 @@ mod connectors_contract {
             json!(ids)
         );
         record.identity.email = Some("a".repeat(255));
-        store.commit_refresh("oauth:gmail", 1, &store.credential_incarnation("oauth:gmail").unwrap(), &record, None).unwrap();
+        store.commit_refresh(ID, 1, &store.credential_incarnation(ID).unwrap(), &record, None).unwrap();
         assert!(reply(&surface, &admin).await["rows"][0]
             .get("identity")
             .is_none());
-        store.invalidate("oauth:gmail").unwrap();
+        store.invalidate(ID).unwrap();
         let needed = reply(&surface, &admin).await;
         assert_eq!(needed["rows"][0]["status"]["state"], "needs_sign_in");
         assert_eq!(

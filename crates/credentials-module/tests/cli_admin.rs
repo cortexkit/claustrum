@@ -8811,10 +8811,10 @@ fn github_app_cli_replays_entorhinal_resolution_for_agents_outside_the_live_list
     vault.bootstrap();
     let peer = ProviderRoutePeer::start_inner(&vault, false, true);
     let cases = [
-        ("agent_0000000000000005", "not in the live agent list yet"),
-        ("agent_0000000000000004", "The agent is retired"),
-        ("agent_0000000000000601", "The agent was merged"),
-        ("agent_ffffffffffffffff", "The agent id is unknown"),
+        ("agent_0000000000000005", "The Fonso is not in the live list yet"),
+        ("agent_0000000000000004", "The Fonso is retired"),
+        ("agent_0000000000000601", "The Fonso was merged"),
+        ("agent_ffffffffffffffff", "The Fonso ID is unknown"),
     ];
     for (agent, expected) in cases {
         let output = github_app_cli_command(&vault, &peer, agent)

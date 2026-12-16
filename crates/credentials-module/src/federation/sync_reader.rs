@@ -209,10 +209,10 @@ pub(super) fn seal_to(
     )
 }
 
-/// Outgoing lists cannot be decrypted locally. Their signed metadata proves the
-/// generation, but only for the current address and hybrid keys.
+/// An outgoing entry is sealed to the recipient. Its fleet signature proves
+/// the generation even after the writer replaces its hybrid key.
 pub(super) fn outgoing_generation(
-    (own_box, own_key_id): (&str, &str),
+    own_box: &str,
     (recipient, key): (&str, &PublicKey),
     own_fleet_key: &[u8; 32],
     entry: &HubEntry,
@@ -224,7 +224,6 @@ pub(super) fn outgoing_generation(
     let aad: Aad = serde_json::from_str(&body.aad).ok()?;
     (aad.writer_box == own_box
         && aad.writer_machine_id == own_box
-        && aad.writer_key_id == own_key_id
         && aad.recipient_box == recipient
         && aad.recipient_machine_id == recipient
         && aad.recipient_key_id == key.key_id())

@@ -97,7 +97,7 @@ pub(super) async fn check(
                         let peer = &round.peer;
                         let observed = round.outgoing.as_ref().and_then(|entry| {
                             outgoing_generation(
-                                (&own_box, &hybrid_id),
+                                &own_box,
                                 (&peer.box_id, &peer.public),
                                 &fleet_key,
                                 entry,

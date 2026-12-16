@@ -18,8 +18,9 @@ use credentials_core::{
     fleet::RECORD_KEY_ID,
     key::MasterKey,
     record::{CredentialKind, VaultRecord},
-    signing::public_key_ed25519,
+    signing::{public_key_ed25519, sign_ed25519},
     store::{sync_key::SYNC_KEY_RECORD_ID, EncryptedStore, StoreOpError},
+    sync_seal,
     test_support::TestTempDir,
 };
 use rusqlite::{Connection, OptionalExtension, Params};
@@ -283,6 +284,13 @@ impl Vault {
 
     fn recovered(&self) -> bool {
         self.scalar("SELECT recovery_id IS NULL FROM sync_state", [])
+    }
+
+    fn presync_restore(&self) -> bool {
+        self.scalar(
+            "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active=1 AND reason='presync_restore')",
+            [],
+        )
     }
 }
 
@@ -910,15 +918,9 @@ async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
 
     // Leave the hub intact but keep B stopped: its old feedback cannot be
     // opened with A's new hybrid key, and B cannot reseal it during the check.
-    let presync_restore = |vault: &Vault| {
-        vault.scalar::<bool>(
-            "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active=1 AND reason='presync_restore')",
-            [],
-        )
-    };
     a.start(&mesh.hub);
     until(|| {
-        presync_restore(a) || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(old_revision)
+        a.presync_restore() || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(old_revision)
     })
     .await;
 
@@ -932,6 +934,120 @@ async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
         Some(old_revision),
         "a pre-sync restore must not replace its previous outgoing list",
     );
-    assert!(presync_restore(a));
+    assert!(a.presync_restore());
     assert_eq!(a.abandon(), None);
+}
+
+#[tokio::test]
+async fn outgoing_history_signed_by_a_different_fleet_key_does_not_block_startup() {
+    let mut mesh = Mesh::<2>::new("restore-other-fleet-signer", false).await;
+    let a = &mesh.vaults[0];
+    a.create(X, "before sync");
+    let backup = a.snapshot("never-published");
+    mesh.start_all().await;
+    let [a, b] = &mut mesh.vaults;
+    b.stop();
+    a.stop();
+
+    let meta = b.store.meta(RECORD_KEY_ID).unwrap();
+    let signer = b
+        .store
+        .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
+        .unwrap();
+    let address = format!("{}.{}", a.box_id, b.box_id);
+    mesh.hub
+        .rewrite_sync_entry(&address, |previous| {
+            let mut envelope: Value = serde_json::from_slice(previous.unwrap()).unwrap();
+            let body = envelope["body"].as_str().unwrap();
+            let signed = sign_ed25519(
+                std::str::from_utf8(signer.record.payload.expose()).unwrap(),
+                &sync_seal::list_signing_input(body),
+            )
+            .unwrap();
+            // Keep A's claimed key id so the signature itself must be checked.
+            assert_ne!(envelope["key_id"], signed.key_id);
+            envelope["signature_b64"] = json!(signed.signature_b64);
+            serde_json::to_vec(&envelope).unwrap()
+        })
+        .await;
+    let replaced = mesh.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
+
+    a.restore(&backup);
+    a.start(&mesh.hub);
+    until(|| a.presync_restore() || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(replaced))
+        .await;
+    assert!(
+        !a.presync_restore(),
+        "another fleet signer cannot establish own history"
+    );
+    assert!(a.recovered());
+    assert_eq!(a.abandon(), None);
+    let list = entry(&mesh.hub, a, b).unwrap();
+    assert_eq!(list["kind"], "list");
+    assert_eq!(list["items"][0]["item_id"], a.own(X).id);
+}
+
+#[tokio::test]
+async fn confirmed_removal_after_hybrid_key_rotation_advances_past_the_outgoing_list() {
+    let mut mesh = Mesh::<2>::new("restore-ended-after-rotation", false).await;
+    mesh.start_all().await;
+    let [a, b] = &mut mesh.vaults;
+    a.stop();
+    let backup = a.snapshot("before-later-generation");
+    let old_hybrid_id = a.store.ensure_sync_key().unwrap().key_id();
+    a.create(X, "published after backup");
+    let id = a.own(X).id;
+    a.start(&mesh.hub);
+    feedback(&mesh.hub, b, a, "held", &id, 1).await;
+    b.stop();
+    a.stop();
+    let previous = entry(&mesh.hub, a, b).unwrap();
+    assert_eq!(previous["items"][0]["item_id"], id);
+    let previous_generation = previous["generation"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let previous_revision = mesh.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
+
+    // The restored writer has the verified removal target, but only the hub
+    // still has its most recent outgoing generation.
+    a.restore(&backup);
+    assert!(
+        a.generation(
+            "SELECT written_generation FROM sync_peers WHERE fingerprint=?1 AND stream_key=?2",
+            b,
+        ) < previous_generation
+    );
+    assert_eq!(
+        a.sql
+            .execute(
+                "UPDATE credentials SET envelope=X'00' WHERE credential_id=?1",
+                [SYNC_KEY_RECORD_ID],
+            )
+            .unwrap(),
+        1
+    );
+    let new_hybrid_id = a.store.ensure_sync_key().unwrap().key_id();
+    assert_ne!(new_hybrid_id, old_hybrid_id);
+    a.answer(&[]);
+    a.start(&mesh.hub);
+    bounded(mesh.hub.wait_for_sync_entry(
+        &a.box_id,
+        &b.box_id,
+        &b.store,
+        previous_revision,
+        |list| list == &json!({"kind":"ended"}),
+    ))
+    .await;
+    a.stop();
+
+    let bytes = capture(&mesh.hub, &format!("{}.{}", a.box_id, b.box_id)).await;
+    let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+    let body: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+    let aad: Value = serde_json::from_str(body["aad"].as_str().unwrap()).unwrap();
+    let ended_generation = aad["generation"].as_str().unwrap().parse::<u64>().unwrap();
+    assert_eq!(aad["writer_key_id"], new_hybrid_id);
+    assert!(ended_generation > previous_generation,
+        "ended generation {ended_generation} must be above the previous list at {previous_generation}");
 }

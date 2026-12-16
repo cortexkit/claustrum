@@ -183,6 +183,22 @@ pub mod hub_test_support {
                 .map(|entry| entry.revision)
         }
 
+        /// Install raw bytes on the test hub, optionally using the previous value as a fixture.
+        pub async fn rewrite_sync_entry(
+            &self,
+            key: &str,
+            replace: impl FnOnce(Option<&[u8]>) -> Vec<u8>,
+        ) {
+            let current = self.0.entry(SYNC_BUCKET, key).unwrap();
+            let value = replace(current.as_ref().map(|entry| entry.value.as_slice()));
+            let client = self.0.client("test-fixture");
+            match current {
+                Some(entry) => client.update(SYNC_BUCKET, key, value, entry.revision).await,
+                None => client.create(SYNC_BUCKET, key, value).await,
+            }
+            .unwrap();
+        }
+
         /// Open a captured entry with the recipient's key, even after its pairing is gone.
         pub fn open_sync_entry(
             &self,

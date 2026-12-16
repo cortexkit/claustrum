@@ -330,7 +330,7 @@ fn seed_tx(tx: &Transaction<'_>, key: &MasterKey) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn local_change_tx(
+pub(super) fn local_change_tx(
     tx: &Transaction<'_>,
     key: &MasterKey,
     name: SyncName<'_>,

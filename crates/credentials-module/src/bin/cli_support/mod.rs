@@ -8,3 +8,4 @@ pub mod manifest_cli;
 pub mod policy_cli;
 pub mod secret_cli;
 pub mod ssh_key;
+pub mod sync_cli;

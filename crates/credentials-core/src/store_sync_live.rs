@@ -210,20 +210,20 @@ pub struct SyncConflict {
     pub candidates: Vec<SyncCandidate>,
 }
 
-struct Candidate<'a> {
-    id: String,
-    owner: &'a str,
+pub(super) struct Candidate<'a> {
+    pub(super) id: String,
+    pub(super) owner: &'a str,
     created_at_ms: i64,
-    version: u64,
-    stream: Option<&'a Retained>,
+    pub(super) version: u64,
+    pub(super) stream: Option<&'a Retained>,
     value: SyncValue,
 }
 
 type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
 
 #[derive(Default)]
-struct Live<'a> {
-    by_name: ByName<'a>,
+pub(super) struct Live<'a> {
+    pub(super) by_name: ByName<'a>,
     unavailable: BTreeSet<String>,
 }
 
@@ -320,7 +320,7 @@ pub(super) fn live_owned_items(
     Ok(items)
 }
 
-fn read_live<'a>(
+pub(super) fn read_live<'a>(
     conn: &Connection,
     key: &MasterKey,
     own_box: &'a str,
@@ -379,7 +379,7 @@ fn read_live<'a>(
     Ok(live)
 }
 
-fn groups<'a>(
+pub(super) fn groups<'a>(
     candidates: &'a [Candidate<'a>],
 ) -> impl Iterator<Item = (&'a Candidate<'a>, &'a Candidate<'a>)> {
     let mut winners: Vec<&'a Candidate<'a>> = Vec::new();
@@ -396,7 +396,7 @@ fn groups<'a>(
     })
 }
 
-fn own_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
+pub(super) fn own_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT current_box FROM sync_state WHERE singleton = 1",
         [],
@@ -660,10 +660,12 @@ impl EncryptedStore {
                     &current,
                     ApplyRow {
                         can_remove,
-                        writer_box: source
-                            .map(|ctx| ctx.writer_box)
-                            .or_else(|| candidates.first().map(|candidate| candidate.owner))
-                            .unwrap_or(own_box),
+                        writer_box: Some(
+                            source
+                                .map(|ctx| ctx.writer_box)
+                                .or_else(|| candidates.first().map(|candidate| candidate.owner))
+                                .unwrap_or(own_box),
+                        ),
                         now,
                     },
                 )?
@@ -720,10 +722,10 @@ impl EncryptedStore {
     }
 }
 
-struct ApplyRow<'a> {
-    can_remove: bool,
-    writer_box: &'a str,
-    now: i64,
+pub(super) struct ApplyRow<'a> {
+    pub(super) can_remove: bool,
+    pub(super) writer_box: Option<&'a str>,
+    pub(super) now: i64,
 }
 
 impl EncryptedStore {
@@ -755,13 +757,13 @@ impl EncryptedStore {
             &current,
             ApplyRow {
                 can_remove: true,
-                writer_box: own_box,
+                writer_box: Some(own_box),
                 now,
             },
         )
     }
 
-    fn sync_materialize_name_tx(
+    pub(super) fn sync_materialize_name_tx(
         &self,
         tx: &Transaction<'_>,
         name: &ItemName,
@@ -785,8 +787,8 @@ impl EncryptedStore {
                 "DELETE FROM sync_name_backing WHERE domain = ?1 AND name = ?2",
                 params![domain, id],
             )?;
-            if changed {
-                self.sync_row_audit(tx, name.as_name(), apply.writer_box, AuditOp::SyncApply)?;
+            if let Some(writer_box) = apply.writer_box.filter(|_| changed) {
+                self.sync_row_audit(tx, name.as_name(), writer_box, AuditOp::SyncApply)?;
             }
             return Ok(changed);
         };
@@ -818,13 +820,13 @@ impl EncryptedStore {
             }
         };
         associate_backing_tx(tx, name.as_name(), &winner.id)?;
-        if changed {
+        if let Some(writer_box) = apply.writer_box.filter(|_| changed) {
             let op = if matches!(current, RowValue::Unreadable) {
                 AuditOp::SyncRepair
             } else {
                 AuditOp::SyncApply
             };
-            self.sync_row_audit(tx, name.as_name(), apply.writer_box, op)?;
+            self.sync_row_audit(tx, name.as_name(), writer_box, op)?;
         }
         Ok(changed)
     }

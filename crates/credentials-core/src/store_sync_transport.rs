@@ -437,11 +437,11 @@ impl EncryptedStore {
                 )?;
             }
             tx.execute(
-                "UPDATE sync_conditions SET active = 0
-                 WHERE fingerprint = ?1 AND stream_key = ?2 AND active = 1
-                   AND (reason IN ('key_unverified', 'list_too_large', 'generation_exhausted')
-                        OR (reason = 'own_item_unreadable' AND ?3))",
-                params![target.fingerprint, target.stream_key, write.kind == Kind::List],
+                "UPDATE sync_conditions SET active = 0 WHERE active = 1
+                   AND ((fingerprint = ?1 AND reason IN ('key_unverified', 'generation_exhausted', 'removal_target_unavailable'))
+                        OR (fingerprint = ?1 AND reason = 'list_too_large' AND ?2)
+                        OR (fingerprint IN (?1, '') AND reason = 'own_item_unreadable' AND ?2))",
+                params![target.fingerprint, write.kind == Kind::List],
             )?;
             Ok(())
         })?)

@@ -731,6 +731,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "logout" => cmd_logout(&global, &args),
         "remove" => cmd_remove(&global, &args),
         "status" => cmd_status(&global, &args),
+        "sync" => cli_support::sync_cli::cmd(&global, &args, &options),
         "rotate-master-key" => cmd_rotate_master_key(&global),
         "mint-handle" => cmd_mint_handle(&global, &args),
         "revoke-handle" => cmd_revoke_handle(&global, &args),
@@ -796,6 +797,7 @@ type FlagSpec = (&'static [&'static str], &'static [&'static str]);
 fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
         "recovery-key" => return recovery_cli::flag_spec(subcommand),
+        "sync" => return cli_support::sync_cli::flag_spec(subcommand),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -1173,7 +1175,8 @@ fn scan_verb_args(
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
                 // Report unknown options by name, but never echo misplaced recovery words.
-                if (matches!(command.as_str(), "recovery-key" | "recover") && !arg.starts_with('-'))
+                if (matches!(command.as_str(), "recovery-key" | "recover" | "sync")
+                    && !arg.starts_with('-'))
                     || (command == "secret" && depth != 0 && !arg.starts_with("--") && !wants_child)
                 {
                     return Err(CliError::Usage(format!(
@@ -1202,6 +1205,7 @@ fn scan_verb_args(
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
+            "sync" => cli_support::sync_cli::guard_args(&args, &options)?,
             "recover" if !options.has_flag("--from-backup") => {
                 for flag in ["--account-file", "--computer"] {
                     if options.values.contains_key(flag) {
@@ -1288,6 +1292,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\
        member              grant another vault remote reads or deliveries\n\
+       sync                show sync health or choose between duplicate keys\n\
          federation          member setup and config-file sharing status\n\
            secret              agent secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\

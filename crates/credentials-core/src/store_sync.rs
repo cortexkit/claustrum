@@ -10,6 +10,12 @@ mod apply;
 mod handover;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
+#[path = "store_sync_resolve.rs"]
+mod resolve;
+pub use resolve::SyncResolve;
+#[path = "store_sync_status.rs"]
+mod status;
+pub use status::{SyncHeldRow, SyncPeerStatus, SyncStatus, SYNC_HANDOVER_UNAVAILABLE};
 #[path = "store_sync_rotation.rs"]
 mod rotation;
 #[path = "store_sync_transport.rs"]

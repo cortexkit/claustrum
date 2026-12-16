@@ -522,6 +522,14 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
+    #[serde(rename = "admin.sync_resolve")]
+    SyncResolve { v: u32, id: String, keep: String },
+    #[serde(rename = "admin.sync_clear_condition")]
+    SyncClearCondition {
+        v: u32,
+        peer: String,
+        reason: String,
+    },
     #[serde(rename = "admin.reclassify")]
     Reclassify { v: u32, force: bool },
     /// Record that a NAMED APPROVER approved a specific artifact, identified by the
@@ -1153,6 +1161,8 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("credential_id", credential_id)
                 .finish(),
+            AdminOpBody::SyncResolve { .. } => f.write_str("SyncResolve(..)"),
+            AdminOpBody::SyncClearCondition { .. } => f.write_str("SyncClearCondition(..)"),
             AdminOpBody::Reclassify { v, force } => f
                 .debug_struct("Reclassify")
                 .field("v", v)
@@ -1432,6 +1442,8 @@ impl AdminOpBody {
             | AdminOpBody::SetProviders { v, .. }
             | AdminOpBody::SetPlan { v, .. }
             | AdminOpBody::ClearCondition { v, .. }
+            | AdminOpBody::SyncResolve { v, .. }
+            | AdminOpBody::SyncClearCondition { v, .. }
             | AdminOpBody::Reclassify { v, .. }
             | AdminOpBody::Approval { v, .. }
             | AdminOpBody::EnrollApprove { v, .. }
@@ -1591,6 +1603,8 @@ impl AdminOpBody {
             | AdminOpBody::GrantRevoke { .. }
             | AdminOpBody::Approval { .. }
             | AdminOpBody::ClearCondition { .. }
+            | AdminOpBody::SyncResolve { .. }
+            | AdminOpBody::SyncClearCondition { .. }
             | AdminOpBody::Status { .. } => ADMIN_OP_SCHEMA_V1,
         }
     }
@@ -1610,6 +1624,7 @@ impl AdminOpBody {
     pub fn lock_id(&self) -> Option<&str> {
         match self {
             AdminOpBody::SshKeyAgentAllow { id, .. } | AdminOpBody::SshKeyAgentDeny { id, .. } => Some(id),
+            AdminOpBody::SyncResolve { id, .. } => id.strip_prefix("credential:"),
             // An approval takes the signing credential's lock: it is the record whose
             // window is about to open, so an approval racing an admin mutation of that
             // same key should serialize rather than interleave.
@@ -1732,6 +1747,7 @@ impl AdminOpBody {
             | AdminOpBody::MemberRevoke { .. }
             | AdminOpBody::MemberList { .. }
             | AdminOpBody::ApprovalPreview { .. }
+            | AdminOpBody::SyncClearCondition { .. }
             | AdminOpBody::Status { .. } => None,
         }
     }
@@ -1748,6 +1764,11 @@ impl AdminOpBody {
 
     /// Check before dispatch, including operations that never reach the synchronous applier.
     pub fn check_github_app_companion(&self) -> Result<(), StoreOpError> {
+        // The webhook and signing keys managed by the GitHub App never become
+        // live sync candidates. Resolve must report them like any missing pick.
+        if matches!(self, Self::SyncResolve { .. }) {
+            return Ok(());
+        }
         if let Some(id) = self.lock_id() {
             crate::store::check_github_app_companion_id(id)?;
         }
@@ -1830,6 +1851,8 @@ impl AdminOpBody {
             AdminOpBody::SetProviders { .. } => "admin.set_providers",
             AdminOpBody::SetPlan { .. } => "admin.set_plan",
             AdminOpBody::ClearCondition { .. } => "admin.clear_condition",
+            AdminOpBody::SyncResolve { .. } => "admin.sync_resolve",
+            AdminOpBody::SyncClearCondition { .. } => "admin.sync_clear_condition",
             AdminOpBody::Reclassify { .. } => "admin.reclassify",
             AdminOpBody::Approval { .. } => "admin.approval",
             AdminOpBody::Status { .. } => "admin.status",
@@ -1925,6 +1948,8 @@ impl AdminOpBody {
             | AdminOpBody::SetProviders { .. }
             | AdminOpBody::SetPlan { .. }
             | AdminOpBody::ClearCondition { .. }
+            | AdminOpBody::SyncResolve { .. }
+            | AdminOpBody::SyncClearCondition { .. }
             | AdminOpBody::Reclassify { .. }
             | AdminOpBody::Approval { .. }
             | AdminOpBody::ApprovalPreview { .. }
@@ -2872,6 +2897,21 @@ fn apply_inner(
                 &credential_id,
                 AuditCtx::route_admin(AuditOp::ClearCondition, actor),
             )?;
+            Ok(serde_json::json!({ "cleared": cleared }))
+        }
+        AdminOpBody::SyncResolve { id, keep, .. } => {
+            store
+                .resolve_sync_candidate(&crate::store::SyncResolve { id, keep }, actor)
+                .map_err(|error| match error {
+                    StoreOpError::NotFound => {
+                        StoreOpError::Encode("not_found: no live sync candidate".into())
+                    }
+                    error => error,
+                })?;
+            Ok(serde_json::json!({ "status": "resolved" }))
+        }
+        AdminOpBody::SyncClearCondition { peer, reason, .. } => {
+            let cleared = store.clear_sync_condition(&peer, &reason, actor)?;
             Ok(serde_json::json!({ "cleared": cleared }))
         }
         AdminOpBody::Reclassify { force, .. } => {
@@ -4410,6 +4450,26 @@ mod admin_schema_v2_tests {
                 },
                 v1,
                 Some("id"),
+            ),
+            (
+                "SyncResolve",
+                AdminOpBody::SyncResolve {
+                    v: v1,
+                    id: "credential:opaque:example".into(),
+                    keep: "a".repeat(32),
+                },
+                v1,
+                Some("opaque:example"),
+            ),
+            (
+                "SyncClearCondition",
+                AdminOpBody::SyncClearCondition {
+                    v: v1,
+                    peer: "b".repeat(32),
+                    reason: "handover_unavailable".into(),
+                },
+                v1,
+                None,
             ),
             (
                 "Reclassify",

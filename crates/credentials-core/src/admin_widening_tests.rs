@@ -191,6 +191,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
         (WideningClass::Never, "agent_policy_migrate_dry_run agent_policy_migrate_status agent_policy_migrate_start agent_policy_migrate_cancel"),
+        (WideningClass::Never, "sync_resolve sync_clear_condition"),
     ];
     let mut tested = BTreeSet::new();
     for (class, names) in rows {
@@ -230,6 +231,12 @@ fn every_admin_variant_matches_the_widening_table() {
                     fields["selector"] = json!({"kind": "exact", "selector": KEY});
                 }
                 "set_category" | "set_providers" => fields["mode"] = json!("add"),
+                "sync_resolve" => {
+                    fields = json!({"id": format!("credential:{KEY}"), "keep": "a".repeat(32)});
+                }
+                "sync_clear_condition" => {
+                    fields = json!({"peer": "b".repeat(32), "reason": "handover_unavailable"});
+                }
                 "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
                 "secret_home_set" => fields["home"] = json!("self"),
                 "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {

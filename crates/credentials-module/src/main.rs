@@ -298,6 +298,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
     (
+        federation::sync_resolve::OP,
+        "Keep one copy of a synced key",
+    ),
+    (
         recovery_status_route::DISCARD,
         "Discard unfinished recovery key change",
     ),
@@ -1889,6 +1893,7 @@ async fn handle_frame(
                         | recovery_import_route::IMPORT
                         | recovery_status_route::STATUS
                         | recovery_status_route::DISCARD
+                        | federation::sync_resolve::OP
                 ) || github_installations::is_picker_op(&r.method)
             }) {
                 let bind =
@@ -2137,7 +2142,25 @@ async fn handle_control_request(
             // when the store is unreadable (real serving inability); a credential
             // needing re-auth is `degraded` detail, never `failing`, so a healthy
             // vault is never restart-flapped.
-            health_report_with_usage(surface)
+            let store = Arc::clone(surface.store());
+            let sync_detail =
+                blocking_task(move || federation::sync_status::degraded_detail(&store)).await?;
+            let mut report = health_report_with_usage(surface);
+            if let (Some(sync_detail), ModuleControlResponse::HealthCheck { status, detail, .. }) =
+                (sync_detail, &mut report)
+            {
+                if *status == HealthStatus::Ok {
+                    *status = HealthStatus::Degraded;
+                }
+                match detail {
+                    Some(detail) => {
+                        detail.push_str("; ");
+                        detail.push_str(sync_detail);
+                    }
+                    None => *detail = Some(sync_detail.to_string()),
+                }
+            }
+            report
         }
     };
     let body = serde_json::to_vec(&response_body).map_err(ModuleError::Json)?;
@@ -2527,6 +2550,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
+                | federation::sync_resolve::OP
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -3093,6 +3117,26 @@ async fn serve_operator(
     let store = surface.store();
     let result = if method == OP_OPERATOR_OP {
         operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
+    } else if method == federation::sync_resolve::OP {
+        // The trusted bind is independent of the body, which must contain
+        // exactly the two selector fields and has no bearer form.
+        let Some(bind) =
+            operator_admission::admitted_bind(bind, &routes.0, header, &serde_json::Value::Null)
+        else {
+            return Ok(());
+        };
+        let Some(op) = federation::sync_resolve::decode(params) else {
+            let frame = route_error_frame(
+                header.ver,
+                header.channel,
+                header.epoch,
+                header.corr,
+                "invalid_params",
+                "expected a sync selector and a lowercase hex item id",
+            )?;
+            return send_live_operator_frame(writer, header, routes, frame).await;
+        };
+        operator_admission::dispatch_exempt(admin, bind, &routes.0, op).await
     } else if method == recovery_passkey_route::PREPARE {
         recovery_passkey_route::prepare(store, routes, header, bind, &params).await?
     } else if method == recovery_passkey_route::SEAL {
@@ -4523,6 +4567,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "sync.resolve".into(), description: Some("Keep one copy of a synced key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_ENROLL_PROPOSE.to_string(),
@@ -5431,6 +5476,7 @@ mod tests {
             ),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
+            ("sync.resolve", "Keep one copy of a synced key"),
             (
                 "recovery.key_change_discard",
                 "Discard unfinished recovery key change",

@@ -137,6 +137,16 @@ pub async fn execute_operator_op(
             return Some(reply);
         }
     }
+    dispatch_exempt(admin, bind, epochs, op).await
+}
+
+/// Dispatch an already-admitted desktop operation on the captured route epoch.
+pub(crate) async fn dispatch_exempt(
+    admin: &AdminSurface,
+    bind: &OperatorBind,
+    epochs: &RouteEpochMap,
+    op: AdminOpBody,
+) -> Option<Value> {
     match admin
         .dispatch(
             op,

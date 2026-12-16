@@ -35,6 +35,14 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
     ];
     let refused = [
         (
+            "sync_resolve",
+            json!({"id":"credential:opaque:example","keep":"a".repeat(32)}),
+        ),
+        (
+            "sync_clear_condition",
+            json!({"peer":"b".repeat(32),"reason":"handover_unavailable"}),
+        ),
+        (
             "approval_preview",
             json!({"body":{"op":"admin.status","v":1}}),
         ),

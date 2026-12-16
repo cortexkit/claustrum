@@ -158,6 +158,10 @@ pub enum AuditOp {
     SyncReplaced,
     /// A copy made during hand-over or restore was superseded by its source history.
     SyncHandoverStale,
+    /// An operator kept a live sync candidate and dismissed the other copies.
+    SyncResolve,
+    /// An operator acknowledged a hand-over that could not read its retained list.
+    SyncClearCondition,
     FlowGrantBind,
     FlowPinsCarried,
     /// A consumer-reported auth failure that marked the credential needs_reauth.
@@ -387,6 +391,8 @@ impl AuditOp {
             AuditOp::SyncRepair => "sync_repair",
             AuditOp::SyncReplaced => "sync_replaced",
             AuditOp::SyncHandoverStale => "sync_handover_stale",
+            AuditOp::SyncResolve => "sync_resolve",
+            AuditOp::SyncClearCondition => "sync_clear_condition",
             AuditOp::FlowGrantBind => "flow_grant_bind",
             AuditOp::FlowPinsCarried => "flow_pins_carried",
             AuditOp::ReportAuthFailure => "report_auth_failure",
@@ -1209,6 +1215,8 @@ mod vocabulary_documentation_tests {
                 AuditOp::SyncRepair => AuditOp::SyncRepair.as_str(),
                 AuditOp::SyncReplaced => AuditOp::SyncReplaced.as_str(),
                 AuditOp::SyncHandoverStale => AuditOp::SyncHandoverStale.as_str(),
+                AuditOp::SyncResolve => AuditOp::SyncResolve.as_str(),
+                AuditOp::SyncClearCondition => AuditOp::SyncClearCondition.as_str(),
                 AuditOp::FlowGrantBind => AuditOp::FlowGrantBind.as_str(),
                 AuditOp::FlowPinsCarried => AuditOp::FlowPinsCarried.as_str(),
                 AuditOp::ReportAuthFailure => AuditOp::ReportAuthFailure.as_str(),
@@ -1290,6 +1298,8 @@ mod vocabulary_documentation_tests {
         assert_documented(section, "audit_log.op", value(AuditOp::ReportAuthFailure));
         assert_documented(section, "audit_log.op", value(AuditOp::ReportCondition));
         assert_documented(section, "audit_log.op", value(AuditOp::ClearCondition));
+        assert_documented(section, "audit_log.op", value(AuditOp::SyncResolve));
+        assert_documented(section, "audit_log.op", value(AuditOp::SyncClearCondition));
         assert_documented(section, "audit_log.op", value(AuditOp::Remove));
         assert_documented(section, "audit_log.op", value(AuditOp::Reactivate));
         assert_documented(section, "audit_log.op", value(AuditOp::MintHandle));

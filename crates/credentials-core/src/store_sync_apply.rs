@@ -643,7 +643,10 @@ impl EncryptedStore {
             return Ok((SyncApplyOutcome::Replay, Vec::new()));
         }
         let list = match Plaintext::decode(plaintext) {
-            Some(Plaintext::Ended {}) => return Ok((SyncApplyOutcome::Ended, Vec::new())),
+            Some(Plaintext::Ended {}) => {
+                record_peer(tx, ctx)?;
+                return Ok((SyncApplyOutcome::Ended, Vec::new()));
+            }
             Some(Plaintext::List(list)) if ctx.generation != 0 => *list,
             _ => {
                 return Ok((
@@ -896,6 +899,132 @@ mod tests {
 
     fn payload(store: &EncryptedStore, id: &str, expected: &[u8]) {
         assert!(store.get(id).unwrap().payload.expose() == expected);
+    }
+
+    #[test]
+    fn sync_resolve_keeps_peer_value_and_rolls_back_bad_picks_and_failed_audit() {
+        use crate::store::sync_local::tests::stop_audit;
+        let (_root, store) = rig("sync-resolve-peer", 73);
+        for (writer, item, value, generation) in [(A, X, b"alpha", 1), (B, Y, b"bravo", 2)] {
+            let list = list(generation, &[credential(item, writer, ID, 1, value)], &[]);
+            assert_eq!(
+                receive(&store, writer, generation, &list),
+                SyncApplyOutcome::Applied
+            );
+        }
+        let pick = |id: &str, keep: &str| SyncResolve {
+            id: format!("credential:{id}"),
+            keep: keep.into(),
+        };
+        let audit = store.read_audit(None).unwrap();
+        for bad in [pick(OTHER, Y), pick(ID, Z)] {
+            assert!(matches!(
+                store.resolve_sync_candidate(&bad, "test"),
+                Err(StoreOpError::NotFound)
+            ));
+        }
+        stop_audit(&store, true);
+        assert!(store.resolve_sync_candidate(&pick(ID, Y), "test").is_err());
+        stop_audit(&store, false);
+        assert!(store.read_audit(None).unwrap() == audit);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        payload(&store, ID, b"alpha");
+
+        store.resolve_sync_candidate(&pick(ID, Y), "test").unwrap();
+        payload(&store, ID, b"bravo");
+        assert_eq!(count(&store, "sync_owned_items"), 1);
+        assert_eq!(text(&store, "SELECT group_concat(item_id || ':' || version, ',') FROM (SELECT * FROM sync_replace_notes ORDER BY item_id)"), format!("{X}:1,{Y}:1"));
+        assert!(store.sync_conflict_for("credential", ID).unwrap().is_none());
+        assert!(matches!(
+            store.resolve_sync_candidate(&pick(ID, X), "test"),
+            Err(StoreOpError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn sync_resolve_raises_an_owned_pick_only_if_its_recovery_allows_it() {
+        for (seed, recovering) in [(74, false), (75, true)] {
+            let (_root, store) = rig("sync-resolve-owned", seed);
+            store
+                .create(ID, &crate::store::taxonomy_tests::api_record())
+                .unwrap();
+            let own = text(&store, "SELECT item_id FROM sync_owned_items");
+            if recovering {
+                store.sync_recovery_token(true).unwrap();
+            }
+            let list = list(1, &[credential(X, A, ID, 1, b"peer")], &[]);
+            assert_eq!(receive(&store, A, 1, &list), SyncApplyOutcome::Applied);
+            store
+                .resolve_sync_candidate(
+                    &SyncResolve {
+                        id: format!("credential:{ID}"),
+                        keep: own.clone(),
+                    },
+                    "test",
+                )
+                .unwrap();
+            let kept = text(&store, "SELECT item_id FROM sync_owned_items");
+            assert_eq!(kept != own, recovering);
+            assert_eq!(
+                text(&store, "SELECT CAST(version AS TEXT) FROM sync_owned_items"),
+                if recovering { "1" } else { "2" }
+            );
+            assert_eq!(text(&store, "SELECT item_id FROM sync_replace_notes"), X);
+            payload(&store, ID, b"key");
+        }
+    }
+
+    #[test]
+    fn sync_status_reads_unbound_writer_and_clears_only_the_qualifying_conditions() {
+        let (root, store) = rig("sync-status", 76);
+        let initial = list(1, &[credential(X, A, ID, 1, b"not-status-output")], &[]);
+        assert_eq!(receive(&store, A, 1, &initial), SyncApplyOutcome::Applied);
+        store
+            .record_sync_status_bindings(vec![(A.into(), "pair".into(), A.into())])
+            .unwrap();
+        let status = || SyncStatus::read(&root.join("store.db"), &store.key).unwrap();
+        assert_eq!(status().peers[0].bound, Some(true));
+        let invalid = json!({"kind":"list"});
+        assert!(matches!(
+            receive(&store, A, 2, &invalid),
+            SyncApplyOutcome::Rejected(_)
+        ));
+        store.record_sync_status_bindings(Vec::new()).unwrap();
+        store
+            .fenced_write(|tx| {
+                set_active_once(tx, A, "pair", SYNC_HANDOVER_UNAVAILABLE)?;
+                Ok(())
+            })
+            .unwrap();
+        let report = status();
+        assert_eq!(report.health, "sync_degraded");
+        assert!(store.sync_degraded().unwrap());
+        let writer = &report.peers[0];
+        assert_eq!(writer.bound, Some(false));
+        assert_eq!(writer.last_read.as_deref(), Some("2"));
+        assert_eq!(writer.last_applied.as_deref(), Some("1"));
+        assert_eq!(writer.retained_items, Some(1));
+        assert_eq!(writer.retained_notes, Some(0));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(
+            !json.contains("not-status-output")
+                && !json.contains(&STANDARD.encode(b"not-status-output"))
+        );
+        let repaired = list(3, &[], &[]);
+        assert_eq!(receive(&store, A, 3, &repaired), SyncApplyOutcome::Applied);
+        assert_eq!(status().peers[0].conditions, [SYNC_HANDOVER_UNAVAILABLE]);
+        assert!(store
+            .clear_sync_condition(A, "list_rejected", "test")
+            .is_err());
+        assert!(store
+            .clear_sync_condition(A, SYNC_HANDOVER_UNAVAILABLE, "test")
+            .unwrap());
+        assert!(!store.sync_degraded().unwrap());
+        let report = status();
+        assert_eq!(report.health, "ok");
+        assert_eq!(report.peers[0].refusal_counts["list_rejected"], 1);
+        assert_eq!(report.peers[0].refusal_counts[SYNC_HANDOVER_UNAVAILABLE], 1);
     }
 
     #[test]

@@ -69,8 +69,9 @@ mod migrations;
 mod sync;
 pub use sync::{
     SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
-    SyncFeedback, SyncReadContext, SyncRejection, SyncRemovalTarget, SyncRestoreFeedback,
-    SyncRestoreOutcome, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+    SyncFeedback, SyncHeldRow, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget,
+    SyncResolve, SyncRestoreFeedback, SyncRestoreOutcome, SyncStatus, SyncTransportCondition,
+    SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;

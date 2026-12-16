@@ -89,6 +89,22 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
             "Block new one-tap approval requests without affecting pending requests.",
         ),
         "manifest one-tap status" => ("", "Show whether new one-tap approval requests are allowed."),
+        "sync" => (
+            " <status|resolve|clear>",
+            "NOTES\nShow sync health, choose between copies, or acknowledge a failed hand-over.\nRun ck auth sync <subcommand> --help for its flags.",
+        ),
+        "sync status" => (
+            " [--json]",
+            "  --json  print the status as JSON\n\nNOTES\nShows generations, counts, and conditions, never key or secret values.",
+        ),
+        "sync resolve" => (
+            " --id <selector> --keep <item_id>",
+            "  --id <selector>   secret:<name> or credential:<id>\n  --keep <item_id>  a live candidate's 32-character lowercase hex id\n\nNOTES\nUse the item id from the duplicate listing, not the owning computer's id.\nThis edits the key or secret to keep the chosen value.",
+        ),
+        "sync clear" => (
+            " --peer <fingerprint> --reason handover_unavailable",
+            "  --peer <fingerprint>  the writer's fingerprint from sync status\n  --reason <reason>     only handover_unavailable may be cleared\n\nNOTES\nThe retained list could not be read, so its items did not move. This command\nacknowledges that outcome; it does not repair the list or move any items.",
+        ),
         _ => return secret_help(path),
     };
     Some(format!("ck auth {path}{usage}\n\n{details}"))

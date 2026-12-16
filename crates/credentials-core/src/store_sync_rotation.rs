@@ -33,6 +33,11 @@ pub(in crate::store) fn rotate_sync_values_tx(
             "UPDATE sync_owned_items SET envelope = COALESCE(?2, envelope), corrupt = (?2 IS NULL) WHERE item_id = ?1",
             rusqlite::params![item_id, rotated],
         )?;
+        if rotated.is_none() {
+            // Sharing can be off during rotation, so there may be no writer
+            // attempt to discover the unreadable value for a recipient yet.
+            set_active_once(tx, "", "", "own_item_unreadable")?;
+        }
     }
     let retained = {
         let mut stmt = tx.prepare(

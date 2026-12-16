@@ -1326,6 +1326,138 @@ async fn operator_op_checks_the_closed_allow_list_for_every_admin_body() {
 }
 
 #[tokio::test]
+async fn sync_resolve_requires_the_desktop_carrier_before_inspecting_params() {
+    let direct = Rig::new(vec![]);
+    direct.bind(EPOCH, Principal::Direct, None, None).await;
+    let refused = direct.request("sync.resolve", json!({"bogus":true})).await;
+    assert_operator_carrier_required(refused.header.ty, &refused.body, "sync.resolve");
+
+    let desktop = Rig::new(vec![]);
+    desktop.bind_desktop().await;
+    let audit = desktop.store.read_audit(None).unwrap();
+    for params in [
+        json!({"id":"credential:opaque:example","keep":"A".repeat(32)}),
+        json!({"id":"credential:opaque:example","keep":"a".repeat(32),"extra":true}),
+    ] {
+        let invalid = desktop.request("sync.resolve", params).await;
+        assert_eq!(invalid.header.ty, FrameType::Error);
+        let body: Value = serde_json::from_slice(&invalid.body).unwrap();
+        assert_eq!(body["code"], "invalid_params");
+        assert!(body.get("class").is_none());
+    }
+    let missing = desktop
+        .request(
+            "sync.resolve",
+            json!({"id":"credential:opaque:example","keep":"a".repeat(32)}),
+        )
+        .await;
+    assert_eq!(missing.header.ty, FrameType::Response);
+    let body: Value = serde_json::from_slice(&missing.body).unwrap();
+    assert_eq!(body["result"]["error"]["code"], "not_found");
+    assert_eq!(body["result"]["error"]["class"], "permanent");
+    assert!(desktop.store.read_audit(None).unwrap() == audit);
+}
+
+#[tokio::test]
+async fn sync_resolve_desktop_keeps_the_requested_copy() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    let own_box = "c".repeat(32);
+    let id = "opaque:example";
+    for (writer, item, value) in [('a', '1', b"first"), ('b', '2', b"other")] {
+        let owner = writer.to_string().repeat(32);
+        let list = json!({"kind":"list","generation":"1","items":[{
+            "item_id":item.to_string().repeat(32),"owner":owner,"name":{"domain":"credential","id":id},
+            "version":1,"created_at_ms":1,"value":{"kind":"opaque","payload":STANDARD.encode(value),"provider_ids":[]}
+        }],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        let outcome = rig
+            .store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: &owner,
+                    stream_key: "fixture",
+                    writer_box: &owner,
+                    own_box: &own_box,
+                    generation: 1,
+                },
+                &serde_json::to_vec(&list).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(outcome, SyncApplyOutcome::Applied);
+    }
+    let reply = rig
+        .request(
+            "sync.resolve",
+            json!({"id":"credential:opaque:example","keep":"2".repeat(32)}),
+        )
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap(),
+        json!({"result":{"status":"resolved"}})
+    );
+    assert!(rig.store.get(id).unwrap().payload.expose() == b"other");
+    assert!(rig
+        .store
+        .sync_conflict_for("credential", id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn sync_clear_signed_admin_only_clears_handover() {
+    let rig = Rig::new(vec![]);
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let peer = "b".repeat(32);
+    let db = rig.db();
+    db.execute(
+        "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active) VALUES
+        (?1, 'pair', 'handover_unavailable', 2, 1), (?1, 'pair', 'retained_unreadable', 1, 1)",
+        [&peer],
+    )
+    .unwrap();
+    for (reason, allowed) in [
+        ("retained_unreadable", false),
+        ("handover_unavailable", true),
+    ] {
+        let op = json!({"op":"admin.sync_clear_condition","v":1,"peer":peer,"reason":reason});
+        let reply = rig
+            .request(OP_ADMIN_OP, rig.signed_admin_params(&op).await)
+            .await;
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        if allowed {
+            assert_eq!(reply.header.ty, FrameType::Response);
+            assert_eq!(body["result"]["cleared"], true);
+        } else {
+            assert_eq!(reply.header.ty, FrameType::Error);
+            assert!(body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("invalid_params/permanent"));
+        }
+    }
+    let (active, count): (i64, i64) = db
+        .query_row(
+            "SELECT active, count FROM sync_conditions WHERE reason = 'handover_unavailable'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((active, count), (0, 2));
+    let retained_active: bool = db
+        .query_row(
+            "SELECT active FROM sync_conditions WHERE reason = 'retained_unreadable'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(retained_active);
+}
+
+#[tokio::test]
 async fn operator_op_rebind_while_waiting_for_the_id_lock_writes_nothing() {
     let rig = Rig::new(vec![]);
     rig.put_key();

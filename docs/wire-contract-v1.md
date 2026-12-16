@@ -9737,6 +9737,21 @@ is not evidence that no key is kept. To settle confirm use status from the
 vault that received it, not a local store read, and apply the single-confirm
 and discard rules in § 19c.
 
+## 19h. Authenticated admin sync operations
+
+These bodies go through the signed `admin.op` challenge, not through
+`operator.op`. Neither widens terminal access. Both use `v: 1`.
+
+| `op` | Other members | Success `result` |
+|---|---|---|
+| `admin.sync_resolve` | `id`, `keep` as on desktop `sync.resolve` | `{"status":"resolved"}` |
+| `admin.sync_clear_condition` | `peer` (32 lowercase hex fingerprint), `reason` (`handover_unavailable` only) | `{"cleared":true}` or `{"cleared":false}` if already inactive or absent |
+
+Malformed selectors, item ids, fingerprints and reasons are `invalid_params`
+permanent admin refusals. A stale or wrong-name pick is `not_found` permanent.
+Acknowledgment clears the current hand-over condition but keeps its counter
+and does not clear an unreadable retained list.
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop
@@ -9744,7 +9759,7 @@ operations require `operator_app: alfonso-desktop`, stamped by the daemon after
 verifying the app's code signature. The caller cannot supply the stamp in params.
 This applies to `operator.op`, `operator.request`, `operator.request_status`,
 the passkey and desktop recovery-key methods, all `login.*` methods,
-`enrollment.list`, connectors, desktop Secrets page methods, and desktop
+`enrollment.list`, `sync.resolve`, connectors, desktop Secrets page methods, and desktop
 approvals (with or without device-key signatures). Where a method also serves a phone or
 `reserved:cingulate`, that route's rules still apply.
 

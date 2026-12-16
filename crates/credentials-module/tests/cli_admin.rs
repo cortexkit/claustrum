@@ -1101,6 +1101,35 @@ impl Drop for GrantCliVault {
 }
 
 #[test]
+fn sync_cli_reports_metadata_and_refuses_a_missing_pick() {
+    let vault = GrantCliVault::new("sync-cli-status");
+    vault.bootstrap();
+    let pick = vault.run(&[
+        "sync",
+        "resolve",
+        "--id",
+        "credential:opaque:example",
+        "--keep",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ]);
+    assert_eq!(pick.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&pick.stderr).contains("not_found/permanent"));
+    let out = vault.run(&["sync", "status", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["health"], "ok");
+    assert_eq!(report["owned_items"], 0);
+    assert_eq!(report["peers"], serde_json::json!([]));
+    let plain = vault.run(&["sync", "status"]);
+    assert!(plain.status.success());
+    assert!(String::from_utf8_lossy(&plain.stdout).starts_with("sync: ok\n"));
+}
+
+#[test]
 fn usable_reports_an_unsupported_refresh_adapter_separately() {
     let vault = GrantCliVault::new("usable-unsupported-adapter");
     vault.bootstrap();
@@ -1955,15 +1984,30 @@ fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
 }
 
 fn accepted_help_flags(verb: &str) -> Vec<String> {
-    if let Some(subcommand) = verb.strip_prefix("recovery-key ") {
-        let source = include_str!("../src/bin/cli_support/recovery_cli.rs");
+    if let Some((source, subcommand)) = verb
+        .strip_prefix("recovery-key ")
+        .map(|subcommand| {
+            (
+                include_str!("../src/bin/cli_support/recovery_cli.rs"),
+                subcommand,
+            )
+        })
+        .or_else(|| {
+            verb.strip_prefix("sync ").map(|subcommand| {
+                (
+                    include_str!("../src/bin/cli_support/sync_cli.rs"),
+                    subcommand,
+                )
+            })
+        })
+    {
         let table = source.split_once("fn flag_spec(").unwrap().1;
         let arm = table
             .split_once(&format!("\"{subcommand}\" => ("))
-            .expect("the recovery flag table contains the help subcommand")
+            .expect("the flag table contains the help subcommand")
             .1
             .split_once("),")
-            .expect("the recovery flag spec closes its tuple")
+            .expect("the flag spec closes its tuple")
             .0;
         return arm
             .split('"')
@@ -6844,7 +6888,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        51,
+        52,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
@@ -6893,10 +6937,13 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
             violations.push(format!("top-level: line {} exceeds 80 columns", i + 1));
         }
     }
-    for verb in verbs
-        .into_iter()
-        .chain(["recovery-key create", "recovery-key import"])
-    {
+    for verb in verbs.into_iter().chain([
+        "recovery-key create",
+        "recovery-key import",
+        "sync status",
+        "sync resolve",
+        "sync clear",
+    ]) {
         let output = cli()
             .arg("help")
             .args(verb.split_whitespace())

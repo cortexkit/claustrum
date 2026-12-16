@@ -1,0 +1,157 @@
+use super::super::{
+    commit_admin, resolve_store_key, store_path, CliError, FlagSpec, GlobalArgs, ParsedOptions,
+};
+use credentials_core::{
+    admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1},
+    federation::is_lower_hex_16_bytes,
+    store::{StoreOpError, SyncResolve, SyncStatus, SYNC_HANDOVER_UNAVAILABLE},
+};
+
+pub(crate) fn flag_spec(verb: &str) -> FlagSpec {
+    match verb {
+        "status" => (&[], &["--json"]),
+        "resolve" => (&["--id", "--keep"], &[]),
+        "clear" => (&["--peer", "--reason"], &[]),
+        _ => (&[], &[]),
+    }
+}
+
+fn operation(args: &[String], opts: &ParsedOptions) -> Result<Option<AdminOpBody>, CliError> {
+    let v = ADMIN_OP_SCHEMA_V1;
+    match args.first().map(String::as_str) {
+        Some("status") => Ok(None),
+        Some("resolve") => {
+            let pick = SyncResolve {
+                id: opts.required("--id")?,
+                keep: opts.required("--keep")?,
+            };
+            if !pick.is_valid() {
+                return Err(CliError::Usage(
+                    "invalid_params: expected a sync selector and a lowercase hex item id".into(),
+                ));
+            }
+            Ok(Some(AdminOpBody::SyncResolve {
+                v,
+                id: pick.id,
+                keep: pick.keep,
+            }))
+        }
+        Some("clear") => {
+            let peer = opts.required("--peer")?;
+            let reason = opts.required("--reason")?;
+            if !is_lower_hex_16_bytes(&peer) || reason != SYNC_HANDOVER_UNAVAILABLE {
+                return Err(CliError::Usage(
+                    "invalid_params: expected a fingerprint and handover_unavailable".into(),
+                ));
+            }
+            Ok(Some(AdminOpBody::SyncClearCondition { v, peer, reason }))
+        }
+        _ => Err(CliError::Usage(
+            "a sync subcommand is required; see `ck auth sync --help`".into(),
+        )),
+    }
+}
+
+pub(crate) fn guard_args(args: &[String], opts: &ParsedOptions) -> Result<(), CliError> {
+    operation(args, opts).map(|_| ())
+}
+
+pub(crate) fn cmd(
+    global: &GlobalArgs,
+    args: &[String],
+    opts: &ParsedOptions,
+) -> Result<(), CliError> {
+    if let Some(op) = operation(args, opts)? {
+        let result = commit_admin(global, op).map_err(|error| match error {
+            CliError::Store(StoreOpError::Encode(message)) if message.starts_with("not_found:") => {
+                CliError::RouteRefused("not_found/permanent: no live sync candidate".into())
+            }
+            other => other,
+        })?;
+        if result["status"] == "resolved" {
+            println!("resolved");
+        } else if result["cleared"] == true {
+            println!("cleared handover_unavailable");
+        } else {
+            println!("handover_unavailable was not active for this peer");
+        }
+        return Ok(());
+    }
+    let report = SyncStatus::read(&store_path(global), &resolve_store_key(global)?)
+        .map_err(CliError::Store)?;
+    if opts.has_flag("--json") {
+        println!(
+            "{}",
+            serde_json::to_string(&report)
+                .map_err(|_| CliError::Io("could not serialize sync status".into()))?
+        );
+    } else {
+        print_status(&report);
+    }
+    Ok(())
+}
+
+fn print_status(report: &SyncStatus) {
+    println!("sync: {}", report.health);
+    println!(
+        "owned items: {}; outgoing notes: {}; duplicates: {}",
+        report.owned_items, report.outgoing_notes, report.duplicates
+    );
+    if report.recovery_pending {
+        println!("waiting for the startup check");
+    }
+    if let Some(abandon_id) = &report.abandon_id {
+        println!("abandonment: {abandon_id}");
+    }
+    for row in &report.held_rows {
+        println!(
+            "held {}: waiting for {} ({})",
+            row.selector, row.fingerprint, row.stream_key
+        );
+    }
+    for p in &report.peers {
+        if p.fingerprint.is_empty() {
+            println!("local vault:");
+        } else {
+            let binding = match p.bound {
+                Some(true) => "bound",
+                Some(false) => "unbound",
+                None => "binding unknown",
+            };
+            println!(
+                "{} ({binding}, box {}, stream {}):",
+                p.fingerprint,
+                p.box_id.as_deref().unwrap_or("-"),
+                p.stream_key
+            );
+            println!(
+                "  generations: written {} / delivered {} / read {} / applied {}",
+                p.last_written.as_deref().unwrap_or("-"),
+                p.last_delivered.as_deref().unwrap_or("-"),
+                p.last_read.as_deref().unwrap_or("-"),
+                p.last_applied.as_deref().unwrap_or("-")
+            );
+            if let Some((items, notes)) = p.retained_items.zip(p.retained_notes) {
+                println!(
+                    "  retained items: {items}; notes: {notes}; duplicates: {}",
+                    p.duplicates
+                );
+            }
+            if let Some((items, notes)) = p.local_items.zip(p.local_notes) {
+                println!("  current local items: {items}; notes: {notes}");
+            }
+            if let Some(first) = &p.first_abandon_generation {
+                println!("  first abandonment generation: {first}");
+            }
+            if let Some(abandon_id) = &p.retained_abandon_id {
+                println!("  retained abandonment: {abandon_id}");
+            }
+        }
+        for (reason, count) in &p.refusal_counts {
+            println!("  {reason}: {count}");
+        }
+        if !p.conditions.is_empty() {
+            println!("  conditions: {}", p.conditions.join(", "));
+        }
+    }
+}

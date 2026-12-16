@@ -1748,6 +1748,8 @@ remain visible in history and can still be verified; no new rows use this value.
 | `import` | Import a credential from an external source format. |
 | `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
+| `sync_resolve` | Keep a live candidate with `ck auth sync resolve` or the desktop app. The target is the selector and the actor includes the kept item id, never its value. |
+| `sync_clear_condition` | Acknowledge an unreadable hand-over with `ck auth sync clear --peer <fingerprint> --reason handover_unavailable`. The retained list could not be read, so its items did not move. |
 | `flow_pins_carried` | Carry approved flow pins to the new key in the replacement transaction. The target is the entry id; `payload_hash` is a keyed fingerprint over the old fingerprint, the new fingerprint, and the number of automations carried, with the three fields separated by newlines. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |

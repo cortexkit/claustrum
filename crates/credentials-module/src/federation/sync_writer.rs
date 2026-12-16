@@ -58,6 +58,13 @@ struct Candidate {
     listed: bool,
 }
 
+fn status_stream(binding: &HubBinding) -> String {
+    binding
+        .fleet_record_ed25519
+        .as_ref()
+        .map_or_else(|| "unverified".into(), fleet_stream_key)
+}
+
 fn candidates(
     bindings: Option<&HubBindings>,
     snapshot: Option<&VaultSharingSnapshot>,
@@ -331,11 +338,35 @@ impl Worker {
             self.progress.reset_pending = false;
         }
         let candidates = self.views.sample();
+        let binding_view = self
+            .views
+            .binding_view()
+            .zip(self.views.pairing_view())
+            .map(|_| {
+                candidates
+                    .iter()
+                    .filter_map(|candidate| {
+                        let binding = &candidate.binding;
+                        let fp = binding.member_id.strip_prefix("fed-computer:")?;
+                        Some((
+                            fp.to_owned(),
+                            status_stream(binding),
+                            binding.box_id.clone(),
+                        ))
+                    })
+                    .collect()
+            });
         let Some(identity) = self.own_identity().await.map_err(|_| ())? else {
             return Ok(false);
         };
         let store = Arc::clone(&self.store);
+        let views = self.views.clone();
         let (enabled, recovery) = store_work(move || {
+            if let Some(binding_view) = binding_view {
+                views
+                    .with_current(|| store.record_sync_status_bindings(binding_view))
+                    .transpose()?;
+            }
             Ok((
                 store.sync_transport_enabled()?,
                 store.sync_recovery_token(false)?,
@@ -527,9 +558,6 @@ impl Worker {
     }
 
     async fn key_unverified(&self, binding: &HubBinding) -> Result<(), ()> {
-        let Some(key) = binding.fleet_record_ed25519.as_ref() else {
-            return Ok(());
-        };
         let Some(fingerprint) = binding
             .member_id
             .strip_prefix("fed-computer:")
@@ -537,7 +565,7 @@ impl Worker {
         else {
             return Ok(());
         };
-        let stream_key = fleet_stream_key(key);
+        let stream_key = status_stream(binding);
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
         store_work(move || {

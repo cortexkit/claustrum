@@ -250,6 +250,8 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SetIdentity { .. }
         | SetPlan { .. }
         | ClearCondition { .. }
+        | SyncResolve { .. }
+        | SyncClearCondition { .. }
         | OperatorSign { .. }
         | PolicyRootInit { .. }
         | FederationSelfSet { .. }
@@ -510,6 +512,8 @@ impl AdminOpBody {
             | SetIdentity { .. }
             | SetPlan { .. }
             | ClearCondition { .. }
+            | SyncResolve { .. }
+            | SyncClearCondition { .. }
             | OperatorSign { .. }
             | PolicyRootInit { .. }
             | FederationSelfSet { .. }

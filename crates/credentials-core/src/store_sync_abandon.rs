@@ -40,6 +40,11 @@ struct Report<'a> {
     deleted: bool,
 }
 
+struct Observations<'a> {
+    generations: Vec<u64>,
+    reports: BTreeMap<&'a str, Report<'a>>,
+}
+
 fn generation(text: &str) -> rusqlite::Result<u64> {
     apply::generation(text).ok_or_else(|| rusqlite_err("invalid stored sync generation"))
 }
@@ -184,7 +189,10 @@ impl EncryptedStore {
         }
 
         let retained = apply::load_retained(tx, &self.key)?;
-        let (greatest_seen, reports) = abandon_observations(tx, peers, &retained)?;
+        let Observations {
+            generations,
+            reports,
+        } = abandon_observations(tx, peers, &retained)?;
         let suppressed = live::live_suppression(tx, &retained)?;
         let mut abandoned = Vec::new();
         for item in live::live_owned_items(tx, &suppressed)? {
@@ -207,9 +215,6 @@ impl EncryptedStore {
             abandoned.push((item, report, kept_value));
         }
 
-        let first = greatest_seen
-            .checked_add(1)
-            .ok_or_else(|| rusqlite_err("sync abandonment generation exhausted"))?;
         let now = now_ms();
         let mut updated_credentials = Vec::new();
         for (item, report, _) in &abandoned {
@@ -247,7 +252,7 @@ impl EncryptedStore {
 
         let abandon_id = mint_sync_id()?;
         tx.execute("DELETE FROM sync_replace_notes", [])?;
-        reserve_abandon_generation_tx(tx, peers, first)?;
+        reserve_abandon_generation_tx(tx, peers, &generations)?;
         tx.execute(
             "UPDATE sync_state SET abandon_id = ?1, recovery_id = NULL,
                  previous_box = CASE WHEN current_box IS NOT ?2 THEN current_box ELSE previous_box END,
@@ -331,14 +336,15 @@ fn abandon_observations<'a>(
     tx: &Transaction<'_>,
     peers: &[SyncAbandonPeer<'a>],
     retained: &[apply::Retained],
-) -> rusqlite::Result<(u64, BTreeMap<&'a str, Report<'a>>)> {
-    let mut greatest_seen = 0;
+) -> rusqlite::Result<Observations<'a>> {
+    let mut generations = Vec::with_capacity(peers.len());
     let mut reports = BTreeMap::<_, Report<'_>>::new();
     let mut stored = tx.prepare(
         "SELECT written_generation, delivered_generation, prior_stream_at_address
          FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
     )?;
     for peer in peers {
+        let mut greatest_seen = 0;
         let mut previous_stream = false;
         if let Some((written, delivered, replaced)) = stored
             .query_row(params![peer.fingerprint, peer.stream_key], |r| {
@@ -378,8 +384,12 @@ fn abandon_observations<'a>(
                 report.version = report.version.max(version);
             }
         }
+        generations.push(greatest_seen);
     }
-    Ok((greatest_seen, reports))
+    Ok(Observations {
+        generations,
+        reports,
+    })
 }
 
 fn hold_backed_row_tx(
@@ -425,27 +435,50 @@ fn retire_reported_ids_tx(
 fn reserve_abandon_generation_tx(
     tx: &Transaction<'_>,
     peers: &[SyncAbandonPeer<'_>],
-    first: u64,
+    observed_generations: &[u64],
 ) -> rusqlite::Result<()> {
     // A peer absent from this check still needs an empty list when it returns.
     tx.execute(
         "UPDATE sync_peers SET first_abandon_generation = NULL WHERE removed = 0",
         [],
     )?;
+    // A stream at the wire maximum cannot advance. Exclude it from the
+    // shared reservation so all other recipients can still receive a list.
+    let maximum = i64::MAX as u64;
+    let first = observed_generations
+        .iter()
+        .copied()
+        .filter(|&g| g < maximum)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let first = first.to_string();
+    let exhausted = maximum.to_string();
     // written_generation includes reservations; delivered_generation advances only after hub success.
     let mut reserve = tx.prepare(
         "INSERT INTO sync_peers (fingerprint, stream_key, box, written_generation, first_abandon_generation)
-         VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(fingerprint, stream_key) DO UPDATE SET
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(fingerprint, stream_key) DO UPDATE SET
          box = excluded.box, written_generation = excluded.written_generation,
          first_abandon_generation = excluded.first_abandon_generation, last_written_digest = NULL, removed = 0",
     )?;
-    let first = first.to_string();
-    for peer in peers {
+    for (peer, &seen) in peers.iter().zip(observed_generations) {
+        let (written, empty) = if seen >= maximum {
+            set_active_once(
+                tx,
+                peer.fingerprint,
+                peer.stream_key,
+                "generation_exhausted",
+            )?;
+            (&exhausted, None)
+        } else {
+            (&first, Some(&first))
+        };
         reserve.execute(params![
             peer.fingerprint,
             peer.stream_key,
             peer.writer_box,
-            first
+            written,
+            empty,
         ])?;
     }
     Ok(())
@@ -576,6 +609,63 @@ mod tests {
                 )
             })
             .unwrap();
+    }
+
+    #[test]
+    fn generation_boundary_abandonment_exhausts_only_the_peer_already_at_maximum() {
+        use crate::hub_counters::HubGeneration;
+
+        let (_root, store) = rig("sync-abandon-generation-boundary", 73);
+        enable(&store);
+        let token = begin(&store, true);
+        let public = store.ensure_sync_key().unwrap();
+        let target = |fp| SyncWriteTarget {
+            fingerprint: fp,
+            stream_key: "pair",
+            box_id: fp,
+            key: &public,
+        };
+        for fp in [B, C] {
+            store.record_verified_sync_target(&target(fp)).unwrap();
+        }
+        let maximum = i64::MAX as u64;
+        let observations = [
+            SyncAbandonPeer {
+                observed_own_generation: Some(maximum),
+                ..peer(B, None)
+            },
+            SyncAbandonPeer {
+                observed_own_generation: Some(maximum - 1),
+                ..peer(C, None)
+            },
+        ];
+        assert!(matches!(
+            store
+                .check_sync_restore(OWN, Some(&token), &observations)
+                .unwrap(),
+            SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
+        ));
+        let exhausted = store.store.with_conn(|conn| conn.query_row(
+            "SELECT fingerprint FROM sync_conditions WHERE active = 1 AND reason = 'generation_exhausted'",
+            [], |r| r.get::<_, String>(0),
+        ).optional()).unwrap();
+        assert_eq!(exhausted.as_deref(), Some(B));
+        assert!(store
+            .prepare_sync_write(&target(B), OWN, &public.key_id(), true, false)
+            .unwrap()
+            .is_none());
+        let last = store
+            .prepare_sync_write(&target(C), OWN, &public.key_id(), true, false)
+            .unwrap()
+            .unwrap();
+        assert!(last.is_empty_abandon());
+        assert_eq!(last.generation(), HubGeneration::new(i64::MAX).unwrap());
+        assert!(store.reserve_sync_write(&target(C), OWN, &last).unwrap());
+        store.record_sync_delivery(&target(C), OWN, &last).unwrap();
+        assert!(store
+            .prepare_sync_write(&target(C), OWN, &public.key_id(), true, false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

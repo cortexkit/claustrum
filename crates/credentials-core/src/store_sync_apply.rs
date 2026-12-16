@@ -195,7 +195,7 @@ pub(super) struct Retained {
 }
 
 pub(super) fn generation(text: &str) -> Option<u64> {
-    let n: u64 = text.parse().ok()?;
+    let n = u64::try_from(text.parse::<i64>().ok()?).ok()?;
     (n.to_string() == text).then_some(n)
 }
 
@@ -896,6 +896,46 @@ mod tests {
 
     fn payload(store: &EncryptedStore, id: &str, expected: &[u8]) {
         assert!(store.get(id).unwrap().payload.expose() == expected);
+    }
+
+    #[test]
+    fn generation_boundary_feedback_floor_accepts_wire_maximum_but_refuses_the_next() {
+        let (_root, store) = rig("sync-feedback-generation-boundary", 61);
+        for (generation, floor) in [
+            (1, i64::MAX as u64 - 1),
+            (2, i64::MAX as u64),
+            (3, i64::MAX as u64 + 1),
+        ] {
+            let mut plain = list(generation, &[], &[]);
+            plain["for_you"]["floor"] = json!(floor.to_string());
+            let ctx = SyncReadContext {
+                fingerprint: A,
+                stream_key: "pair",
+                writer_box: A,
+                own_box: HERE,
+                generation,
+            };
+            let facts = store
+                .sync_restore_feedback_from_verified_list(
+                    &ctx,
+                    &serde_json::to_vec(&plain).unwrap(),
+                )
+                .unwrap();
+            if generation < 3 {
+                assert_eq!(facts.unwrap().floor(), floor);
+                assert_eq!(
+                    receive(&store, A, generation, &plain),
+                    SyncApplyOutcome::Applied
+                );
+            } else {
+                assert!(facts.is_none());
+                assert_eq!(
+                    receive(&store, A, generation, &plain),
+                    SyncApplyOutcome::Rejected(SyncRejection::InvalidList)
+                );
+                assert_eq!(feedback(&store, A)["floor"], "2");
+            }
+        }
     }
 
     fn ready(store: &EncryptedStore) {

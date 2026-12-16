@@ -7,7 +7,9 @@ use credentials_core::{
         github_default_rule_set, policy_sha256, AgentPolicy, Approval, Class, Identity, Kind,
     },
     federation::NewRemoteRecord,
-    fleet_record_guard::{FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState},
+    fleet_record_guard::{
+        FleetKeyBook, FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState,
+    },
     oauth::OAuthCredential,
     refresh_adapters::{github_app::INSTALLATIONS_URL, HttpResponse, HttpTransport, RefreshError},
     store::{
@@ -635,6 +637,10 @@ impl FleetGrantFixture {
 
     async fn deliver(&self, rig: &Rig, bytes: &[u8]) {
         let keys = self.keys.reconcile(&rig.store, &self.guard).unwrap();
+        self.deliver_with_keys(rig, bytes, keys).await;
+    }
+
+    async fn deliver_with_keys(&self, rig: &Rig, bytes: &[u8], keys: FleetKeyBook) {
         let answer = self
             .guard
             .deliver(
@@ -760,6 +766,66 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
         github.posts.lock().unwrap()[0]["repositories"],
         json!(["r"])
     );
+}
+
+#[tokio::test]
+async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_pair() {
+    let (mut rig, _, digest) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let fleet = FleetGrantFixture::new(&rig);
+    let keys = fleet.keys.reconcile(&rig.store, &fleet.guard).unwrap();
+    let start = rig
+        .store
+        .start_policy_migration(true, Some(GRANT_MACHINE), || 10)
+        .unwrap();
+    let filing = rig
+        .store
+        .claim_migration_filing(&start.grant_id, || 11)
+        .unwrap()
+        .unwrap();
+    let signed =
+        fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
+
+    let report_conn = Connection::open(&rig.path).unwrap();
+    let set_digest = |digest: &str| {
+        assert_eq!(
+            report_conn
+                .execute(
+                    "UPDATE gh_manifest_activations SET payload_sha256 = ?1 WHERE member_id = ?2",
+                    rusqlite::params![digest, SELF],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    let mut completed = rig.surface.watches.completed.subscribe();
+    set_digest(&"0".repeat(64));
+    ingress.open(&rig, 1, 41).await;
+    policy_notice(&mut rig, 41, 1, ABSENT, &ABSENT).await;
+    wait_count(&mut completed, 1).await;
+
+    // Restore convergence without a store wake so signed delivery can pass its checks.
+    // The test-only drop_report_on_switch trigger removes that report inside the switch
+    // transaction. Only the switch commit wakes the watch; report selection would still
+    // see no ready pair, while grants mode serves the frozen pair.
+    set_digest(&digest);
+    rig.sql(&format!(
+        "CREATE TRIGGER drop_report_on_switch AFTER UPDATE OF phase ON agent_policy_migration
+         WHEN NEW.phase = 'switched' BEGIN
+             DELETE FROM gh_manifest_activations WHERE member_id = '{SELF}';
+         END;"
+    ));
+    fleet.deliver_with_keys(&rig, &signed, keys).await;
+    assert_eq!(rig.store.migration_status(20).unwrap().phase, "switched");
+    policy_notice(
+        &mut rig,
+        41,
+        2,
+        json!(start.policy_version),
+        &json!(start.policy_sha256),
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

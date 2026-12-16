@@ -172,6 +172,17 @@ fn ready(rig: &Rig, member: &str, version: i64, digest: &str) {
     report_version(rig, member, version, digest, GhManifestVerdict::Valid);
 }
 
+fn seed_switched_policy(rig: &Rig, version: i64) {
+    rig.sql(&format!(
+        "INSERT INTO agent_policy_migration
+         (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
+          payload_bytes, deliver_until_ms, frozen_at_ms, switched_at_ms)
+         SELECT 1, 'switched', version, policy_sha256, 'fixture', x'', x'', 100, 1, 2
+         FROM agent_policies WHERE version = {version}"
+    ));
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+}
+
 fn admit_peer(rig: &Rig) {
     rig.store
         .create_member_grant_audited(
@@ -457,14 +468,25 @@ async fn policy_active_rollout_samples_and_watch_changes() {
     policy_notice(&mut rig, 12, 4, json!(3), &p3["policy_sha256"]).await;
     assert_eq!(rig.call("aft", OP_POLICY_ACTIVE, json!({})).await, p3);
 
+    rig.surface.watches.close(1);
+    seed_switched_policy(&rig, 3);
+    ready(&rig, OTHER, 43, &"0".repeat(64));
+    let grants = policy_active_reply_bytes(&mut rig, 23).await;
+    let sample = serde_json::from_slice::<Value>(&grants).unwrap();
+    assert_eq!(sample, json!({"result":p3}));
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() != Ok("1") {
+        assert_sample("policy.active.grants", sample);
+    }
+
     pin_policy_active_samples([
         ("policy.active.ready.json", settled.as_slice()),
         ("policy.active.rollout.json", rolling.as_slice()),
         ("policy.active.rollout-unready.json", unready.as_slice()),
+        ("policy.active.grants.json", grants.as_slice()),
     ]);
 }
 
-fn pin_policy_active_samples(samples: [(&str, &[u8]); 3]) {
+fn pin_policy_active_samples(samples: [(&str, &[u8]); 4]) {
     use std::{fs, path::Path};
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/agent-policy-v1");
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
@@ -509,6 +531,92 @@ fn assert_sample(label: &str, actual: Value) {
         serde_json::from_str::<Value>(sample).unwrap(),
         "{label}"
     );
+}
+
+#[tokio::test]
+async fn policy_active_grants_serves_frozen_policy_with_a_missing_report() {
+    let mut rig = Rig::new();
+    let key = root(&rig);
+    rig.self_member();
+    admit_peer(&rig);
+    let digest = manifest(&rig, 41);
+    let frozen = policy(&rig, &key, 1, 41);
+    ready(&rig, SELF, 41, &digest);
+
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
+        json!({"version":null,"policy_sha256":null,"manifest_version":null,"policy_text":null,
+               "rollout":{"manifest_version":41,"policy_version":1}})
+    );
+
+    seed_switched_policy(&rig, 1);
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
+        frozen
+    );
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress.open(&rig, 1, 13).await;
+    policy_notice(&mut rig, 13, 1, json!(1), &frozen["policy_sha256"]).await;
+}
+
+#[tokio::test]
+async fn policy_watch_grants_ignores_a_mismatched_report() {
+    let mut rig = Rig::new();
+    let key = root(&rig);
+    rig.self_member();
+    admit_peer(&rig);
+    let digest = manifest(&rig, 41);
+    let frozen = policy(&rig, &key, 1, 41);
+    ready(&rig, SELF, 41, &digest);
+    ready(&rig, OTHER, 41, &digest);
+    seed_switched_policy(&rig, 1);
+
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    let mut completed = rig.surface.watches.completed.subscribe();
+    ingress.open(&rig, 1, 13).await;
+    policy_notice(&mut rig, 13, 1, json!(1), &frozen["policy_sha256"]).await;
+    wait_count(&mut completed, 1).await;
+
+    ready(&rig, OTHER, 41, &"0".repeat(64));
+    wait_count(&mut completed, 2).await;
+    assert!(
+        rig.rx.try_recv().is_err(),
+        "a mismatched report changed the watch"
+    );
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
+        frozen
+    );
+}
+
+#[tokio::test]
+async fn policy_active_and_watch_refuse_missing_or_unreadable_frozen_policy() {
+    for damage in [
+        "DROP TRIGGER agent_policies_no_delete; DELETE FROM agent_policies WHERE version = 1;",
+        "DROP TRIGGER agent_policies_no_update; UPDATE agent_policies SET policy_bytes = x'ff' WHERE version = 1;",
+    ] {
+        let mut rig = Rig::new();
+        let key = root(&rig);
+        rig.self_member();
+        let digest = manifest(&rig, 41);
+        policy(&rig, &key, 1, 41);
+        ready(&rig, SELF, 41, &digest);
+        seed_switched_policy(&rig, 1);
+        rig.sql(damage);
+        assert_eq!(
+            rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
+            refusal("store_error", "transient"),
+            "{damage}"
+        );
+        let ingress = Ingress::new(&rig);
+        ingress.bind(&rig, 1, "plexus");
+        ingress.open(&rig, 1, 13).await;
+        let reply = frame(&mut rig).await;
+        assert_eq!((reply.header.ty, reply.header.corr), (FrameType::Response, 13));
+        assert_eq!(body(&reply), json!({"result":refusal("store_error", "transient")}));
+    }
 }
 
 #[tokio::test]

@@ -119,6 +119,69 @@ fn active_policy_reads_role_reports_and_pairing_from_one_snapshot() {
     assert!(policy.is_none());
 }
 
+#[test]
+fn active_policy_reads_the_switch_mode_and_frozen_pair_in_one_snapshot() {
+    let (dir, store) = taxonomy_tests::rig("frozen-policy-snapshot", 77);
+    let mut writer = Connection::open(dir.join("store.db")).unwrap();
+    let text = "{\"version\":1}";
+    let digest = policy_sha256(text.as_bytes());
+    for (version, manifest_version) in [(1, 41), (2, 42)] {
+        raw_manifest(&writer, manifest_version).unwrap();
+        let mut row = raw_policy(version, manifest_version);
+        row[1] = format!("{{\"version\":{version}}}").into_bytes().into();
+        if version == 1 {
+            row[2] = digest.clone().into();
+        }
+        writer
+            .execute(
+                "INSERT INTO agent_policies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params_from_iter(row),
+            )
+            .unwrap();
+    }
+
+    let before = store
+        .with_raw_conn(|conn| {
+            policy_read(
+                conn,
+                || {
+                    let tx = writer.transaction().unwrap();
+                    // Pin the older row so selecting the newest stored policy cannot pass.
+                    tx.execute(
+                        "INSERT INTO agent_policy_migration
+                     (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
+                      payload_bytes, deliver_until_ms, frozen_at_ms, switched_at_ms)
+                     VALUES (1, 'switched', 1, ?1, 'fixture', x'', x'', 100, 1, 2)",
+                        [&digest],
+                    )
+                    .unwrap();
+                    tx.execute(
+                    "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, 'grants', 2)",
+                    [super::super::policy_token::AUTHORIZATION_MODE_SETTING],
+                ).unwrap();
+                    tx.commit().unwrap();
+                },
+                read_ready_policy,
+                |policy| policy,
+            )
+        })
+        .unwrap();
+    assert!(before.ready.is_none());
+    assert_eq!(before.rollout.unwrap().policy_version, 2);
+
+    let after = store.active_agent_policy_with_rollout().unwrap();
+    assert_eq!(after.rollout, None);
+    assert_eq!(
+        after.ready.unwrap(),
+        ActiveAgentPolicy {
+            version: 1,
+            policy_sha256: digest,
+            manifest_version: 41,
+            policy_text: text.into(),
+        }
+    );
+}
+
 const MANIFEST_AGENT: &str = "agent_ab64ea0873bbee0c";
 
 fn prepare(store: &EncryptedStore, agent: &str) -> Result<serde_json::Value, StoreOpError> {

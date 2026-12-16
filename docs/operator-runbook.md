@@ -687,6 +687,8 @@ bot repository proposals. Already approved but unspent once proofs cannot mint
 tokens. The manifest stays frozen: no new `gh_manifests` versions after GitHub
 command list 38. `manifest.latest` and `manifest.watch` still serve the frozen
 manifest.
+`policy.active` and `policy.watch` serve the policy frozen by the switch even
+when computer reports are missing or mismatched.
 New repository proposals use grant cards, and Service Connections reads the
 resulting bindings through `bot_grants`.
 

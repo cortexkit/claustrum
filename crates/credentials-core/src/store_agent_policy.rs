@@ -4,7 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::{
-    store_agent_secrets::secret_home_role_conn, EncryptedStore, SecretHomeRole, StoreOpError,
+    policy_token::{authorization_mode, AuthorizationMode},
+    store_agent_secrets::secret_home_role_conn,
+    EncryptedStore, SecretHomeRole, StoreOpError,
 };
 use crate::agent_policy::{
     github_default_rule_set, policy_sha256, signed_input, valid_github_app_agent,
@@ -257,7 +259,7 @@ pub(super) fn agent_policy_fleet_conn(conn: &Connection) -> rusqlite::Result<Age
 }
 
 impl EncryptedStore {
-    /// Watchers need the ready pair but never the signed policy document.
+    /// Return the served policy's metadata for watchers.
     pub fn active_agent_policy_summary(
         &self,
     ) -> Result<(SecretHomeRole, Option<AgentPolicySummary>), StoreOpError> {
@@ -269,11 +271,21 @@ impl EncryptedStore {
         &self,
     ) -> Result<AgentPolicyRead<AgentPolicySummary>, StoreOpError> {
         self.store
-            .with_conn(|conn| policy_read(conn, || {}, |_, ready| Ok(ready)))
+            .with_conn(|conn| {
+                policy_read(
+                    conn,
+                    || {},
+                    |_, ready| Ok(ready),
+                    |policy| AgentPolicySummary {
+                        version: policy.version,
+                        policy_sha256: policy.policy_sha256,
+                    },
+                )
+            })
             .map_err(StoreOpError::from)
     }
 
-    /// Resolve the serving role and the ready pair from the same read snapshot.
+    /// Resolve the role, mode and served policy from the same read snapshot.
     /// Non-serving vaults return their role without reading any policy row.
     pub fn active_agent_policy(
         &self,
@@ -287,7 +299,7 @@ impl EncryptedStore {
         &self,
     ) -> Result<AgentPolicyRead<ActiveAgentPolicy>, StoreOpError> {
         self.store
-            .with_conn(|conn| policy_read(conn, || {}, read_ready_policy))
+            .with_conn(|conn| policy_read(conn, || {}, read_ready_policy, |policy| policy))
             .map_err(StoreOpError::from)
     }
 
@@ -431,13 +443,15 @@ fn active_agent_policy_read(
     conn: &Connection,
     after_role: impl FnOnce(),
 ) -> rusqlite::Result<(SecretHomeRole, Option<ActiveAgentPolicy>)> {
-    policy_read(conn, after_role, read_ready_policy).map(|state| (state.role, state.ready))
+    policy_read(conn, after_role, read_ready_policy, |policy| policy)
+        .map(|state| (state.role, state.ready))
 }
 
 fn policy_read<T>(
     conn: &Connection,
     after_role: impl FnOnce(),
     project_ready: impl FnOnce(&Connection, Option<AgentPolicySummary>) -> rusqlite::Result<Option<T>>,
+    project_frozen: impl FnOnce(ActiveAgentPolicy) -> T,
 ) -> rusqlite::Result<AgentPolicyRead<T>> {
     let tx = conn.unchecked_transaction()?;
     let role = secret_home_role_conn(&tx);
@@ -449,6 +463,19 @@ fn policy_read<T>(
         });
     }
     after_role();
+    match authorization_mode(&tx)? {
+        Some(AuthorizationMode::Grants) => {
+            let frozen = project_frozen(read_frozen_policy(&tx)?);
+            tx.commit()?;
+            return Ok(AgentPolicyRead {
+                role,
+                ready: Some(frozen),
+                rollout: None,
+            });
+        }
+        Some(AuthorizationMode::Policy) => {}
+        None => return Err(rusqlite::Error::InvalidQuery),
+    }
     let summary = active_agent_policy_summary_conn(&tx)?;
     let ready_version = summary
         .as_ref()
@@ -481,30 +508,47 @@ fn read_ready_policy(
     summary: Option<AgentPolicySummary>,
 ) -> rusqlite::Result<Option<ActiveAgentPolicy>> {
     summary
-        .map(|summary| {
-            conn.query_row(
-                "SELECT version, policy_sha256, manifest_version, policy_bytes \
-                 FROM agent_policies WHERE version = ?1",
-                [summary.version],
-                |row| {
-                    let bytes = row.get::<_, Vec<u8>>(3)?;
-                    let policy_text = String::from_utf8(bytes).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            3,
-                            rusqlite::types::Type::Blob,
-                            Box::new(error),
-                        )
-                    })?;
-                    Ok(ActiveAgentPolicy {
-                        version: row.get(0)?,
-                        policy_sha256: row.get(1)?,
-                        manifest_version: row.get(2)?,
-                        policy_text,
-                    })
-                },
-            )
-        })
+        .map(|summary| read_policy(conn, summary.version))
         .transpose()
+}
+
+fn read_frozen_policy(conn: &Connection) -> rusqlite::Result<ActiveAgentPolicy> {
+    let (version, digest): (i64, String) = conn.query_row(
+        "SELECT policy_version, policy_sha256 FROM agent_policy_migration \
+         WHERE singleton = 1 AND phase = 'switched'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let policy = read_policy(conn, version)?;
+    // Both read surfaces fail closed if the frozen document can no longer be served.
+    if policy.policy_sha256 != digest || policy_sha256(policy.policy_text.as_bytes()) != digest {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(policy)
+}
+
+fn read_policy(conn: &Connection, version: i64) -> rusqlite::Result<ActiveAgentPolicy> {
+    conn.query_row(
+        "SELECT version, policy_sha256, manifest_version, policy_bytes \
+         FROM agent_policies WHERE version = ?1",
+        [version],
+        |row| {
+            let bytes = row.get::<_, Vec<u8>>(3)?;
+            let policy_text = String::from_utf8(bytes).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Blob,
+                    Box::new(error),
+                )
+            })?;
+            Ok(ActiveAgentPolicy {
+                version: row.get(0)?,
+                policy_sha256: row.get(1)?,
+                manifest_version: row.get(2)?,
+                policy_text,
+            })
+        },
+    )
 }
 
 fn manifest_policy_unavailable() -> StoreOpError {

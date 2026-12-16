@@ -6721,12 +6721,13 @@ callers, and admitted callers on Remote or RemoteSetupIncomplete vaults, receive
 for an admitted caller. Parameters must be an empty object.
 
 `policy.active` returns `{version, policy_sha256, manifest_version, policy_text}`.
-The vault checks every non-retired expected computer's current report for a valid
-verdict and the exact digest of its stored manifest. The lowest such reported
-manifest version is the fleet floor. The active (ready) policy is the one paired
-with the newest stored manifest at or below that floor. No reports, a missing or
-invalid report, or a mismatched digest establishes no floor. The serving role and
-selection are read in one snapshot. `manifest_version` is the paired manifest
+In policy mode, the vault checks every non-retired expected computer's current
+report for a valid verdict and the exact digest of its stored manifest. The
+lowest such reported manifest version is the fleet floor. The active (ready)
+policy is the one paired with the newest stored manifest at or below that
+floor. No reports, a missing or invalid report, or a mismatched digest
+establishes no floor. The serving role and selection are read in one snapshot.
+`manifest_version` is the paired manifest
 version; `policy_text` is the exact UTF-8 JSON string from the signed policy
 envelope. When there is no ready pair, all four members are null. This selection
 does not change what `manifest.active_status` reports for each specific version.
@@ -6737,6 +6738,14 @@ newest stored **paired** manifest and policy. The member is absent when that
 pair is ready or no stored pair exists. An unpaired newest manifest is not a
 rollout pair. If a stored pair exists but none is ready, the four ready members
 are null and `rollout` still names the newest stored pair.
+
+In grants mode, `policy.active` serves the policy version frozen by the switch,
+including its paired manifest version and exact policy text, with no `rollout`
+member. The vault reads the mode and policy in the same snapshot. `policy.watch`
+reports the frozen version and digest. Computer reports do not affect either
+value; the switch commit wakes the watch, which sends a notice if the served
+value or rollout changes. A missing or unreadable frozen policy is
+`store_error`/`transient`, not an empty policy.
 
 `policy.watch` uses WATCH delivery and the shared local inventory watch contract:
 one subscription per route, a shared maximum of 64, `STREAM_END` on replacement or
@@ -6798,7 +6807,7 @@ See the [snapshot and watch samples](../crates/credentials-module/tests/fixtures
 These examples use a test-only signed policy. The watch epoch is fixed for the
 examples; a running daemon chooses its own epoch.
 
-The exact `policy.active` reply bytes with and without `rollout` are pinned under
+The exact `policy.active` reply bytes in both modes are pinned under
 [`tests/vectors/agent-policy-v1/`](../crates/credentials-module/tests/vectors/agent-policy-v1/)
 with `SHA256SUMS`. They come from the real query handler. Regenerate with
 `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum policy_active_rollout_samples_and_watch_changes`.
@@ -6823,6 +6832,18 @@ with `SHA256SUMS`. They come from the real query handler. Regenerate with
     "policy_sha256": "85f93cc525185d7b40916c2800c0baccf00602262d0766c15f208c5b9e4c1df8",
     "manifest_version": 41,
     "policy_text": "{\"bindings\":[{\"agent\":\"agent\",\"identity\":\"github_app:agent\",\"resources\":[\"org/r\"],\"service\":\"github\"}],\"issued_at_unix_secs\":1,\"root_key_id\":\"56fae12f77164627\",\"rule_sets\":{},\"schema\":\"ck-agent-policy/v1\",\"version\":1}"
+  }
+}
+```
+
+<!-- golden:policy.active.grants -->
+```json
+{
+  "result": {
+    "version": 3,
+    "policy_sha256": "1faf022a9fca16aaef2ada0dad49bc60d1b877095120a983ed73b727c624571a",
+    "manifest_version": 43,
+    "policy_text": "{\"bindings\":[{\"agent\":\"agent\",\"identity\":\"github_app:agent\",\"resources\":[\"org/r\"],\"service\":\"github\"}],\"issued_at_unix_secs\":1,\"root_key_id\":\"56fae12f77164627\",\"rule_sets\":{},\"schema\":\"ck-agent-policy/v1\",\"version\":3}"
   }
 }
 ```

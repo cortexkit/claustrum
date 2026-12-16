@@ -2106,7 +2106,6 @@ fn login_other_picker_lists_every_existing_row_before_other() {
         "Kimi Code",
         "Meta Muse (coding subscription)",
         "Google Gemini CLI (Code Assist)",
-        "Gmail (send as you)",
         "Antigravity (Gemini 3)",
         "Cursor",
         "Devin",

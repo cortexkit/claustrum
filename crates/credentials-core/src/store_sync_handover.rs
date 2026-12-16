@@ -1,0 +1,295 @@
+//! Transfer retained items to local ownership and mask copies of superseded versions.
+
+use super::{apply, live, *};
+use crate::{hub_counters::HubGeneration, sync_seal::PublicKey};
+use apply::{ItemName, ItemSource, Retained};
+use rusqlite::{params, Transaction};
+
+/// A former peer address and the public key last verified for it. The daemon
+/// must independently confirm absence and that the address is not claimed.
+pub struct SyncRemovalTarget {
+    pub fingerprint: String,
+    pub stream_key: String,
+    pub box_id: String,
+    pub public: Option<PublicKey>,
+}
+
+impl EncryptedStore {
+    pub fn sync_removal_targets(&self) -> Result<Vec<SyncRemovalTarget>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let mut select = conn.prepare(
+                "SELECT fingerprint, stream_key, box, verified_target FROM sync_peers WHERE removal_ended = 0",
+            )?;
+            let rows = select.query_map([], |r| {
+                let raw: Option<Vec<u8>> = r.get(3)?;
+                let public = raw.and_then(|raw| {
+                    let (kem, x25519) = raw.split_at_checked(crate::sync_seal::ML_KEM_PUBLIC_LEN)?;
+                    Some(PublicKey { ml_kem_768: kem.try_into().ok()?, x25519: x25519.try_into().ok()? })
+                });
+                Ok(SyncRemovalTarget {
+                    fingerprint: r.get(0)?, stream_key: r.get(1)?, box_id: r.get(2)?, public,
+                })
+            })?;
+            rows.collect()
+        })?)
+    }
+
+    pub fn confirm_sync_removal(
+        &self,
+        own_box: &str,
+        target: &SyncRemovalTarget,
+    ) -> Result<bool, StoreOpError> {
+        let (confirmed, _) = self.fenced_write_after_commit(
+            |tx| {
+                if !super::transport::ready_for_items(tx, own_box)? {
+                    return Ok((false, Vec::new()));
+                }
+                if tx.execute(
+                    "UPDATE sync_peers SET removed = 1 WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 0",
+                    removal_params(target),
+                )? != 0 {
+                    let retained = apply::load_retained(tx, &self.key)?;
+                    let prior = retained.iter().find(|r| r.fingerprint == target.fingerprint);
+                    copy_live(tx, &self.key, &retained, prior)?;
+                    let updated = self.sync_materialize_tx(tx, &retained, own_box, None, now_ms())?;
+                    return Ok((true, updated));
+                }
+                Ok((true, Vec::new()))
+            },
+            |(_, credentials)| {
+                for id in credentials { self.prune_token_key_runtime(id); }
+            },
+        )?;
+        Ok(confirmed)
+    }
+
+    /// Reserve an end marker for an already confirmed removal, not a list.
+    pub fn reserve_sync_removal_end(
+        &self,
+        own_box: &str,
+        target: &SyncRemovalTarget,
+        observed: Option<HubGeneration>,
+    ) -> Result<Option<HubGeneration>, StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            if !super::transport::ready_for_items(tx, own_box)? { return Ok(None); }
+            let Some(written) = tx.query_row(
+                "SELECT written_generation FROM sync_peers
+                 WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 1 AND removal_ended = 0",
+                removal_params(target), |r| r.get::<_, String>(0),
+            ).optional()? else { return Ok(None) };
+            let written = apply::generation(&written).ok_or_else(|| rusqlite_err("invalid stored sync generation"))?;
+            let next = written.max(observed.map_or(0, |g| g.get() as u64)).checked_add(1)
+                .and_then(|g| i64::try_from(g).ok()).and_then(HubGeneration::new);
+            let Some(next) = next else {
+                set_active_once(tx, &target.fingerprint, &target.stream_key, "generation_exhausted")?;
+                return Ok(None);
+            };
+            tx.execute(
+                "UPDATE sync_peers SET written_generation = ?4 WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3",
+                params![target.fingerprint, target.stream_key, target.box_id, next.get().to_string()],
+            )?;
+            Ok(Some(next))
+        })?)
+    }
+
+    pub fn finish_sync_removal_end(
+        &self,
+        target: &SyncRemovalTarget,
+        delivered: Option<HubGeneration>,
+    ) -> Result<(), StoreOpError> {
+        Ok(self.fenced_write(|tx| {
+            if delivered.is_none() {
+                set_active_once(tx, &target.fingerprint, &target.stream_key, "removal_target_unavailable")?;
+            }
+            tx.execute(
+                "UPDATE sync_peers SET removal_ended = 1,
+                   delivered_generation = COALESCE(?4, delivered_generation), last_written_digest = NULL
+                 WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 1",
+                params![target.fingerprint, target.stream_key, target.box_id, delivered.map(|g| g.get().to_string())],
+            )?;
+            Ok(())
+        })?)
+    }
+}
+
+fn removal_params(target: &SyncRemovalTarget) -> [&str; 3] {
+    [&target.fingerprint, &target.stream_key, &target.box_id]
+}
+
+pub(super) fn copy_live(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    retained: &[Retained],
+    prior: Option<&Retained>,
+) -> rusqlite::Result<()> {
+    let Some(prior) = prior else { return Ok(()) };
+    let Some(list) = &prior.list else {
+        for reason in ["retained_unreadable", "handover_unavailable"] {
+            set_active_once(tx, &prior.fingerprint, &prior.stream_key, reason)?;
+        }
+        return Ok(());
+    };
+
+    let suppressed = live::live_suppression(tx, retained)?;
+    let mut owned = BTreeMap::<ItemName, Vec<_>>::new();
+    for own in live::live_owned_items(tx, &suppressed)? {
+        if let Some((_, value)) = own.open(key) {
+            owned.entry(own.name).or_default().push(value);
+        }
+    }
+    let now = now_ms();
+    for item in &list.items {
+        if suppressed(&item.item_id, item.version) {
+            continue;
+        }
+        let value = live::decode_value(&item.name, &item.value)
+            .ok_or_else(|| rusqlite_err("invalid retained hand-over item"))?;
+        if !owned
+            .get(&item.name)
+            .is_some_and(|equal| equal.iter().any(|local| local.equal_group(&value)))
+        {
+            let bytes = Zeroizing::new(
+                serde_json::to_vec(&item.value)
+                    .map_err(|_| rusqlite_err("sync hand-over value encoding failed"))?,
+            );
+            let id = insert_owned_item_tx(
+                tx,
+                key,
+                item.name.as_name(),
+                item.created_at_ms,
+                None,
+                &bytes,
+            )?;
+            tx.execute(
+                "UPDATE sync_owned_items SET from_owner = ?2, from_item_id = ?3, from_version = ?4 WHERE item_id = ?1",
+                params![id, item.owner, item.item_id, sql_i64(item.version)?],
+            )?;
+        }
+        note(tx, &item.owner, &item.item_id, item.version, true, now)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct SourceHistory {
+    held: u64,
+    copied: u64,
+    deleted: u64,
+    ordinary_deletion: u64,
+}
+
+struct Copy<'a> {
+    owner: &'a str,
+    id: &'a str,
+    name: &'a ItemName,
+    version: u64,
+    source: &'a ItemSource,
+}
+
+impl EncryptedStore {
+    pub(super) fn note_stale_sync_copies_tx(
+        &self,
+        tx: &Transaction<'_>,
+        retained: &[Retained],
+        own_box: &str,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        let suppressed = live::live_suppression(tx, retained)?;
+        let owned = live::live_owned_items(tx, &suppressed)?;
+        let mut history = BTreeMap::<&str, SourceHistory>::new();
+        let mut copies = Vec::new();
+        for item in &owned {
+            history.entry(&item.id).or_default().held = item.version;
+            if let Some(source) = item
+                .from
+                .as_ref()
+                .filter(|_| item.open(&self.key).is_some())
+            {
+                copies.push(Copy {
+                    owner: own_box,
+                    id: &item.id,
+                    name: &item.name,
+                    version: item.version,
+                    source,
+                });
+            }
+        }
+        for item in retained
+            .iter()
+            .filter_map(|r| r.list.as_ref())
+            .flat_map(|l| &l.items)
+        {
+            let source = history.entry(&item.item_id).or_default();
+            source.held = source.held.max(item.version);
+            if let Some(source) = item
+                .from
+                .as_ref()
+                .filter(|_| !suppressed(&item.item_id, item.version))
+            {
+                copies.push(Copy {
+                    owner: &item.owner,
+                    id: &item.item_id,
+                    name: &item.name,
+                    version: item.version,
+                    source,
+                });
+            }
+        }
+        for copy in &copies {
+            let source = history.entry(&copy.source.item_id).or_default();
+            source.copied = source.copied.max(copy.source.version);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT COALESCE(MAX(version), 0), COALESCE(MAX(CASE WHEN cause <> 'handover' THEN version END), 0)
+             FROM sync_deletion_memory WHERE item_id = ?1",
+        )?;
+        for (id, source) in &mut history {
+            if source.copied == 0 {
+                continue;
+            }
+            (source.deleted, source.ordinary_deletion) =
+                stmt.query_row([id], |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)))?;
+        }
+        for copy in copies {
+            let source = &history[copy.source.item_id.as_str()];
+            let version = copy.source.version;
+            if (source.held > version
+                || source.copied > version
+                || source.deleted > version
+                || source.ordinary_deletion >= version)
+                && note(tx, copy.owner, copy.id, copy.version, false, now)?
+            {
+                self.sync_row_audit(
+                    tx,
+                    copy.name.as_name(),
+                    copy.owner,
+                    AuditOp::SyncHandoverStale,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn note(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+    version: u64,
+    handover: bool,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let inserted = tx.execute(
+        "INSERT INTO sync_replace_notes (item_id, version, owner, handover) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(item_id, version) DO NOTHING",
+        params![id, sql_i64(version)?, owner, handover],
+    )?;
+    apply::remember_deletion(
+        tx,
+        id,
+        version,
+        if handover { "handover" } else { "note" },
+        now,
+    )?;
+    Ok(inserted != 0)
+}

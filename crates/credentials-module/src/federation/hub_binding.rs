@@ -39,6 +39,7 @@ pub(crate) struct HubBindings {
     present: BTreeSet<String>,
     by_fingerprint: BTreeMap<String, HubBinding>,
     by_box: BTreeMap<String, String>,
+    claimed_boxes: BTreeSet<String>,
     ambiguous_boxes: BTreeSet<String>,
 }
 
@@ -75,6 +76,7 @@ impl HubBindings {
                 .collect(),
             by_fingerprint: BTreeMap::new(),
             by_box: BTreeMap::new(),
+            claimed_boxes: boxes.keys().map(|box_id| (*box_id).to_string()).collect(),
             ambiguous_boxes: boxes
                 .iter()
                 .filter(|(_, count)| **count > 1)
@@ -136,6 +138,10 @@ impl HubBindings {
 
     pub(super) fn box_is_ambiguous(&self, box_id: &str) -> bool {
         self.ambiguous_boxes.contains(box_id)
+    }
+
+    pub(super) fn box_is_claimed(&self, box_id: &str) -> bool {
+        self.claimed_boxes.contains(box_id)
     }
 }
 

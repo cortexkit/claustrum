@@ -1272,6 +1272,8 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             last_written_digest BLOB,
             regressions TEXT,
             removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+            removal_ended INTEGER NOT NULL DEFAULT 0 CHECK (removal_ended IN (0, 1)),
+            prior_stream_at_address INTEGER NOT NULL DEFAULT 0 CHECK (prior_stream_at_address IN (0, 1)),
             PRIMARY KEY (fingerprint, stream_key)
           );
           CREATE TABLE sync_retained_lists (
@@ -1284,8 +1286,9 @@ pub(super) const MIGRATIONS: &[Migration] = &[
           );
           CREATE TABLE sync_peer_abandons (
             fingerprint TEXT NOT NULL,
+            stream_key TEXT NOT NULL,
             abandon_id TEXT NOT NULL,
-            PRIMARY KEY (fingerprint, abandon_id)
+            PRIMARY KEY (fingerprint, stream_key, abandon_id)
           );
           CREATE TABLE sync_item_writers (
             item_id TEXT NOT NULL PRIMARY KEY,

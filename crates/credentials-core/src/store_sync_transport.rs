@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, live, *};
+use super::{apply, handover, live, *};
 use crate::{hub_counters::HubGeneration, sync_seal::PublicKey};
 use apply::{Domain, Item, ItemName, ItemSource, List, Note, Plaintext};
 use rusqlite::{params, Connection};
@@ -17,6 +17,7 @@ pub enum SyncTransportCondition {
     KeyUnverified,
     ListTooLarge,
     ListRejected,
+    RemovalTargetUnavailable,
 }
 
 impl SyncTransportCondition {
@@ -25,6 +26,7 @@ impl SyncTransportCondition {
             Self::KeyUnverified => "key_unverified",
             Self::ListTooLarge => "list_too_large",
             Self::ListRejected => "list_rejected",
+            Self::RemovalTargetUnavailable => "removal_target_unavailable",
         }
     }
 }
@@ -88,7 +90,7 @@ fn stream(conn: &Connection, target: &SyncWriteTarget<'_>) -> rusqlite::Result<O
     ).optional()
 }
 
-fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
     use crate::federation::MEMBER_MAPPING_SETTING;
     use federation_store::read_setting;
 
@@ -102,7 +104,7 @@ fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Result<bool> {
+pub(super) fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Result<bool> {
     Ok(can_exchange(conn)?
         && conn.query_row(
             "SELECT recovery_id IS NULL AND (current_box IS NULL OR current_box = ?1)
@@ -180,8 +182,8 @@ impl EncryptedStore {
         })?)
     }
 
-    /// Record the last verified public target independently of delivery. A box
-    /// move, or a stream already marked removed, is handled by peer lifecycle.
+    /// Only a current verified key can replace the last target, including when
+    /// the same stream moves or reappears. A move preserves its counters.
     pub fn record_verified_sync_target(
         &self,
         target: &SyncWriteTarget<'_>,
@@ -193,10 +195,23 @@ impl EncryptedStore {
         .concat();
         Ok(self.fenced_write(|tx| {
             tx.execute(
-                "INSERT INTO sync_peers (fingerprint, stream_key, box, verified_target) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(fingerprint, stream_key) DO UPDATE SET verified_target = excluded.verified_target
-                 WHERE box = excluded.box AND removed = 0 AND verified_target IS NOT excluded.verified_target",
+                "INSERT INTO sync_peers (fingerprint, stream_key, box, verified_target, prior_stream_at_address)
+                 VALUES (?1, ?2, ?3, ?4, EXISTS(
+                     SELECT 1 FROM sync_peers WHERE box = ?3 AND verified_target = ?4 AND written_generation <> '0'
+                       AND (fingerprint <> ?1 OR stream_key <> ?2)))
+                 ON CONFLICT(fingerprint, stream_key) DO UPDATE SET
+                     box = excluded.box, verified_target = excluded.verified_target,
+                     prior_stream_at_address = excluded.prior_stream_at_address,
+                     removed = 0, removal_ended = 0
+                 WHERE box <> excluded.box OR removed <> 0 OR verified_target IS NOT excluded.verified_target",
                 params![target.fingerprint, target.stream_key, target.box_id, public],
+            )?;
+            // A key change invalidates the old stream's target even though its
+            // history remains in the store.
+            tx.execute(
+                "UPDATE sync_peers SET removed = 1, removal_ended = 1
+                 WHERE fingerprint = ?1 AND stream_key <> ?2 AND removal_ended = 0",
+                params![target.fingerprint, target.stream_key],
             )?;
             Ok(())
         })?)
@@ -228,8 +243,14 @@ impl EncryptedStore {
                 if !ready_for_items(tx, ctx.own_box)? {
                     return Ok((None, Vec::new()));
                 }
-                let (outcome, credentials) =
-                    self.apply_verified_sync_list_tx(tx, ctx, plaintext, None)?;
+                let (outcome, credentials) = self.apply_verified_sync_list_tx(
+                    tx,
+                    ctx,
+                    plaintext,
+                    Some(&mut |tx, retained, prior| {
+                        handover::copy_live(tx, &self.key, retained, prior)
+                    }),
+                )?;
                 Ok((Some(outcome), credentials))
             },
             |(_, credentials)| {
@@ -404,7 +425,7 @@ impl EncryptedStore {
             }
             if stream.delivered == generation { return Ok(()); }
             tx.execute(
-                "UPDATE sync_peers SET delivered_generation = ?3, last_written_digest = ?4
+                "UPDATE sync_peers SET delivered_generation = ?3, last_written_digest = ?4, prior_stream_at_address = 0
                  WHERE fingerprint = ?1 AND stream_key = ?2",
                 params![target.fingerprint, target.stream_key, generation.to_string(), &write.digest[..]],
             )?;

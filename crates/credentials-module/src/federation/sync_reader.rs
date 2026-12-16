@@ -130,25 +130,11 @@ impl VerifiedPeer {
         plaintext: &[u8],
         pem: &str,
     ) -> Result<Vec<u8>, StoreOpError> {
-        let aad = Aad {
-            writer_box: own_box.into(),
-            recipient_box: self.box_id.clone(),
-            writer_machine_id: own_box.into(),
-            recipient_machine_id: self.box_id.clone(),
+        seal_to(
+            (own_box, own_key_id),
+            (&self.box_id, &self.public),
             generation,
-            writer_key_id: own_key_id.into(),
-            recipient_key_id: self.public.key_id(),
-        };
-        let aad = serde_json::to_string(&aad).map_err(|_| encode_error())?;
-        let sealed =
-            sync_seal::seal(&self.public, plaintext, aad.as_bytes()).map_err(|_| encode_error())?;
-        sign(
-            &Sealed {
-                aad,
-                enc_b64: STANDARD.encode(sealed.encapsulation),
-                ciphertext_b64: STANDARD.encode(sealed.ciphertext),
-            },
-            sync_seal::list_signing_input,
+            plaintext,
             pem,
         )
     }
@@ -194,6 +180,57 @@ impl VerifiedPeer {
     }
 }
 
+pub(super) fn seal_to(
+    (own_box, own_key_id): (&str, &str),
+    (recipient, key): (&str, &PublicKey),
+    generation: HubGeneration,
+    plaintext: &[u8],
+    pem: &str,
+) -> Result<Vec<u8>, StoreOpError> {
+    let aad = Aad {
+        writer_box: own_box.into(),
+        recipient_box: recipient.into(),
+        writer_machine_id: own_box.into(),
+        recipient_machine_id: recipient.into(),
+        generation,
+        writer_key_id: own_key_id.into(),
+        recipient_key_id: key.key_id(),
+    };
+    let aad = serde_json::to_string(&aad).map_err(|_| encode_error())?;
+    let sealed = sync_seal::seal(key, plaintext, aad.as_bytes()).map_err(|_| encode_error())?;
+    sign(
+        &Sealed {
+            aad,
+            enc_b64: STANDARD.encode(sealed.encapsulation),
+            ciphertext_b64: STANDARD.encode(sealed.ciphertext),
+        },
+        sync_seal::list_signing_input,
+        pem,
+    )
+}
+
+/// Outgoing lists cannot be decrypted locally. Their signed metadata proves the
+/// generation, but only for the current address and hybrid keys.
+pub(super) fn outgoing_generation(
+    (own_box, own_key_id): (&str, &str),
+    (recipient, key): (&str, &PublicKey),
+    own_fleet_key: &[u8; 32],
+    entry: &HubEntry,
+) -> Option<HubGeneration> {
+    if entry.key != format!("{own_box}.{recipient}") {
+        return None;
+    }
+    let body: Sealed = verify(entry, sync_seal::list_signing_input, own_fleet_key)?;
+    let aad: Aad = serde_json::from_str(&body.aad).ok()?;
+    (aad.writer_box == own_box
+        && aad.writer_machine_id == own_box
+        && aad.writer_key_id == own_key_id
+        && aad.recipient_box == recipient
+        && aad.recipient_machine_id == recipient
+        && aad.recipient_key_id == key.key_id())
+    .then_some(aad.generation)
+}
+
 pub(super) fn fleet_stream_key(key: &[u8; 32]) -> String {
     key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -204,6 +241,11 @@ pub(super) struct Incoming<'a> {
 }
 
 impl Incoming<'_> {
+    #[cfg(test)]
+    pub(super) fn plaintext(&self) -> serde_json::Value {
+        serde_json::from_slice(self.plaintext.as_ref()).unwrap()
+    }
+
     pub(super) fn apply(
         &self,
         store: &EncryptedStore,
@@ -211,7 +253,6 @@ impl Incoming<'_> {
         store.apply_current_sync_list(&self.ctx, self.plaintext.as_ref())
     }
 
-    #[allow(dead_code, reason = "the restore check consumes authenticated entries")]
     pub(super) fn restore_feedback(
         &self,
         store: &EncryptedStore,

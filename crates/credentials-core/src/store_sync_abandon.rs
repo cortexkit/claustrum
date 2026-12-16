@@ -25,6 +25,14 @@ pub enum SyncAbandonOutcome {
     SupersededRecovery,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum SyncRestoreOutcome {
+    Current,
+    Retry,
+    Paused,
+    Restore(SyncAbandonOutcome),
+}
+
 #[derive(Default)]
 struct Report<'a> {
     version: u64,
@@ -37,6 +45,67 @@ fn generation(text: &str) -> rusqlite::Result<u64> {
 }
 
 impl EncryptedStore {
+    /// Capture the check's token before reading hub entries. A reset begins a
+    /// new check even if recovery mode was already active.
+    pub fn sync_recovery_token(&self, reset: bool) -> Result<Option<String>, StoreOpError> {
+        if reset {
+            return Ok(Some(self.fenced_write(begin_sync_recovery_tx)?));
+        }
+        Ok(self.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT recovery_id FROM sync_state WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+        })?)
+    }
+
+    /// Compare fresh verified hub observations and commit the restore decision
+    /// under the same store lock as local writes and the sharing settings.
+    pub fn check_sync_restore(
+        &self,
+        own_box: &str,
+        recovery_id: Option<&str>,
+        peers: &[SyncAbandonPeer<'_>],
+    ) -> Result<SyncRestoreOutcome, StoreOpError> {
+        let (outcome, _) = self.fenced_write_after_commit(
+            |tx| {
+                if !super::transport::can_exchange(tx)? {
+                    return Ok((SyncRestoreOutcome::Paused, Vec::new()));
+                }
+                if recovery_id_tx(tx)?.as_deref() != recovery_id {
+                    return Ok((SyncRestoreOutcome::Retry, Vec::new()));
+                }
+                let retained = apply::load_retained(tx, &self.key)?;
+                let Some(restored) = restore_signal(tx, peers, &retained)? else {
+                    return Ok((SyncRestoreOutcome::Retry, Vec::new()));
+                };
+                if restored {
+                    let (result, credentials) =
+                        self.abandon_sync_tx(tx, own_box, recovery_id, peers)?;
+                    return Ok((SyncRestoreOutcome::Restore(result), credentials));
+                }
+                if let Some(token) = recovery_id {
+                    if !end_sync_recovery_tx(tx, token)? {
+                        return Ok((SyncRestoreOutcome::Retry, Vec::new()));
+                    }
+                }
+                tx.execute(
+                    "UPDATE sync_state SET previous_box = current_box, current_box = ?1
+                     WHERE singleton = 1 AND current_box IS NOT ?1",
+                    [own_box],
+                )?;
+                Ok((SyncRestoreOutcome::Current, Vec::new()))
+            },
+            |(_, credentials)| {
+                for id in credentials {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(outcome)
+    }
+
     /// Apply abandonment after a restore signal. The caller serializes stream and
     /// hub changes, supplying every current peer and only latest verified observations.
     /// Pass the startup check's recovery id, or `None` for a late signal. A check
@@ -197,6 +266,67 @@ impl EncryptedStore {
     }
 }
 
+fn restore_signal(
+    tx: &Transaction<'_>,
+    peers: &[SyncAbandonPeer<'_>],
+    retained: &[apply::Retained],
+) -> rusqlite::Result<Option<bool>> {
+    let mut found = false;
+    let mut written = tx.prepare(
+        "SELECT written_generation, prior_stream_at_address FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
+    )?;
+    let suppressed = live::live_suppression(tx, retained)?;
+    let mut item_state = tx.prepare(
+        "SELECT COALESCE((SELECT version FROM sync_owned_items WHERE item_id = ?1), 0),
+                EXISTS(SELECT 1 FROM sync_retired_items WHERE item_id = ?1)",
+    )?;
+    for peer in peers {
+        let current = written
+            .query_row(params![peer.fingerprint, peer.stream_key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })
+            .optional()?;
+        let (local, previous_stream) = match current {
+            Some((s, previous)) => (generation(&s)?, previous),
+            None => (0, false),
+        };
+        found |= !previous_stream
+            && peer
+                .observed_own_generation
+                .is_some_and(|seen| seen > local);
+        let Some(facts) = peer.feedback else { continue };
+        if feedback_is_stale(peer, facts, retained) {
+            return Ok(None);
+        }
+        found |= facts.floor() > local;
+        for (id, version) in facts.held() {
+            let (own, retired) = item_state.query_row([id], |r| {
+                Ok((get_sql_uint::<u64>(r, 0)?, r.get::<_, bool>(1)?))
+            })?;
+            found |= !retired && version > own;
+        }
+        for (id, _) in facts.regressed() {
+            let (own, retired) = item_state.query_row([id], |r| {
+                Ok((get_sql_uint::<u64>(r, 0)?, r.get::<_, bool>(1)?))
+            })?;
+            found |= !retired && own != 0 && !suppressed(id, own);
+        }
+    }
+    Ok(Some(found))
+}
+
+fn feedback_is_stale(
+    peer: &SyncAbandonPeer<'_>,
+    facts: &SyncRestoreFeedback,
+    retained: &[apply::Retained],
+) -> bool {
+    retained.iter().any(|r| {
+        r.fingerprint == peer.fingerprint
+            && r.stream_key == peer.stream_key
+            && r.floor > facts.generation
+    })
+}
+
 fn abandon_observations<'a>(
     tx: &Transaction<'_>,
     peers: &[SyncAbandonPeer<'a>],
@@ -205,26 +335,31 @@ fn abandon_observations<'a>(
     let mut greatest_seen = 0;
     let mut reports = BTreeMap::<_, Report<'_>>::new();
     let mut stored = tx.prepare(
-        "SELECT written_generation, delivered_generation FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
+        "SELECT written_generation, delivered_generation, prior_stream_at_address
+         FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
     )?;
     for peer in peers {
-        if let Some((written, delivered)) = stored
+        let mut previous_stream = false;
+        if let Some((written, delivered, replaced)) = stored
             .query_row(params![peer.fingerprint, peer.stream_key], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
             })
             .optional()?
         {
             greatest_seen = greatest_seen
                 .max(generation(&written)?)
                 .max(generation(&delivered)?);
+            previous_stream = replaced;
         }
-        greatest_seen = greatest_seen.max(peer.observed_own_generation.unwrap_or(0));
+        if !previous_stream {
+            greatest_seen = greatest_seen.max(peer.observed_own_generation.unwrap_or(0));
+        }
         if let Some(facts) = peer.feedback {
-            if retained.iter().any(|r| {
-                r.fingerprint == peer.fingerprint
-                    && r.stream_key == peer.stream_key
-                    && r.floor > facts.generation
-            }) {
+            if feedback_is_stale(peer, facts, retained) {
                 return Err(rusqlite_err("stale sync abandonment feedback"));
             }
             greatest_seen = greatest_seen.max(facts.floor());
@@ -292,6 +427,11 @@ fn reserve_abandon_generation_tx(
     peers: &[SyncAbandonPeer<'_>],
     first: u64,
 ) -> rusqlite::Result<()> {
+    // A peer absent from this check still needs an empty list when it returns.
+    tx.execute(
+        "UPDATE sync_peers SET first_abandon_generation = NULL WHERE removed = 0",
+        [],
+    )?;
     // written_generation includes reservations; delivered_generation advances only after hub success.
     let mut reserve = tx.prepare(
         "INSERT INTO sync_peers (fingerprint, stream_key, box, written_generation, first_abandon_generation)
@@ -424,6 +564,102 @@ mod tests {
                 begin_sync_recovery_tx(tx)
             })
             .unwrap()
+    }
+
+    fn enable(store: &EncryptedStore) {
+        store
+            .fenced_write(|tx| {
+                federation_store::write_setting_tx(
+                    tx,
+                    crate::federation::MEMBER_MAPPING_SETTING,
+                    "true",
+                )
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn restore_check_detects_each_signal_and_ignores_retired_feedback_after_restart() {
+        for case in [
+            "own-entry",
+            "floor",
+            "higher-held",
+            "unknown-held",
+            "regressed",
+        ] {
+            let (_root, store) = rig(&format!("restore-signal-{case}"), 73);
+            enable(&store);
+            let own = add(&store, HELD);
+            let token = begin(&store, true);
+            let mut list = list(1, if case == "floor" { 5 } else { 0 });
+            match case {
+                "higher-held" => list["for_you"]["held"] = json!([{"item_id":own, "version":2}]),
+                "unknown-held" => {
+                    list["for_you"]["held"] = json!([{"item_id":UNKNOWN, "version":1}])
+                }
+                "regressed" => {
+                    list["for_you"]["regressed"] =
+                        json!([{"item_id":own, "version":1, "kind":"held"}])
+                }
+                _ => {}
+            }
+            let feedback = facts(&store, B, 1, &list);
+            let observation = SyncAbandonPeer {
+                observed_own_generation: (case == "own-entry").then_some(5),
+                ..peer(B, Some(&feedback))
+            };
+            assert!(
+                matches!(
+                    store
+                        .check_sync_restore(OWN, Some(&token), &[observation])
+                        .unwrap(),
+                    SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
+                ),
+                "{case}"
+            );
+            assert!(retired(&store, &own).is_some());
+            if case == "unknown-held" {
+                assert_eq!(retired(&store, UNKNOWN), Some(1));
+            }
+            let next = store.sync_recovery_token(true).unwrap().unwrap();
+            assert_eq!(
+                store
+                    .check_sync_restore(OWN, Some(&next), &[peer(B, Some(&feedback))])
+                    .unwrap(),
+                SyncRestoreOutcome::Current,
+                "{case}"
+            );
+            assert_eq!(store.sync_recovery_token(false).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn superseded_check_and_stale_feedback_do_not_end_recovery() {
+        let (_root, store) = rig("restore-check-superseded", 73);
+        enable(&store);
+        let stale_token = begin(&store, true);
+        let stale_feedback = facts(&store, B, 1, &list(1, 5));
+        assert_eq!(
+            receive(&store, B, 2, &list(2, 0)).unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        let current = store.sync_recovery_token(true).unwrap().unwrap();
+        assert_eq!(
+            store
+                .check_sync_restore(OWN, Some(&stale_token), &[])
+                .unwrap(),
+            SyncRestoreOutcome::Retry
+        );
+        assert_eq!(
+            store
+                .check_sync_restore(OWN, Some(&current), &[peer(B, Some(&stale_feedback))])
+                .unwrap(),
+            SyncRestoreOutcome::Retry
+        );
+        assert_eq!(
+            store.sync_recovery_token(false).unwrap().as_deref(),
+            Some(current.as_str())
+        );
     }
 
     fn retired(store: &EncryptedStore, item: &str) -> Option<i64> {

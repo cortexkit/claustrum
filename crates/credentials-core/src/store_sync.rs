@@ -6,6 +6,8 @@ use super::*;
 mod abandon;
 #[path = "store_sync_apply.rs"]
 mod apply;
+#[path = "store_sync_handover.rs"]
+mod handover;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
 #[path = "store_sync_rotation.rs"]
@@ -13,10 +15,11 @@ mod rotation;
 #[path = "store_sync_transport.rs"]
 mod transport;
 
-pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer};
+pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
+pub use handover::SyncRemovalTarget;
 pub use live::{SyncCandidate, SyncConflict};
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{SyncTransportCondition, SyncWrite, SyncWriteTarget};
@@ -68,7 +71,6 @@ pub(super) fn begin_sync_recovery_tx(tx: &rusqlite::Transaction<'_>) -> rusqlite
 }
 
 /// A completion from an earlier check must not end the current recovery mode.
-#[allow(dead_code)] // Called when transport finishes the startup check.
 pub(super) fn end_sync_recovery_tx(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -230,13 +232,18 @@ pub(super) mod tests {
                 "last_written_digest",
                 "regressions",
                 "removed",
+                "removal_ended",
+                "prior_stream_at_address",
             ],
         ),
         (
             "sync_retained_lists",
             &["fingerprint", "stream_key", "floor", "envelope", "corrupt"],
         ),
-        ("sync_peer_abandons", &["fingerprint", "abandon_id"]),
+        (
+            "sync_peer_abandons",
+            &["fingerprint", "stream_key", "abandon_id"],
+        ),
         (
             "sync_item_writers",
             &["item_id", "fingerprint", "last_version", "omitted"],

@@ -55,7 +55,7 @@ pub(super) enum SyncValue {
 }
 
 impl SyncValue {
-    fn equal_group(&self, other: &Self) -> bool {
+    pub(super) fn equal_group(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Credential(a), Self::Credential(b)) => {
                 a.record.kind == b.record.kind && a.record.payload == b.record.payload
@@ -261,6 +261,7 @@ pub(super) struct LiveOwnedItem {
     pub(super) version: u64,
     pub(super) created_at_ms: i64,
     pub(super) recovery_id: Option<String>,
+    pub(super) from: Option<apply::ItemSource>,
     blob: Vec<u8>,
     corrupt: bool,
 }
@@ -279,7 +280,8 @@ pub(super) fn live_owned_items(
     suppressed: &impl Fn(&str, u64) -> bool,
 ) -> rusqlite::Result<Vec<LiveOwnedItem>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt, recovery_id
+        "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt, recovery_id,
+                from_owner, from_item_id, from_version
          FROM sync_owned_items o
          WHERE NOT EXISTS (SELECT 1 FROM sync_retired_items r WHERE r.item_id = o.item_id)",
     )?;
@@ -292,6 +294,15 @@ pub(super) fn live_owned_items(
             continue;
         }
         let domain: String = row.get(1)?;
+        let from = if let Some(owner) = row.get(8)? {
+            Some(apply::ItemSource {
+                owner,
+                item_id: row.get(9)?,
+                version: get_sql_uint(row, 10)?,
+            })
+        } else {
+            None
+        };
         items.push(LiveOwnedItem {
             id,
             name: ItemName {
@@ -303,6 +314,7 @@ pub(super) fn live_owned_items(
             blob: row.get(5)?,
             corrupt: row.get(6)?,
             recovery_id: row.get(7)?,
+            from,
         });
     }
     Ok(items)
@@ -578,6 +590,7 @@ impl EncryptedStore {
         source: Option<&SyncReadContext<'_>>,
         now: i64,
     ) -> rusqlite::Result<Vec<String>> {
+        self.note_stale_sync_copies_tx(tx, retained, own_box, now)?;
         let mut live = read_live(tx, &self.key, own_box, retained)?;
         for candidates in live.by_name.values_mut() {
             let mut dropped = BTreeSet::new();
@@ -816,7 +829,7 @@ impl EncryptedStore {
         Ok(changed)
     }
 
-    fn sync_row_audit(
+    pub(super) fn sync_row_audit(
         &self,
         tx: &Transaction<'_>,
         name: SyncName<'_>,

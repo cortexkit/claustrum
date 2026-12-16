@@ -71,6 +71,7 @@ secret values. `sync_degraded` means at least one current condition holds.
 | `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |
 | `ineligible_collision` | The name matches an ineligible local row. Decide whether to retain that row; sync doesn't overwrite it. |
 | `retained_unreadable`, `handover_unavailable` | See [Remove a computer](#remove-a-computer-hand-over) for what happens if a retained list can't be read. |
+| `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault does not send an end marker to that address. |
 | `generation_exhausted` | The sender cannot advance that recipient's generation. Escalate rather than editing counters or hub entries. |
 | `presync_restore` | The restored copy predates sync and cannot publish. Follow the [restore instructions](#restore-a-vault-abandonment). |
 
@@ -79,6 +80,12 @@ secret values. `sync_degraded` means at least one current condition holds.
 | `sync_apply` | A verified list creates, updates or removes a local row. |
 | `sync_repair` | A live sync item repairs an unreadable local row. |
 | `sync_replaced` | A peer's replacement note causes the vault to retire an item it owned. |
+| `sync_handover_stale` | Newer source history or a deletion makes a copy created during hand-over or restore stale. A replacement note masks the copy. |
+
+A recipient's fleet signing key identifies its stream locally; the envelope binds
+the recipient's hybrid key, not its fleet key. If the recipient changes only its
+fleet key, the vault replaces an outgoing value known to be from the previous
+stream without treating its generation as evidence of a restored backup.
 
 ## Choose between duplicates
 

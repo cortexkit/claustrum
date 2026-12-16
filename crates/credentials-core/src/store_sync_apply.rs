@@ -550,7 +550,7 @@ fn remember_history(
 /// retained row means first contact; a retained row with no decoded list means
 /// the old list is unreadable.
 pub(super) type HandOverHook<'a> =
-    dyn FnMut(&Transaction<'_>, &str, Option<&Retained>) -> rusqlite::Result<()> + 'a;
+    dyn FnMut(&Transaction<'_>, &[Retained], Option<&Retained>) -> rusqlite::Result<()> + 'a;
 
 impl EncryptedStore {
     /// Validate the latest entry for a current peer before using its restore facts.
@@ -666,17 +666,17 @@ impl EncryptedStore {
         let mut new_abandon = false;
         if let Some(id) = &list.abandon_id {
             new_abandon = !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE fingerprint = ?1 AND abandon_id = ?2)",
-                params![ctx.fingerprint, id], |r| r.get::<_, bool>(0),
+                "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE fingerprint = ?1 AND stream_key = ?2 AND abandon_id = ?3)",
+                params![ctx.fingerprint, ctx.stream_key, id], |r| r.get::<_, bool>(0),
             )?;
             if new_abandon {
                 let Some(hand_over) = hand_over else {
                     return Ok((SyncApplyOutcome::HandOverPending, Vec::new()));
                 };
-                hand_over(tx, id, prior)?;
+                hand_over(tx, &retained, prior)?;
                 tx.execute(
-                    "INSERT INTO sync_peer_abandons VALUES (?1, ?2)",
-                    params![ctx.fingerprint, id],
+                    "INSERT INTO sync_peer_abandons VALUES (?1, ?2, ?3)",
+                    params![ctx.fingerprint, ctx.stream_key, id],
                 )?;
             }
         }
@@ -896,6 +896,220 @@ mod tests {
 
     fn payload(store: &EncryptedStore, id: &str, expected: &[u8]) {
         assert!(store.get(id).unwrap().payload.expose() == expected);
+    }
+
+    fn ready(store: &EncryptedStore) {
+        store
+            .fenced_write(|tx| {
+                federation_store::write_setting_tx(
+                    tx,
+                    crate::federation::MEMBER_MAPPING_SETTING,
+                    "true",
+                )?;
+                let token = recovery_id_tx(tx)?.unwrap();
+                end_sync_recovery_tx(tx, &token)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn current_receive(
+        store: &EncryptedStore,
+        stream: &str,
+        generation: u64,
+        list: &Value,
+    ) -> Result<Option<SyncApplyOutcome>, StoreOpError> {
+        store.apply_current_sync_list(
+            &SyncReadContext {
+                fingerprint: A,
+                stream_key: stream,
+                writer_box: A,
+                own_box: HERE,
+                generation,
+            },
+            &serde_json::to_vec(list).unwrap(),
+        )
+    }
+
+    #[test]
+    fn new_abandon_hands_over_in_one_transaction_and_replay_memory_is_per_stream() {
+        let (_root, store) = rig("sync-abandon-handover", 61);
+        ready(&store);
+        store
+            .create(
+                ID,
+                &VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "fixture",
+                    b"equal".to_vec(),
+                    None,
+                ),
+            )
+            .unwrap();
+        let original = item_meta(&store, SyncName::Credential(ID)).unwrap();
+        let retained = list(
+            1,
+            &[
+                credential(X, A, ID, 2, b"equal"),
+                credential(Y, A, OTHER, 3, b"copy"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            current_receive(&store, "pair", 1, &retained).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        let mut next = list(2, &[credential(Z, A, "apikey:new", 1, b"new")], &[]);
+        next["abandon_id"] = json!(B);
+        // The reader can skip the empty revision: hand-over uses its retained
+        // list, not the contents of the new abandonment revision.
+        crate::store::sync_local::tests::stop_audit(&store, true);
+        assert!(current_receive(&store, "pair", 2, &next).is_err());
+        assert_eq!(count(&store, "sync_peer_abandons"), 0);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!(count(&store, "sync_owned_items"), 1);
+        assert_eq!(feedback(&store, A)["floor"], "1");
+        crate::store::sync_local::tests::stop_audit(&store, false);
+
+        assert_eq!(
+            current_receive(&store, "pair", 2, &next).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        assert_eq!(
+            item_meta(&store, SyncName::Credential(ID)).unwrap(),
+            original
+        );
+        assert_eq!(count(&store, "sync_owned_items"), 2);
+        assert_eq!(count(&store, "sync_replace_notes"), 2);
+        assert_eq!(
+            text(
+                &store,
+                "SELECT from_item_id FROM sync_owned_items WHERE from_item_id IS NOT NULL"
+            ),
+            Y
+        );
+        assert_eq!(text(&store, "SELECT from_owner || ':' || from_version FROM sync_owned_items WHERE from_item_id IS NOT NULL"), format!("{A}:3"));
+        payload(&store, OTHER, b"copy");
+
+        let mut replay_id = list(3, &[], &[]);
+        replay_id["abandon_id"] = json!(B);
+        assert_eq!(
+            current_receive(&store, "pair", 3, &replay_id).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        assert_eq!(count(&store, "sync_owned_items"), 2);
+        assert_eq!(count(&store, "sync_peer_abandons"), 1);
+        assert_eq!(
+            text(
+                &store,
+                "SELECT cause FROM sync_deletion_memory WHERE version = 3"
+            ),
+            "handover"
+        );
+        assert_eq!(
+            text(
+                &store,
+                "SELECT cause FROM sync_deletion_memory WHERE version = 1"
+            ),
+            "omission"
+        );
+        replay_id["generation"] = json!("1");
+        assert_eq!(
+            current_receive(&store, "new-key", 1, &replay_id).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        assert_eq!(count(&store, "sync_peer_abandons"), 2);
+    }
+
+    #[test]
+    fn stale_handover_notes_follow_source_not_copy_version() {
+        for case in [
+            "held-above",
+            "copy-above",
+            "handover-above",
+            "ordinary-equal",
+            "handover-equal",
+        ] {
+            let (_root, store) = rig(&format!("sync-stale-{case}"), 61);
+            let mut older = credential(Y, B, ID, 1, b"earlier copy");
+            older["from"] = json!({"owner":A,"item_id":X,"version":2});
+            let mut items = vec![];
+            let mut notes = vec![];
+            match case {
+                "held-above" => items.push(credential(X, A, ID, 3, b"newer source")),
+                "copy-above" => {
+                    let mut newer = credential(Z, A, ID, 1, b"newer copy");
+                    newer["from"] = json!({"owner":A,"item_id":X,"version":3});
+                    items.push(newer);
+                }
+                _ => notes.push(json!({"owner":A,"item_id":X,
+                    "version":if case == "handover-above" {3} else {2}, "handover":case != "ordinary-equal"})),
+            }
+            assert_eq!(
+                receive(&store, A, 1, &list(1, &items, &notes)),
+                SyncApplyOutcome::Applied
+            );
+            assert_eq!(
+                receive(&store, B, 1, &list(1, &[older], &[])),
+                SyncApplyOutcome::Applied
+            );
+            assert_eq!(
+                count(&store, "sync_replace_notes"),
+                i64::from(case != "handover-equal"),
+                "{case}"
+            );
+            if case != "handover-equal" {
+                assert_eq!(text(&store, "SELECT item_id FROM sync_replace_notes"), Y);
+            } else {
+                payload(&store, ID, b"earlier copy");
+            }
+        }
+    }
+
+    #[test]
+    fn confirmed_removal_keeps_unreadable_retained_rows_and_reports_the_writer() {
+        let (_root, store) = rig("sync-removal-unreadable", 61);
+        ready(&store);
+        assert_eq!(
+            current_receive(
+                &store,
+                "pair",
+                1,
+                &list(
+                    1,
+                    &[
+                        credential(X, A, ID, 1, b"retained"),
+                        credential(Y, A, OTHER, 1, b"untouched"),
+                    ],
+                    &[]
+                )
+            )
+            .unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        payload(&store, OTHER, b"untouched");
+        store
+            .fenced_write(|tx| tx.execute("UPDATE sync_retained_lists SET corrupt = 1", []))
+            .unwrap();
+        let targets = store.sync_removal_targets().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert!(store.confirm_sync_removal(HERE, &targets[0]).unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        payload(&store, OTHER, b"untouched");
+
+        assert_eq!(
+            receive(
+                &store,
+                B,
+                1,
+                &list(1, &[credential(Z, B, ID, 1, b"other writer")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        payload(&store, ID, b"other writer");
+        payload(&store, OTHER, b"untouched");
+        assert_eq!(text(&store, "SELECT group_concat(reason, ',') FROM (SELECT reason FROM sync_conditions WHERE active = 1 AND stream_key = 'pair' ORDER BY reason)"), "handover_unavailable,retained_unreadable");
     }
 
     #[test]

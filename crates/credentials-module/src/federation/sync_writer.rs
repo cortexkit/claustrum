@@ -20,7 +20,9 @@ use super::{
     hub_binding::{HubBinding, HubBindings},
     hub_manifest_reporter::{pem, store_work, SigningKey, SigningKeyCache},
     sharing::VaultSharingSnapshot,
+    sync_handover,
     sync_reader::{fleet_stream_key, sign_key, VerifiedPeer},
+    sync_restore,
 };
 
 pub(in crate::federation) const SYNC_BUCKET: &str = "vault-synced-items";
@@ -88,7 +90,7 @@ fn candidates(
 }
 
 #[derive(Clone)]
-struct Views {
+pub(super) struct Views {
     bindings: Bindings,
     pairings: Pairings,
 }
@@ -101,16 +103,33 @@ impl Views {
         )
     }
 
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         matches!(self.bindings.has_changed(), Ok(false))
             && matches!(self.pairings.has_changed(), Ok(false))
     }
+
+    pub(super) fn with_current<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        // Hold both sampled inputs stable through the store decision, but never
+        // across hub I/O. If either watch advanced, repeat with both new views.
+        let _bindings = self.bindings.borrow();
+        let _pairings = self.pairings.borrow();
+        self.current().then(f)
+    }
+
+    pub(super) fn binding_view(&self) -> Option<HubBindings> {
+        self.bindings.borrow().clone()
+    }
+
+    pub(super) fn pairing_view(&self) -> Option<Arc<VaultSharingSnapshot>> {
+        self.pairings.borrow().clone()
+    }
 }
 
-struct Identity {
-    signer: Arc<SigningKey>,
+pub(super) struct Identity {
+    pub(super) signer: Arc<SigningKey>,
     key_entry: Vec<u8>,
-    hybrid_id: String,
+    pub(super) hybrid_id: String,
+    pub(super) fleet_key: [u8; 32],
 }
 
 struct Delivery {
@@ -118,11 +137,13 @@ struct Delivery {
     write: SyncWrite,
 }
 
-struct RoundPeer {
-    binding: HubBinding,
-    peer: VerifiedPeer,
-    active: bool,
-    incoming: Option<HubEntry>,
+#[derive(Clone)]
+pub(super) struct RoundPeer {
+    pub(super) binding: HubBinding,
+    pub(super) peer: VerifiedPeer,
+    pub(super) active: bool,
+    pub(super) incoming: Option<HubEntry>,
+    pub(super) outgoing: Option<HubEntry>,
 }
 
 #[derive(Default)]
@@ -140,13 +161,6 @@ impl Progress {
         self.advertised.clear();
         self.seen.clear();
         self.trusted.clear();
-    }
-
-    // A reset invalidates the startup comparison against the old hub. Keep
-    // item lists paused until the lifecycle check compares the recreated
-    // bucket's entries with the persisted generations and clears this flag.
-    fn allow_lists_after_lifecycle_check(&self) -> bool {
-        !self.reset_pending
     }
 }
 
@@ -283,6 +297,7 @@ impl Worker {
             };
             Ok(Some(Identity {
                 key_entry: sign_key(&own_box, &public, pem(&signer.record)?)?,
+                fleet_key: sync_restore::own_fleet_key(&signer)?,
                 signer,
                 hybrid_id: public.key_id(),
             }))
@@ -307,16 +322,23 @@ impl Worker {
 
     async fn reconcile(&mut self) -> Result<bool, ()> {
         self.record_delivery().await?;
+        let connections = self.hub.connection_changes();
+        if self.progress.reset_pending {
+            let store = Arc::clone(&self.store);
+            store_work(move || store.sync_recovery_token(true))
+                .await
+                .map_err(|_| ())?;
+            self.progress.reset_pending = false;
+        }
         let candidates = self.views.sample();
         let Some(identity) = self.own_identity().await.map_err(|_| ())? else {
             return Ok(false);
         };
-        let own_box = self.hub.box_id().to_owned();
         let store = Arc::clone(&self.store);
-        let (enabled, ready) = store_work(move || {
+        let (enabled, recovery) = store_work(move || {
             Ok((
                 store.sync_transport_enabled()?,
-                store.sync_transport_ready(&own_box)?,
+                store.sync_recovery_token(false)?,
             ))
         })
         .await
@@ -334,7 +356,6 @@ impl Worker {
             .await
             .map_err(|_| ())?;
         }
-        let ready = ready && self.progress.allow_lists_after_lifecycle_check();
         let mut peers = Vec::new();
         for Candidate { binding, listed } in candidates {
             if !self.views.current() {
@@ -353,7 +374,7 @@ impl Worker {
                 continue;
             };
             let active = enabled && listed;
-            let incoming = if active && ready {
+            let incoming = if active {
                 self.hub
                     .entry(
                         SYNC_BUCKET,
@@ -361,7 +382,17 @@ impl Worker {
                     )
                     .await
                     .map_err(|_| ())?
-                    .filter(|entry| entry.operation == HubOperation::Put)
+            } else {
+                None
+            };
+            let outgoing = if active {
+                self.hub
+                    .entry(
+                        SYNC_BUCKET,
+                        &format!("{}.{}", self.hub.box_id(), peer.box_id),
+                    )
+                    .await
+                    .map_err(|_| ())?
             } else {
                 None
             };
@@ -370,6 +401,7 @@ impl Worker {
                 peer,
                 active,
                 incoming,
+                outgoing,
             });
         }
         if !self.views.current() {
@@ -379,16 +411,56 @@ impl Worker {
         let views = self.views.clone();
         let targets: Vec<_> = peers.iter().map(|round| round.peer.clone()).collect();
         store_work(move || {
-            for peer in targets {
-                if !views.current() {
-                    break;
-                }
-                store.record_verified_sync_target(&peer.target())?;
-            }
-            Ok(())
+            views
+                .with_current(|| {
+                    for peer in targets {
+                        store.record_verified_sync_target(&peer.target())?;
+                    }
+                    Ok(())
+                })
+                .unwrap_or(Ok(()))
         })
         .await
         .map_err(|_| ())?;
+        let mut ready = false;
+        if enabled && self.views.binding_view().is_some() && self.views.pairing_view().is_some() {
+            match sync_restore::check(
+                &self.store,
+                self.hub.as_ref(),
+                &self.views,
+                &connections,
+                &identity,
+                recovery,
+                &peers,
+            )
+            .await?
+            {
+                sync_restore::Check::Retry => return Ok(true),
+                sync_restore::Check::Abandoned => {
+                    self.progress.reconnected();
+                    return Ok(true);
+                }
+                sync_restore::Check::Current => {
+                    let store = Arc::clone(&self.store);
+                    let own_box = self.hub.box_id().to_owned();
+                    ready = store_work(move || store.sync_transport_ready(&own_box))
+                        .await
+                        .map_err(|_| ())?;
+                }
+                sync_restore::Check::Blocked => {}
+            }
+        }
+        if ready
+            && sync_handover::finish_removals(
+                &self.store,
+                self.hub.as_ref(),
+                &self.views,
+                &identity,
+            )
+            .await?
+        {
+            return Ok(true);
+        }
         self.progress.advertised.retain(|_, (saved, active)| {
             peers
                 .iter()
@@ -447,7 +519,9 @@ impl Worker {
             if !self.views.current() {
                 return Ok(true);
             }
-            again |= self.receive(&identity, peer).await?;
+            if ready {
+                again |= self.receive(&identity, peer).await?;
+            }
         }
         Ok(again)
     }
@@ -543,6 +617,11 @@ impl Worker {
         }
         let name = format!("{}.{}", self.hub.box_id(), round.peer.box_id);
         let prior = self.hub.entry(SYNC_BUCKET, &name).await.map_err(|_| ())?;
+        if round.active && prior != round.outgoing {
+            // Do not overwrite outgoing restore evidence that arrived after
+            // the lifecycle check sampled the entry.
+            return Ok(true);
+        }
         let store = Arc::clone(&self.store);
         let own_box = self.hub.box_id().to_owned();
         let views = self.views.clone();
@@ -586,6 +665,9 @@ impl Worker {
         let Some(entry) = round.incoming.take() else {
             return Ok(false);
         };
+        if entry.operation != HubOperation::Put {
+            return Ok(false);
+        }
         let id = round.peer.stream();
         if self.progress.seen.contains_key(&id) {
             return Ok(false);
@@ -604,6 +686,16 @@ impl Worker {
         {
             return Ok(true);
         }
+        if self
+            .hub
+            .entry(SYNC_BUCKET, &entry.key)
+            .await
+            .map_err(|_| ())?
+            .as_ref()
+            != Some(&entry)
+        {
+            return Ok(true);
+        }
         let revision = entry.revision;
         let store = Arc::clone(&self.store);
         let peer = round.peer.clone();
@@ -611,29 +703,30 @@ impl Worker {
         let own_key_id = identity.hybrid_id.clone();
         let views = self.views.clone();
         let accepted = store_work(move || {
-            if !views.current() || !store.sync_transport_ready(&own_box)? {
-                return Ok(None);
-            }
-            let Some(incoming) = peer.open(&store, &own_box, &own_key_id, &entry) else {
-                store.record_sync_transport_condition(
-                    &peer.fingerprint,
-                    &peer.stream_key,
-                    SyncTransportCondition::ListRejected,
-                )?;
-                return Ok(Some(false));
-            };
-            let feedback = incoming.restore_feedback(&store)?.is_some();
-            if !views.current() {
-                return Ok(None);
-            }
-            let outcome = incoming.apply(&store)?;
-            Ok(outcome.map(|outcome| {
-                feedback
-                    && matches!(
-                        outcome,
-                        SyncApplyOutcome::Applied | SyncApplyOutcome::Replay
-                    )
-            }))
+            views
+                .with_current(|| {
+                    if !store.sync_transport_ready(&own_box)? {
+                        return Ok(None);
+                    }
+                    let Some(incoming) = peer.open(&store, &own_box, &own_key_id, &entry) else {
+                        store.record_sync_transport_condition(
+                            &peer.fingerprint,
+                            &peer.stream_key,
+                            SyncTransportCondition::ListRejected,
+                        )?;
+                        return Ok(Some(false));
+                    };
+                    let feedback = incoming.restore_feedback(&store)?.is_some();
+                    let outcome = incoming.apply(&store)?;
+                    Ok(outcome.map(|outcome| {
+                        feedback
+                            && matches!(
+                                outcome,
+                                SyncApplyOutcome::Applied | SyncApplyOutcome::Replay
+                            )
+                    }))
+                })
+                .unwrap_or(Ok(None))
         })
         .await
         .map_err(|_| ())?;
@@ -658,7 +751,7 @@ async fn put(hub: &dyn Hub, name: &str, bytes: &[u8]) -> Result<(), HubError> {
     write_entry(hub, name, prior.as_ref(), bytes.to_vec()).await
 }
 
-async fn write_entry(
+pub(super) async fn write_entry(
     hub: &dyn Hub,
     name: &str,
     prior: Option<&HubEntry>,
@@ -769,6 +862,334 @@ mod tests {
             }]}),
         )
         .unwrap()
+    }
+
+    struct Lifecycle {
+        worker: Worker,
+        remote: super::super::hub::stand_in::StandInClient,
+        bindings: watch::Sender<Option<HubBindings>>,
+        pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+        sql: rusqlite::Connection,
+        a_peer: VerifiedPeer,
+        b_peer: VerifiedPeer,
+        b: Arc<EncryptedStore>,
+        a_pem: String,
+        b_pem: String,
+    }
+
+    impl Lifecycle {
+        async fn new(dir: &TestTempDir) -> Self {
+            let a_pem = signing_pem(31);
+            let b_pem = signing_pem(32);
+            let a = vault(dir, "a", &a_pem);
+            let b = vault(dir, "b", &b_pem);
+            let make_peer = |box_id: &str, signer: &str, vault: &EncryptedStore| {
+                VerifiedPeer::verify(
+                    &HubBinding {
+                        member_id: format!("fed-computer:{FP}"),
+                        box_id: box_id.into(),
+                        pairing_id: "pair".into(),
+                        vault_transfer_x25519: None,
+                        fleet_record_ed25519: Some(fleet_public(signer)),
+                    },
+                    &HubEntry {
+                        key: format!("{box_id}.key"),
+                        value: sign_key(box_id, &vault.ensure_sync_key().unwrap(), signer).unwrap(),
+                        revision: 1,
+                        operation: HubOperation::Put,
+                    },
+                )
+                .unwrap()
+            };
+            let a_peer = make_peer(A, &a_pem, &a);
+            let b_peer = make_peer(B, &b_pem, &b);
+            let stand_in = StandIn::new();
+            let remote = stand_in.client(B);
+            let listed = roster(true, "pair");
+            let (bindings, bound) =
+                watch::channel(Some(binding(&listed, "pair", &fleet_public(&b_pem))));
+            let (pairings, paired) = watch::channel(Some(listed));
+            put(
+                &remote,
+                &format!("{B}.key"),
+                &sign_key(B, &b_peer.public, &b_pem).unwrap(),
+            )
+            .await
+            .unwrap();
+            let sql = rusqlite::Connection::open(dir.join("a/store.db")).unwrap();
+            Self {
+                worker: Worker {
+                    store: a,
+                    hub: Arc::new(stand_in.client(A)),
+                    views: Views {
+                        bindings: bound,
+                        pairings: paired,
+                    },
+                    keys: Arc::default(),
+                    progress: Progress::default(),
+                },
+                remote,
+                bindings,
+                pairings,
+                sql,
+                a_peer,
+                b_peer,
+                b,
+                a_pem,
+                b_pem,
+            }
+        }
+
+        fn create(&self, id: &str) {
+            self.worker
+                .store
+                .create(
+                    id,
+                    &VaultRecord::new_static(
+                        CredentialKind::Opaque,
+                        "fixture",
+                        b"own".to_vec(),
+                        None,
+                    ),
+                )
+                .unwrap();
+        }
+
+        fn state<T: rusqlite::types::FromSql>(&self, query: &str) -> T {
+            self.sql.query_row(query, [], |r| r.get(0)).unwrap()
+        }
+
+        async fn send_from_b(&self, items: serde_json::Value, held: serde_json::Value) {
+            let list = json!({"kind":"list","generation":"1","items":items,"notes":[],
+                "for_you":{"floor":"0","held":held,"deleted":[],"notes_done":[],"regressed":[]}});
+            let data = self
+                .a_peer
+                .seal_for(
+                    B,
+                    &self.b_peer.public.key_id(),
+                    HubGeneration::FIRST,
+                    &serde_json::to_vec(&list).unwrap(),
+                    &self.b_pem,
+                )
+                .unwrap();
+            put(&self.remote, &format!("{B}.{A}"), &data).await.unwrap();
+        }
+
+        async fn outgoing(&self) -> Option<HubEntry> {
+            self.remote.entry(SYNC_BUCKET, OUTGOING).await.unwrap()
+        }
+
+        fn decode_to_b(&self, entry: &HubEntry) -> serde_json::Value {
+            self.a_peer
+                .open(&self.b, B, &self.b_peer.public.key_id(), entry)
+                .unwrap()
+                .plaintext()
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_publishes_key_but_keeps_presync_outgoing_restore_evidence() {
+        let dir = TestTempDir::new("hub-sync-presync");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.worker.store.sync_recovery_token(true).unwrap();
+        let existing = fixture.b_peer.seal_for(A, &fixture.a_peer.public.key_id(), HubGeneration::new(10).unwrap(),
+            br#"{"kind":"list","generation":"10","items":[],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"notes_done":[],"regressed":[]}}"#,
+            &fixture.a_pem).unwrap();
+        put(fixture.worker.hub.as_ref(), OUTGOING, &existing)
+            .await
+            .unwrap();
+        let original = fixture.outgoing().await.unwrap().revision;
+        fixture.worker.reconcile().await.unwrap();
+        assert!(fixture
+            .remote
+            .entry(SYNC_BUCKET, &format!("{A}.key"))
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(fixture.outgoing().await.unwrap().revision, original);
+        assert!(fixture
+            .state::<bool>("SELECT active FROM sync_conditions WHERE reason = 'presync_restore'"));
+    }
+
+    #[tokio::test]
+    async fn bucket_reset_starts_a_new_recovery_check_even_while_paused() {
+        let dir = TestTempDir::new("hub-sync-recovery-reset");
+        let mut fixture = Lifecycle::new(&dir).await;
+        let initial = fixture.worker.store.sync_recovery_token(true).unwrap();
+        fixture
+            .sql
+            .execute_batch(
+                "INSERT INTO settings (name, value, updated_at_ms)
+            VALUES ('federation.login_sharing', 'false', 0);",
+            )
+            .unwrap();
+        fixture.worker.progress.reset_pending = true;
+        fixture.worker.reconcile().await.unwrap();
+        let reset = fixture.worker.store.sync_recovery_token(false).unwrap();
+        assert!(reset.is_some());
+        assert_ne!(reset, initial);
+        let ended = fixture.outgoing().await.unwrap();
+        assert_eq!(fixture.decode_to_b(&ended), json!({"kind":"ended"}));
+        fixture
+            .sql
+            .execute_batch(
+                "UPDATE settings SET value = 'true' WHERE name = 'federation.login_sharing'",
+            )
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert!(fixture
+            .worker
+            .store
+            .sync_recovery_token(false)
+            .unwrap()
+            .is_none());
+        let ordinary = fixture.outgoing().await.unwrap();
+        assert!(ordinary.revision > ended.revision);
+        assert_eq!(fixture.decode_to_b(&ordinary)["kind"], "list");
+    }
+
+    #[tokio::test]
+    async fn recipient_fleet_key_change_does_not_restore_against_the_previous_stream() {
+        let dir = TestTempDir::new("hub-sync-recipient-rekey");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.worker.reconcile().await.unwrap();
+        let before = fixture.outgoing().await.unwrap();
+        let new_signer = signing_pem(42);
+        let relisted = roster(true, "new-pair");
+        fixture.bindings.send_replace(Some(binding(
+            &relisted,
+            "new-pair",
+            &fleet_public(&new_signer),
+        )));
+        fixture.pairings.send_replace(Some(relisted));
+        put(
+            &fixture.remote,
+            &format!("{B}.key"),
+            &sign_key(B, &fixture.b_peer.public, &new_signer).unwrap(),
+        )
+        .await
+        .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let after = fixture.outgoing().await.unwrap();
+        assert!(after.revision > before.revision);
+        assert_eq!(fixture.decode_to_b(&after)["generation"], "1");
+        assert!(fixture.state::<bool>("SELECT abandon_id IS NULL FROM sync_state"));
+        assert_eq!(fixture.state::<i64>("SELECT count(*) FROM sync_peers"), 2);
+    }
+
+    #[tokio::test]
+    async fn late_restore_abandons_before_another_write_and_sends_empty_first() {
+        let dir = TestTempDir::new("hub-sync-late-restore");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.create("opaque:old");
+        fixture.create("opaque:kept");
+        let old = fixture
+            .state::<String>("SELECT item_id FROM sync_owned_items WHERE name = 'opaque:old'");
+        fixture.worker.store.sync_recovery_token(true).unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let initial = fixture.outgoing().await.unwrap();
+        assert_eq!(
+            fixture.decode_to_b(&initial)["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        fixture
+            .send_from_b(json!([]), json!([{"item_id":old,"version":2}]))
+            .await;
+        assert!(fixture.worker.reconcile().await.unwrap());
+        assert!(fixture.state::<bool>(
+            "SELECT abandon_id IS NOT NULL AND recovery_id IS NULL FROM sync_state"
+        ));
+        assert_eq!(fixture.outgoing().await.unwrap().revision, initial.revision);
+        assert_eq!(
+            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
+            1
+        );
+        assert_eq!(
+            fixture.state::<i64>("SELECT count(*) FROM sync_held_rows"),
+            1
+        );
+        assert!(fixture.worker.reconcile().await.unwrap());
+        let empty = fixture.decode_to_b(&fixture.outgoing().await.unwrap());
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["notes"], json!([]));
+        assert!(empty["abandon_id"].is_string());
+        fixture.worker.reconcile().await.unwrap();
+        let ordinary = fixture.decode_to_b(&fixture.outgoing().await.unwrap());
+        assert_eq!(ordinary["abandon_id"], empty["abandon_id"]);
+        assert_eq!(ordinary["items"].as_array().unwrap().len(), 1);
+        assert_eq!(ordinary["items"][0]["name"]["id"], "opaque:kept");
+    }
+
+    #[tokio::test]
+    async fn removal_waits_for_sharing_and_an_unclaimed_former_box() {
+        let dir = TestTempDir::new("hub-sync-confirmed-removal");
+        let mut fixture = Lifecycle::new(&dir).await;
+        let item_id = "44444444444444444444444444444444";
+        fixture.send_from_b(json!([{"item_id":item_id,"owner":B,"name":{"domain":"credential","id":"opaque:retained"},
+            "version":1,"created_at_ms":10,"value":{"kind":"opaque","payload":"b3du","provider_ids":[]}}]), json!([])).await;
+        fixture.worker.reconcile().await.unwrap();
+        assert!(fixture.worker.store.get("opaque:retained").is_ok());
+        let before = fixture.outgoing().await.unwrap();
+        fixture
+            .sql
+            .execute_batch(
+                "INSERT INTO settings (name, value, updated_at_ms)
+            VALUES ('federation.login_sharing', 'false', 0);",
+            )
+            .unwrap();
+        let roster = Arc::new(
+            decode_snapshot(
+                &json!({"self":{"static_public_key_hex":"11".repeat(32)},"devices":[]}),
+            )
+            .unwrap(),
+        );
+        let no_peers = HubBindings::join(A, &roster, &json!({"peers":[]})).unwrap();
+        fixture.bindings.send_replace(Some(no_peers.clone()));
+        fixture.pairings.send_replace(Some(Arc::clone(&roster)));
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
+            0
+        );
+        assert_eq!(fixture.outgoing().await.unwrap().revision, before.revision);
+
+        // The peer-key feed names a single claimant not present in the paired
+        // view. It owns no usable binding, but the address is not free.
+        let claimed = HubBindings::join(A, &roster, &json!({"peers":[{
+            "fingerprint":"55555555555555555555555555555555","class":"computer","pairing_id":"other","machine_id":B
+        }]})).unwrap();
+        fixture.bindings.send_replace(Some(claimed));
+        fixture
+            .sql
+            .execute_batch(
+                "UPDATE settings SET value = 'true' WHERE name = 'federation.login_sharing'",
+            )
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
+            0
+        );
+        assert_eq!(fixture.outgoing().await.unwrap().revision, before.revision);
+
+        fixture.bindings.send_replace(Some(no_peers));
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.state::<String>("SELECT from_item_id FROM sync_owned_items"),
+            item_id
+        );
+        assert_eq!(
+            fixture.state::<String>("SELECT item_id FROM sync_replace_notes WHERE handover = 1"),
+            item_id
+        );
+        let ended = fixture.outgoing().await.unwrap();
+        assert!(ended.revision > before.revision);
+        assert_eq!(fixture.decode_to_b(&ended), json!({"kind":"ended"}));
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(fixture.outgoing().await.unwrap().revision, ended.revision);
     }
 
     #[test]

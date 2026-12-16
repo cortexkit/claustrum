@@ -48,7 +48,9 @@ pub mod manifest_watch_ingress;
 pub mod outbound;
 pub mod remote_read;
 pub mod sharing;
+mod sync_handover;
 mod sync_reader;
+mod sync_restore;
 pub(crate) mod sync_writer;
 pub mod transfer;
 

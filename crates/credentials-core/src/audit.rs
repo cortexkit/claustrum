@@ -156,6 +156,8 @@ pub enum AuditOp {
     SyncRepair,
     /// A peer's replace note retired an item this vault owned.
     SyncReplaced,
+    /// A copy made during hand-over or restore was superseded by its source history.
+    SyncHandoverStale,
     FlowGrantBind,
     FlowPinsCarried,
     /// A consumer-reported auth failure that marked the credential needs_reauth.
@@ -384,6 +386,7 @@ impl AuditOp {
             AuditOp::SyncApply => "sync_apply",
             AuditOp::SyncRepair => "sync_repair",
             AuditOp::SyncReplaced => "sync_replaced",
+            AuditOp::SyncHandoverStale => "sync_handover_stale",
             AuditOp::FlowGrantBind => "flow_grant_bind",
             AuditOp::FlowPinsCarried => "flow_pins_carried",
             AuditOp::ReportAuthFailure => "report_auth_failure",
@@ -1205,6 +1208,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::SyncApply => AuditOp::SyncApply.as_str(),
                 AuditOp::SyncRepair => AuditOp::SyncRepair.as_str(),
                 AuditOp::SyncReplaced => AuditOp::SyncReplaced.as_str(),
+                AuditOp::SyncHandoverStale => AuditOp::SyncHandoverStale.as_str(),
                 AuditOp::FlowGrantBind => AuditOp::FlowGrantBind.as_str(),
                 AuditOp::FlowPinsCarried => AuditOp::FlowPinsCarried.as_str(),
                 AuditOp::ReportAuthFailure => AuditOp::ReportAuthFailure.as_str(),

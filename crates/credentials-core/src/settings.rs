@@ -80,6 +80,7 @@ pub fn schema() -> Value {
         "title": "Credential Vault",
         "type": "object", "unevaluatedProperties": false,
         "properties": {
+            // Login sharing controls only this computer's own logins.
             "login_sharing": {
                 "type": "boolean", "default": true,
                 "title": "Share logins with paired computers",
@@ -90,12 +91,15 @@ pub fn schema() -> Value {
                 // Sharing needs Connected Devices. Apps use the requirement to say why.
                 "x-ck-requires": ["connected-devices/v1"]
             },
+            // Both safety settings are fleet-wide so the most relaxed computer
+            // cannot decide what reaches the others.
             "media_keys_for_new_keys": {
                 "type": "string", "enum": ["automatic", "ask"], "default": "automatic",
                 "title": "Voice and media keys",
                 "description": "Choose whether a new provider key joins the voice-and-media group at once or asks first; keys you already have keep their groups.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["automatic", "ask"],
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
+                "x-ck-fleet": true,
                 "x-ck-safety": {
                     "open": {"value": "automatic", "line": "New provider keys can pay for voice and media"},
                     "balanced": {"value": "automatic", "line": "New provider keys can pay for voice and media"},
@@ -109,6 +113,7 @@ pub fn schema() -> Value {
                 "description": "Choose whether ck auth changes that give something new access apply at once or wait for this computer's check.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["allowed", "approve"],
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
+                "x-ck-fleet": true,
                 "x-ck-safety": {
                     "open": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
                     "balanced": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
@@ -137,36 +142,61 @@ fn enabled() -> bool {
 
 /// Review immutable user bytes without consulting the filesystem or process state.
 pub fn review_input(input: &Input) -> Result<ReviewedTuple, Refusal> {
-    let invalid = |path| Refusal::new(RefusalCode::ValueInvalid, path, None);
+    review_layers(input, None)
+}
+
+/// Review the daemon's immutable user and fleet snapshots, in precedence order.
+pub fn review_layers(user: &Input, fleet: Option<&[u8]>) -> Result<ReviewedTuple, Refusal> {
     let pre_validation = || invalid("/login_sharing".to_owned());
-    let layers = match input {
-        Input::Missing => vec![],
+    let user = match user {
+        Input::Missing => None,
         Input::Unreadable(_) => return Err(pre_validation()),
         Input::Bytes(bytes) => {
             let text = std::str::from_utf8(bytes).map_err(|_| pre_validation())?;
             let json = subc_jsonc::jsonc_to_json(text).map_err(|_| pre_validation())?;
-            let value: Value = serde_json::from_str(&json).map_err(|_| pre_validation())?;
-            let object = value.as_object().ok_or_else(pre_validation)?;
-            for (name, value) in object {
-                let accepted = match name.as_str() {
-                    LOGIN_SHARING => value.is_boolean(),
-                    MEDIA_KEYS_FOR_NEW_KEYS => matches!(value.as_str(), Some("automatic" | "ask")),
-                    TERMINAL_WIDENING => matches!(value.as_str(), Some("allowed" | "approve")),
-                    _ => false,
-                };
-                if !accepted {
-                    return Err(invalid(format!(
-                        "/{}",
-                        name.replace('~', "~0").replace('/', "~1")
-                    )));
-                }
-            }
-            // A generic JSON value would silently overwrite a duplicate member.
-            serde_json::from_str::<Config>(&json).map_err(|_| pre_validation())?;
-            vec![LayerValue::new(Layer::User, value)]
+            Some(parse_document(json.as_bytes(), "/login_sharing")?)
         }
     };
-    Schema::new(schema())?.review_tuple(&layers, &ValidationContext::new(crate::MODULE_ID, None))
+    let schema = Schema::new(schema())?;
+    let context = ValidationContext::new(crate::MODULE_ID, None);
+    let mut layers = Vec::new();
+    if let Some(bytes) = fleet {
+        let value = parse_document(bytes, "/")?;
+        // Check the whole fleet document before review_tuple drops overridden values.
+        schema.validate_layer(Layer::Fleet, &value, &context)?;
+        layers.push(LayerValue::new(Layer::Fleet, value));
+    }
+    if let Some(value) = user {
+        layers.push(LayerValue::new(Layer::User, value));
+    }
+    schema.review_tuple(&layers, &context)
+}
+
+fn invalid(path: String) -> Refusal {
+    Refusal::new(RefusalCode::ValueInvalid, path, None)
+}
+
+fn parse_document(bytes: &[u8], malformed_path: &str) -> Result<Value, Refusal> {
+    let malformed = || invalid(malformed_path.to_owned());
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| malformed())?;
+    let object = value.as_object().ok_or_else(malformed)?;
+    for (name, value) in object {
+        let accepted = match name.as_str() {
+            LOGIN_SHARING => value.is_boolean(),
+            MEDIA_KEYS_FOR_NEW_KEYS => matches!(value.as_str(), Some("automatic" | "ask")),
+            TERMINAL_WIDENING => matches!(value.as_str(), Some("allowed" | "approve")),
+            _ => false,
+        };
+        if !accepted {
+            return Err(invalid(format!(
+                "/{}",
+                name.replace('~', "~0").replace('/', "~1")
+            )));
+        }
+    }
+    // A generic JSON value would silently overwrite a duplicate member.
+    serde_json::from_slice::<Config>(bytes).map_err(|_| malformed())?;
+    Ok(value)
 }
 
 #[cfg(test)]

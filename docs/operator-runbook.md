@@ -1085,15 +1085,20 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait for your approval" at Careful and Locked.
 
-Change these user settings through setup or the Safety level picker, or use the
-[daemon's config approval workflow](#keep-this-computers-vault-separate). The vault
-records the values the daemon delivers through its config gate; it never reads these
-two settings directly from `claustrum.jsonc`. A hand edit not approved by the daemon
-does not change them. A refused, invalid or missing delivery does not lower a
-recorded setting. On an older daemon without the gate, setup and the picker cannot
-change either setting; the last recorded values (or the defaults on a fresh install)
-remain in force. If the vault is stopped, offline `ck auth` keeps using its recorded
-values until the vault starts and receives the new ones.
+Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
+each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
+the fleet value on that computer, and the app shows the setting as overridden. A local
+lowering still needs approval.
+
+Change these settings through setup or the Safety level picker, or use the
+[daemon's config approval workflow](#keep-this-computers-vault-separate) for local
+changes. The vault records the values the daemon delivers; it never reads these two
+settings directly from `claustrum.jsonc`. A hand edit not
+approved by the daemon does not change them. A refused, invalid or missing delivery
+does not lower a recorded setting. On an older daemon without the gate, setup and the
+picker cannot change either setting; the last recorded values (or the defaults on a
+fresh install) remain in force. If the vault is stopped, offline `ck auth` keeps using
+its recorded values until the vault starts and receives the new ones.
 
 `ck auth status` reports the same `safety:` line live or offline, for example:
 

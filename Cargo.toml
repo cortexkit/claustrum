@@ -34,10 +34,10 @@ requires_core = "0.24.123"
 # e2e tests and read the push-envelope spec for scripts/check-inbound-contracts.sh.
 [workspace.dependencies]
 cortexkit-test-support = "0.1.0"
-subc-protocol = "0.40.0"
+subc-protocol = "0.40.4"
 subc-transport = "0.20.0"
 subc-os = { version = ">=0.1.62", features = ["tokio"] }
-subc-config = "0.2.0"
+subc-config = "0.2.8"
 # The control-plane request bodies (`route.open` carries the consumer identity).
 # Same release family as subc-protocol, which subc-client-rs pins it alongside.
 subc-control = "0.49.0"

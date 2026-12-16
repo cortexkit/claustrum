@@ -266,6 +266,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 enum CliError {
     PolicyMigrationNotReady,
     Usage(String),
+    Workspace(credentials_core::google_workspace::WorkspaceError),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
     /// the refused verb, because the remedy differs and a wrong one is worse than
     /// none: an operator told to retry with `--subc` on a verb that has no admin op
@@ -479,6 +480,7 @@ impl std::fmt::Display for CliError {
             CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
+            CliError::Workspace(error) => write!(f, "{error}"),
             // NAME THE FIX, not just the cause. This refusal is the one moment a
             // caller is guaranteed to be reading, and the old text offered only
             // "stop the daemon" -- which is the WORSE of the two remedies and the
@@ -876,6 +878,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--id",
             "--client-id",
             "--client-secret-file",
+            "--scope",
             "--payload-file",
             "--account",
             "--account-id",
@@ -917,7 +920,13 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "import" => &["--replace", "--clear-identity"],
         "set-identity" | "set-plan" | "set-charge-basis" => &["--clear"],
         "reclassify" => &["--from-registry", "--force"],
-        "login" => &["--replace", "--no-listener", "--no-browser", "--device"],
+        "login" => &[
+            "--replace",
+            "--no-listener",
+            "--no-browser",
+            "--device",
+            "--json",
+        ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],
         "grants" => &["--declared"],
@@ -942,7 +951,7 @@ fn is_repeatable_value_flag(command: &str, subcommand: &str, flag: &str) -> bool
             _,
             "--category" | "--provider-id" | "--gateway-header"
         ) | ("provider", "set", "--category" | "--provider-id" | "--host")
-            | ("login", _, "--provider-id")
+            | ("login", _, "--provider-id" | "--scope")
             | ("ssh-key", "allow", "--target")
             | ("secret", "put", "--rule" | "--origin" | "--target")
     )
@@ -1246,7 +1255,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth incl. MCP, device, keys; picker also enrolls gateways\n\
+           login               Sign in to providers (OAuth, device, keys, gateways)\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
         status              vault health, safety settings, recovery and inventory\n\
@@ -1539,6 +1548,8 @@ fn help_verb(verb: &str) -> String {
              \x20             [--no-listener] [--no-browser] [--device] [--payload-file <path>]\n\
              \x20             [--account-id <id>] [--approve-on this|other]\n\
              \x20             [--browser open|copy|show] [--resource <server-url>]\n\
+             \x20             [--client-id <id>] [--client-secret-file <path|->]\n\
+             \x20             [--scope <scope>]... [--json]\n\
              \n\
              \x20 --provider <name>      pick a provider; omit for an interactive picker of\n\
              \x20                        every provider\n\
@@ -1546,8 +1557,11 @@ fn help_verb(verb: &str) -> String {
              \x20                        match any id chosen in the interactive picker\n\
              \x20 --account <id>         required for Snowflake (id oauth:snowflake:<account>)\n\
              \x20 --provider-id <id>     add a catalog provider id after deposit (repeatable)\n\
-             \x20 --client-id <id>       gmail only: your Google Cloud Desktop OAuth client id\n\
-             \x20 --client-secret-file <path>  gmail only: read your client secret from a file\n\
+             \x20 --client-id <id>       google-workspace only: your Desktop OAuth client id\n\
+             \x20 --client-secret-file <path|->  google-workspace only: file or stdin (-)\n\
+             \x20 --scope <scope>        google-workspace only: request an extra scope\n\
+             \x20                        (repeatable); re-sign-in keeps existing scopes\n\
+             \x20 --json                 google-workspace only: JSON outcome on stdout\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
              \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\
              \x20 --approve-on this|other  choose where to approve a browser OAuth login;\n\
@@ -1574,6 +1588,11 @@ fn help_verb(verb: &str) -> String {
              No browser login opens a browser unless you choose it. Without a terminal,\n\
              pass --provider and optionally --approve-on and --browser; nothing is\n\
              prompted. github-copilot and kimi always use device authorization.\n\
+             \n\
+             Google Workspace needs both client flags on first sign-in and on CLI\n\
+             re-consent while the vault daemon is running. CLI re-consent can omit\n\
+             them when the daemon is stopped. Desktop re-consent reuses the saved\n\
+             client. With --client-secret-file -, use a local loopback listener.\n\
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
               was stored unchecked, and why.\n\
@@ -2427,7 +2446,9 @@ fn commit_login_admin(
     // them, and the default lands only on a credential that holds none.
     let ids = deposit_provider_ids(global, &id, explicit)?;
     let result = commit_login_deposit(global, op, preflighted_key, &id, &ids)?;
-    print_flow_pin_replacement(&result);
+    if !has_flag(args, "--json") {
+        print_flow_pin_replacement(&result);
+    }
     if ids.is_empty() {
         print_missing_provider_note(global, &id);
     }
@@ -2669,6 +2690,8 @@ fn provider_id_values(args: &[String]) -> Result<Vec<String>, CliError> {
                 | "--expires-ms"
                 | "--expected-hash"
                 | "--client-id"
+                | "--client-secret-file"
+                | "--scope"
                 | "--gateway-base-url"
                 | "--gateway-auth-header"
                 | "--gateway-auth-scheme"

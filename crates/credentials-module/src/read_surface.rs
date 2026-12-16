@@ -382,6 +382,9 @@ pub struct ListScopedCredential {
     /// Exact OAuth audience of an MCP login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
+    /// Granted Google Workspace OAuth scopes, sorted and only present with read or list coverage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2513,6 +2516,13 @@ pub(crate) fn list_scoped_view(
             digest_input.push(12);
             push_string(&mut digest_input, source.as_str());
         }
+        if let Some(scopes) = &credential.scopes {
+            digest_input.push(13);
+            push_u32(&mut digest_input, scopes.len());
+            for scope in scopes {
+                push_string(&mut digest_input, scope);
+            }
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2726,6 +2736,7 @@ fn project_list_scoped_with_providers(
                 fusiform_provider_id,
                 hosts,
                 resource: row.resource,
+                scopes: row.scopes,
                 provider: row.provider,
                 github_app: row.github_app,
                 condition: conditions
@@ -6274,6 +6285,7 @@ mod list_scoped_tests {
         identity: Option<RecordIdentity>,
     ) -> ScopedListRow {
         ScopedListRow {
+            scopes: None,
             resource: None,
             github_app: None,
             org_id: None,
@@ -6356,6 +6368,7 @@ mod list_scoped_tests {
 
     fn scoped_row_with_adapter(id: &str, adapter: Option<&str>) -> ScopedListRow {
         ScopedListRow {
+            scopes: None,
             resource: None,
             github_app: None,
             org_id: None,
@@ -6677,6 +6690,7 @@ mod list_scoped_tests {
             out.extend_from_slice(value.as_bytes());
         }
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
+            scopes: None,
             resource: None,
             github_app: None,
             org_id: None,

@@ -13409,6 +13409,7 @@ mod tests {
             plan_tier_source: Option<&'a str>,
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
+            scopes: None,
             resource: None,
             org_id: None,
             token_ends_at_ms: None,
@@ -17321,7 +17322,7 @@ mod tests {
             ("anthropic", Some("oauth")),
             ("openai", Some("chatgpt")),
             ("google", Some("oauth")),
-            ("gmail", None),
+            ("google-workspace", Some("oauth")),
             ("xai", Some("oauth")),
             ("kimi", Some("oauth")),
             ("meta", Some("oauth")),
@@ -17850,6 +17851,7 @@ mod tests {
             (
                 id.to_string(),
                 RecordMeta {
+                    google_workspace: None,
                     resource: None,
                     incarnation: None,
                     plan_tier_observed_at_ms: None,

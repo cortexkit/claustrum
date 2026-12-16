@@ -462,32 +462,40 @@ subscription also latches `needs_reauth`, but its `subscription_required` event 
 **repair the subscription first**; re-login alone cannot fix payment. A 429 or server
 outage is transient.
 
-**Gmail send.** Gmail uses **your own Google Cloud OAuth client**, not the public Gemini or
-Antigravity clients. Create an OAuth client of type **Desktop app** in your Google Cloud
-project and enable the **Gmail API**. Configure the consent screen for exactly these
-scopes: `https://www.googleapis.com/auth/gmail.send`, `openid` and `email`, and publish the
-app **In production**. Per
-[Google's OAuth documentation](https://developers.google.com/identity/protocols/oauth2#expiration),
-an external-user app in **Testing** gets refresh tokens that expire after 7 days unless it
-requests only basic identity scopes, and `gmail.send` is not exempt. Keep the client secret
-in a `0600` file, never a command argument:
+**Google Workspace MCP.** In Google's Workspace MCP setup instructions, choose
+**Personal** mode and create **your own Desktop app** OAuth client. This is
+separate from the public Gemini and Antigravity clients. Sign in once per Google
+account using the scopes the plugins need. Keep the Desktop client secret in a
+`0600` file, never a command argument:
 
 ```sh
-chmod 600 /secure/path/gmail-client-secret
-ck auth login --provider gmail --client-id YOUR_DESKTOP_CLIENT_ID --client-secret-file /secure/path/gmail-client-secret
-rm /secure/path/gmail-client-secret
-ck auth grant --principal reserved:<module> --selector-kind exact --selector oauth:gmail --operation read
+chmod 600 /secure/path/google-client-secret
+ck auth login --provider google-workspace --client-id YOUR_DESKTOP_CLIENT_ID \
+  --client-secret-file /secure/path/google-client-secret \
+  --scope https://www.googleapis.com/auth/gmail.send
 ```
 
-The file holds only the secret value (not the downloaded client JSON); trailing whitespace
-is stripped. The refresh token and client secret are sealed together. The flow requests
-offline access and consent, listens on `http://127.0.0.1:8086/oauth2callback`, and supports
-`--no-browser` / `--no-listener` with the full-URL paste fallback. Login refuses a missing
-refresh token or a missing userinfo email. Use `--id oauth:gmail:<label>` for a labeled
-account and grant that **exact** id. A Gmail record carries only the `gmail-native`
-category and no `serves` vendors: never grant a model category to a mailbox consumer or add
-`llm-provider` to a Gmail record. Reads return the short-lived access token only; the
-refresh token and client secret never leave the vault.
+The file holds only the secret value, not the downloaded client JSON. `-` reads the
+secret from stdin; keep the local loopback listener enabled (`--approve-on this`) so
+the callback does not need stdin as well. The vault seals the client and refresh token.
+Service Connections can use this login under its existing `connector` grant. A narrower
+grant can use `google-workspace-native` to cover only Workspace sign-ins. The vault
+lists the granted scopes, but only serves the short-lived access token, with the fixed
+Google MCP hosts. `oauth:google` remains the Gemini CLI sign-in.
+
+When a plugin needs another scope, sign in again to the **same** id with the added
+`--scope`. The vault requests consent for the whole union and keeps the original sign-in
+if any scope is unticked. Pick a different `--id oauth:google-workspace:<label>` for a
+different Google account. The same account must use the same Desktop client:
+
+- **CLI, vault daemon running:** give both client flags again and use the normal online
+  admin route. The CLI reads the previous scopes from non-secret local metadata.
+- **CLI, daemon stopped:** omit both flags to reuse the sealed Desktop client.
+- **Desktop:** the sign-in sheet reuses the saved client on re-consent; no restart or
+  client secret is needed.
+
+`--json` writes the outcome on stdout and browser instructions on stderr. No CLI outcome
+includes the client or tokens.
 
 ### Import an existing login
 
@@ -995,7 +1003,7 @@ credential is stamped with at creation:
   Kimi for Coding (`apikey:kimi-for-coding`) is a separately managed live credential with no
   catalog row; its categories must be assigned explicitly rather than inferred from the catalog.
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
-  (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
+  (`cloud-infrastructure`), Devin (uncategorized), Google Workspace (`connector`), and
   Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase (`connector`).
 - New remote MCP static keys (`apikey:mcp-remote:<label>`) join `connector` by default.
   The service name is built in and cannot be registered with `ck auth provider set`.

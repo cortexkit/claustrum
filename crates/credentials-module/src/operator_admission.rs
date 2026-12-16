@@ -249,7 +249,12 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         }
         E::NotFound => ("not_found", "permanent"),
         E::AlreadyExists => ("exists", "permanent"),
-        E::McpIdInUse => ("id_in_use", "permanent"),
+        E::McpIdInUse | E::WorkspaceIdInUse => ("id_in_use", "permanent"),
+        E::WorkspaceClientMismatch => ("client_mismatch", "permanent"),
+        E::WorkspaceAccountChanged => ("account_changed", "permanent"),
+        E::WorkspaceScopeNotGranted(_) => ("scope_not_granted", "permanent"),
+        E::WorkspaceRefreshTokenMissing => ("refresh_token_missing", "permanent"),
+        E::WorkspaceIdentityMissing => ("identity_missing", "permanent"),
         E::CasMismatch => ("conflict", "transient"),
         E::Fenced { .. } => ("fenced", "transient"),
         E::Quarantined | E::Decrypt(_) | E::Corrupt(_) => ("corrupt", "permanent"),

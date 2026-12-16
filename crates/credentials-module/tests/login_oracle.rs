@@ -1,7 +1,7 @@
 //! Replay legacy login replies through `ck-auth` and compare the durable results.
 #![cfg(all(debug_assertions, feature = "test-support"))]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -76,10 +76,15 @@ fn run_browser(mut command: Command, browser: &Browser) -> std::process::Output 
     )
 }
 
-fn run_pasted_browser(
+fn run_pasted_browser(command: Command, authorize_url: &str, code: &str) -> std::process::Output {
+    run_pasted_browser_mode(command, authorize_url, code, false)
+}
+
+fn run_pasted_browser_mode(
     mut command: Command,
     authorize_url: &str,
     code: &str,
+    json: bool,
 ) -> std::process::Output {
     let heading = format!("{authorize_url}?");
     let mut child = command
@@ -90,12 +95,16 @@ fn run_pasted_browser(
         .spawn()
         .expect("start browser login");
 
-    let stdout = child.stdout.take().unwrap();
+    let progress: Box<dyn Read + Send> = if json {
+        Box::new(child.stderr.take().unwrap())
+    } else {
+        Box::new(child.stdout.take().unwrap())
+    };
     let (state_tx, state_rx) = mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         let mut state_tx = Some(state_tx);
         let mut output = String::new();
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in BufReader::new(progress).lines().map_while(Result::ok) {
             output.push_str(&line);
             output.push('\n');
             let Some(query) = line.trim().strip_prefix(&heading) else {
@@ -128,8 +137,201 @@ fn run_pasted_browser(
     // the subprocess exercises the real callback check rather than a test bypass.
     writeln!(child.stdin.take().unwrap(), "{code}#{state}").unwrap();
     let mut output = child.wait_with_output().unwrap();
-    output.stdout = reader.join().unwrap();
+    if json {
+        output.stderr = reader.join().unwrap();
+    } else {
+        output.stdout = reader.join().unwrap();
+    }
     output
+}
+
+#[test]
+fn workspace_cli_output_samples_and_offline_client_reuse() {
+    use credentials_core::google_workspace as workspace;
+    use sha2::{Digest, Sha256};
+
+    const GMAIL: &str = "https://www.googleapis.com/auth/gmail.send";
+    const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
+    const CLIENT: &str = "fixture-desktop-client";
+    const SECRET: &str = "fixture-private-workspace-client";
+    const ACCESS: &str = "fixture-workspace-access";
+    const REFRESH: &str = "fixture-workspace-refresh";
+    const EMAIL: &str = "fixture@example.test";
+    const SUBJECT: &str = "fixture-google-subject";
+    const NOW_MS: i64 = 1755000000000;
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("workspace-cli-samples", &inputs);
+    let mut case = Case {
+        name: "google-workspace".into(),
+        provider: workspace::PROVIDER.into(),
+        id: workspace::DEFAULT_ID.into(),
+        device: false,
+        key: None,
+        account_id: None,
+        browser: None,
+        replies: vec![
+            json!({"method":"POST", "url":workspace::TOKEN_URL, "status":200, "body":{
+                "access_token":ACCESS, "refresh_token":REFRESH, "scope":format!("openid email {GMAIL}"),
+            }}),
+            json!({"method":"GET", "url":workspace::USERINFO_URL, "status":200, "body":{
+                "sub":SUBJECT, "email":EMAIL, "email_verified":true,
+            }}),
+        ],
+    };
+    let path = vault.root.join("workspace-secret");
+    std::fs::write(&path, format!("{SECRET}\n")).unwrap();
+    let mut command = vault.login_command(&case, NOW_MS);
+    command
+        .env_remove("CK_AUTH_TEST_LOGIN_WIRE")
+        .args(["--client-id", CLIENT, "--client-secret-file"])
+        .arg(path)
+        .args(["--scope", GMAIL]);
+    let human = run_pasted_browser(command, workspace::AUTHORIZE_URL, "fixture-code");
+    assert!(human.status.success());
+    let human_stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(human_stdout
+        .ends_with("account: fixture@example.test\nlogged in and stored oauth:google-workspace\n"));
+    let human_stdout = human_stdout
+        .lines()
+        .map(|line| {
+            if !line.trim().starts_with(workspace::AUTHORIZE_URL) {
+                return line.to_owned();
+            }
+            let mut url = reqwest::Url::parse(line.trim()).unwrap();
+            let mut pairs: Vec<_> = url.query_pairs().into_owned().collect();
+            for (key, value) in &mut pairs {
+                if key == "state" || key == "code_challenge" {
+                    *value = if key == "state" {
+                        "fixed-fixture-state"
+                    } else {
+                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                    }
+                    .into();
+                }
+            }
+            url.query_pairs_mut().clear().extend_pairs(pairs);
+            format!("  {url}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+
+    case.replies[0]["body"] =
+        json!({"access_token":ACCESS, "scope":format!("openid email {GMAIL} {CALENDAR}")});
+    let mut command = vault.login_command(&case, NOW_MS);
+    command
+        .env_remove("CK_AUTH_TEST_LOGIN_WIRE")
+        .args(["--scope", CALENDAR, "--json"]);
+    let reconsent =
+        run_pasted_browser_mode(command, workspace::AUTHORIZE_URL, "fixture-code", true);
+    assert!(
+        reconsent.status.success(),
+        "offline re-consent must reuse the sealed Desktop client"
+    );
+    let success: Value = serde_json::from_slice(&reconsent.stdout).unwrap();
+    assert_eq!(
+        success,
+        json!({"id":workspace::DEFAULT_ID, "account_id":SUBJECT, "email":EMAIL,
+        "scopes":["email", CALENDAR, GMAIL, "openid"], "replaced":true})
+    );
+    assert!(String::from_utf8_lossy(&reconsent.stderr).contains(workspace::AUTHORIZE_URL));
+    let mut command = vault.login_command(&case, NOW_MS);
+    let refusal = command
+        .args(["--scope", "no-such-scope", "--json"])
+        .output()
+        .unwrap();
+    assert!(!refusal.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&refusal.stdout).unwrap(),
+        json!({"error":{"code":"scope_not_allowed", "class":"permanent"}})
+    );
+    let debug_logs = format!(
+        "{} {} {} {} {}",
+        human_stdout,
+        String::from_utf8_lossy(&human.stderr),
+        String::from_utf8_lossy(&reconsent.stdout),
+        String::from_utf8_lossy(&reconsent.stderr),
+        String::from_utf8_lossy(&refusal.stderr)
+    );
+    for forbidden in [SECRET, REFRESH, ACCESS] {
+        assert!(!debug_logs.contains(forbidden));
+    }
+    let online_commands = [
+        vault.login_command(&case, NOW_MS),
+        vault.login_command(&case, NOW_MS),
+    ];
+    let store = EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap();
+    let record = store.get(workspace::DEFAULT_ID).unwrap();
+    assert!(
+        workspace::credential(&record)
+            .unwrap()
+            .refresh_token
+            .expose()
+            == REFRESH
+    );
+    assert_eq!(record.record_version, 2);
+
+    // Holding the writer lease models a live daemon. Both refusals happen
+    // locally, before CLI re-consent can present an authorization URL.
+    for (mut command, (flags, reason)) in online_commands.into_iter().zip([
+        (
+            vec![],
+            "give --client-id and --client-secret-file again, or use the Desktop sign-in sheet",
+        ),
+        (
+            vec![
+                "--client-id",
+                "different-client",
+                "--client-secret-file",
+                "not-read",
+            ],
+            "client_mismatch",
+        ),
+    ]) {
+        let output = command
+            .args(["--approve-on", "other", "--no-browser"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    }
+    assert_eq!(store.get(workspace::DEFAULT_ID).unwrap().record_version, 2);
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/google-workspace-signin-v1");
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    for (name, bytes) in [
+        ("cli-human.txt", human_stdout.as_bytes()),
+        ("cli-json.json", reconsent.stdout.as_slice()),
+        ("cli-refusal.json", refusal.stdout.as_slice()),
+    ] {
+        if emit {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        } else {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+        }
+    }
+    let mut sums = String::new();
+    for name in [
+        "README.md",
+        "cli-human.txt",
+        "cli-json.json",
+        "cli-refusal.json",
+        "desktop.json",
+    ] {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        sums += &format!("{:x}  {name}\n", Sha256::digest(bytes));
+    }
+    if emit {
+        std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+            sums
+        );
+    }
 }
 
 #[test]

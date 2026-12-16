@@ -170,6 +170,9 @@ impl EncryptedStore {
                     provider_ids: metadata::split_provider_ids(row.get(9)?),
                     kind,
                     resource,
+                    scopes: (state != RecordState::Corrupt)
+                        .then(|| crate::google_workspace::granted_scopes(&record))
+                        .flatten(),
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,

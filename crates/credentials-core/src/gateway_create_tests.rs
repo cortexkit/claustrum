@@ -665,7 +665,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 71);
+    assert_eq!(newest_migration_version(), 72);
     let added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -732,6 +732,16 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         match table.as_str() {
             "credentials" => {
                 for row in &mut after {
+                    assert_eq!(
+                        row.pop(),
+                        Some(rusqlite::types::Value::Null),
+                        "Workspace client fingerprint"
+                    );
+                    assert_eq!(
+                        row.pop(),
+                        Some(rusqlite::types::Value::Null),
+                        "Workspace scopes"
+                    );
                     assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "resource");
                     assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
                     for _ in 0..5 {

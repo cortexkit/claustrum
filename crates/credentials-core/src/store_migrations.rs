@@ -1235,6 +1235,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             rates_version INTEGER NOT NULL, fetched_at_ms INTEGER NOT NULL, timelines_json TEXT NOT NULL\
          );",
     },
+    Migration {
+        version: GOOGLE_WORKSPACE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN google_workspace_scopes TEXT; \
+                     ALTER TABLE credentials ADD COLUMN google_workspace_client_fingerprint TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

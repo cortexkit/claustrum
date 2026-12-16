@@ -5780,6 +5780,73 @@ fn mcp_login_create_and_replace_refuse_an_id_bound_to_another_url() {
     assert_eq!(meta.record_version, 2);
 }
 
+#[test]
+fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token() {
+    use crate::google_workspace as workspace;
+    let (root, store) = tmp_store(175);
+    let login = AuditCtx::admin(AuditOp::Login);
+    let id = workspace::DEFAULT_ID;
+    let old = VaultRecord::new_oauth(
+        "login",
+        workspace::PROVIDER,
+        crate::oauth::OAuthCredential {
+            access_token: "first-token".to_owned().into(),
+            refresh_token: "durable-token".to_owned().into(),
+            expires_at_ms: None,
+            token_url: workspace::TOKEN_URL.into(),
+            client_id: Some("fixture-desktop-client".into()),
+            client_secret: Some("fixture-private-workspace-client".to_owned().into()),
+            scopes: vec!["openid".into(), "email".into()],
+        },
+        b"first-token".to_vec(),
+    )
+    .with_identity(RecordIdentity {
+        account_id: Some("fixture-subject".into()),
+        ..Default::default()
+    });
+    store.create_audited(id, &old, login).unwrap();
+    store.invalidate(id).unwrap();
+    let (client, secret) = store.workspace_login_client(id).unwrap();
+    assert_eq!(client, "fixture-desktop-client");
+    assert!(secret.expose() == "fixture-private-workspace-client");
+
+    let calendar = "https://www.googleapis.com/auth/calendar.events";
+    let mut expanded = old.clone();
+    expanded
+        .oauth
+        .as_mut()
+        .unwrap()
+        .scopes
+        .push(calendar.into());
+    expanded.oauth.as_mut().unwrap().refresh_token = String::new().into();
+    store
+        .overwrite_unconditional_audited(id, &expanded, login)
+        .unwrap();
+    let row = store.get(id).unwrap();
+    assert!(row.oauth.as_ref().unwrap().refresh_token.expose() == "durable-token");
+    let meta = list_meta_read_only(&root.join("store.db"))
+        .unwrap()
+        .pop()
+        .unwrap()
+        .1;
+    assert_eq!(meta.categories, ["connector", "google-workspace-native"]);
+    let workspace_meta = meta.google_workspace.unwrap();
+    assert!(workspace_meta.client_matches("fixture-desktop-client"));
+    assert!(!workspace_meta.client_matches("different-client"));
+    assert_eq!(workspace_meta.scopes, ["email", calendar, "openid"]);
+    let audit = store.read_audit(None).unwrap();
+
+    // The browser for this candidate started before the other sign-in granted Calendar.
+    let mut stale = old;
+    stale.oauth.as_mut().unwrap().refresh_token = "new-but-incomplete-token".to_owned().into();
+    assert!(
+        matches!(store.overwrite_unconditional_audited(id, &stale, login),
+        Err(StoreOpError::WorkspaceScopeNotGranted(missing)) if missing == [calendar])
+    );
+    assert_eq!(store.get(id).unwrap(), row);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.
 ///
@@ -5791,7 +5858,7 @@ fn mcp_login_create_and_replace_refuse_an_id_bound_to_another_url() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        71,
+        72,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

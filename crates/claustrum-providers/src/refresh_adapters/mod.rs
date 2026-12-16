@@ -57,7 +57,7 @@ pub fn registered_refresh_adapters(
         Arc::new(openai::OpenAiAdapter::new()),
         // Google defaults to the public gemini-cli client and allows environment overrides.
         Arc::new(google::GoogleAdapter::new()),
-        Arc::new(google::GoogleAdapter::gmail()),
+        Arc::new(google::GoogleAdapter::workspace()),
         Arc::new(snowflake::SnowflakeAdapter::new()),
         Arc::new(xai::XaiAdapter::new()),
         Arc::new(github_copilot::GithubCopilotAdapter::new()),

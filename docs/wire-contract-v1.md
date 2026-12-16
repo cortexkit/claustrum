@@ -867,6 +867,7 @@ Login records with the following refresh adapters carry `hosts` alone, without
 | `antigravity` | `["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"]` |
 | `xai` | `["api.x.ai"]` |
 | `meta` | `["api.meta.ai"]` |
+| `google-workspace` | `["calendarmcp.googleapis.com", "chatmcp.googleapis.com", "docsmcp.googleapis.com", "drivemcp.googleapis.com", "gmailmcp.googleapis.com", "people.googleapis.com", "sheetsmcp.googleapis.com", "slidesmcp.googleapis.com", "tasksmcp.googleapis.com"]` |
 
 All three fields are absent for other login providers, no-descriptor catalog rows,
 registered providers without hosts, and non-provider records such as cookies or
@@ -1194,7 +1195,7 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | `anthropic` | `oauth` |
 | `Oauth` | `openai` | `chatgpt` |
 | `Oauth` | `google` | `oauth` |
-| `Oauth` | `gmail` (login id `oauth:gmail[:<label>]`) | omitted |
+| `Oauth` | `google-workspace` (login id `oauth:google-workspace[:<label>]`) | `oauth` |
 | `Oauth` | `xai` | `oauth` |
 | `Oauth` | `kimi` | `oauth` |
 | `Oauth` | `meta` | `oauth` |
@@ -1210,12 +1211,20 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | absent or any other string | omitted |
 | `Dsn`, `Cookie`, `Opaque`, `SigningKey`, `KemKey` | anything | omitted |
 
-Gmail login uses the operator's Desktop OAuth client and the `gmail` refresh
-adapter. It stores `account_id = email` from Google userinfo and refuses login
-without an email or refresh token. Its sole default category is `gmail-native`
-(including labeled ids); it has no `serves`. Reads deliver only the current access
-token with the existing identity metadata, never the sealed client secret or
-refresh token. No wire shape or store schema migration is required.
+Google Workspace login uses the operator's Desktop OAuth client and the
+`google-workspace` refresh adapter. Its default categories are `connector` and the
+derived family `google-workspace-native`. It has no `serves` or Fusiform provider
+id, and stores Google's `sub` as `account_id`.
+`email` is set only when verified by Google. `credential.list_scoped` and local
+`connectors.list` include `scopes` for these sign-ins: a sorted array of the
+granted OAuth scopes from the token response. `list_scoped` includes them only
+with `read` or `list` coverage; other records omit the field. `get_scoped` serves
+only the short-lived access token, with the login descriptor in § 5. Neither the
+refresh token nor the sealed client is served. A local digest of the client id
+lets the CLI detect a different client before opening a browser; no read reply
+includes the digest.
+The list view appends byte 11, a u32 scope count, and each length-framed scope in
+order only when `scopes` is present.
 
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the
@@ -5421,7 +5430,8 @@ and the vault's health counts.
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
 | `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Gmail: `communication`, Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
+| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
+| `scopes?` | Sorted granted OAuth scopes on a local Google Workspace sign-in. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
@@ -10054,7 +10064,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?, resource?}`. `provider` and `id`
+Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -10097,6 +10107,39 @@ not serve device login is also invalid. Google OAuth and proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
 Google OAuth and is refused, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+**Google Workspace sign-in.** For `provider: "google-workspace"`, provide
+`client_id` and `client_secret` as nonempty strings for your own Google Desktop
+OAuth client. On replacement (`replace: true`), omit both to reuse the sealed
+client. `scopes` is an optional array of additional scope strings. These three
+fields are valid only for this provider, on the trusted desktop route described
+above. A different caller receives the existing `operator_carrier_required`
+route error. A partial client pair, wrong types, or these fields on another
+provider are `invalid_params` (permanent). Workspace refuses `connect_ref`,
+`resource` and `device: true`.
+
+Google's fixed authorization and token endpoints use PKCE S256, a loopback
+redirect, offline access, `prompt=consent` (including on replacement) and
+`include_granted_scopes=true`. The vault requests the union of `openid`, `email`,
+the caller's requested scopes and any previously granted scopes. The union is
+at most 64 distinct scopes. Each is `openid`, `email`, `profile`, or
+`https://www.googleapis.com/auth/<name>` with `name` matching `[a-z0-9._-]{1,128}`.
+A bad scope or too many scopes gives `scope_not_allowed` (permanent) before
+browser authorization. Workspace starts in the usual `loopback` mode.
+
+These completion refusals use the usual `login.watch` terminal `failed` event;
+they do not store a credential or change the prior one on replacement:
+
+| Reason | Class | Meaning |
+|---|---|---|
+| `refresh_token_missing` | permanent | The first sign-in did not return a refresh token. A re-consent without one keeps the existing refresh token. |
+| `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
+| `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
+| `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
+| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id; use another id for the other account. |
+
+The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
+show start, progress, refusals, inventory and CLI output.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything

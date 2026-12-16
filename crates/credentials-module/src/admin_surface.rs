@@ -2317,7 +2317,10 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     }
     if let (Some(code), Some(class)) = (e.wire_code(), e.wire_class()) {
         let outcome = refused(code, class, None);
-        return if matches!(e, StoreOpError::KindMismatch { .. }) {
+        return if matches!(
+            e,
+            StoreOpError::KindMismatch { .. } | StoreOpError::WorkspaceScopeNotGranted(_)
+        ) {
             outcome.with_detail(&e.to_string())
         } else {
             outcome

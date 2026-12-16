@@ -180,16 +180,28 @@ pub fn choose_and_present(
     url: &str,
     account: Option<&str>,
 ) -> Result<(), CliError> {
+    choose_and_present_with(args, location, url, account, |line| println!("{line}"))
+}
+
+pub(super) fn choose_and_present_with(
+    args: &[String],
+    location: ApproveOn,
+    url: &str,
+    account: Option<&str>,
+    print: impl Fn(&str),
+) -> Result<(), CliError> {
     let action = browser_action(args, location)?;
     let account = account.unwrap_or("the account to custody");
-    println!("Use this URL in a browser signed into {account}:\n\n  {url}\n");
+    print(&format!(
+        "Use this URL in a browser signed into {account}:\n\n  {url}\n"
+    ));
     if let Err(error) = try_present(
         action,
         url,
         |url| crate::open_in_browser(action, url),
         copy_link,
     ) {
-        report_presentation_failure(action, error, "above");
+        print(&presentation_failure(action, error, "above"));
     }
     Ok(())
 }
@@ -201,7 +213,7 @@ pub fn present(
     copy: impl FnMut(&str) -> std::io::Result<()>,
 ) {
     if let Err(error) = try_present(action, url, open, copy) {
-        report_presentation_failure(action, error, "below");
+        println!("{}", presentation_failure(action, error, "below"));
         println!("  {url}");
     }
 }
@@ -221,14 +233,14 @@ fn try_present(
     }
 }
 
-fn report_presentation_failure(action: BrowserAction, error: std::io::Error, position: &str) {
-    println!(
+fn presentation_failure(action: BrowserAction, error: std::io::Error, position: &str) -> String {
+    format!(
         "Could not {}: {error}. Use the URL {position} instead.",
         match action {
             BrowserAction::Open => "open the browser",
             _ => "copy the link to the clipboard",
         }
-    );
+    )
 }
 
 fn pipe_url(program: &str, args: &[&str], url: &str) -> std::io::Result<()> {
@@ -370,14 +382,25 @@ pub async fn read_callback(
     prompt: &str,
     expected_state: &str,
 ) -> Result<Callback, CliError> {
+    read_callback_with(listener, redirect_uri, prompt, expected_state, |line| {
+        println!("{line}")
+    })
+    .await
+}
+
+pub(super) async fn read_callback_with(
+    listener: Option<login_listener::CallbackListener>,
+    redirect_uri: &str,
+    prompt: &str,
+    expected_state: &str,
+    print: impl Fn(&str),
+) -> Result<Callback, CliError> {
     let listener = listener
         .map(login_listener::CallbackListener::into_async)
         .transpose()
         .map_err(|e| CliError::Io(format!("listening for login callback: {e}")))?;
     if listener.is_some() {
-        println!(
-            "Approve in the browser on this computer, or paste the callback here at any time."
-        );
+        print("Approve in the browser on this computer, or paste the callback here at any time.");
     }
     let prompt = if listener.is_some() {
         "Copy the full callback URL (or code#state if shown) and paste it here, then Enter:"
@@ -387,7 +410,7 @@ pub async fn read_callback(
     .replace(" — ", ", ");
     let _hidden =
         HiddenPaste::begin().map_err(|e| CliError::Io(format!("hiding callback input: {e}")))?;
-    println!("{prompt}");
+    print(&prompt);
     let path = login_listener::callback_path(redirect_uri);
     let mut listening = listener.is_some();
     // Keep the browser future alive across rejected pastes. A bad line must not
@@ -399,7 +422,7 @@ pub async fn read_callback(
                 match login_listener::receive_code(&listener, path, expected_state).await {
                     Ok(Some(callback)) => return callback,
                     Ok(None) => (),
-                    Err(reason) => println!("{reason}\n{prompt}"),
+                    Err(reason) => print(&format!("{reason}\n{prompt}")),
                 }
             }
         })
@@ -429,15 +452,15 @@ pub async fn read_callback(
                 if stdin_closed {
                     return Err(CliError::Usage("no login callback received before the listener timed out".into()));
                 }
-                println!("The browser listener timed out. You can still paste the callback here.");
+                print("The browser listener timed out. You can still paste the callback here.");
                 continue;
             }
         };
         match login_listener::validated_callback(&raw, expected_state) {
             Ok(callback) => return Ok(callback),
-            Err(reason) => println!("{reason}"),
+            Err(reason) => print(reason),
         }
-        println!("{prompt}");
+        print(&prompt);
     }
 }
 

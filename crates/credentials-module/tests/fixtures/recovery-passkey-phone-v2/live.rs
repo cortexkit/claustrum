@@ -31,9 +31,13 @@ impl Samples {
         refused(reply, code, class);
     }
 
-    fn compare_or_emit(mut self, check_pinned_success: impl FnOnce(&[u8])) {
-        let dir = wire::fixtures();
-        let emit = std::env::var("CK_EMIT_RECOVERY_PASSKEY_PHONE_FIXTURES").as_deref() == Ok("1");
+    fn compare_or_emit(
+        mut self,
+        dir: &std::path::Path,
+        emit_var: &str,
+        check_pinned_success: impl FnOnce(&[u8]),
+    ) {
+        let emit = std::env::var(emit_var).as_deref() == Ok("1");
         if !emit {
             let pinned = fs::read(dir.join("seal.success.json")).unwrap();
             check_pinned_success(&pinned);
@@ -178,10 +182,10 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     // Keep the live and recorded statements' PRF inputs equal. Normalizing the
     // transport keys below must not change the input that the vault sealed into the file.
     let id = wire::unhex(&json!(wire::REQUEST_ID)).try_into().unwrap();
-    Arc::get_mut(&mut phone.rig.routes).unwrap().4 = Arc::new(PhoneRequests::new(
-        std::time::Instant::now,
-        move || Ok((id, fixed_input)),
-    ));
+    Arc::get_mut(&mut phone.rig.routes).unwrap().4 =
+        Arc::new(PhoneRequests::new(std::time::Instant::now, move || {
+            Ok((id, fixed_input))
+        }));
     let key_id = phone.install_key(RecoveryChange::Created, recovery);
     let (mut filing, mut filed, card) = file_sample_card(&phone, &key_id).await;
     assert_eq!(card.statement.prf_input_b64url, sc_b64(&fixed_input));
@@ -303,12 +307,16 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     }));
 
     capture_phone_refusals(&mut samples).await;
-    samples.compare_or_emit(|pinned| {
-        let mut pinned: Value = serde_json::from_slice(pinned).unwrap();
-        check_file(&pinned["result"]);
-        pinned["result"]["file_b64url"] = result["file_b64url"].clone();
-        assert_eq!(pinned, success);
-    });
+    samples.compare_or_emit(
+        &wire::fixtures(),
+        "CK_EMIT_RECOVERY_PASSKEY_PHONE_FIXTURES",
+        |pinned| {
+            let mut pinned: Value = serde_json::from_slice(pinned).unwrap();
+            check_file(&pinned["result"]);
+            pinned["result"]["file_b64url"] = result["file_b64url"].clone();
+            assert_eq!(pinned, success);
+        },
+    );
 }
 
 fn seal_params(credential: &[u8], ciphertext: &[u8], sealed_prf: &[u8]) -> Value {
@@ -473,7 +481,10 @@ async fn capture_phone_refusals(samples: &mut Samples) {
     );
     assert_eq!(phone.status(&card), Status::Failed("transport_invalid"));
 
-    phone.rig.bind_desktop().await;
+    // A paired route with its mapping gate off keeps the generic route refusal.
+    store
+        .set_secret_phone_mapping_audited(false, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+        .unwrap();
     let frame = phone.rig.request(SEAL, valid).await;
     assert_eq!(frame.header.ty, FrameType::Response);
     assert_eq!(

@@ -2521,6 +2521,7 @@ impl std::fmt::Debug for ReadRequest {
                 | policy_token::OP_INSTALLATION_REPOSITORIES
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
+                | secret_phone::OP_PASSKEY_SEAL_PHONE
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
                 | recovery_file_route::PASSWORD_FILE_CREATE
@@ -2573,7 +2574,7 @@ async fn dispatch_route_request(
 }
 
 enum SecretCarrier {
-    Desktop,
+    Desktop(operator_admission::OperatorBind),
     Phone,
     Missing,
     NotRequired,
@@ -2597,16 +2598,14 @@ fn secret_carrier(
                     | "manifest.approve"
                     | secret_phone::OP_APPROVE_ACTION
                     | secret_phone::OP_ACCESS_APPROVE
+                    | secret_phone::OP_PASSKEY_SEAL_PHONE
             )
     }) {
         return SecretCarrier::NotRequired;
     }
     let header = request.header;
-    if admin
-        .capture_operator_bind(header.channel, header.epoch)
-        .is_some()
-    {
-        SecretCarrier::Desktop
+    if let Some(bind) = admin.capture_operator_bind(header.channel, header.epoch) {
+        SecretCarrier::Desktop(bind)
     } else if matches!(caller, federation::RouteCaller::Phone(_))
         || admin.is_phone_bind(header.channel, header.epoch)
     {
@@ -2637,7 +2636,7 @@ async fn dispatch_request(
     let method = decoded.body.as_ref().ok();
     if let Some(request) = method {
         if let Some(op) = callosum_fleet::DesktopKeyOp::parse(&request.method) {
-            if !matches!(secret_carrier, SecretCarrier::Desktop) {
+            if !matches!(secret_carrier, SecretCarrier::Desktop(_)) {
                 return send_route_result(writer, header, uniform_not_found()).await;
             }
             return op
@@ -2664,7 +2663,7 @@ async fn dispatch_request(
         }
     }
     if let Some(request) = method.filter(|request| request.method == desktop_confirm::BATCH_OP) {
-        if !matches!(secret_carrier, SecretCarrier::Desktop)
+        if !matches!(secret_carrier, SecretCarrier::Desktop(_))
             || !matches!(caller, federation::RouteCaller::Principal(_))
         {
             return send_route_result(writer, header, uniform_not_found()).await;
@@ -2681,7 +2680,20 @@ async fn dispatch_request(
     if matches!(secret_carrier, SecretCarrier::Missing) {
         return send_operator_carrier_required(writer, header).await;
     }
-    let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop);
+    if let (SecretCarrier::Desktop(bind), Some(request)) = (
+        &secret_carrier,
+        method.filter(|request| request.method == secret_phone::OP_PASSKEY_SEAL_PHONE),
+    ) {
+        let answer = recovery_passkey_phone::seal_from_local_desktop(
+            Arc::clone(surface.store()),
+            routes,
+            bind.actor(),
+            &request.params,
+        )
+        .await;
+        return send_phone_answer(writer, header, answer).await;
+    }
+    let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop(_));
     if let Some(request) = method.filter(|r| r.method == broker_action::OP_REQUEST_ACTION) {
         return broker_action::serve(
             header,
@@ -8573,6 +8585,7 @@ mod tests {
                         | "manifest.approve"
                         | secret_phone::OP_APPROVE_ACTION
                         | secret_phone::OP_ACCESS_APPROVE
+                        | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
                         | secret_phone::DELETE_OP
                         | connect_describe::OP
@@ -8970,6 +8983,12 @@ mod tests {
     mod phone_passkey_route_tests {
         include!("../tests/fixtures/recovery-passkey-phone-v2/live.rs");
 
+        mod local_desktop {
+            use super::*;
+
+            include!("../tests/fixtures/recovery-passkey-phone-v3/live.rs");
+        }
+
         use super::*;
         use crate::{
             operator_op_tests::Rig,
@@ -9269,11 +9288,10 @@ mod tests {
             assert_eq!(observation(), before);
 
             phone.rig.bind_desktop().await;
-            let reply = phone.rig.request(SEAL, card.params).await;
-            assert_eq!(reply.header.ty, FrameType::Response);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&reply.body).unwrap(),
-                uniform_not_found()
+            refused(
+                phone.send(card.params, NOW).await,
+                "phone_not_registered",
+                "permanent",
             );
         }
 

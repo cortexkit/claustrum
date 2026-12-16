@@ -8208,7 +8208,8 @@ All three methods reject missing, mistyped or unknown fields with an
 SEC1 P-256 or canonical RSA-2048 SPKI public key, with the same key encoding and
 validation rules as [`fed-app:` registration](#secretphone_keys_register).
 Unlike that registration, proof here comes from `self_app`, not from a paired
-device row. The key is only for fleet records and cannot approve secrets.
+device row. The key is used for fleet records and this computer's passkey
+recovery seal (§ 19d); it does not authorize `secret.*` approvals.
 
 Register proves the SHA-256 fingerprint of the decoded key against
 `self_app.approval_key_fingerprint` from a fresh Connected Devices read, without
@@ -8911,10 +8912,11 @@ Pinned frame bodies: [recovery-status-desktop-v1](../crates/credentials-module/t
 
 ## 19d. Phone passkey recovery files (`recovery.passkey_seal_phone`)
 
-A single or home vault can ask a paired Alfonso phone to make the same passkey
-recovery file as § 19b. The vault files a card in Cingulate; the phone submits a
-signed, encrypted PRF output and receives the file bytes. The vault does not send
-recovery words or a plaintext PRF output in either direction.
+A single or home vault can file a card in Cingulate to make the same passkey
+recovery file as § 19b. A paired Alfonso phone, paired Alfonso Desktop, or the
+Alfonso Desktop on the vault's own computer can answer. The approver submits a
+signed, encrypted PRF output and receives the file bytes. The vault does not
+send recovery words or a plaintext PRF output in either direction.
 
 **Statement and filing.** The decoded statement is canonical JSON with sorted
 keys and no whitespace. The decoder requires every member, rejects unknown
@@ -8940,18 +8942,20 @@ The statement hash is SHA-256 of the decoded canonical JSON bytes, not of the
 base64url text. A `vault_recovery_passkey` decline in `consent.answers` settles
 only a pending request matching those statement bytes by SHA-256. An expired
 bodiless tombstone settles only a pending request with that elicitation id.
-An allow record does not seal a file; only the paired-device seal operation does that.
+An allow record does not seal a file; only the seal operation does that.
 
 **Envelope and request.** Send `recovery.passkey_seal_phone` as a route
 `Request` with `method` and `params`. The operation is `Mutate`, with no grant
-selector, and is only served on an admitted `fed-phone:<fingerprint>` or
-`fed-app:<fingerprint>` route.
+selector. The vault serves it on an admitted `fed-phone:<fingerprint>` or
+`fed-app:<fingerprint>` route, or on this computer's trusted local desktop
+route: an unscoped `Direct` bind stamped `operator_app: alfonso-desktop` by the
+daemon (§ 20), not by the caller.
 The five required params below are unpadded base64url; no others are accepted.
 
 | Param | Decoded bytes |
 |---|---|
 | `envelope_b64url` | 1–1,024; canonical JSON as below |
-| `signature_b64url` | 1–256 before verification; [paired approval signature](#secretphone_keys_register) over the canonical envelope bytes |
+| `signature_b64url` | 1–256 before verification; [approval signature](#secretphone_keys_register) over the canonical envelope bytes |
 | `credential_id_b64url` | 1–1,023; passkey credential id |
 | `kem_ciphertext_b64url` | Exactly 1,088; ML-KEM-768 ciphertext |
 | `sealed_prf_b64url` | Exactly 72; 24-byte nonce followed by 48-byte XChaCha20-Poly1305 output (ciphertext and tag) |
@@ -8963,13 +8967,13 @@ member is required and unknown members are refused:
 |---|---|
 | `v` | `ck-vault-recovery-passkey-envelope/v1` |
 | `decision` | `allow` |
-| `device_fingerprint` | The caller's fingerprint without the `fed-phone:` or `fed-app:` prefix |
+| `device_fingerprint` | Paired: the 32 lowercase hex characters of the route identity without the `fed-phone:` or `fed-app:` prefix. Local desktop: 64 lowercase hex characters, the SHA-256 of the registered public key's decoded SEC1 or DER bytes. |
 | `request_id` | 32 lowercase hex characters, from the statement |
 | `statement_sha256` | 64 lowercase hex characters |
 | `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
 | `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
 
-**Transport.** The phone derives a computer-bound input before invoking the
+**Transport.** The approver derives a computer-bound input before invoking the
 passkey. Pass the derived 32 bytes as WebAuthn PRF `eval.first`, never the raw
 statement input:
 
@@ -8981,7 +8985,7 @@ Use the statement's `computer` exactly as written (`fed-computer:` followed by
 32 lowercase hex characters) and the 32 decoded `prf_input_b64url` bytes. The
 vault writes the same derived input into the phone-sealed file's PRF-input
 header field; any opener still uses the header bytes directly as `eval.first`.
-Desktop sealing (§ 19b) still writes its raw random input.
+The separate desktop sealing operation (§ 19b) still writes its raw random input.
 
 Encapsulate to the statement's ML-KEM-768 public key. From the
 shared secret derive a 32-byte transport key with HKDF-SHA256. The salt is the
@@ -8995,15 +8999,28 @@ A compromised computer that shares the passkey through iCloud Keychain can
 still drive its own desktop app (§ 19b). The phone binding does not cover that
 case.
 
-**Admission, claim and replay.** In order, the vault requires a production
-peer build on phones, refuses bearer params (`handle`, `enrollment_token`), checks all
-param encodings and lengths, then looks up the current pairing. It refuses an
-unpaired caller before checking secret-home role, and checks that role before
-looking up the approval key for this fingerprint and pairing. An app's stored
-key must match the current Callosum proof. The vault then verifies
-the envelope and signature and compares the payload hash before looking up the
-request. An absent request returns `request_unknown` even if the envelope's
-time is out of window. A pending request requires the matching statement hash,
+**Admission, claim and replay.** For paired routes, the vault requires a
+production peer build on phones, refuses bearer params (`handle`,
+`enrollment_token`), checks all param encodings and lengths, then looks up the
+current pairing. It refuses an unpaired caller before checking secret-home role,
+and checks that role before looking up the approval key for this fingerprint
+and pairing. An app's stored key must match the current Callosum proof.
+
+For the local desktop, the vault checks the daemon stamp before decoding
+params, then checks the same exact params and the same Single or Home role.
+It uses [this computer's registered desktop key](#this-computers-desktop-fleet-key)
+from `fleet.desktop_key_register` (`fleet.desktop_key_status` to check and
+`fleet.desktop_key_remove` to remove). It does not look up a pairing or ask for
+another desktop confirmation. The key is either an uncompressed 65-byte P-256
+SEC1 point or 294-byte RSA-2048 SPKI DER. The envelope fingerprint uses the
+same full SHA-256 digest as the paired desktop's approval-key proof, not a
+paired route identity. Without a registered key the seal refuses with
+`phone_not_registered`, including after removal and on replay.
+
+On all routes the vault verifies the envelope and signature and compares the
+payload hash before looking up the request. An absent request returns
+`request_unknown` even if the envelope's time is out of window. A pending
+request requires the matching statement hash,
 an issue time within 120,000 ms of the vault's clock (inclusive), and
 `statement.issued_at_ms <= envelope.issued_at_ms < statement.expires_at_ms`.
 A refusal before claiming leaves a pending request usable.
@@ -9016,8 +9033,10 @@ claiming, the vault decapsulates and opens the PRF output, checks the confirmed
 recovery key again under the recovery change lock, and seals the existing § 19b
 file format. Success is `{"result":{"file_b64url":"…","file_name":"…","recovery_key_id":"…"}}`.
 It appends one `recovery_key_passkey_exported` audit row with actor
-`fed-phone:<device fingerprint>` or `fed-app:<device fingerprint>`. A resend creates neither another file nor
-another audit row. A refusal after claiming ends the request as `failed`.
+`fed-phone:<device fingerprint>`, `fed-app:<device fingerprint>`, or
+`operator_app:alfonso-desktop` on the local route. A resend creates neither
+another file nor another audit row. A refusal after claiming ends the request
+as `failed`.
 
 **Seal refusals.** Classified refusals are `Response` bodies wrapped in
 `result` with `error.{code,class}`; the role refusals may also name a
@@ -9025,15 +9044,16 @@ another audit row. A refusal after claiming ends the request as `failed`.
 
 | Code | Class | Cause |
 |---|---|---|
+| `operator_carrier_required` | classless route Error | Caller has neither a paired approver carrier nor the daemon's trusted local desktop stamp. |
 | `not_found` | `permanent` | Route is not admitted for this operation. |
 | `phone_not_attested` | `permanent` | Phone build is not production. |
 | `invalid_params` | classless transport Error | Bearer params, wrong members, bad base64url or a decoded length outside the table. |
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
-| `phone_not_registered` | `permanent` | Caller has no current pairing, or it has no approval key registered for that pairing. |
+| `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
 | `approval_key_unproven` | `permanent` | An app's stored approval key lacks matching Callosum proof. |
 | `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
-| `approval_invalid` | `permanent` | Invalid envelope or signature, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
+| `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
 | `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
 | `request_in_progress` | `transient` | This exact envelope and payload are already sealing. Resend the same bytes to retrieve the result. |
 | `transport_invalid` | `permanent` | Decapsulation or authenticated opening failed, or the plaintext was not exactly 32 bytes. |
@@ -9058,7 +9078,8 @@ gates and the secret-home role. One Callosum lookup must show the vault's own
 computer id and at least one currently paired phone or app with a registered
 approval key. An app's key must still match its Callosum proof. The first
 eligible row is enough to file one card; the request is not bound to that row
-and any eligible paired approver can answer it.
+and any eligible paired or trusted local desktop approver can answer it. A
+registered local desktop key does not replace the pairing requirement for filing.
 An absolute 10,000 ms deadline includes every read, lookup and filing. The
 recovery key and role refusals above also apply to request. It can also return
 `phone_unavailable` (gates, lookup or no eligible paired approver),
@@ -9088,7 +9109,9 @@ with a withdrawal still owed, its known elicitation id can stay queued for
 the id is still tracked.
 
 Pinned frame bodies and a seed-based ML-KEM transport example:
-[recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/).
+[recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/)
+for the paired route, with the local desktop request, success and refusals in
+[recovery-passkey-phone-v3](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v3/).
 
 ## 19e. Desktop recovery-key import (`recovery.key_import`)
 

@@ -2097,7 +2097,20 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
 
                 for op in crate::secret_phone::PHONE_OPS.into_iter().chain([secret_phone::HOME_OP]) {
                     let answer = call(op, json!({})).await;
-                    if !phone_carrier && matches!(op, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE | secret_phone::LIST_OP | secret_phone::DELETE_OP | secret_phone::HOME_OP | connect_describe::OP) {
+                    if !phone_carrier
+                        && matches!(
+                            op,
+                            "secret.approve"
+                                | "manifest.approve"
+                                | secret_phone::OP_APPROVE_ACTION
+                                | secret_phone::OP_ACCESS_APPROVE
+                                | secret_phone::OP_PASSKEY_SEAL_PHONE
+                                | secret_phone::LIST_OP
+                                | secret_phone::DELETE_OP
+                                | secret_phone::HOME_OP
+                                | connect_describe::OP
+                        )
+                    {
                         assert_operator_carrier_required(answer.0, &answer.1, op);
                     } else if op == crate::secret_phone::OP_APPROVE_ACTION {
                         // The synthetic phone carries no `peer_build: "production"` stamp.

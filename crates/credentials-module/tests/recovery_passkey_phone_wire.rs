@@ -1,6 +1,11 @@
 // Verify the recorded phone exchange, including the recovery file it produced.
 
-use std::{collections::BTreeMap, fmt::Write as _, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use aws_lc_rs::{hkdf, kem};
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD as B64};
@@ -41,6 +46,10 @@ pub(crate) fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v2")
 }
 
+pub(crate) fn local_desktop_fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v3")
+}
+
 pub(crate) fn desktop_vector() -> Value {
     serde_json::from_str(include_str!(
         "../../credentials-core/tests/vectors/recovery-passkey-v1/vectors.json"
@@ -50,6 +59,10 @@ pub(crate) fn desktop_vector() -> Value {
 
 pub(crate) fn signer() -> SigningKey {
     SigningKey::from_slice(&[7; 32]).unwrap()
+}
+
+pub(crate) fn local_desktop_signer() -> SigningKey {
+    SigningKey::from_slice(&[8; 32]).unwrap()
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -123,10 +136,8 @@ fn value(samples: &BTreeMap<String, Vec<u8>>, name: &str) -> Value {
     serde_json::from_slice(&samples[name]).unwrap()
 }
 
-#[test]
-fn recorded_phone_exchange_opens_as_one_chain() {
-    let dir = fixtures();
-    let samples: BTreeMap<String, Vec<u8>> = fs::read_dir(&dir)
+fn checked_samples(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let samples: BTreeMap<String, Vec<u8>> = fs::read_dir(dir)
         .unwrap()
         .map(Result::unwrap)
         .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
@@ -141,8 +152,49 @@ fn recorded_phone_exchange_opens_as_one_chain() {
         fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
         checksums(&samples)
     );
+    samples
+}
 
-    let vector = value(&samples, "transport-vector.json");
+#[test]
+fn recorded_phone_exchange_opens_as_one_chain() {
+    let samples = checked_samples(&fixtures());
+    let audit = value(&samples, "seal.audit.json");
+    let fingerprint = audit["actor"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("fed-phone:")
+        .unwrap();
+    assert_eq!(fingerprint.len(), 32);
+    check_exchange(&samples, &samples, &signer(), fingerprint);
+}
+
+#[test]
+fn recorded_local_desktop_exchange_opens_as_one_chain() {
+    let transport_samples = checked_samples(&fixtures());
+    let local_samples = checked_samples(&local_desktop_fixtures());
+    let signer = local_desktop_signer();
+    let public = signer.verifying_key().to_encoded_point(false);
+    let fingerprint = hex(&Sha256::digest(public.as_bytes()));
+    assert_eq!(
+        value(&local_samples, "seal.audit.json")["actor"],
+        "operator_app:alfonso-desktop"
+    );
+    for code in ["approval_invalid", "phone_not_registered"] {
+        assert_eq!(
+            value(&local_samples, &format!("seal.{code}.json")),
+            json!({"result":{"error":{"code":code,"class":"permanent"}}}),
+        );
+    }
+    check_exchange(&transport_samples, &local_samples, &signer, &fingerprint);
+}
+
+fn check_exchange(
+    samples: &BTreeMap<String, Vec<u8>>,
+    seal_samples: &BTreeMap<String, Vec<u8>>,
+    signer: &SigningKey,
+    fingerprint: &str,
+) {
+    let vector = value(samples, "transport-vector.json");
     let (seed, m) = (unhex(&vector["seed_hex"]), unhex(&vector["m_hex"]));
     assert!(seed == SEED && m == M, "vector entropy changed");
     let derived = kem_vector(&seed, &m);
@@ -162,7 +214,7 @@ fn recorded_phone_exchange_opens_as_one_chain() {
     );
 
     let raw_statement = &samples["statement.json"];
-    let card = value(&samples, "card.filing.json");
+    let card = value(samples, "card.filing.json");
     assert_eq!(
         card,
         json!({
@@ -171,7 +223,7 @@ fn recorded_phone_exchange_opens_as_one_chain() {
         })
     );
     assert_eq!(
-        value(&samples, "card.filed.json"),
+        value(samples, "card.filed.json"),
         json!({"elicitation_id": ELICITATION_ID})
     );
     let statement = Statement::decode(
@@ -196,14 +248,12 @@ fn recorded_phone_exchange_opens_as_one_chain() {
     let hash = statement_sha256(raw_statement);
     assert_eq!(vector["hkdf_salt_hex"], hex(&hash));
 
-    let seal = value(&samples, "seal.request.json");
+    let seal = value(seal_samples, "seal.request.json");
     assert_eq!(seal["method"], SEAL);
     let params = SealParams::parse(&seal["params"]).unwrap();
-    assert_eq!(params.envelope, samples["envelope.json"]);
-    let audit = value(&samples, "seal.audit.json");
-    let actor = audit["actor"].as_str().unwrap();
-    let fingerprint = actor.strip_prefix("fed-phone:").unwrap();
-    let approval_pub = signer().verifying_key().to_encoded_point(false);
+    assert_eq!(params.envelope, seal_samples["envelope.json"]);
+    let audit = value(seal_samples, "seal.audit.json");
+    let approval_pub = signer.verifying_key().to_encoded_point(false);
     let envelope =
         Envelope::verify_for_replay(&params, approval_pub.as_bytes(), fingerprint).unwrap();
     assert_eq!(envelope.request_id, statement.request_id);
@@ -259,7 +309,7 @@ fn recorded_phone_exchange_opens_as_one_chain() {
         "recorded ciphertext opened to a different PRF output"
     );
 
-    let success = value(&samples, "seal.success.json");
+    let success = value(seal_samples, "seal.success.json");
     let file = PasskeyFile::from_bytes(b64(&success["result"]["file_b64url"])).unwrap();
     assert_eq!(file.credential_id(), credential);
     assert_eq!(file.prf_input().as_slice(), evaluated_prf_input.as_slice());

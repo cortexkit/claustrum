@@ -2,6 +2,8 @@
 
 use super::*;
 
+#[path = "store_sync_abandon.rs"]
+mod abandon;
 #[path = "store_sync_apply.rs"]
 mod apply;
 #[path = "store_sync_live.rs"]
@@ -9,7 +11,10 @@ pub(super) mod live;
 #[path = "store_sync_rotation.rs"]
 mod rotation;
 
-pub use apply::{SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection};
+pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer};
+pub use apply::{
+    SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
+};
 pub use live::{SyncCandidate, SyncConflict};
 pub(super) use rotation::rotate_sync_values_tx;
 
@@ -214,6 +219,7 @@ pub(super) mod tests {
                 "pairing_id",
                 "box",
                 "verified_target",
+                // Highest generation reserved or written. Delivery advances only after hub success.
                 "written_generation",
                 "delivered_generation",
                 "read_generation",

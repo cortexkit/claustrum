@@ -9,6 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,7 +178,7 @@ fn open_owned_value(
     name: &ItemName,
     version: u64,
     blob: &[u8],
-) -> Option<SyncValue> {
+) -> Option<(Zeroizing<Vec<u8>>, SyncValue)> {
     let sync_name = name.as_name();
     let (domain, name_id) = sync_name.parts();
     let binding = RecordBinding {
@@ -186,7 +187,8 @@ fn open_owned_value(
     };
     let plaintext = envelope::open(key, blob, &binding).ok()?;
     let value = serde_json::from_slice(&plaintext).ok()?;
-    decode_value(name, &value)
+    let decoded = decode_value(name, &value)?;
+    Some((plaintext, decoded))
 }
 
 /// Safe metadata for an existing authorized inventory row; never an item value.
@@ -225,13 +227,10 @@ struct Live<'a> {
     unavailable: BTreeSet<String>,
 }
 
-fn read_live<'a>(
+pub(super) fn live_suppression(
     conn: &Connection,
-    key: &MasterKey,
-    own_box: &'a str,
-    retained: &'a [Retained],
-) -> rusqlite::Result<Live<'a>> {
-    let mut live = Live::default();
+    retained: &[Retained],
+) -> rusqlite::Result<impl Fn(&str, u64) -> bool> {
     let mut stmt =
         conn.prepare("SELECT item_id, MAX(version) FROM sync_deletion_memory GROUP BY item_id")?;
     let deleted = stmt
@@ -251,12 +250,40 @@ fn read_live<'a>(
                 .map(|(id, version)| (id.to_owned(), version)),
         );
     }
-    let suppressed = |id: &String, version| {
-        deleted.get(id).is_some_and(|v| *v >= version) || notes.contains(&(id.clone(), version))
-    };
+    Ok(move |id: &str, version| {
+        deleted.get(id).is_some_and(|v| *v >= version) || notes.contains(&(id.to_owned(), version))
+    })
+}
+
+pub(super) struct LiveOwnedItem {
+    pub(super) id: String,
+    pub(super) name: ItemName,
+    pub(super) version: u64,
+    pub(super) created_at_ms: i64,
+    pub(super) recovery_id: Option<String>,
+    blob: Vec<u8>,
+    corrupt: bool,
+}
+
+impl LiveOwnedItem {
+    pub(super) fn open(&self, key: &MasterKey) -> Option<(Zeroizing<Vec<u8>>, SyncValue)> {
+        if self.corrupt {
+            return None;
+        }
+        open_owned_value(key, &self.id, &self.name, self.version, &self.blob)
+    }
+}
+
+pub(super) fn live_owned_items(
+    conn: &Connection,
+    suppressed: &impl Fn(&str, u64) -> bool,
+) -> rusqlite::Result<Vec<LiveOwnedItem>> {
     let mut stmt = conn.prepare(
-        "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt FROM sync_owned_items",
+        "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt, recovery_id
+         FROM sync_owned_items o
+         WHERE NOT EXISTS (SELECT 1 FROM sync_retired_items r WHERE r.item_id = o.item_id)",
     )?;
+    let mut items = Vec::new();
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
@@ -265,26 +292,42 @@ fn read_live<'a>(
             continue;
         }
         let domain: String = row.get(1)?;
-        let name = ItemName {
-            domain: Domain::from_db(&domain)?,
-            id: row.get(2)?,
-        };
-        let blob: Vec<u8> = row.get(5)?;
-        let corrupt: bool = row.get(6)?;
-        let value = (!corrupt)
-            .then(|| open_owned_value(key, &id, &name, version, &blob))
-            .flatten();
-        if let Some(value) = value {
-            live.by_name.entry(name).or_default().push(Candidate {
-                id,
+        items.push(LiveOwnedItem {
+            id,
+            name: ItemName {
+                domain: Domain::from_db(&domain)?,
+                id: row.get(2)?,
+            },
+            version,
+            created_at_ms: row.get(4)?,
+            blob: row.get(5)?,
+            corrupt: row.get(6)?,
+            recovery_id: row.get(7)?,
+        });
+    }
+    Ok(items)
+}
+
+fn read_live<'a>(
+    conn: &Connection,
+    key: &MasterKey,
+    own_box: &'a str,
+    retained: &'a [Retained],
+) -> rusqlite::Result<Live<'a>> {
+    let mut live = Live::default();
+    let suppressed = live_suppression(conn, retained)?;
+    for item in live_owned_items(conn, &suppressed)? {
+        if let Some((_, value)) = item.open(key) {
+            live.by_name.entry(item.name).or_default().push(Candidate {
+                id: item.id,
                 owner: own_box,
-                version,
-                created_at_ms: row.get(4)?,
+                version: item.version,
+                created_at_ms: item.created_at_ms,
                 stream: None,
                 value,
             });
         } else {
-            live.unavailable.insert(id);
+            live.unavailable.insert(item.id);
         }
     }
     for peer in retained {
@@ -671,6 +714,40 @@ struct ApplyRow<'a> {
 }
 
 impl EncryptedStore {
+    pub(super) fn sync_remove_abandoned_backing_tx(
+        &self,
+        tx: &Transaction<'_>,
+        item: &LiveOwnedItem,
+        own_box: &str,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let name = item.name.as_name();
+        let (domain, id) = name.parts();
+        let backs_row = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_name_backing WHERE domain = ?1 AND name = ?2 AND item_id = ?3)",
+            params![domain, id, item.id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !backs_row {
+            return Ok(false);
+        }
+        let current = sync_local::row_value(tx, &self.key, name)?;
+        if matches!(current, sync_local::RowValue::Ineligible) {
+            return Ok(false);
+        }
+        self.sync_materialize_name_tx(
+            tx,
+            &item.name,
+            None,
+            &current,
+            ApplyRow {
+                can_remove: true,
+                writer_box: own_box,
+                now,
+            },
+        )
+    }
+
     fn sync_materialize_name_tx(
         &self,
         tx: &Transaction<'_>,

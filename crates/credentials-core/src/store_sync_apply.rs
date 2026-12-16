@@ -111,14 +111,14 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ItemVersion {
     item_id: String,
     version: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Regression {
     item_id: String,
@@ -126,7 +126,7 @@ struct Regression {
     kind: RegressionKind,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum RegressionKind {
     Held,
@@ -188,11 +188,11 @@ impl Plaintext {
 pub(super) struct Retained {
     pub(super) fingerprint: String,
     pub(super) pairing_id: String,
-    floor: u64,
+    pub(super) floor: u64,
     pub(super) list: Option<List>,
 }
 
-fn generation(text: &str) -> Option<u64> {
+pub(super) fn generation(text: &str) -> Option<u64> {
     let n: u64 = text.parse().ok()?;
     (n.to_string() == text).then_some(n)
 }
@@ -292,7 +292,7 @@ fn validate_feedback(conn: &Connection, feedback: &SyncFeedback) -> rusqlite::Re
 }
 
 fn validate_list(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     ctx: &SyncReadContext<'_>,
     list: &List,
     prior: Option<&List>,
@@ -393,6 +393,39 @@ fn validate_list(
     }
     regressions.sort_by(|a, b| a.item_id.cmp(&b.item_id));
     Ok(Ok(regressions))
+}
+
+/// Only restore facts from a verified peer list; no item values or replace notes.
+pub struct SyncRestoreFeedback {
+    pub(super) fingerprint: String,
+    pub(super) pairing_id: String,
+    pub(super) writer_box: String,
+    pub(super) own_box: String,
+    pub(super) generation: u64,
+    floor: u64,
+    held: Vec<ItemVersion>,
+    deleted: Vec<ItemVersion>,
+    regressed: Vec<Regression>,
+}
+
+impl SyncRestoreFeedback {
+    pub fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    pub fn held(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.held.iter().map(|x| (x.item_id.as_str(), x.version))
+    }
+
+    pub fn deleted(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.deleted.iter().map(|x| (x.item_id.as_str(), x.version))
+    }
+
+    pub fn regressed(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.regressed
+            .iter()
+            .map(|x| (x.item_id.as_str(), x.version))
+    }
 }
 
 fn record_peer(tx: &Transaction<'_>, ctx: &SyncReadContext<'_>) -> rusqlite::Result<()> {
@@ -518,6 +551,58 @@ pub(super) type HandOverHook<'a> =
     dyn FnMut(&Transaction<'_>, &str, Option<&Retained>) -> rusqlite::Result<()> + 'a;
 
 impl EncryptedStore {
+    /// Validate the latest entry for a current peer before using its restore facts.
+    /// The caller must verify the binding, pairing, keys and envelope as for receipt.
+    /// This does not apply the entry, advance its floor or acknowledge row holds.
+    pub fn sync_restore_feedback_from_verified_list(
+        &self,
+        ctx: &SyncReadContext<'_>,
+        plaintext: &[u8],
+    ) -> Result<Option<SyncRestoreFeedback>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let Some(Plaintext::List(list)) = Plaintext::decode(plaintext) else {
+                return Ok(None);
+            };
+            if ctx.generation == 0 {
+                return Ok(None);
+            }
+            let retained = load_retained(conn, &self.key)?;
+            let prior = retained
+                .iter()
+                .find(|peer| peer.fingerprint == ctx.fingerprint);
+            let prior_list = prior.and_then(|peer| peer.list.as_ref());
+            if prior.is_some_and(|p| p.pairing_id == ctx.pairing_id && ctx.generation < p.floor)
+                || !matches!(validate_list(conn, ctx, &list, prior_list)?, Ok(r) if r.is_empty())
+            {
+                return Ok(None);
+            }
+            let facts = if prior
+                .is_some_and(|p| p.pairing_id == ctx.pairing_id && ctx.generation == p.floor)
+            {
+                // A replay cannot replace the feedback that was already applied at this generation.
+                let Some(prior) = prior_list else {
+                    return Ok(None);
+                };
+                &prior.for_you
+            } else {
+                &list.for_you
+            };
+            let floor = generation(&facts.floor)
+                .ok_or_else(|| rusqlite_err("invalid sync feedback floor"))?;
+            Ok(Some(SyncRestoreFeedback {
+                fingerprint: ctx.fingerprint.to_owned(),
+                pairing_id: ctx.pairing_id.to_owned(),
+                writer_box: ctx.writer_box.to_owned(),
+                own_box: ctx.own_box.to_owned(),
+                generation: ctx.generation,
+                floor,
+                held: facts.held.clone(),
+                deleted: facts.deleted.clone(),
+                regressed: facts.regressed.clone(),
+            }))
+        })?)
+    }
+
     /// Apply a verified envelope's plaintext. All serving effects commit with
     /// the retained list and its floor. Refusals only update diagnostics and
     /// regression feedback. A writer's new abandonment id signals that the
@@ -638,6 +723,7 @@ impl EncryptedStore {
              VALUES (?1, ?2, ?3, ?4)",
             params![ctx.fingerprint, ctx.pairing_id, list.generation, blob],
         )?;
+        super::abandon::release_sync_holds_tx(tx, ctx, &list.for_you.floor)?;
         if let Some(index) = prior_index {
             retained.remove(index);
         }

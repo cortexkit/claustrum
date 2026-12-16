@@ -68,7 +68,8 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncReadContext, SyncRejection,
+    SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
+    SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;

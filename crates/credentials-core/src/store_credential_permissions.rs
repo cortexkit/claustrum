@@ -169,6 +169,11 @@ impl EncryptedStore {
                     categories,
                     provider_ids: metadata::split_provider_ids(row.get(9)?),
                     kind,
+                    auth_method: (state != RecordState::Corrupt)
+                        .then(|| {
+                            crate::list_auth_method(record.kind, record.refresh_adapter.as_deref())
+                        })
+                        .flatten(),
                     resource,
                     scopes: (state != RecordState::Corrupt)
                         .then(|| crate::own_client::granted_scopes(&record))
@@ -206,6 +211,7 @@ impl EncryptedStore {
             remote,
             providers,
             gateways,
+            charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
             computer,
         })
     }

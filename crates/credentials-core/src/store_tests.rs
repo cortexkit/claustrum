@@ -5950,6 +5950,7 @@ fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation(
             AdminOpBody::SetChargeBasis {
                 v: ADMIN_OP_SCHEMA_V2,
                 credential_id: id.into(),
+                incarnation: None,
                 charge_basis: Some(ChargeBasis::MeteredApi),
             },
             "fixture",

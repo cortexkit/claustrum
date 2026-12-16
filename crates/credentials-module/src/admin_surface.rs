@@ -1289,12 +1289,13 @@ impl AdminSurface {
             op.validate_before_approval()?;
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
+                incarnation,
                 charge_basis:
                     Some(credentials_core::charge_basis::ChargeBasis::SubscriptionIncluded),
                 ..
             } = &op
             {
-                store.validate_charge_basis_target(credential_id)?;
+                store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
             }
             let pins = advisory_flow_pins(&store, &op)?;
             let plan = advisory_plan(
@@ -4275,6 +4276,7 @@ mod tests {
             "credential_prefix":"apikey:", "operation":"read", "principal_kind":"reserved", "selector_kind":"exact", "selector":"id",
             "request_id":"request", "final_name":"name", "name":"name", "display_name":"label",
             "force":false, "artifact_sha256":"00", "approver":"operator", "enabled":true, "charge_basis":null,
+            "incarnation":"00000000000000000000000000000001",
             "kind":"agent_api_key", "material_b64url":"", "grant_id":"grant", "home":"self", "member":"member",
             "self_member":"member", "to":"member", "from":"member", "transfer_id":"id", "replace":false
         });

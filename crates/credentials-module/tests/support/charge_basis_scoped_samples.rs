@@ -43,6 +43,7 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
     admin_ops::apply(&rig.store, admin_ops::AdminOpBody::SetChargeBasis {
         v: admin_ops::ADMIN_OP_SCHEMA_V2,
         credential_id: override_id.into(),
+        incarnation: None,
         charge_basis: Some(ChargeBasis::MeteredApi),
     }, "fixture", ApprovalContext::Exempt).unwrap();
 
@@ -121,6 +122,7 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
     admin_ops::apply(&rig.store, admin_ops::AdminOpBody::SetChargeBasis {
         v: admin_ops::ADMIN_OP_SCHEMA_V2,
         credential_id: override_id.into(),
+        incarnation: None,
         charge_basis: None,
     }, "fixture", ApprovalContext::Exempt).unwrap();
     let mut cleared_notice = rig.notice(1, 1, 4).await;
@@ -137,4 +139,5 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
     let mut bytes = serde_json::to_vec_pretty(&cases).unwrap();
     bytes.push(b'\n');
     charge_basis_fixture::pin_charge_basis_sample("scoped.json", &bytes);
+    charge_basis_fixture::pin_charge_basis_v1_1_sample("scoped.json", &bytes);
 }

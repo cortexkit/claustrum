@@ -1,5 +1,5 @@
 use super::*;
-use crate::charge_basis::{CatalogCopy, ChargeBasis};
+use crate::charge_basis::{CatalogCopy, ChargeBasis, ResolvedChargeBasis};
 
 #[derive(Default)]
 pub struct ChargeBasisInventory {
@@ -13,6 +13,25 @@ impl ChargeBasisInventory {
             .get(id)
             .filter(|(stored, _)| stored == incarnation)
             .map(|(_, basis)| *basis)
+    }
+
+    pub fn resolve_row(
+        &self,
+        id: &str,
+        incarnation: &str,
+        provider_id: Option<&str>,
+        tier: Option<&str>,
+        method: Option<crate::ListAuthMethod>,
+        now_ms: u64,
+    ) -> Option<ResolvedChargeBasis> {
+        crate::charge_basis::resolve(
+            self.override_for(id, incarnation),
+            self.catalog.as_ref().map(|copy| &copy.timelines),
+            provider_id,
+            tier,
+            method,
+            now_ms,
+        )
     }
 }
 
@@ -70,18 +89,31 @@ fn charge_basis_target(
     conn: &rusqlite::Connection,
     key: &MasterKey,
     id: &str,
+    expected: Option<&str>,
 ) -> rusqlite::Result<Result<String, StoreOpError>> {
     let local = conn.query_row(
         "SELECT incarnation, record_version, envelope FROM credentials WHERE credential_id = ?1",
         [id], |row| Ok((row.get::<_, String>(0)?, get_sql_uint(row, 1)?, row.get::<_, Vec<u8>>(2)?)),
     ).optional()?;
     let Some((incarnation, version, sealed)) = local else {
-        return Ok(Err(if metadata_tables_for(conn, id)?.is_some() {
+        let remote = matches!(metadata_tables_for(conn, id)?, Some(MetadataTables::Remote))
+            && match expected {
+                None => true,
+                Some(expected) => conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM remote_records WHERE credential_id = ?1 AND incarnation = ?2)",
+                    [id, expected],
+                    |row| row.get::<_, bool>(0),
+                )?,
+            };
+        return Ok(Err(if remote {
             StoreOpError::ChargeBasisOverrideNotAllowed
         } else {
             StoreOpError::NotFound
         }));
     };
+    if expected.is_some_and(|expected| expected != incarnation) {
+        return Ok(Err(StoreOpError::NotFound));
+    }
     if gateway::has_settings(conn, id)? {
         return Ok(Ok(incarnation));
     }
@@ -104,9 +136,13 @@ fn charge_basis_target(
 }
 
 impl EncryptedStore {
-    pub fn validate_charge_basis_target(&self, id: &str) -> Result<(), StoreOpError> {
+    pub fn validate_charge_basis_target(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(), StoreOpError> {
         self.store
-            .with_read(|conn| charge_basis_target(conn, &self.key, id))?
+            .with_read(|conn| charge_basis_target(conn, &self.key, id, expected))?
             .map(|_| ())
     }
     pub fn confirm_catalog_copy(&self, rates_version: u64, now_ms: u64) {
@@ -182,12 +218,14 @@ impl EncryptedStore {
     pub(crate) fn set_charge_basis_approved(
         &self,
         id: &str,
+        expected: Option<&str>,
         basis: Option<ChargeBasis>,
         ctx: AuditCtx<'_>,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
-            let incarnation = match charge_basis_target(tx, &self.key, id)? {
+            // A key can be replaced while the person is answering the prompt.
+            let incarnation = match charge_basis_target(tx, &self.key, id, expected)? {
                 Ok(incarnation) => incarnation,
                 Err(error) => return Ok(Err(error)),
             };

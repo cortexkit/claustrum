@@ -525,6 +525,12 @@ pub enum AdminOpBody {
     SetChargeBasis {
         v: u32,
         credential_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_string"
+        )]
+        incarnation: Option<String>,
         #[serde(deserialize_with = "Option::deserialize")]
         charge_basis: Option<ChargeBasis>,
     },
@@ -1159,11 +1165,13 @@ impl std::fmt::Debug for AdminOpBody {
             AdminOpBody::SetChargeBasis {
                 v,
                 credential_id,
+                incarnation,
                 charge_basis,
             } => f
                 .debug_struct("SetChargeBasis")
                 .field("v", v)
                 .field("credential_id", credential_id)
+                .field("incarnation", incarnation)
                 .field("charge_basis", charge_basis)
                 .finish(),
             AdminOpBody::ClearCondition { v, credential_id } => f
@@ -2892,11 +2900,13 @@ fn apply_inner(
         }
         AdminOpBody::SetChargeBasis {
             credential_id,
+            incarnation,
             charge_basis,
             ..
         } => {
             store.set_charge_basis_approved(
                 &credential_id,
+                incarnation.as_deref(),
                 charge_basis,
                 AuditCtx::route_admin(AuditOp::SetChargeBasis, actor),
                 approval,
@@ -4445,6 +4455,7 @@ mod admin_schema_v2_tests {
                 AdminOpBody::SetChargeBasis {
                     v: v2,
                     credential_id: "id".into(),
+                    incarnation: Some("incarnation".into()),
                     charge_basis: Some(ChargeBasis::MeteredApi),
                 },
                 v2,

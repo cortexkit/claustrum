@@ -1109,7 +1109,7 @@ async fn github_app_install_pending_is_absent_to_consumers_until_publish() {
     let absent_status = serde_json::to_value(rig.read.status(9, &caller, &status).await).unwrap();
     let absent_get = serde_json::to_value(rig.read.get_scoped(&caller, &get).await).unwrap();
     assert_eq!(absent_get["error"]["code"], "not_found");
-    let absent_connectors = crate::connectors::list(&rig.store).unwrap();
+    let absent_connectors = crate::connectors::list(&rig.store, 0).unwrap().0;
 
     assert_result(
         rig.call(&create_body(CODE, AGENT, None)).await,
@@ -1132,7 +1132,7 @@ async fn github_app_install_pending_is_absent_to_consumers_until_publish() {
         absent_get
     );
     assert_eq!(
-        crate::connectors::list(&rig.store).unwrap(),
+        crate::connectors::list(&rig.store, 0).unwrap().0,
         absent_connectors
     );
     assert!(matches!(

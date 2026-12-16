@@ -6,8 +6,9 @@ use credentials_core::{
     catalog::{connector_metadata, CatalogKeyKind, PROVIDER_CATALOG},
     fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
-    record::RecordIdentity,
+    record::{RecordIdentity, RecordState},
     store::{Condition, EncryptedStore},
+    ListAuthMethod,
 };
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame, FrameType};
@@ -83,12 +84,14 @@ pub(crate) async fn serve(
         )
         .await;
     }
-    let store = Arc::clone(surface.store());
-    let reply = tokio::task::spawn_blocking(move || list(&store))
-        .await
-        .unwrap_or(Err(ReadError::StoreError));
+    let surface = Arc::clone(surface);
+    let reply = tokio::task::spawn_blocking(move || {
+        list(surface.store(), surface.watches.charge_basis_now())
+    })
+    .await
+    .unwrap_or(Err(ReadError::StoreError));
     let body = match reply {
-        Ok(reply) => reply,
+        Ok((reply, _)) => reply,
         Err(code) => json!({"error":{"code":code,"class":code.class()}}),
     };
     crate::send_route_result(writer, header, crate::wrap_result(body)).await
@@ -326,7 +329,7 @@ fn attach_condition(row: &mut Value, condition: Option<Condition>) {
     }
 }
 
-pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
+pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option<u64>), ReadError> {
     let inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;
@@ -336,23 +339,20 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                            provider_ids: &[String],
                            local: bool| {
         // Login adapters supply receiving hosts, not the Fusiform provider id.
-        let provider = (row["kind"] != "token_key").then(|| {
-            project_inventory_provider(
-                id,
-                incarnation,
-                None,
-                &inventory.providers,
-                &inventory.gateways,
-            )
-        });
-        let fusiform_id = provider
-            .as_ref()
-            .and_then(InventoryProviderProjection::fusiform_provider_id);
-        if let Some(id) = fusiform_id {
+        let provider = project_inventory_provider(
+            id,
+            incarnation,
+            None,
+            &inventory.providers,
+            &inventory.gateways,
+        );
+        let fusiform_id = provider.fusiform_provider_id();
+        let display_provider = (row["kind"] != "token_key").then_some(&provider);
+        if let (Some(_), Some(id)) = (display_provider, fusiform_id) {
             row["fusiform_provider_id"] = json!(id);
         }
         if let Some(tier) = row["plan"]["tier"].as_str() {
-            let name = match provider.as_ref() {
+            let name = match display_provider {
                 Some(InventoryProviderProjection::Provider { catalog, .. })
                     if catalog.catalogued =>
                 {
@@ -364,7 +364,9 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                 row["plan"]["name"] = json!(name);
             }
         }
-        if let (true, Some(InventoryProviderProjection::Gateway(gateway))) = (local, provider) {
+        if let (true, Some(InventoryProviderProjection::Gateway(gateway))) =
+            (local, display_provider)
+        {
             // The gateway validator matches this service to the stored provider id.
             if let Some((vendor, name)) = id.split(':').nth(1).and_then(|s| s.split_once("-gw-")) {
                 let settings = &gateway.settings;
@@ -377,8 +379,10 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
                 });
             }
         }
+        fusiform_id
     };
     let mut rows = Vec::new();
+    let mut next_expiry = None;
     for entry in inventory.local {
         let record = entry.record;
         let mut value = row(
@@ -408,13 +412,34 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
             record.plan_tier,
             record.detected_plan.as_ref(),
         );
-        attach_provider(
+        let fusiform_id = attach_provider(
             &mut value,
             &record.id,
             &record.incarnation,
             &record.provider_ids,
             true,
         );
+        let gateway = inventory.gateways.get(&record.id);
+        if gateway.is_none_or(|gateway| gateway.incarnation == record.incarnation) {
+            let method = gateway
+                .map(|_| ListAuthMethod::Gateway)
+                .or(record.auth_method);
+            let plan_tier = (record.state != RecordState::Corrupt)
+                .then(|| value["plan"]["tier"].as_str())
+                .flatten();
+            if let Some(basis) = inventory.charge_basis.resolve_row(
+                &record.id,
+                &record.incarnation,
+                fusiform_id,
+                plan_tier,
+                method,
+                now_ms,
+            ) {
+                value["charge_basis"] = json!(basis.basis);
+                value["charge_basis_source"] = json!(basis.source);
+                next_expiry = next_expiry.into_iter().chain(basis.until_ms).min();
+            }
+        }
         if let Some(ends_at_ms) = record
             .token_ends_at_ms
             .filter(|_| record.kind != "token_key")
@@ -478,7 +503,7 @@ pub(crate) fn list(store: &EncryptedStore) -> Result<Value, ReadError> {
     if let Some(computer) = inventory.computer {
         reply["computer"] = json!(computer);
     }
-    Ok(reply)
+    Ok((reply, next_expiry))
 }
 
 #[cfg(test)]

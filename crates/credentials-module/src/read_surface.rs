@@ -2594,15 +2594,9 @@ fn project_scoped_inventory(
         {
             continue;
         }
-        let basis = credentials_core::charge_basis::resolve(
-            snapshot
-                .charge_basis
-                .override_for(&row.id, &row.incarnation),
-            snapshot
-                .charge_basis
-                .catalog
-                .as_ref()
-                .map(|copy| &copy.timelines),
+        let basis = snapshot.charge_basis.resolve_row(
+            &row.id,
+            &row.incarnation,
             row.fusiform_provider_id.as_deref(),
             row.plan_tier.as_deref(),
             row.auth_method
@@ -2631,8 +2625,8 @@ pub(crate) enum InventoryProviderProjection<'a> {
     },
 }
 
-impl InventoryProviderProjection<'_> {
-    pub(crate) fn fusiform_provider_id(&self) -> Option<&str> {
+impl<'a> InventoryProviderProjection<'a> {
+    pub(crate) fn fusiform_provider_id(&self) -> Option<&'a str> {
         match self {
             Self::Gateway(_) => None,
             Self::Provider {

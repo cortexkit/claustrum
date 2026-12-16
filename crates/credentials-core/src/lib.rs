@@ -134,6 +134,7 @@ pub struct ConnectorRecordMetadata {
     pub categories: Vec<String>,
     pub provider_ids: Vec<String>,
     pub kind: &'static str,
+    pub auth_method: Option<ListAuthMethod>,
     pub resource: Option<String>,
     pub scopes: Option<Vec<String>>,
     pub identity: record::RecordIdentity,
@@ -154,6 +155,7 @@ pub struct ConnectorInventory {
     pub remote: Vec<ConnectorRow<federation::RemoteInventoryRow>>,
     pub providers: Vec<store::RegisteredProvider>,
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
+    pub charge_basis: store::ChargeBasisInventory,
     pub computer: Option<String>,
 }
 pub use refresh_adapters::anthropic::AnthropicAdapter;

@@ -110,6 +110,7 @@ pub(super) fn cmd_set_charge_basis(global: &GlobalArgs, args: &[String]) -> Resu
         AdminOpBody::SetChargeBasis {
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: id.clone(),
+            incarnation: None,
             charge_basis,
         },
     )?;

@@ -1609,13 +1609,19 @@ single-writer lease. Send `charge_basis` explicitly, including `null` to clear:
 
 ```json
 {"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","charge_basis":"metered_api"}
-{"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","charge_basis":null}
+{"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","incarnation":"<incarnation from connectors.list>","charge_basis":null}
 ```
+
+`incarnation` is an optional string. Desktop sends the incarnation of the
+`connectors.list` row it showed, so a deletion or replacement before the write
+cannot apply the override to a different key. With no incarnation (as in the
+CLI), the operation addresses the row by id alone.
 
 Success returns `{"charge_basis":<value or null>}`. Only `metered_api` and
 `subscription_included` may be set. A malformed body refuses at decode
-(`invalid_params` on `operator.op`). A missing id gives `not_found`; a row
-other than a saved API key or gateway gives `charge_basis_override_not_allowed`.
+(`invalid_params` on `operator.op`). A missing row or mismatched incarnation
+gives `not_found`; a row other than a saved API key or gateway gives
+`charge_basis_override_not_allowed`.
 Both domain refusals are permanent. On the signed carrier they are the
 `code/class` message of an `admin_refused` error. No refusal changes the override.
 
@@ -1627,6 +1633,9 @@ or re-creating the credential drops the old incarnation's override in the same
 transaction. Only actual changes write an HMAC audit row with op
 `set_charge_basis` and target `charge_basis:<credential-id>|<old>|<new>`; an
 absent old or new value is an empty field. Split from the last two delimiters.
+
+Handler-recorded examples are in
+`crates/credentials-module/tests/fixtures/charge-basis-v1.1/`.
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -5476,6 +5485,7 @@ and the vault's health counts.
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
+| `charge_basis?`, `charge_basis_source?` | Local rows only. The same [effective charge basis and source as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method): `metered_api` or `subscription_included` from `override`, `plan` or `method`. Both are omitted when unknown and on all copies. |
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
@@ -5519,9 +5529,10 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. Changes to `resource` or `token_ends_at_ms`, including
-appearance or omission, also change the version. Notices may be
-dropped under load. Process epochs are random and reset on restart.
+changes the version. Changes to `resource`, `token_ends_at_ms`, `charge_basis`
+or `charge_basis_source`, including appearance or omission, also change the version.
+A charge basis claim can expire and change the version without a vault write.
+Notices may be dropped under load. Process epochs are random and reset on restart.
 Drain finishes the held request with `StreamEnd`; route teardown/shutdown cancels
 publication as for `auth.watch_scoped`. Capacity/draining refusal is the same NF.
 Admission is rechecked before each watch snapshot; changing the phone setting Off
@@ -9518,7 +9529,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.logout` | 1 | `id` |
 | `admin.reactivate` | 1 | `id` |
 | `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
-| `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`) |
+| `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids` |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |

@@ -425,8 +425,8 @@ impl Subscription {
                     let snapshot = snapshot(snapshots, move || match inventory {
                         Inventory::Scoped { caller, params } => surface.watch_scoped_with_expiry(&caller, &params)
                             .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), None, expiry)),
-                        Inventory::Connectors(_) => crate::connectors::list(surface.store()).and_then(|reply| {
-                            reply["version"].as_str().map(|version| (json!({"version":version}), None, None)).ok_or(ReadError::StoreError)
+                        Inventory::Connectors(_) => crate::connectors::list(surface.store(), surface.watches.charge_basis_now()).and_then(|(reply, expiry)| {
+                            reply["version"].as_str().map(|version| (json!({"version":version}), None, expiry)).ok_or(ReadError::StoreError)
                         }),
                         Inventory::Manifest => {
                             let reply = crate::manifest::watch_snapshot(surface.store());
@@ -494,7 +494,7 @@ impl Subscription {
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
                 _ = wait_for_expiry(next_expiry_ms, || match self.inventory {
-                    Inventory::Scoped { .. } => self.surface.watches.charge_basis_now(),
+                    Inventory::Scoped { .. } | Inventory::Connectors(_) => self.surface.watches.charge_basis_now(),
                     _ => self.surface.watches.bot_grants_now(),
                 }) => {}
             }

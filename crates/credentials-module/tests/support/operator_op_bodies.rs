@@ -21,7 +21,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("set_plan", json!({"credential_id":id,"plan_tier":"pro"})),
         (
             "set_charge_basis",
-            json!({"credential_id":id,"charge_basis":"metered_api"}),
+            json!({"credential_id":id,"charge_basis":"metered_api","incarnation":"00000000000000000000000000000001"}),
         ),
         (
             "set_providers",

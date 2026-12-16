@@ -38,7 +38,7 @@ fn snapshot(rig: &Rig) -> (Option<(i64, String)>, u64, Value) {
     (
         rig.store.audit_tip().unwrap(),
         rig.store.grants_generation().unwrap(),
-        crate::connectors::list(&rig.store).unwrap(),
+        crate::connectors::list(&rig.store, 0).unwrap().0,
     )
 }
 

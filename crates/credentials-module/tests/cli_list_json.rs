@@ -395,6 +395,7 @@ fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
         [None, Some("method"), Some("override"), Some("plan")]
     );
     charge_basis_fixture::pin_charge_basis_sample("cli.json", &list);
+    charge_basis_fixture::pin_charge_basis_v1_1_sample("cli.json", &list);
 
     let stale: Value = serde_json::from_slice(&status(&["status", "--json"])).unwrap();
     assert_eq!(

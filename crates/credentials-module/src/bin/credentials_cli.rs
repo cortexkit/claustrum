@@ -1503,15 +1503,17 @@ fn help_verb(verb: &str) -> String {
              --since requires --tier; omitting it clears any previous start date."
         }
         "set-charge-basis" => {
-            "ck auth set-charge-basis --id <credential-id>\n\
-             \x20                        (--basis <value> | --clear)\n\
+            "ck auth set-charge-basis --id <credential-id> (--basis <value> | --clear)\n\
              \n\
-             \x20 --basis <value>  metered_api or subscription_included\n\
-             \x20 --clear          remove the override and use Model Catalog if known\n\
+             \x20 --id <credential-id>  API key or gateway whose charge basis is edited\n\
+             \x20 --basis <value>       metered_api or subscription_included\n\
+             \x20 --clear               remove the override and use Model Catalog if known\n\
              \n\
-             Only API keys and gateways can have an override. Plan-covered usage skips\n\
-             spend checks, so subscription_included requires confirmation at the\n\
-             Careful and Locked safety levels."
+             NOTES\n\
+             Choose exactly one of --basis and --clear. Only API keys and gateways can\n\
+             have an override. Plan-covered usage skips spend checks, so\n\
+             subscription_included requires confirmation at the Careful and Locked\n\
+             safety levels."
         }
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\

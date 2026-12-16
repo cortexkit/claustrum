@@ -840,14 +840,20 @@ impl EncryptedStore {
         let mut held = Vec::new();
         let mut notes_done = Vec::new();
         if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
-            held.extend(list.items.iter().map(|item| ItemVersion {
-                item_id: item.item_id.clone(),
-                version: item.version,
-            }));
-            held.sort_by(|a, b| a.item_id.cmp(&b.item_id));
             let mut remembered = conn.prepare(
                     "SELECT EXISTS(SELECT 1 FROM sync_deletion_memory WHERE item_id = ?1 AND version >= ?2)",
                 )?;
+            for item in &list.items {
+                if !remembered.query_row(params![item.item_id, sql_i64(item.version)?], |r| {
+                    r.get::<_, bool>(0)
+                })? {
+                    held.push(ItemVersion {
+                        item_id: item.item_id.clone(),
+                        version: item.version,
+                    });
+                }
+            }
+            held.sort_by(|a, b| a.item_id.cmp(&b.item_id));
             for note in &list.notes {
                 if remembered.query_row(params![note.item_id, sql_i64(note.version)?], |r| {
                     r.get::<_, bool>(0)
@@ -989,6 +995,46 @@ mod tests {
             .remove_audited(id, AuditCtx::vault(AuditOp::Remove))
             .unwrap();
         json!({"item_id":item_id,"version":1,"owner":owner})
+    }
+
+    #[test]
+    fn sync_feedback_holds_only_versions_above_local_deletion_memory() {
+        let (_root, store) = rig("sync-feedback-deleted", 67);
+        let old_version = json!([{"item_id": X, "version": 1}]);
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                1,
+                &list(1, &[credential(X, A, ID, 1, b"before")], &[])
+            ),
+            SyncApplyOutcome::Applied,
+        );
+        assert_eq!(feedback(&store, A)["held"], old_version);
+
+        store
+            .remove_audited(ID, AuditCtx::vault(AuditOp::Remove))
+            .unwrap();
+        let after_delete = feedback(&store, A);
+        assert_eq!(after_delete["floor"], "1");
+        assert_eq!(after_delete["deleted"], old_version);
+        assert_eq!(after_delete["held"], json!([]));
+
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                2,
+                &list(2, &[credential(X, A, ID, 2, b"newer")], &[])
+            ),
+            SyncApplyOutcome::Applied,
+        );
+        let after_republish = feedback(&store, A);
+        assert_eq!(after_republish["deleted"], old_version);
+        assert_eq!(
+            after_republish["held"],
+            json!([{"item_id": X, "version": 2}])
+        );
     }
 
     fn receive_with_acks(

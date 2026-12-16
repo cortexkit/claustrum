@@ -841,10 +841,13 @@ async fn sync_note_free_list_overtakes_the_owners_omission() {
     a.view(&[b.peer(), unmapped]).await;
     wait_for_stores(&[a], || !a.mapped(c)).await;
     let old_a_to_c = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
+    let before = rig.hub.sync_revision(&b.box_id, &c.box_id).unwrap();
     let old_row = c.row_version(KEY);
+    // Keep B from seeing A's omission until the test has observed C's acknowledgement.
+    let mut omission = rig.hub.hold_sync_write(&a.box_id, &b.box_id);
     b.edit(KEY, "after-note");
+    let replacement = b.backing(KEY).unwrap();
     values(&[c], KEY, Some("after-note")).await;
-    wait_for_stores(&[b], || b.remembered(&original, 1, "omission")).await;
     let ack = json!({"item_id":original,"version":1,"owner":a.box_id});
     wait_for_signal(
         rig.hub
@@ -856,24 +859,22 @@ async fn sync_note_free_list_overtakes_the_owners_omission() {
             }),
     )
     .await;
-    // Model the sender's note pruning after C acknowledges and B sees the omission.
-    // The test checks the reader's deletion memory, not the sender's pruning policy.
-    let before = rig.hub.sync_revision(&b.box_id, &c.box_id).unwrap();
-    b.sql
-        .execute(
-            "DELETE FROM sync_replace_notes WHERE item_id=?1 AND version=1",
-            [&original],
-        )
-        .unwrap();
-    b.create("fixture-note-pruned", "unrelated");
+    wait_for_signal(omission.wait_parked()).await;
+    wait_for_signal(omission.deliver()).await;
     let note_free = wait_for_signal(rig.hub.wait_for_sync_entry(
         &b.box_id,
         &c.box_id,
         &c.store,
         before,
-        |list| list["notes"].as_array().is_some_and(Vec::is_empty),
+        |list| {
+            list["notes"].as_array().is_some_and(Vec::is_empty)
+                && list["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["item_id"] == replacement))
+        },
     ))
     .await;
+    assert!(b.remembered(&original, 1, "omission"));
     let applied = note_free["generation"]
         .as_str()
         .unwrap()

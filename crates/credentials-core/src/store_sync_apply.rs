@@ -98,7 +98,7 @@ pub(super) struct ItemSource {
     pub(super) version: u64,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Note {
     pub(super) owner: String,
@@ -250,6 +250,78 @@ pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Res
         })
     })?;
     rows.collect()
+}
+
+pub(super) fn prune_replace_notes(
+    tx: &Transaction<'_>,
+    retained: &[Retained],
+    recipients: &[(&str, &str, &str)],
+    is_current_peer: impl Fn(&str, &str, &str) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut candidates = tx.prepare(
+        "SELECT n.owner, n.item_id, n.version, n.handover, w.fingerprint
+         FROM sync_replace_notes n JOIN sync_item_writers w USING (item_id)
+         WHERE EXISTS (SELECT 1 FROM sync_peers p WHERE p.fingerprint = w.fingerprint AND p.removed = 0)",
+    )?;
+    let candidates = candidates
+        .query_map([], |r| {
+            Ok((
+                Note {
+                    owner: r.get(0)?,
+                    item_id: r.get(1)?,
+                    version: get_sql_uint(r, 2)?,
+                    handover: r.get(3)?,
+                },
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+
+    let by_writer: BTreeMap<_, _> = retained
+        .iter()
+        .map(|p| (p.fingerprint.as_str(), p))
+        .collect();
+    let mut acks = Vec::new();
+    for &(fingerprint, stream_key, box_id) in recipients {
+        // A missing or no-longer-current list cannot acknowledge anything.
+        let Some(list) = by_writer
+            .get(fingerprint)
+            .filter(|p| {
+                p.stream_key == stream_key && is_current_peer(fingerprint, stream_key, box_id)
+            })
+            .and_then(|p| p.list.as_ref())
+        else {
+            return Ok(false);
+        };
+        if list.for_you.notes_done.is_empty() {
+            return Ok(false);
+        }
+        acks.push(list.for_you.notes_done.iter().collect::<BTreeSet<_>>());
+    }
+
+    let mut changed = false;
+    let mut drop =
+        tx.prepare("DELETE FROM sync_replace_notes WHERE item_id = ?1 AND version = ?2")?;
+    for (note, owner) in candidates {
+        // The item id binds to the owner's fingerprint even if the owner moved boxes.
+        if acks.iter().all(|ack| ack.contains(&note))
+            && by_writer
+                .get(owner.as_str())
+                .and_then(|p| p.list.as_ref())
+                .is_some_and(|list| {
+                    !list
+                        .items
+                        .iter()
+                        .any(|item| item.item_id == note.item_id && item.version <= note.version)
+                })
+        {
+            changed |= drop.execute(params![note.item_id, sql_i64(note.version)?])? != 0;
+        }
+    }
+    Ok(changed)
 }
 
 fn is_peer_id(conn: &Connection, item_id: &str) -> rusqlite::Result<bool> {
@@ -901,6 +973,167 @@ mod tests {
         assert!(store.get(id).unwrap().payload.expose() == expected);
     }
 
+    const NOTE_RECIPIENTS: [(&str, &str, &str); 2] = [(A, "pair", A), (B, "pair", B)];
+
+    fn make_replace_note(store: &EncryptedStore, owner: &str, item_id: &str, id: &str) -> Value {
+        assert_eq!(
+            receive(
+                store,
+                owner,
+                1,
+                &list(1, &[credential(item_id, owner, id, 1, b"peer")], &[])
+            ),
+            SyncApplyOutcome::Applied
+        );
+        store
+            .remove_audited(id, AuditCtx::vault(AuditOp::Remove))
+            .unwrap();
+        json!({"item_id":item_id,"version":1,"owner":owner})
+    }
+
+    fn receive_with_acks(
+        store: &EncryptedStore,
+        peer: &str,
+        generation: u64,
+        items: &[Value],
+        acks: &[Value],
+    ) {
+        let mut incoming = list(generation, items, &[]);
+        incoming["for_you"]["notes_done"] = json!(acks);
+        assert_eq!(
+            receive(store, peer, generation, &incoming),
+            SyncApplyOutcome::Applied
+        );
+    }
+
+    #[test]
+    fn replace_note_waits_for_every_recipients_latest_acknowledgement() {
+        let (_root, store) = rig("sync-note-all-recipients", 74);
+        let note = make_replace_note(&store, A, X, ID);
+        let ack = std::slice::from_ref(&note);
+        receive_with_acks(&store, A, 2, &[], ack);
+        receive_with_acks(&store, B, 1, &[], ack);
+        receive_with_acks(&store, B, 2, &[], &[]);
+        assert!(!store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+
+        receive_with_acks(&store, B, 3, &[], ack);
+        assert!(!store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+    }
+
+    #[test]
+    fn replace_note_drops_after_all_acknowledge_and_owner_omits_item() {
+        let (_root, store) = rig("sync-note-omission", 75);
+        let note = make_replace_note(&store, A, X, ID);
+        let record =
+            VaultRecord::new_static(CredentialKind::ApiKey, "local", b"kept".to_vec(), None);
+        store.create(OTHER, &record).unwrap();
+        let ack = std::slice::from_ref(&note);
+        receive_with_acks(&store, A, 2, &[], ack);
+        receive_with_acks(&store, B, 1, &[], ack);
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+        let before = (feedback(&store, A), feedback(&store, B));
+        let incarnation = store.credential_incarnation(OTHER).unwrap();
+        let deletion_count = count(&store, "sync_deletion_memory");
+
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!((feedback(&store, A), feedback(&store, B)), before);
+        assert_eq!(count(&store, "sync_deletion_memory"), deletion_count);
+        assert!(matches!(store.get(ID), Err(StoreOpError::NotFound)));
+        assert_eq!(store.credential_incarnation(OTHER).unwrap(), incarnation);
+        payload(&store, OTHER, b"kept");
+    }
+
+    #[test]
+    fn replace_note_stays_until_the_owner_stops_showing_the_named_version() {
+        let (_root, store) = rig("sync-note-owner-version", 76);
+        let note = make_replace_note(&store, A, X, ID);
+        let ack = std::slice::from_ref(&note);
+        receive_with_acks(&store, A, 2, &[credential(X, A, ID, 1, b"peer")], ack);
+        receive_with_acks(&store, B, 1, &[], ack);
+        assert!(!store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+
+        receive_with_acks(&store, A, 3, &[credential(X, A, ID, 2, b"newer")], ack);
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        payload(&store, ID, b"newer");
+    }
+
+    #[test]
+    fn replace_note_that_targets_a_removed_owner_is_never_pruned() {
+        let (_root, store) = rig("sync-note-removed-owner", 77);
+        ready(&store);
+        let removed = make_replace_note(&store, A, X, ID);
+        let current = make_replace_note(&store, B, Y, OTHER);
+        receive_with_acks(&store, A, 2, &[], &[]);
+        receive_with_acks(&store, B, 2, &[], &[removed, current]);
+        let target = store
+            .sync_removal_targets()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.fingerprint == A)
+            .unwrap();
+        assert!(store.confirm_sync_removal(HERE, &target).unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 2);
+
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS[1..], |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+        assert_eq!(text(&store, "SELECT item_id FROM sync_replace_notes"), X);
+    }
+
+    #[test]
+    fn replace_note_waits_for_a_newly_bound_recipient_without_a_list() {
+        let (_root, store) = rig("sync-note-new-recipient", 78);
+        let note = make_replace_note(&store, A, X, ID);
+        let ack = std::slice::from_ref(&note);
+        receive_with_acks(&store, A, 2, &[], ack);
+        assert_eq!(count(&store, "sync_peers"), 1);
+        assert!(!store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 1);
+
+        receive_with_acks(&store, B, 1, &[], ack);
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+    }
+
+    #[test]
+    fn replace_note_does_not_wait_for_an_unbound_recipient() {
+        let (_root, store) = rig("sync-note-unbound-recipient", 79);
+        let note = make_replace_note(&store, A, X, ID);
+        receive_with_acks(&store, A, 2, &[], &[note]);
+        receive_with_acks(&store, B, 1, &[], &[]);
+        assert!(!store
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .unwrap());
+        assert!(store
+            .prepare_sync_publish(&NOTE_RECIPIENTS[..1], |fp, _, _| fp == A)
+            .unwrap());
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+    }
+
     #[test]
     fn sync_resolve_keeps_peer_value_and_rolls_back_bad_picks_and_failed_audit() {
         use crate::store::sync_local::tests::stop_audit;
@@ -1474,7 +1707,7 @@ mod tests {
             receive(&store, A, 1, &message(1, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(current_peer).unwrap());
+        assert!(!store.prepare_sync_publish(&[], current_peer).unwrap());
         assert_eq!(
             text(&store, "SELECT label FROM sync_credential_labels"),
             "earlier"
@@ -1488,14 +1721,14 @@ mod tests {
             receive(&store, A, 3, &message(3, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(current_peer).unwrap());
+        assert!(!store.prepare_sync_publish(&[], current_peer).unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 1);
         assert_eq!(
             receive(&store, A, 4, &message(4, true)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(|_, _, _| false).unwrap());
-        assert!(store.prepare_sync_publish(current_peer).unwrap());
+        assert!(!store.prepare_sync_publish(&[], |_, _, _| false).unwrap());
+        assert!(store.prepare_sync_publish(&[], current_peer).unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 0);
         assert_eq!(
             text(&store, "SELECT item_id FROM sync_retired_items"),

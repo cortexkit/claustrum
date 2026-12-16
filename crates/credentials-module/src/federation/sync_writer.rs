@@ -388,9 +388,19 @@ impl Worker {
             .map_err(|_| ())?;
         }
         let mut peers = Vec::new();
+        let mut recipients = Vec::new();
         for Candidate { binding, listed } in candidates {
             if !self.views.current() {
                 return Ok(true);
+            }
+            // A missing key prevents a recipient from acknowledging replace notes,
+            // but does not take it out of the roster.
+            if let (true, Some(fp)) = (listed, binding.member_id.strip_prefix("fed-computer:")) {
+                recipients.push((
+                    fp.to_owned(),
+                    status_stream(&binding),
+                    binding.box_id.clone(),
+                ));
             }
             let key = self
                 .hub
@@ -523,14 +533,24 @@ impl Worker {
             let store = Arc::clone(&self.store);
             let views = self.views.clone();
             store_work(move || {
-                if views.current() && store.sync_transport_enabled()? {
-                    store.prepare_sync_publish(|fp, stream, box_id| {
-                        trusted
-                            .get(&StreamId(fp.into(), stream.into()))
-                            .is_some_and(|b| b == box_id)
-                    })?;
-                }
-                Ok(())
+                views
+                    .with_current(|| {
+                        if store.sync_transport_enabled()? {
+                            let recipients: Vec<_> = recipients
+                                .iter()
+                                .map(|(fp, stream, box_id)| {
+                                    (fp.as_str(), stream.as_str(), box_id.as_str())
+                                })
+                                .collect();
+                            store.prepare_sync_publish(&recipients, |fp, stream, box_id| {
+                                trusted
+                                    .get(&StreamId(fp.into(), stream.into()))
+                                    .is_some_and(|b| b == box_id)
+                            })?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap_or(Ok(()))
             })
             .await
             .map_err(|_| ())?;

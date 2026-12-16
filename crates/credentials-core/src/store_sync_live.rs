@@ -455,12 +455,13 @@ impl EncryptedStore {
         })?)
     }
 
-    /// Retire local items masked by replace notes or equal to an earlier item
-    /// acknowledged by its current verified owner. The publisher supplies its
-    /// current listed, key-verified streams and calls this just before building
-    /// a list. A retained acknowledgement alone cannot authorize a drop.
+    /// Retire replaced or acknowledged duplicate items, and prune acknowledged
+    /// replace notes. The publisher supplies every bound, listed recipient and
+    /// separately checks which streams have a current verified list. A stale
+    /// acknowledgement alone cannot authorize a drop.
     pub fn prepare_sync_publish(
         &self,
+        recipients: &[(&str, &str, &str)],
         is_current_peer: impl Fn(&str, &str, &str) -> bool,
     ) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| {
@@ -522,6 +523,7 @@ impl EncryptedStore {
                     }
                 }
             }
+            changed |= apply::prune_replace_notes(tx, &retained, recipients, &is_current_peer)?;
             Ok(changed)
         })?)
     }

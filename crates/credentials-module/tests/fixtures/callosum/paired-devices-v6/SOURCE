@@ -11,6 +11,6 @@ uncompressed on-curve SEC1 point; rsa2048_spki is a 294-byte canonical
 RSA-2048 SPKI with exponent 65537. The desktop fingerprint must equal the
 lowercase hex SHA-256 of the decoded key bytes. A phone form, when present,
 must be p256_sec1 and accompany the usual phone consent bytes. Malformed keys
-refuse the entire reply. Paired app keys are retained separately with their
-fleet-counting state; self_app keys are validated and discarded. Neither
-kind is used by fleet verification.
+refuse the entire reply. Paired app keys count for fleet verification when
+the row enables fleet records. The self_app bytes are validated but do not
+replace the locally registered key.

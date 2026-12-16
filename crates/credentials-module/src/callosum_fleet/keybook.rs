@@ -52,7 +52,7 @@ pub(super) fn reconcile(
 }
 
 fn decode_snapshot(devices: &Value, peers: &Value, observed_at_ms: u64) -> Option<KeyBookSnapshot> {
-    let devices = decode_devices(devices)?.fleet_snapshot;
+    let devices = decode_devices(devices)?;
     let (paired_boxes, peer_versions) = decode_peers(peers, observed_at_ms)?;
     Some(KeyBookSnapshot {
         devices,
@@ -114,9 +114,9 @@ fn decode_phone_key(encoded: &Value) -> Option<Vec<u8>> {
     Some(key.to_vec())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ApprovalKeyForm {
+enum ApprovalKeyForm {
     P256Sec1,
     Rsa2048Spki,
 }
@@ -130,33 +130,10 @@ impl ApprovalKeyForm {
     }
 }
 
-// Paired desktop keys are retained for permission verification in a later build.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct PairedDesktopApproval {
-    pub(super) device_fingerprint: String,
-    pub(super) pairing_id: String,
-    pub(super) approval_key_fingerprint: String,
-    pub(super) form: ApprovalKeyForm,
-    pub(super) public_key: Vec<u8>,
-    pub(super) fleet_records: bool,
-    pub(super) fleet_since_ms: Option<u64>,
-}
-
-pub(super) struct DecodedDevices {
-    pub(super) fleet_snapshot: DeviceSnapshot,
-    // Keep desktop keys out of the phone consent key path, even when the row also feeds a
-    // DeviceObservation (it has `fleet_since_ms`).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) desktop_approvals: Vec<PairedDesktopApproval>,
-}
-
 const APPROVAL_KEY_FORM: &str = "approval_key_form";
 const APPROVAL_PUBLIC_KEY: &str = "approval_public_key_b64url";
 
-fn decode_desktop_key(
-    row: &Value,
-    approval_key_fingerprint: &str,
-) -> Option<Option<(ApprovalKeyForm, Vec<u8>)>> {
+fn decode_desktop_key(row: &Value, approval_key_fingerprint: &str) -> Option<Option<Vec<u8>>> {
     let (form, encoded) = match (row.get(APPROVAL_KEY_FORM), row.get(APPROVAL_PUBLIC_KEY)) {
         (None, None) => return Some(None),
         (Some(form), Some(encoded)) => (ApprovalKeyForm::deserialize(form).ok()?, encoded),
@@ -179,14 +156,14 @@ fn decode_desktop_key(
     if approval_key_fingerprint != fingerprint {
         return None;
     }
-    Some(Some((form, key.to_vec())))
+    // The fleet-record verifier selects the algorithm by the validated key length.
+    Some(Some(key.to_vec()))
 }
 
-pub(super) fn decode_devices(body: &Value) -> Option<DecodedDevices> {
+pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     let rows = refuse_or_list(body, "devices")?;
     let mut identities = BTreeSet::new();
     let mut devices = Vec::new();
-    let mut desktop_approvals = Vec::new();
     for row in rows {
         let fingerprint = row.get("fingerprint")?.as_str()?;
         let pairing = row.get("pairing_id")?.as_str()?;
@@ -235,20 +212,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DecodedDevices> {
                 None => None,
             }
         } else {
-            if let Some((form, public_key)) =
-                decode_desktop_key(row, &approval.approval_key_fingerprint)?
-            {
-                desktop_approvals.push(PairedDesktopApproval {
-                    device_fingerprint: fingerprint.into(),
-                    pairing_id: pairing.into(),
-                    approval_key_fingerprint: approval.approval_key_fingerprint.clone(),
-                    form,
-                    public_key,
-                    fleet_records: approval.fleet_records,
-                    fleet_since_ms: approval.fleet_since_ms,
-                });
-            }
-            None
+            decode_desktop_key(row, &approval.approval_key_fingerprint)?
         };
         if let Some(fleet_since_ms) = approval.fleet_since_ms {
             devices.push(DeviceObservation {
@@ -275,10 +239,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DecodedDevices> {
     } else {
         None
     };
-    Some(DecodedDevices {
-        fleet_snapshot: DeviceSnapshot { devices, self_app },
-        desktop_approvals,
-    })
+    Some(DeviceSnapshot { devices, self_app })
 }
 
 #[derive(Deserialize)]

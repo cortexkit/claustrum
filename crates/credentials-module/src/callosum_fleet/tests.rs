@@ -1,4 +1,5 @@
 use std::{
+    future::ready,
     path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -14,12 +15,12 @@ use crate::{
 };
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
-    fleet_record_guard::ResultState,
+    fleet_record_guard::{FleetReport, ReportSink, ResultState},
     store::fleet_records::{DeviceSnapshot, RecordKey},
     test_support::fleet_records as fixtures,
     CredentialKind, EncryptedStore, MasterKey, RefreshEngine, VaultRecord,
 };
-use p256::ecdsa::SigningKey;
+use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 #[path = "../../tests/fixtures/fleet_revoke_producer.rs"]
@@ -1012,21 +1013,14 @@ fn fleet_guard_keybook_intersects_connected_devices_samples_and_vault_keys() {
     assert_eq!((removed.fleet_since_ms, removed.removed_at_ms), (100, 118));
 
     let local_snapshot = &named(&paired, "local_approval_key_read")["reply"];
-    let local_row = keybook::decode_devices(local_snapshot)
-        .unwrap()
-        .fleet_snapshot
-        .self_app
-        .unwrap();
+    let snapshot = paired_devices("local_approval_key_read", local_snapshot);
+    let local_row = snapshot.self_app.unwrap();
     assert_eq!(
         local_row.approval_key_fingerprint,
         row["approval_key_fingerprint"]
     );
     assert_eq!(local_row.fleet_since_ms, 10);
-    assert!(keybook::decode_devices(local_snapshot)
-        .unwrap()
-        .fleet_snapshot
-        .devices
-        .is_empty());
+    assert!(snapshot.devices.is_empty());
     assert!(read(local_snapshot, &peers, 120).is_some());
     assert_eq!(
         counted(),
@@ -1053,7 +1047,7 @@ fn fleet_guard_replays_callosum_paired_devices_v5() {
         .unwrap();
     let (_, _, store, _, _root) = scoped_rig_with_db(233);
     let no_key = |name: &str, body: &Value, local: Option<(&str, u64)>| {
-        let snapshot = v5_devices(name, body);
+        let snapshot = paired_devices(name, body);
         assert!(snapshot.devices.is_empty(), "{name}");
         let self_app = snapshot
             .self_app
@@ -1123,7 +1117,7 @@ fn fleet_guard_replays_callosum_paired_devices_v5() {
                     no_key(name, &json!({"devices":[case[stage]]}), None);
                 }
                 let row = &case["device_after"];
-                let snapshot = v5_devices(name, &json!({"devices":[row]}));
+                let snapshot = paired_devices(name, &json!({"devices":[row]}));
                 let [app] = snapshot.devices.as_slice() else {
                     panic!("{name}: expected one app observation");
                 };
@@ -1141,13 +1135,7 @@ fn fleet_guard_replays_callosum_paired_devices_v5() {
     }
 }
 
-fn v5_devices(name: &str, body: &Value) -> DeviceSnapshot {
-    let decoded = paired_devices(name, body);
-    assert!(decoded.desktop_approvals.is_empty(), "{name}");
-    decoded.fleet_snapshot
-}
-
-fn paired_devices(name: &str, body: &Value) -> keybook::DecodedDevices {
+fn paired_devices(name: &str, body: &Value) -> DeviceSnapshot {
     keybook::decode_devices(body).unwrap_or_else(|| panic!("{name}: fleet snapshot rejected"))
 }
 
@@ -1209,7 +1197,7 @@ fn v5_phone_observation<'a>(
 }
 
 fn v5_phone_read(name: &str, body: &Value) {
-    let snapshot = v5_devices(name, body);
+    let snapshot = paired_devices(name, body);
     let (advertised, public) = v5_phone_observation(name, body, &snapshot, 100);
     let (_, _, store, _, _root) = scoped_rig_with_db(233);
     let book = store
@@ -1228,7 +1216,7 @@ fn v5_phone_read(name: &str, body: &Value) {
         .unwrap()
         .remove("approval_public_key_b64url")
         .unwrap();
-    let legacy = v5_devices("derived keyless phone", &legacy);
+    let legacy = paired_devices("derived keyless phone", &legacy);
     let [phone] = legacy.devices.as_slice() else {
         panic!("derived keyless phone: expected one observation");
     };
@@ -1273,14 +1261,14 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
             .unwrap()
             .unwrap()
     };
-    let initial = v5_devices(name, initial);
+    let initial = paired_devices(name, initial);
     assert!(
         initial.devices.is_empty() && initial.self_app.is_none(),
         "{name}: initial"
     );
     assert!(reconcile(&initial, 90).is_empty(), "{name}: initial");
 
-    let registered = v5_devices(name, register);
+    let registered = paired_devices(name, register);
     let (first, public) = v5_phone_observation(name, register, &registered, 100);
     let book = reconcile(&registered, 110);
     assert_eq!(book.len(), 1, "{name}: register");
@@ -1288,7 +1276,7 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
     assert_eq!(book[first].registered_at_ms, 100, "{name}: register");
     assert_eq!(book[first].removed_after, None, "{name}: register");
 
-    let replaced = v5_devices(name, replace);
+    let replaced = paired_devices(name, replace);
     let (second, public) = v5_phone_observation(name, replace, &replaced, 200);
     assert_ne!(first, second, "{name}: replace");
     let book = reconcile(&replaced, 210);
@@ -1298,7 +1286,7 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
     assert_eq!(book[second].registered_at_ms, 200, "{name}: replace");
     assert_eq!(book[second].removed_after, None, "{name}: replace");
 
-    let removed = v5_devices(name, remove);
+    let removed = paired_devices(name, remove);
     assert!(
         removed.devices.is_empty() && removed.self_app.is_none(),
         "{name}: remove"
@@ -1322,8 +1310,6 @@ fn paired_devices_v6() -> Value {
 
 #[test]
 fn fleet_guard_replays_callosum_paired_devices_v6() {
-    use keybook::ApprovalKeyForm::{P256Sec1, Rsa2048Spki};
-
     let paired = paired_devices_v6();
     let cases = paired["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 25);
@@ -1394,11 +1380,11 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                     ("device_after_permission_removed", None),
                 ] {
                     let reply = json!({"devices":[case[stage]]});
-                    v6_desktop_observation(stage, &reply, Rsa2048Spki, since);
+                    v6_desktop_observation(stage, &reply, since);
                 }
             }
             "phone_approval_key_read" => {
-                let snapshot = v5_devices(name, body);
+                let snapshot = paired_devices(name, body);
                 v5_phone_observation(name, body, &snapshot, 100);
             }
             "phone_approval_key_watch" | "paired_desktop_approval_key_watch" => {
@@ -1412,12 +1398,12 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                 v6_no_remote_key(name, remove, None);
                 if name == "phone_approval_key_watch" {
                     for (notice, since) in [(register, 100), (replace, 200)] {
-                        let snapshot = v5_devices(name, notice);
+                        let snapshot = paired_devices(name, notice);
                         v5_phone_observation(name, notice, &snapshot, since);
                     }
                 } else {
-                    v6_desktop_observation(name, register, P256Sec1, Some(100));
-                    v6_desktop_observation(name, replace, Rsa2048Spki, Some(200));
+                    v6_desktop_observation("P-256 desktop watch", register, Some(100));
+                    v6_desktop_observation("RSA desktop watch", replace, Some(200));
                 }
             }
             _ => panic!("no replay expectations for {name}"),
@@ -1426,7 +1412,7 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
 }
 
 fn v6_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
-    let snapshot = v5_devices(name, body);
+    let snapshot = paired_devices(name, body);
     assert!(snapshot.devices.is_empty(), "{name}");
     assert_eq!(
         snapshot.self_app.as_ref().map(|app| app.fleet_since_ms),
@@ -1441,50 +1427,56 @@ fn v6_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
     }
 }
 
-fn v6_desktop_observation(
-    name: &str,
-    body: &Value,
-    form: keybook::ApprovalKeyForm,
-    since: Option<u64>,
-) {
-    let decoded = paired_devices(name, body);
-    let [app] = decoded.desktop_approvals.as_slice() else {
-        panic!("{name}: expected one paired desktop approval");
+fn v6_desktop_observation(name: &str, body: &Value, since: Option<u64>) {
+    let snapshot = paired_devices(name, body);
+    assert!(snapshot.self_app.is_none(), "{name}");
+    let (_, _, store, db, _root) = scoped_rig_with_db(235);
+    let book = store
+        .reconcile_fleet_devices(Some(&snapshot), 220)
+        .unwrap()
+        .unwrap();
+    let Some(since) = since else {
+        assert!(snapshot.devices.is_empty() && book.is_empty(), "{name}");
+        return;
     };
     let row = &body["devices"][0];
+    let advertised = row["approval_key_fingerprint"].as_str().unwrap();
+    let public = URL_SAFE_NO_PAD
+        .decode(row["approval_public_key_b64url"].as_str().unwrap())
+        .unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let counted: (String, Vec<u8>, i64, bool) = conn
+        .query_row(
+            "SELECT state, public_key, fleet_since_ms, is_local
+             FROM fleet_counted_device_keys WHERE fingerprint = ?1",
+            [advertised],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap_or_else(|error| panic!("{name}: no counted key for {advertised}: {error}"));
+    assert_eq!(
+        counted,
+        (
+            "counting".into(),
+            public.clone(),
+            i64::try_from(since).unwrap(),
+            false
+        ),
+        "{name}"
+    );
+
+    let [app] = snapshot.devices.as_slice() else {
+        panic!("{name}: expected one fleet observation");
+    };
     assert_eq!(app.device_fingerprint, row["fingerprint"], "{name}");
     assert_eq!(app.pairing_id, row["pairing_id"], "{name}");
+    assert_eq!(app.approval_key_fingerprint, advertised, "{name}");
     assert_eq!(
-        app.approval_key_fingerprint, row["approval_key_fingerprint"],
+        app.approval_public_key.as_deref(),
+        Some(public.as_slice()),
         "{name}"
     );
-    assert_eq!(app.form, form, "{name}");
-    assert_eq!(
-        app.public_key,
-        URL_SAFE_NO_PAD
-            .decode(row["approval_public_key_b64url"].as_str().unwrap())
-            .unwrap(),
-        "{name}"
-    );
-    assert_eq!(app.fleet_records, since.is_some(), "{name}");
+    assert!(app.fleet_records, "{name}");
     assert_eq!(app.fleet_since_ms, since, "{name}");
-    assert!(decoded.fleet_snapshot.self_app.is_none(), "{name}");
-    if let Some(since) = since {
-        let [counting] = decoded.fleet_snapshot.devices.as_slice() else {
-            panic!("{name}: expected a fleet observation");
-        };
-        assert_eq!(
-            counting.approval_key_fingerprint, app.approval_key_fingerprint,
-            "{name}"
-        );
-        assert_eq!(counting.fleet_since_ms, since, "{name}");
-        assert!(
-            counting.approval_public_key.is_none(),
-            "{name}: desktop key in phone path"
-        );
-    } else {
-        assert!(decoded.fleet_snapshot.devices.is_empty(), "{name}");
-    }
 }
 
 #[test]
@@ -1674,6 +1666,201 @@ fn fleet_guard_keybook_rejects_consent_key_outside_phone_approval_rows() {
     assert!(keybook::decode_devices(&json!({"devices":[bare_phone]})).is_some());
     bare_phone["approval_public_key_b64url"] = key;
     assert!(keybook::decode_devices(&json!({"devices":[bare_phone]})).is_none());
+}
+
+struct IgnoreReports;
+
+impl ReportSink for IgnoreReports {
+    fn enqueue(&self, _: FleetReport) {}
+}
+
+fn paired_desktop_row(form: &str, public: &[u8]) -> Value {
+    let vectors = paired_devices_v6();
+    let watch = named(&vectors, "paired_desktop_approval_key_watch");
+    let mut row = v5_notices(watch)[1..=2]
+        .iter()
+        .map(|notice| &notice["devices"][0])
+        .find(|row| row["approval_key_form"] == form)
+        .unwrap()
+        .clone();
+    assert_eq!(row["class"], "app");
+    row["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(public));
+    row["approval_key_fingerprint"] = json!(fingerprint(public));
+    row
+}
+
+fn p256_signature(key: &SigningKey, input: &[u8]) -> Vec<u8> {
+    let signature: Signature = key.sign(input);
+    signature.to_der().as_bytes().to_vec()
+}
+
+async fn verify_paired_desktop_grant(
+    form: &str,
+    public: &[u8],
+    sign: impl FnOnce(&[u8]) -> Vec<u8>,
+) {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(233);
+    let surface = ready_surface(surface);
+    let guard = surface.fleet_record_guard().unwrap();
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let devices = json!({"devices":[paired_desktop_row(form, public)]});
+    let peers = json!({"peers":[]});
+
+    let (record, payload) = fixtures::grant(
+        fixtures::grant_input("1".repeat(32), MACHINE),
+        FLEET,
+        210,
+        300,
+    );
+    let canonical = record.canonical_bytes().unwrap();
+    let digest = fingerprint(&canonical);
+    let signer = json!({"fingerprint":fingerprint(public), "key":"device"});
+    let input = serde_json::to_vec(
+        &json!({"kind":"fleet-signature/v1", "record_digest":digest, "signer":signer}),
+    )
+    .unwrap();
+    let record: Value = serde_json::from_slice(&canonical).unwrap();
+    let pack = |signature| {
+        serde_json::to_vec(&json!({
+            "record":record, "signer":signer, "signature":URL_SAFE_NO_PAD.encode(signature),
+            "payload":URL_SAFE_NO_PAD.encode(&payload),
+        }))
+        .unwrap()
+    };
+    let wrong_key = SigningKey::from_bytes((&[6; 32]).into()).unwrap();
+    let wrong = pack(p256_signature(&wrong_key, &input));
+    let valid = pack(sign(&input));
+    let verify = |bytes| {
+        guard.deliver(
+            &store,
+            bytes,
+            || 220,
+            async { keybook::reconcile(guard, &store, &devices, &peers, 220) },
+            &IgnoreReports,
+        )
+    };
+
+    // Deliver the wrong signature first so replay cannot return the stored answer.
+    let wrong = verify(&wrong).await.unwrap();
+    let valid = verify(&valid).await.unwrap();
+    assert_eq!(valid.state, ResultState::Applied, "{valid:?}");
+    assert_eq!(wrong.state, ResultState::Refused);
+    assert_eq!(wrong.reason.as_deref(), Some("signature_invalid"));
+}
+
+#[tokio::test]
+async fn fleet_guard_paired_desktop_p256_verifies_grants() {
+    let key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = key.verifying_key().to_encoded_point(false);
+    verify_paired_desktop_grant("p256_sec1", public.as_bytes(), |input| {
+        p256_signature(&key, input)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fleet_guard_paired_desktop_rsa_verifies_grants() {
+    use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+
+    let public = include_bytes!("../../tests/fixtures/app-approval-rsa/public-key.spki");
+    let key = RsaKeyPair::from_pkcs8(include_bytes!(
+        "../../tests/fixtures/app-approval-rsa/synthetic-signing-key.pkcs8"
+    ))
+    .unwrap();
+    verify_paired_desktop_grant("rsa2048_spki", public, |input| {
+        let mut signature = vec![0; key.public().modulus_len()];
+        key.sign(
+            &RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            input,
+            &mut signature,
+        )
+        .unwrap();
+        signature
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fleet_guard_paired_desktop_removal_holds_grants_until_reregistered() {
+    use credentials_core::fleet_record_guard::Recheck;
+
+    let (surface, _, store, db, _root) = scoped_rig_with_db(233);
+    let surface = ready_surface(surface);
+    let guard = surface.fleet_record_guard().unwrap();
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let key = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = key.verifying_key().to_encoded_point(false);
+    let row = paired_desktop_row("p256_sec1", public.as_bytes());
+    let advertised = row["approval_key_fingerprint"].as_str().unwrap();
+    let peers = json!({"peers":[]});
+    let read = |devices, at| keybook::reconcile(guard, &store, devices, &peers, at);
+    let listed = json!({"devices":[row]});
+    read(&listed, 110).unwrap();
+    let absent = json!({"devices":[]});
+    let cutoff = 120;
+    read(&absent, cutoff).unwrap();
+    let removals = store
+        .with_fleet_record_transaction(|tx| tx.removed_keys())
+        .unwrap();
+    let removed = removals
+        .get(advertised)
+        .expect("missing paired Desktop removal");
+    assert_eq!(removed.removed_at_ms, cutoff);
+    assert_eq!(removed.fleet_since_ms, 100);
+    assert_eq!(removed.public_key, public.as_bytes());
+
+    let (older, old_bytes) = fixtures::device_grant(
+        fixtures::grant_input("1".repeat(32), MACHINE),
+        FLEET,
+        cutoff - 1,
+        200,
+        &key,
+    );
+    let (later, late_bytes) = fixtures::device_grant(
+        fixtures::grant_input("2".repeat(32), MACHINE),
+        FLEET,
+        cutoff + 1,
+        200,
+        &key,
+    );
+    let verify = |bytes| {
+        guard.deliver(
+            &store,
+            bytes,
+            || 130,
+            async { read(&absent, 130) },
+            &IgnoreReports,
+        )
+    };
+    let refused = verify(&old_bytes).await.unwrap();
+    assert_eq!(refused.state, ResultState::Refused);
+    assert_eq!(refused.reason.as_deref(), Some("signer_removed"));
+    let held = verify(&late_bytes).await.unwrap();
+    assert_eq!(held.state, ResultState::Waiting);
+    assert_eq!(held.reason.as_deref(), Some("signer_unknown"));
+
+    // A snapshot with the previous fleet_since_ms value cannot revive the key.
+    let recheck = |devices, at| {
+        guard.recheck(
+            &store,
+            move || at,
+            Recheck::LocalChange,
+            ready(read(devices, at)),
+            &IgnoreReports,
+        )
+    };
+    let answer = |key| store.fleet_held_record(key).unwrap().unwrap().answer;
+    recheck(&listed, 140).await.unwrap();
+    assert_eq!(answer(&later), held);
+
+    let mut relisted = listed.clone();
+    relisted["devices"][0]["fleet_since_ms"] = json!(150);
+    recheck(&relisted, 160).await.unwrap();
+    assert_eq!(answer(&later).state, ResultState::Applied);
+    assert_eq!(answer(&older), refused);
 }
 
 #[tokio::test]

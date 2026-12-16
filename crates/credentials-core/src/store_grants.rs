@@ -141,7 +141,7 @@ fn scoped_coverage_conn(
         .map(|grant| (grant.selector_kind.as_str().to_owned(), grant.selector))
         .collect();
     let caller_active_grants = grants.len() as u32;
-    if operation == GrantOperation::AccountToken {
+    if operation.uses_audience() {
         return Ok(ScopedCoverage {
             covered: grants.iter().any(|(kind, selector)| {
                 kind == SelectorKind::Audience.as_str() && credential_id == selector
@@ -277,7 +277,7 @@ pub(super) fn validate_read_grant(
     // Let it name the reserved-key refusal even for an otherwise invalid operation.
     if selector_kind != SelectorKind::Exact || !crate::federation::is_bus_seal_key_id(selector) {
         selector_kind
-            .validate_operation(operation)
+            .validate_selector(selector, operation)
             .map_err(StoreOpError::Store)?;
     }
     // The transfer key's one admissible grant is checked before every other grant
@@ -774,7 +774,7 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
         selector_kind
-            .validate_operation(operation)
+            .validate_selector(selector, operation)
             .map_err(StoreOpError::Store)?;
         // Before the closed kind list, it is the transfer key's own fence that answers:
         // an id under its prefix is refused by that name rather than by whichever

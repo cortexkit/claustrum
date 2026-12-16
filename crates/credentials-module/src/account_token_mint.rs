@@ -92,12 +92,13 @@ pub(crate) struct Machine {
     vault_key_id: Option<String>,
     enrollment_jti: Option<String>,
 }
-pub(crate) struct Signer {
-    machine: Machine,
+pub(crate) struct VerifiedMachineKey {
+    pub(crate) account: String,
     credential_id: String,
     key_id: String,
     pem: credentials_core::secret::Secret<Vec<u8>>,
 }
+
 pub(crate) struct Candidate {
     machine: Machine,
     key_id: String,
@@ -117,6 +118,7 @@ pub(crate) fn canonical_id(s: &str) -> bool {
 pub(crate) enum CandidateError {
     NoMachineKey,
     Unusable,
+    Store,
 }
 
 pub(crate) fn candidate(
@@ -154,7 +156,7 @@ pub(crate) fn candidate(
         .active_account_machine_key()
         .map_err(|error| match error {
             StoreOpError::NotFound => CandidateError::NoMachineKey,
-            _ => CandidateError::Unusable,
+            _ => CandidateError::Store,
         })?;
     let (id, incarnation, version, digest) = row.identity();
     if machine.vault_key_id.as_deref().is_some_and(|v| v != id) {
@@ -175,10 +177,10 @@ pub(crate) fn candidate(
     })
 }
 
-pub(crate) fn signer(
+pub(crate) fn verify_machine_key(
     engine: &RefreshEngine,
     candidate: Candidate,
-) -> Result<Signer, AccountTokenError> {
+) -> Result<VerifiedMachineKey, CandidateError> {
     let Candidate {
         machine,
         key_id,
@@ -188,19 +190,22 @@ pub(crate) fn signer(
     let record = engine
         .store()
         .open_account_machine_key(&row)
-        .map_err(|_| AccountTokenError::login())?;
+        .map_err(|error| match error {
+            StoreOpError::NotFound => CandidateError::NoMachineKey,
+            StoreOpError::Corrupt(_) | StoreOpError::Decrypt(_) => CandidateError::Unusable,
+            _ => CandidateError::Store,
+        })?;
     if record.kind != credentials_core::record::CredentialKind::SigningKey {
-        return Err(AccountTokenError::login());
+        return Err(CandidateError::Unusable);
     }
-    let pem =
-        std::str::from_utf8(record.payload.expose()).map_err(|_| AccountTokenError::login())?;
-    let public = credentials_core::signing::public_key_ed25519(pem)
-        .map_err(|_| AccountTokenError::login())?;
+    let pem = std::str::from_utf8(record.payload.expose()).map_err(|_| CandidateError::Unusable)?;
+    let public =
+        credentials_core::signing::public_key_ed25519(pem).map_err(|_| CandidateError::Unusable)?;
     if public.public_key_hex != machine.public_key_hex {
-        return Err(AccountTokenError::login());
+        return Err(CandidateError::Unusable);
     }
-    Ok(Signer {
-        machine,
+    Ok(VerifiedMachineKey {
+        account: machine.account,
         credential_id: row.identity().0.to_owned(),
         key_id,
         pem: record.payload,
@@ -315,7 +320,7 @@ async fn post(
 
 pub(crate) async fn mint(
     http: &dyn HttpTransport,
-    signer: &Signer,
+    signer: &VerifiedMachineKey,
     audience: &str,
     engine: &RefreshEngine,
     principal: AuthEventPrincipal<'_>,
@@ -325,7 +330,7 @@ pub(crate) async fn mint(
         let exchange = async {
             let body = json!({"key_id":signer.key_id,"aud":audience});
             let challenge = post(http, CHALLENGE_URL, body, "challenge").await?;
-            let transcript = worker_transcript(&signer.machine.account, &signer.key_id, &challenge, audience)
+            let transcript = worker_transcript(&signer.account, &signer.key_id, &challenge, audience)
                 .map_err(|e| (200, e))?;
             let pem = std::str::from_utf8(signer.pem.expose()).map_err(|_| (0, AccountTokenError::login()))?;
             credentials_core::signing::validate_signing_input(&signer.credential_id, transcript.as_bytes())
@@ -345,12 +350,12 @@ pub(crate) async fn mint(
             let [Some(account), Some(device), Some(bound_audience)] = ["account", "device", "aud"].map(|field| claims[field].as_str()) else {
                 return Err(malformed());
             };
-            if iat.checked_add(900) != Some(exp) || account != signer.machine.account || device != signer.key_id || bound_audience != audience {
+            if iat.checked_add(900) != Some(exp) || account != signer.account || device != signer.key_id || bound_audience != audience {
                 return Err((200, AccountTokenError::invalid()));
             }
             let expires_at_ms = exp.checked_mul(1000).ok_or_else(|| (0, AccountTokenError::invalid()))?;
             if expires_at_ms <= clock.unwrap_or_else(wall_now_ms) { return Err((0, AccountTokenError::network())); }
-            Ok(AccountTokenResult { jwt: credentials_core::secret::Secret::new(jwt), expires_at_ms, audience: audience.into(), account: signer.machine.account.clone() })
+            Ok(AccountTokenResult { jwt: credentials_core::secret::Secret::new(jwt), expires_at_ms, audience: audience.into(), account: signer.account.clone() })
         }.await;
         if let Err((status, error)) = &exchange {
             if error.class == ErrorClass::Permanent {
@@ -423,9 +428,9 @@ pub(crate) async fn mint_relay_token(
             .ok_or(RelayTokenError::NoMachineKey)?;
         let key = candidate(&engine_for_preflight, &path).map_err(|error| match error {
             CandidateError::NoMachineKey => RelayTokenError::NoMachineKey,
-            CandidateError::Unusable => RelayTokenError::MintFailed,
+            CandidateError::Unusable | CandidateError::Store => RelayTokenError::MintFailed,
         })?;
-        signer(&engine_for_preflight, key).map_err(|_| RelayTokenError::MintFailed)
+        verify_machine_key(&engine_for_preflight, key).map_err(|_| RelayTokenError::MintFailed)
     })
     .await
     .map_err(|_| RelayTokenError::MintFailed)??;

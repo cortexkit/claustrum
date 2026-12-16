@@ -1997,6 +1997,7 @@ mod get_scoped_tests {
 #[serde(rename_all = "snake_case")]
 pub enum ReadError {
     NotFound,
+    AccountLoginRequired,
     NeedsReauth,
     RefreshUnsupported,
     RefreshFailed,
@@ -2101,7 +2102,7 @@ impl ReadError {
             | ReadError::ConditionStatusRefused
             | ReadError::ConditionLinkRefused => ErrorClass::Permanent,
             // The refresh token is dead; a human must run a fresh login.
-            ReadError::NeedsReauth => ErrorClass::AuthRequired,
+            ReadError::AccountLoginRequired | ReadError::NeedsReauth => ErrorClass::AuthRequired,
             // A refresh attempt failed (provider may recover) or the master key is
             // unresolvable right now (keychain/lease may recover).
             ReadError::RefreshFailed
@@ -6030,6 +6031,7 @@ mod error_class_tests {
 
     read_error_golden! {
         NotFound => "not_found", "permanent";
+        AccountLoginRequired => "account_login_required", "auth_required";
         NeedsReauth => "needs_reauth", "auth_required";
         RefreshUnsupported => "refresh_unsupported", "permanent";
         RefreshFailed => "refresh_failed", "transient";

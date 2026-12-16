@@ -580,6 +580,9 @@ impl HomeWatchCandidate {
 ///
 /// `InstallationToken` permits only `credential.installation_token`, on the fixed
 /// CortexKit App credential. It does not grant ordinary credential reads.
+///
+/// `AccountIdentity` permits only `account.identity`. It does not permit minting
+/// account tokens, even when both grants use the same audience.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -594,9 +597,16 @@ pub enum GrantOperation {
     Seal,
     PolicyToken,
     InstallationToken,
+    AccountIdentity,
 }
 
+pub const ACCOUNT_IDENTITY_AUDIENCE: &str = "cortexkit-account";
+
 impl GrantOperation {
+    fn uses_audience(self) -> bool {
+        matches!(self, Self::AccountToken | Self::AccountIdentity)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -608,6 +618,7 @@ impl GrantOperation {
             Self::Seal => "seal",
             Self::PolicyToken => "policy_token",
             Self::InstallationToken => "installation_token",
+            Self::AccountIdentity => "account_identity",
         }
     }
 }
@@ -626,8 +637,9 @@ impl std::str::FromStr for GrantOperation {
             "seal" => Ok(Self::Seal),
             "policy_token" => Ok(Self::PolicyToken),
             "installation_token" => Ok(Self::InstallationToken),
+            "account_identity" => Ok(Self::AccountIdentity),
             _ => Err(format!(
-                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
             )),
         }
     }
@@ -646,9 +658,23 @@ pub enum SelectorKind {
 }
 
 impl SelectorKind {
+    pub fn validate_selector(
+        self,
+        selector: &str,
+        operation: GrantOperation,
+    ) -> Result<(), String> {
+        self.validate_operation(operation)?;
+        if operation == GrantOperation::AccountIdentity && selector != ACCOUNT_IDENTITY_AUDIENCE {
+            return Err(format!(
+                "account_identity requires selector {ACCOUNT_IDENTITY_AUDIENCE}"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_operation(self, operation: GrantOperation) -> Result<(), String> {
-        if (self == Self::Audience) != (operation == GrantOperation::AccountToken) {
-            return Err("account_token requires selector-kind audience, and audience requires operation account_token".into());
+        if (self == Self::Audience) != operation.uses_audience() {
+            return Err("account_token and account_identity require selector-kind audience, and audience permits only those operations".into());
         }
         // A seal grant names one key. Migration 18 enforces the same rule in the schema,
         // so a row written around this check is refused by SQLite as well.

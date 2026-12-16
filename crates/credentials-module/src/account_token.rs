@@ -1,9 +1,9 @@
-//! Grant-gated, audience-scoped account tokens with an identity-bound cache.
+//! Grant-gated reads of machine enrollment and audience-scoped account tokens.
 
 use super::{ErrorClass, ReadError, ReadSurface};
 use crate::account_token_mint::{
-    candidate, machine_state_path, mint, observe_refusal, signer, AccountTokenError,
-    AccountTokenResult, Mint,
+    candidate, machine_state_path, mint, observe_refusal, verify_machine_key, AccountTokenError,
+    AccountTokenResult, CandidateError, Mint,
 };
 #[cfg(test)]
 use crate::account_token_mint::{decode, worker_transcript, Machine, RELAY_TOKEN_AUDIENCE};
@@ -11,7 +11,10 @@ use crate::account_token_mint::{decode, worker_transcript, Machine, RELAY_TOKEN_
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::{
     refresh_adapters::HttpTransport,
-    store::{AuthEventPrincipal, GrantOperation, ACCOUNT_TOKEN_AUDIENCES as AUDIENCES},
+    store::{
+        AuthEventPrincipal, GrantOperation, ACCOUNT_IDENTITY_AUDIENCE,
+        ACCOUNT_TOKEN_AUDIENCES as AUDIENCES,
+    },
 };
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -85,12 +88,10 @@ impl AccountTokens {
         }
         super::now_ms()
     }
-    fn path(&self) -> Result<PathBuf, AccountTokenError> {
-        if let Some(path) = &self.machine_path {
-            return Ok(path.clone());
-        }
-        machine_state_path(cfg!(windows), |name| std::env::var_os(name))
-            .ok_or_else(AccountTokenError::login)
+    fn path(&self) -> Option<PathBuf> {
+        self.machine_path
+            .clone()
+            .or_else(|| machine_state_path(cfg!(windows), |name| std::env::var_os(name)))
     }
 }
 
@@ -107,6 +108,37 @@ async fn wait_for_flight(mut flight: Flight) -> Mint {
 }
 
 impl ReadSurface {
+    pub async fn account_identity(
+        self: &Arc<Self>,
+        caller: &crate::federation::ingress::ScopedCaller,
+    ) -> Result<String, ReadError> {
+        let surface = Arc::clone(self);
+        let caller = caller.clone();
+        tokio::task::spawn_blocking(move || {
+            surface.authorize_scoped_as(
+                &caller,
+                None,
+                ACCOUNT_IDENTITY_AUDIENCE,
+                GrantOperation::AccountIdentity,
+            )?;
+            let path = surface
+                .account_tokens
+                .path()
+                .ok_or(ReadError::AccountLoginRequired)?;
+            candidate(&surface.engine, &path)
+                .and_then(|key| verify_machine_key(&surface.engine, key))
+                .map(|key| key.account)
+                .map_err(|error| match error {
+                    CandidateError::NoMachineKey | CandidateError::Unusable => {
+                        ReadError::AccountLoginRequired
+                    }
+                    CandidateError::Store => ReadError::StoreError,
+                })
+        })
+        .await
+        .map_err(|_| ReadError::StoreError)?
+    }
+
     pub async fn account_token(
         self: &Arc<Self>,
         caller: &crate::federation::ingress::ScopedCaller,
@@ -134,8 +166,11 @@ impl ReadSurface {
                     _ => AccountTokenError::new("not_found", ErrorClass::Permanent),
                 })?
                 .principal;
-            let key = candidate(&surface.engine, &surface.account_tokens.path()?)
-                .map_err(|_| AccountTokenError::login())?;
+            let path = surface
+                .account_tokens
+                .path()
+                .ok_or_else(AccountTokenError::login)?;
+            let key = candidate(&surface.engine, &path).map_err(|_| AccountTokenError::login())?;
             Ok((kind, id, key))
         })
         .await
@@ -164,7 +199,7 @@ impl ReadSurface {
                 .account_tokens
                 .signer_opens
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            signer(&surface.engine, candidate)
+            verify_machine_key(&surface.engine, candidate).map_err(|_| AccountTokenError::login())
         })
         .await
         .map_err(|_| AccountTokenError::network())??;

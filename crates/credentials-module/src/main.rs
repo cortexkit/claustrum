@@ -171,6 +171,7 @@ const HEALTH_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_s
 // Capability-handle read-surface operations plus the separate principal-scoped read.
 const OP_DEPOSIT_COOKIE: &str = "credential.deposit_cookie";
 const OP_ACCOUNT_TOKEN: &str = "credential.account_token";
+const OP_ACCOUNT_IDENTITY: &str = "account.identity";
 const OP_GET: &str = "credential.get";
 const OP_GET_SCOPED: &str = "credential.get_scoped";
 const OP_USAGE_REPORT_SCOPED: &str = "usage.report_scoped";
@@ -269,6 +270,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("connectors.watch", "Watch sign-ins and keys"),
     ("permissions.revoke", "Remove access"),
     ("credential.account_token", "Get a CortexKit account token"),
+    ("account.identity", "Show this computer's CortexKit account"),
     ("admin.challenge", "Start a change from the terminal"),
     ("admin.op", "Make a change from the terminal"),
     ("operator.op", "Make a change from the desktop app"),
@@ -3416,6 +3418,27 @@ async fn serve_read_request(
                 }
             }
         }
+        OP_ACCOUNT_IDENTITY => {
+            if !request
+                .params
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+            {
+                return invalid_params(
+                    writer,
+                    ver,
+                    channel,
+                    epoch,
+                    corr,
+                    "account identity parameters must be an empty object",
+                )
+                .await;
+            }
+            match surface.account_identity(&caller).await {
+                Ok(account) => wrap_result(json!({"account": account})),
+                Err(code) => wrap_result(json!({"error": {"code": code, "class": code.class()}})),
+            }
+        }
         OP_ACCOUNT_TOKEN => {
             match serde_json::from_value::<read_surface::AccountTokenParams>(request.params) {
                 Ok(params) => match surface.account_token(&caller, &params).await {
@@ -4499,6 +4522,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
+                name: OP_ACCOUNT_IDENTITY.to_string(),
+                description: Some("Read the CortexKit account this computer is signed into.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
                 name: OP_ADMIN_CHALLENGE.to_string(),
                 description: Some("Start a vault change made by the person at this computer.".to_string()),
                 kind: ManagementOperationKind::Mutate,
@@ -5415,6 +5443,7 @@ mod tests {
             ("connectors.watch", "Watch sign-ins and keys"),
             ("permissions.revoke", "Remove access"),
             ("credential.account_token", "Get a CortexKit account token"),
+            ("account.identity", "Show this computer's CortexKit account"),
             ("admin.challenge", "Start a change from the terminal"),
             ("admin.op", "Make a change from the terminal"),
             ("operator.op", "Make a change from the desktop app"),
@@ -6365,7 +6394,7 @@ mod tests {
         serde_json::from_str(&response).expect("decode response")
     }
 
-    async fn scoped_route_reply_utf8(
+    pub(crate) async fn scoped_route_reply_utf8(
         surface: &Arc<ReadSurface>,
         admin: &Arc<admin_surface::AdminSurface>,
         channel: u16,

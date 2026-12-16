@@ -2140,8 +2140,10 @@ fn help_verb(verb: &str) -> String {
              Requires a reserved principal and category browser-session selector; it\n\
              grants no read access. A module can replace only rows it created.\n\
              account_token: exchange a machine proof for one audience's worker token.\n\
-             It requires selector-kind audience; audience permits only account_token.\n\
-             Audience grants show token in REACHES, not a credential count.\n\
+             account_identity: read the account this computer is signed into, no token.\n\
+             Both require selector-kind audience; account_identity requires selector\n\
+             cortexkit-account. Only a reserved module can use the identity read.\n\
+             REACHES shows token or account, not a credential count, for these grants.\n\
              seal: seal messages in HPKE auth mode under one KEM key, which recipients\n\
              then attribute to that key. Exact selector only: a category grant would\n\
              extend that to keys added later. Every seal is audited. It grants no read,\n\
@@ -2176,7 +2178,9 @@ fn help_verb(verb: &str) -> String {
              Revocation is exact over principal, selector kind, selector, and operation.\n\
              Revoking list leaves any read grant on the same selector in place.\n\
              Operations: read, sign, open, list, deposit, account_token, seal,\n\
-             policy_token, installation_token. The last three require exact selectors."
+             policy_token, installation_token, account_identity. seal, policy_token and\n\
+             installation_token require exact selectors. account_identity requires\n\
+             selector-kind audience and selector cortexkit-account."
         }
         "reactivate" => {
             "ck auth reactivate --id <id>\n\
@@ -4568,6 +4572,53 @@ mod deposit_cli_tests {
     }
 
     #[test]
+    fn account_identity_cli_grants_require_the_fixed_audience_and_are_revocable() {
+        let root = root("account-identity-grants");
+        assert!(help_verb("grant").contains("account_identity"));
+        assert!(help_verb("revoke-grant").contains("account_identity"));
+        let mut args = [
+            "grant",
+            "--principal",
+            "reserved:wernicke",
+            "--selector-kind",
+            "audience",
+            "--selector",
+            "cortexkit-account",
+            "--operation",
+            "account_identity",
+        ];
+        let granted = success(&root, &args);
+        assert!(granted.contains("reads the CortexKit account this computer is signed into"));
+        assert!(success(&root, &["grants"]).lines().any(|row| {
+            row.contains("wernicke")
+                && row.contains("audience")
+                && row.contains("cortexkit-account")
+                && row.split_whitespace().nth(5) == Some("account")
+        }));
+        for (kind, selector) in [
+            ("exact", "cortexkit-account"),
+            ("category", "cortexkit-account"),
+            ("audience", "cortexkit-runners"),
+        ] {
+            let mut invalid = args;
+            invalid[4] = kind;
+            invalid[6] = selector;
+            for verb in ["grant", "revoke-grant"] {
+                invalid[0] = verb;
+                let output = invoke(&root, &invalid);
+                assert!(!output.status.success(), "{verb} {kind}:{selector}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("account_identity require")
+                );
+            }
+        }
+        args[0] = "revoke-grant";
+        success(&root, &args);
+        assert!(success(&root, &["grants"]).contains("no grants"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn policy_token_cli_grants_require_an_exact_selector() {
         let root = root("policy-token-grants");
         for (kind, selector, reason) in [
@@ -4579,7 +4630,7 @@ mod deposit_cli_tests {
             (
                 "audience",
                 "cortexkit-runners",
-                "audience requires operation account_token",
+                "audience permits only those operations",
             ),
         ] {
             for verb in ["grant", "revoke-grant"] {
@@ -4658,7 +4709,7 @@ mod deposit_cli_tests {
                 assert!(!output.status.success(), "{verb} {kind}");
                 let stderr = String::from_utf8(output.stderr).unwrap();
                 let expected = if kind == "audience" {
-                    "error: account_token requires selector-kind audience, and audience requires operation account_token\n"
+                    "error: account_token and account_identity require selector-kind audience, and audience permits only those operations\n"
                 } else {
                     "error: seal requires selector-kind exact: it names one KEM key, never a category\n"
                 };

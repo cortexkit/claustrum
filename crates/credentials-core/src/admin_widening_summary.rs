@@ -57,6 +57,7 @@ fn access_verb(operation: GrantOperation) -> &'static str {
         GrantOperation::Seal => "seal with",
         GrantOperation::PolicyToken => "get policy tokens with",
         GrantOperation::InstallationToken => "get installation tokens with",
+        GrantOperation::AccountIdentity => "read the CortexKit account for",
     }
 }
 

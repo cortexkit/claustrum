@@ -10,6 +10,7 @@ use std::{
     path::Path,
     sync::Arc,
     task::Poll,
+    time::Duration,
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -31,10 +32,7 @@ use credentials_core::{
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use support::{
-    poll_until_ready, temp_root, wait_for_signal, HomeStore, Reply, SharedCallosumStandIn,
-    VaultFixture, TARGET_MODULE,
-};
+use support::{temp_root, HomeStore, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
 
 const KEY: &str = "apikey:openrouter";
 const AGENT: &str = "sync-fixture-secret";
@@ -42,6 +40,7 @@ const READ: &str = "callosum.paired_devices_read";
 const WATCH: &str = "callosum.paired_devices_watch";
 const KEYS: &str = "callosum.peer_keys_watch";
 const PAIR: &str = "pair:1";
+const HANG_GUARD: Duration = Duration::from_secs(45);
 
 struct Vault {
     tasks: Option<RunningVault>,
@@ -431,7 +430,8 @@ impl<const N: usize> Rig<N> {
                 vault.connect(&self.hub);
             }
         }
-        wait_until(|| {
+        let members: Vec<_> = indices.iter().map(|&i| &self.vaults[i]).collect();
+        wait_for_stores(&members, || {
             indices.iter().all(|&i| {
                 let v = &self.vaults[i];
                 indices
@@ -455,18 +455,48 @@ fn key(value: &str) -> VaultRecord {
 
 #[track_caller]
 fn wait_until(mut observed: impl FnMut() -> bool) -> impl Future<Output = ()> {
+    wait_for_signal(async move {
+        while !observed() {
+            tokio::task::yield_now().await;
+        }
+    })
+}
+
+#[track_caller]
+fn wait_for_signal<F: Future>(event: F) -> impl Future<Output = F::Output> {
     let caller = Location::caller();
     async move {
-        poll_until_ready(poll_fn(|_| {
-            if observed() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }))
-        .await
-        .unwrap_or_else(|| panic!("sync observation at {caller} did not arrive"));
+        tokio::time::timeout(HANG_GUARD, event)
+            .await
+            .unwrap_or_else(|_| panic!("sync observation at {caller} did not arrive"))
     }
+}
+
+#[track_caller]
+fn wait_for_stores<'a>(
+    vaults: &[&Vault],
+    mut observed: impl FnMut() -> bool + 'a,
+) -> impl Future<Output = ()> + 'a {
+    let mut writes: Vec<_> = vaults
+        .iter()
+        .map(|vault| vault.store.subscribe_writes())
+        .collect();
+    wait_for_signal(async move {
+        // Subscribe before reading so a commit between the check and await wakes us.
+        while !observed() {
+            let mut changed: Vec<_> = writes.iter_mut().map(|rx| Box::pin(rx.changed())).collect();
+            poll_fn(|cx| {
+                for event in &mut changed {
+                    if let Poll::Ready(result) = event.as_mut().poll(cx) {
+                        result.expect("vault store writes closed");
+                        return Poll::Ready(());
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+        }
+    })
 }
 
 #[track_caller]
@@ -475,7 +505,7 @@ fn values<'a>(
     name: &'a str,
     expected: Option<&'a str>,
 ) -> impl Future<Output = ()> + 'a {
-    wait_until(move || vaults.iter().all(|v| v.has(name, expected)))
+    wait_for_stores(vaults, move || vaults.iter().all(|v| v.has(name, expected)))
 }
 
 #[tokio::test]
@@ -621,17 +651,32 @@ async fn sync_sharing_pause_preserves_incoming_floor_and_resume_republishes() {
     values(&[a], "fixture-b", Some("initial-b")).await;
     let before = rig.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
     a.sharing(false);
-    wait_until(|| rig.hub.sync_revision(&a.box_id, &b.box_id).unwrap() > before).await;
-    assert_eq!(
-        rig.hub.open_sync_entry(&a.box_id, &b.box_id, &b.store),
-        Some(json!({"kind":"ended"}))
-    );
+    wait_for_signal(
+        rig.hub
+            .wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, before, |entry| {
+                entry == &json!({"kind":"ended"})
+            }),
+    )
+    .await;
     let floor = a.floor(b);
     let version = a.row_version("fixture-b");
-    let b_before = b.delivered(a);
+    let b_before = rig.hub.sync_revision(&b.box_id, &a.box_id).unwrap();
     a.edit(KEY, "while-paused-a");
     b.edit("fixture-b", "while-paused-b");
-    wait_until(|| b.delivered(a) > b_before).await;
+    wait_for_signal(rig.hub.wait_for_sync_entry(
+        &b.box_id,
+        &a.box_id,
+        &a.store,
+        b_before,
+        |entry| {
+            entry["items"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["name"]["id"] == "fixture-b" && item["version"] == 2)
+            })
+        },
+    ))
+    .await;
     assert_eq!(a.floor(b), floor);
     assert_eq!(a.row_version("fixture-b"), version);
     assert!(a.has("fixture-b", Some("initial-b")));
@@ -789,24 +834,31 @@ async fn sync_note_free_list_overtakes_the_owners_omission() {
     a.create(KEY, "before-note");
     values(&[b, c], KEY, Some("before-note")).await;
     let original = a.backing(KEY).unwrap();
+    // Hide only the A→C publication path. B and C can exchange the note and its
+    // acknowledgment while C still sees A's previous list on the hub.
+    let mut unmapped = c.peer();
+    unmapped.mapped = false;
+    a.view(&[b.peer(), unmapped]).await;
+    wait_for_stores(&[a], || !a.mapped(c)).await;
     let old_a_to_c = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
     let old_row = c.row_version(KEY);
-    let old_b_floor = c.floor(b);
-    let mut omission = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
     b.edit(KEY, "after-note");
     values(&[c], KEY, Some("after-note")).await;
-    wait_for_signal(omission.wait_parked()).await;
-    wait_until(|| b.remembered(&original, 1, "omission")).await;
+    wait_for_stores(&[b], || b.remembered(&original, 1, "omission")).await;
     let ack = json!({"item_id":original,"version":1,"owner":a.box_id});
-    wait_until(|| {
-        outgoing(&rig.hub, c, b)["for_you"]["notes_done"]
-            .as_array()
-            .unwrap()
-            .contains(&ack)
-    })
+    wait_for_signal(
+        rig.hub
+            .wait_for_sync_entry(&c.box_id, &b.box_id, &b.store, 0, |list| {
+                list["for_you"]["notes_done"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&ack)
+            }),
+    )
     .await;
     // Model the sender's note pruning after C acknowledges and B sees the omission.
     // The test checks the reader's deletion memory, not the sender's pruning policy.
+    let before = rig.hub.sync_revision(&b.box_id, &c.box_id).unwrap();
     b.sql
         .execute(
             "DELETE FROM sync_replace_notes WHERE item_id=?1 AND version=1",
@@ -814,13 +866,20 @@ async fn sync_note_free_list_overtakes_the_owners_omission() {
         )
         .unwrap();
     b.create("fixture-note-pruned", "unrelated");
-    wait_until(|| {
-        let list = outgoing(&rig.hub, b, c);
-        list["notes"].as_array().unwrap().is_empty()
-            && list["generation"].as_str().unwrap().parse::<u64>().unwrap() <= c.floor(b)
-            && c.floor(b) > old_b_floor
-    })
+    let note_free = wait_for_signal(rig.hub.wait_for_sync_entry(
+        &b.box_id,
+        &c.box_id,
+        &c.store,
+        before,
+        |list| list["notes"].as_array().is_some_and(Vec::is_empty),
+    ))
     .await;
+    let applied = note_free["generation"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    wait_for_stores(&[c], || c.floor(b) >= applied).await;
     assert_eq!(
         rig.hub.sync_revision(&a.box_id, &c.box_id),
         Some(old_a_to_c)
@@ -829,8 +888,8 @@ async fn sync_note_free_list_overtakes_the_owners_omission() {
     assert!(c.has(KEY, Some("after-note")));
     assert_eq!(c.row_version(KEY), old_row + 1);
     let floor = c.floor(a);
-    wait_for_signal(omission.deliver()).await;
-    wait_until(|| c.floor(a) > floor).await;
+    a.view(&[b.peer(), c.peer()]).await;
+    wait_for_stores(&[c], || c.floor(a) > floor).await;
     assert_eq!(c.row_version(KEY), old_row + 1);
 }
 
@@ -839,17 +898,21 @@ async fn sync_future_version_and_unseen_item_are_acknowledged_before_delivery() 
     for seen_older in [true, false] {
         let mut rig = Rig::<3>::new("sync-note-delayed-item").await;
         rig.mesh(3).await;
-        let [a, b, c] = &rig.vaults;
+        let [a, b, c] = &mut rig.vaults;
         if seen_older {
             a.create(KEY, "older-version");
             values(&[b, c], KEY, Some("older-version")).await;
         }
-        let mut delayed = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
+        // Make the edit before A starts a publish pass, so a held write to C
+        // cannot block A midway through reading different versions for B and C.
+        a.disconnect();
         if seen_older {
             a.edit(KEY, "delayed-version");
         } else {
             a.create(KEY, "delayed-version");
         }
+        let mut delayed = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
+        a.connect(&rig.hub);
         wait_for_signal(delayed.wait_parked()).await;
         values(&[b], KEY, Some("delayed-version")).await;
         let id = a.backing(KEY).unwrap();
@@ -864,17 +927,20 @@ async fn sync_future_version_and_unseen_item_are_acknowledged_before_delivery() 
         values(&[c], KEY, Some("replacement")).await;
         assert!(c.remembered(&id, version, "note"));
         let ack = json!({"item_id":id,"version":version,"owner":a.box_id});
-        wait_until(|| {
-            outgoing(&rig.hub, c, b)["for_you"]["notes_done"]
-                .as_array()
-                .unwrap()
-                .contains(&ack)
-        })
+        wait_for_signal(
+            rig.hub
+                .wait_for_sync_entry(&c.box_id, &b.box_id, &b.store, 0, |list| {
+                    list["for_you"]["notes_done"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&ack)
+                }),
+        )
         .await;
         let old_floor = c.floor(a);
         let row = c.row_version(KEY);
         wait_for_signal(delayed.deliver()).await;
-        wait_until(|| c.floor(a) > old_floor).await;
+        wait_for_stores(&[c], || c.floor(a) > old_floor).await;
         assert!(c.has(KEY, Some("replacement")));
         assert_eq!(
             c.row_version(KEY),
@@ -1068,32 +1134,38 @@ async fn sync_removal_hands_over_and_sends_ended_without_the_former_key_entry() 
     let source = c.backing(KEY).unwrap();
     let a_version = a.row_version(KEY);
     let b_version = b.row_version(KEY);
-    let before = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
     let mut unmapped = c.peer();
     unmapped.mapped = false;
     c.disconnect();
     a.view(&[b.peer(), unmapped.clone()]).await;
     b.view(&[a.peer(), unmapped]).await;
-    wait_until(|| !a.mapped(c) && !b.mapped(c)).await;
+    wait_for_stores(&[a, b], || !a.mapped(c) && !b.mapped(c)).await;
+    let unmapped_revision = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
     a.create("fixture-unmapped", "still-connected");
     values(&[b], "fixture-unmapped", Some("still-connected")).await;
-    assert_eq!(rig.hub.sync_revision(&a.box_id, &c.box_id), Some(before));
+    assert_eq!(
+        rig.hub.sync_revision(&a.box_id, &c.box_id),
+        Some(unmapped_revision)
+    );
+    assert_eq!(outgoing(&rig.hub, a, c)["kind"], "list");
+    assert_eq!(outgoing(&rig.hub, b, c)["kind"], "list");
     assert_eq!(a.row_version(KEY), a_version);
     assert_eq!(b.row_version(KEY), b_version);
     assert!(a.owned(KEY).is_empty());
 
-    // Reset removes C's key and lists from the hub. A and B have already saved
-    // C's verified public key and can still seal an end marker for C.
-    rig.hub.reset_sync();
-    assert_eq!(rig.hub.sync_revision(&a.box_id, &c.box_id), None);
+    // C's published key is gone, but A and B have already saved its verified public key.
+    rig.hub.remove_sync_key(&c.box_id);
     a.view(&[b.peer()]).await;
     b.view(&[a.peer()]).await;
-    wait_until(|| a.ended(c) && b.ended(c)).await;
+    wait_for_stores(&[a, b], || a.ended(c) && b.ended(c)).await;
     for writer in [&*a, &*b] {
         assert_eq!(outgoing(&rig.hub, writer, c), json!({"kind":"ended"}));
         assert!(writer.remembered(&source, 1, "handover"));
     }
-    wait_until(|| a.owned(KEY).len() + b.owned(KEY).len() == 1).await;
+    wait_for_stores(&[a, b], || {
+        a.owned(KEY).len() + b.owned(KEY).len() == 1 && a.backing(KEY) == b.backing(KEY)
+    })
+    .await;
     let keeper = a.backing(KEY).unwrap();
     assert_ne!(keeper, source);
     assert_eq!(a.row_version(KEY), a_version);
@@ -1193,7 +1265,9 @@ async fn sync_stale_handover_cannot_resurrect_a_deleted_item_or_an_old_version()
         c.create(KEY, "first-source");
         values(&[a, b], KEY, Some("first-source")).await;
         let source = c.backing(KEY).unwrap();
-        let mut delayed = rig.hub.hold_sync_write(&c.box_id, &b.box_id);
+        // B keeps its old list while offline and returns with C no longer paired.
+        // C can publish to A without waiting on any write to B.
+        b.disconnect();
         if deleted {
             c.delete(KEY);
             values(&[a], KEY, None).await;
@@ -1201,11 +1275,8 @@ async fn sync_stale_handover_cannot_resurrect_a_deleted_item_or_an_old_version()
             c.edit(KEY, "last-source");
             values(&[a], KEY, Some("last-source")).await;
         }
-        wait_for_signal(delayed.wait_parked()).await;
         assert!(b.has(KEY, Some("first-source")));
         c.disconnect();
-        drop(delayed);
-        b.disconnect();
         a.view(&[b.peer()]).await;
         wait_until(|| a.ended(c)).await;
         if deleted {
@@ -1239,8 +1310,13 @@ async fn sync_unlisted_peer_gets_ended_and_cannot_change_rows_or_floors() {
     let mut unlisted = c.peer();
     unlisted.listed = false;
     a.view(&[b.peer(), unlisted]).await;
-    wait_until(|| rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap() > old_a).await;
-    assert_eq!(outgoing(&rig.hub, a, c), json!({"kind":"ended"}));
+    wait_for_signal(
+        rig.hub
+            .wait_for_sync_entry(&a.box_id, &c.box_id, &c.store, old_a, |entry| {
+                entry == &json!({"kind":"ended"})
+            }),
+    )
+    .await;
     let floor = a.floor(c);
     a.create(KEY, "listed-recipient-only");
     c.create("fixture-unlisted", "unlisted-writer");
@@ -1291,7 +1367,7 @@ async fn sync_box_move_preserves_items_and_in_flight_notes_match_the_old_box() {
     rig.mesh(3).await;
     let [a, b, c, d] = &mut rig.vaults;
     let duplicate = || c.store.sync_conflict_for("credential", TIE).unwrap();
-    let b_tied = b.backing(TIE).unwrap();
+    let [(b_tied, _)]: [(String, i64); 1] = b.owned(TIE).try_into().unwrap();
     let tied = duplicate().unwrap().candidates;
     assert_eq!(tied.len(), 2);
     assert!(tied.iter().all(|candidate| candidate.created_at_ms == 100));
@@ -1523,15 +1599,16 @@ async fn sync_edit_of_a_handover_item_survives_a_delayed_newer_copy() {
     c.create(KEY, "source-one");
     values(&[a, b], KEY, Some("source-one")).await;
     let source = c.backing(KEY).unwrap();
-    let mut missing = rig.hub.hold_sync_write(&c.box_id, &b.box_id);
+    b.disconnect();
     c.edit(KEY, "source-two");
-    wait_for_signal(missing.wait_parked()).await;
     values(&[a], KEY, Some("source-two")).await;
     c.disconnect();
-    drop(missing);
+    a.disconnect();
     let mut newer_copy = rig.hub.hold_sync_write(&a.box_id, &b.box_id);
-    a.view(&[b.peer()]).await;
-    b.view(&[a.peer()]).await;
+    a.answer(&[b.peer()]);
+    b.answer(&[a.peer()]);
+    a.connect(&rig.hub);
+    b.connect(&rig.hub);
     wait_for_signal(newer_copy.wait_parked()).await;
     wait_until(|| b.ended(c) && b.owned(KEY).len() == 1).await;
     let [(copy, _version)]: [(String, i64); 1] = b.owned(KEY).try_into().unwrap();

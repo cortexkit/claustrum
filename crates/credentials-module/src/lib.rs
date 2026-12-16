@@ -96,7 +96,7 @@ pub mod hub_test_support {
     use crate::federation::{
         hub::{
             stand_in::{DelayedWrite, StandIn, StandInClient},
-            Hub, HubOperation, SHARED_LOGINS,
+            Hub, HubEntry, HubEvent, HubOperation, SHARED_LOGINS,
         },
         OutboundClient,
     };
@@ -192,6 +192,37 @@ pub mod hub_test_support {
         ) -> Option<serde_json::Value> {
             let key = format!("{writer_box}.{recipient_box}");
             let entry = self.0.entry(SYNC_BUCKET, &key).unwrap()?;
+            Some(Self::open_entry(&entry, recipient))
+        }
+
+        /// Observe the named stream, including its current entry if it already matches.
+        pub async fn wait_for_sync_entry(
+            &self,
+            writer_box: &str,
+            recipient_box: &str,
+            recipient: &EncryptedStore,
+            after: u64,
+            mut matches: impl FnMut(&serde_json::Value) -> bool,
+        ) -> serde_json::Value {
+            let key = format!("{writer_box}.{recipient_box}");
+            let client = self.0.client(recipient_box);
+            let mut watch = client.watch_bucket(SYNC_BUCKET).await.unwrap();
+            loop {
+                if let HubEvent::Entry(entry) = watch.next().await.unwrap().unwrap() {
+                    if entry.key == key
+                        && entry.operation == HubOperation::Put
+                        && entry.revision > after
+                    {
+                        let list = Self::open_entry(&entry, recipient);
+                        if matches(&list) {
+                            return list;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn open_entry(entry: &HubEntry, recipient: &EncryptedStore) -> serde_json::Value {
             assert_eq!(entry.operation, HubOperation::Put);
             let envelope: serde_json::Value = serde_json::from_slice(&entry.value).unwrap();
             let body: serde_json::Value =
@@ -204,7 +235,7 @@ pub mod hub_test_support {
                     body["aad"].as_str().unwrap().as_bytes(),
                 )
                 .expect("hub entry opens with the recipient's sync key");
-            Some(serde_json::from_slice(plaintext.as_ref()).unwrap())
+            serde_json::from_slice(plaintext.as_ref()).unwrap()
         }
 
         pub fn hold_sync_write(&self, writer_box: &str, recipient_box: &str) -> HeldSyncWrite {
@@ -216,6 +247,17 @@ pub mod hub_test_support {
 
         pub fn reset_sync(&self) {
             self.0.reset_bucket(SYNC_BUCKET, &[]);
+        }
+
+        pub fn remove_sync_key(&self, box_id: &str) {
+            let key = format!("{box_id}.key");
+            let entry = self
+                .0
+                .entry(SYNC_BUCKET, &key)
+                .unwrap()
+                .expect("published sync key");
+            assert_eq!(entry.operation, HubOperation::Put);
+            self.0.delete(SYNC_BUCKET, &key).unwrap();
         }
     }
 

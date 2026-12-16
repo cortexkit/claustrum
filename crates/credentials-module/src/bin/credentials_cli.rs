@@ -1255,7 +1255,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               Sign in to providers (OAuth, device, keys, gateways)\n\
+           login               OAuth incl. MCP, device, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
         status              vault health, safety settings, recovery and inventory\n\

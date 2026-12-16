@@ -23,10 +23,8 @@ use crate::{
     operator_op_tests::Rig,
     secret_phone,
     tests::federation_fixture_support::{
-        self as support, wait_for_signal, wait_until, Ledger, Reply, Responder,
-        SharedCallosumStandIn,
+        self as support, wait_for_signal, Ledger, Reply, Responder, SharedCallosumStandIn,
     },
-    AbortOnDrop,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
@@ -303,14 +301,6 @@ impl Vault {
                 _ => None,
             })
             .collect()
-    }
-
-    fn start_task(&self) -> AbortOnDrop {
-        AbortOnDrop(access_cingulate::spawn(
-            Arc::clone(&self.rig.store),
-            self.client(),
-            Arc::clone(self.rig.routes.phone_requests()),
-        ))
     }
 
     fn state(&self, request_id: &str) -> (String, String) {
@@ -1263,17 +1253,19 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
             Box::pin(async move { Reply::Ok(record) })
         }))),
     );
-    let task = v.start_task();
-    wait_for_signal(wait_until(|| {
-        v.state(&decline_id).0 == "refused"
-            && withdraw_owed(rig) == 0
-            && v.sent(ACK).contains(&json!({"cursor":7}))
-    }))
+    // Record a single pass. Waiting for the pass lets its SQLite calls and socket
+    // replies finish without a concurrent loop opening database connections to probe progress.
+    let client = v.client();
+    access_cingulate::run_pass(
+        &access_cingulate::Cingulate::new(&client),
+        &rig.store,
+        rig.routes.phone_requests(),
+        &mut Some(0),
+    )
     .await;
-    drop(task);
     assert_eq!(v.state(&decline_id), ("refused".into(), "closed".into()));
+    assert_eq!(withdraw_owed(rig), 0);
 
-    // Later passes may poll again from the committed cursor; record the first read.
     let answers = v.sent(ANSWERS);
     assert_eq!(answers[..2], [json!({"since":0}), json!({"since":3})]);
     s.outgoing("consent_answers_first_poll", ANSWERS, answers[0].clone());
@@ -1282,7 +1274,7 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
     let last_ack = acks
         .iter()
         .position(|ack| ack == &json!({"cursor":7}))
-        .unwrap();
+        .expect("feed did not acknowledge cursor 7");
     for (index, ack) in acks[..=last_ack].iter().enumerate() {
         s.outgoing(&format!("consent_ack_{}", index + 1), ACK, ack.clone());
     }

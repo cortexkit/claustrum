@@ -644,7 +644,7 @@ async fn read_feed(
     }
 }
 
-async fn run_pass(
+pub(crate) async fn run_pass(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
     phone: &Arc<PhoneRequests>,

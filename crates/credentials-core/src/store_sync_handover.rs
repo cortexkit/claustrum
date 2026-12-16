@@ -45,7 +45,13 @@ impl EncryptedStore {
                     return Ok((false, Vec::new()));
                 }
                 if tx.execute(
-                    "UPDATE sync_peers SET removed = 1 WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 0",
+                    // An ended marker can advance delivery past a reservation
+                    // without delivering its empty list. A recipient that
+                    // returns still needs its first list to be empty.
+                    "UPDATE sync_peers SET removed = 1, first_abandon_generation = CASE
+                         WHEN CAST(delivered_generation AS INTEGER) < CAST(first_abandon_generation AS INTEGER)
+                         THEN NULL ELSE first_abandon_generation END
+                     WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 0",
                     removal_params(target),
                 )? != 0 {
                     let retained = apply::load_retained(tx, &self.key)?;
@@ -292,4 +298,61 @@ fn note(
         now,
     )?;
     Ok(inserted != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::taxonomy_tests::rig;
+
+    #[test]
+    fn removal_end_does_not_count_as_the_first_empty_abandon_list_when_the_peer_returns() {
+        const OWN: &str = "11111111111111111111111111111111";
+        const PEER: &str = "22222222222222222222222222222222";
+        const ABANDON: &str = "33333333333333333333333333333333";
+        let (_root, store) = rig("sync-removal-undelivered-empty", 73);
+        store
+            .fenced_write(|tx| {
+                federation_store::write_setting_tx(
+                    tx,
+                    crate::federation::MEMBER_MAPPING_SETTING,
+                    "true",
+                )?;
+                tx.execute(
+                    "UPDATE sync_state SET recovery_id = NULL, abandon_id = ?1",
+                    [ABANDON],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let public = store.ensure_sync_key().unwrap();
+        let target = SyncWriteTarget {
+            fingerprint: PEER,
+            stream_key: "pair",
+            box_id: PEER,
+            key: &public,
+        };
+        store.record_verified_sync_target(&target).unwrap();
+        let snapshot = || {
+            store
+                .prepare_sync_write(&target, OWN, &public.key_id(), true, false)
+                .unwrap()
+                .unwrap()
+        };
+        let reserved = snapshot();
+        assert!(reserved.is_empty_abandon());
+        assert!(store.reserve_sync_write(&target, OWN, &reserved).unwrap());
+
+        let former = store.sync_removal_targets().unwrap().pop().unwrap();
+        assert!(store.confirm_sync_removal(OWN, &former).unwrap());
+        let end = store
+            .reserve_sync_removal_end(OWN, &former, None)
+            .unwrap()
+            .unwrap();
+        store.finish_sync_removal_end(&former, Some(end)).unwrap();
+        store.record_verified_sync_target(&target).unwrap();
+        let first = snapshot();
+        assert!(first.is_empty_abandon());
+        assert_eq!(Some(first.generation()), end.checked_next());
+    }
 }

@@ -597,26 +597,54 @@ async fn policy_active_and_watch_refuse_missing_or_unreadable_frozen_policy() {
         "DROP TRIGGER agent_policies_no_delete; DELETE FROM agent_policies WHERE version = 1;",
         "DROP TRIGGER agent_policies_no_update; UPDATE agent_policies SET policy_bytes = x'ff' WHERE version = 1;",
     ] {
-        let mut rig = Rig::new();
-        let key = root(&rig);
-        rig.self_member();
-        let digest = manifest(&rig, 41);
-        policy(&rig, &key, 1, 41);
-        ready(&rig, SELF, 41, &digest);
-        seed_switched_policy(&rig, 1);
-        rig.sql(damage);
-        assert_eq!(
-            rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
-            refusal("store_error", "transient"),
-            "{damage}"
-        );
-        let ingress = Ingress::new(&rig);
-        ingress.bind(&rig, 1, "plexus");
-        ingress.open(&rig, 1, 13).await;
-        let reply = frame(&mut rig).await;
-        assert_eq!((reply.header.ty, reply.header.corr), (FrameType::Response, 13));
-        assert_eq!(body(&reply), json!({"result":refusal("store_error", "transient")}));
+        assert_frozen_policy_damage_is_refused(damage).await;
     }
+}
+
+#[tokio::test]
+async fn policy_active_and_watch_refuse_frozen_policy_with_a_different_row_digest() {
+    assert_frozen_policy_damage_is_refused(
+        "DROP TRIGGER agent_policies_no_update;
+         UPDATE agent_policies SET policy_sha256 = printf('%064d', 0) WHERE version = 1;",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn policy_active_and_watch_refuse_frozen_policy_with_changed_bytes() {
+    assert_frozen_policy_damage_is_refused(
+        "DROP TRIGGER agent_policies_no_update;
+         UPDATE agent_policies SET policy_bytes = CAST(policy_bytes || ' ' AS BLOB) WHERE version = 1;",
+    )
+    .await;
+}
+
+async fn assert_frozen_policy_damage_is_refused(damage: &str) {
+    let mut rig = Rig::new();
+    let key = root(&rig);
+    rig.self_member();
+    let digest = manifest(&rig, 41);
+    policy(&rig, &key, 1, 41);
+    ready(&rig, SELF, 41, &digest);
+    seed_switched_policy(&rig, 1);
+    rig.sql(damage);
+
+    let active = rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await;
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress.open(&rig, 1, 13).await;
+    let watch = frame(&mut rig).await;
+    let expected = refusal("store_error", "transient");
+    assert_eq!(
+        (active, watch.header.ty, watch.header.corr, body(&watch)),
+        (
+            expected.clone(),
+            FrameType::Response,
+            13,
+            json!({"result":expected})
+        ),
+        "{damage}"
+    );
 }
 
 #[tokio::test]

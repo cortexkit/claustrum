@@ -716,7 +716,15 @@ impl RefreshEngine {
             });
         }
         let stale_pending = initial.mark.pending;
-        let can_refresh = initial.record.is_refreshable() && !initial.record.is_long_lived();
+        let can_refresh = initial.record.is_refreshable()
+            && !initial.record.is_long_lived()
+            && initial
+                .record
+                .refresh_adapter
+                .as_ref()
+                .and_then(|name| self.adapters.get(name))
+                .zip(initial.record.oauth.as_ref())
+                .is_none_or(|(adapter, oauth)| adapter.can_refresh_credential(oauth));
         if stale_pending && !can_refresh {
             // A stale marker means a consumer already refused this exact token. A
             // non-refreshable record cannot replace it, so defer to the existing

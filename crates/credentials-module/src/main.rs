@@ -17352,6 +17352,7 @@ mod tests {
             ("openai", Some("chatgpt")),
             ("google", Some("oauth")),
             ("google-workspace", Some("oauth")),
+            ("slack", Some("oauth")),
             ("xai", Some("oauth")),
             ("kimi", Some("oauth")),
             ("meta", Some("oauth")),
@@ -17880,7 +17881,7 @@ mod tests {
             (
                 id.to_string(),
                 RecordMeta {
-                    google_workspace: None,
+                    own_client: None,
                     resource: None,
                     incarnation: None,
                     plan_tier_observed_at_ms: None,

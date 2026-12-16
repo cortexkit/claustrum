@@ -145,10 +145,72 @@ fn run_pasted_browser_mode(
     output
 }
 
+fn normalize_login_progress(stdout: &str, endpoint: &str) -> String {
+    stdout
+        .lines()
+        .map(|line| {
+            if !line.trim().starts_with(endpoint) {
+                return line.to_owned();
+            }
+            let mut url = reqwest::Url::parse(line.trim()).unwrap();
+            let mut pairs: Vec<_> = url.query_pairs().into_owned().collect();
+            for (key, value) in &mut pairs {
+                *value = match key.as_str() {
+                    "state" => "fixed-fixture-state".into(),
+                    "code_challenge" => "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+                    _ => continue,
+                };
+            }
+            url.query_pairs_mut().clear().extend_pairs(pairs);
+            format!("  {url}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+fn pin_own_client_samples(directory: &str, human: &[u8], success: &[u8], refusal: &[u8]) {
+    use sha2::{Digest, Sha256};
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(directory);
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    for (name, bytes) in [
+        ("cli-human.txt", human),
+        ("cli-json.json", success),
+        ("cli-refusal.json", refusal),
+    ] {
+        if emit {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        } else {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+        }
+    }
+    let mut sums = String::new();
+    for name in [
+        "README.md",
+        "cli-human.txt",
+        "cli-json.json",
+        "cli-refusal.json",
+        "desktop.json",
+    ] {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        sums += &format!("{:x}  {name}\n", Sha256::digest(bytes));
+    }
+    if emit {
+        std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+            sums
+        );
+    }
+}
+
 #[test]
 fn workspace_cli_output_samples_and_offline_client_reuse() {
     use credentials_core::google_workspace as workspace;
-    use sha2::{Digest, Sha256};
 
     const GMAIL: &str = "https://www.googleapis.com/auth/gmail.send";
     const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
@@ -191,30 +253,7 @@ fn workspace_cli_output_samples_and_offline_client_reuse() {
     let human_stdout = String::from_utf8(human.stdout).unwrap();
     assert!(human_stdout
         .ends_with("account: fixture@example.test\nlogged in and stored oauth:google-workspace\n"));
-    let human_stdout = human_stdout
-        .lines()
-        .map(|line| {
-            if !line.trim().starts_with(workspace::AUTHORIZE_URL) {
-                return line.to_owned();
-            }
-            let mut url = reqwest::Url::parse(line.trim()).unwrap();
-            let mut pairs: Vec<_> = url.query_pairs().into_owned().collect();
-            for (key, value) in &mut pairs {
-                if key == "state" || key == "code_challenge" {
-                    *value = if key == "state" {
-                        "fixed-fixture-state"
-                    } else {
-                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-                    }
-                    .into();
-                }
-            }
-            url.query_pairs_mut().clear().extend_pairs(pairs);
-            format!("  {url}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
+    let human_stdout = normalize_login_progress(&human_stdout, workspace::AUTHORIZE_URL);
 
     case.replies[0]["body"] =
         json!({"access_token":ACCESS, "scope":format!("openid email {GMAIL} {CALENDAR}")});
@@ -263,7 +302,8 @@ fn workspace_cli_output_samples_and_offline_client_reuse() {
     let store = EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap();
     let record = store.get(workspace::DEFAULT_ID).unwrap();
     assert!(
-        workspace::credential(&record)
+        credentials_core::own_client::Provider::Workspace
+            .credential(&record)
             .unwrap()
             .refresh_token
             .expose()
@@ -299,39 +339,107 @@ fn workspace_cli_output_samples_and_offline_client_reuse() {
     }
     assert_eq!(store.get(workspace::DEFAULT_ID).unwrap().record_version, 2);
 
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/google-workspace-signin-v1");
-    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
-    for (name, bytes) in [
-        ("cli-human.txt", human_stdout.as_bytes()),
-        ("cli-json.json", reconsent.stdout.as_slice()),
-        ("cli-refusal.json", refusal.stdout.as_slice()),
-    ] {
-        if emit {
-            std::fs::write(dir.join(name), bytes).unwrap();
-        } else {
-            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    pin_own_client_samples(
+        "google-workspace-signin-v1",
+        human_stdout.as_bytes(),
+        &reconsent.stdout,
+        &refusal.stdout,
+    );
+}
+
+#[test]
+fn slack_cli_samples_and_offline_client_reuse() {
+    use credentials_core::slack;
+
+    const CLIENT: &str = "fixture-slack-cli-client";
+    const SECRET: &str = "fixture-slack-cli-client-secret";
+    const ACCESS: &str = "fixture-slack-cli-access-token";
+    const REFRESH: &str = "fixture-slack-cli-refresh-token";
+    const CODE: &str = "fixture-slack-cli-callback-code";
+    const NOW_MS: i64 = 1755000000000;
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("slack-cli-samples", &inputs);
+    let body = json!({"ok":true, "access_token":ACCESS, "token_type":"Bearer", "scope":"search:read",
+        "user_id":"UFIXTURE", "app_id":"AFIXTURE", "team":{"id":"TFIXTURE","name":"Example Workspace"},
+        "enterprise":null,"is_enterprise_install":false});
+    let mut case = Case {
+        name: "slack".into(),
+        provider: slack::PROVIDER.into(),
+        id: "oauth:slack:work".into(),
+        device: false,
+        key: None,
+        account_id: None,
+        browser: None,
+        replies: vec![json!({"method":"POST", "url":slack::TOKEN_URL, "status":200, "body":body})],
+    };
+    let path = vault.root.join("slack-client-secret");
+    std::fs::write(&path, format!("{SECRET}\n")).unwrap();
+    let mut command = vault.login_command(&case, NOW_MS);
+    command
+        .args([
+            "--id",
+            &case.id,
+            "--client-id",
+            CLIENT,
+            "--scope",
+            "search:read",
+            "--client-secret-file",
+        ])
+        .arg(path);
+    let first = run_pasted_browser(command, slack::AUTHORIZE_URL, CODE);
+    assert!(first.status.success());
+    let stdout = std::str::from_utf8(&first.stdout).unwrap();
+    assert!(
+        stdout.ends_with("workspace: Example Workspace\nlogged in and stored oauth:slack:work\n")
+    );
+    assert!(stdout.contains("user_scope=search%3Aread"));
+    let human = normalize_login_progress(stdout, slack::AUTHORIZE_URL);
+
+    case.replies[0]["body"]["scope"] = json!("search:read,channels:read");
+    case.replies[0]["body"]["refresh_token"] = json!(REFRESH);
+    case.replies[0]["body"]["expires_in"] = json!(3600);
+    let mut command = vault.login_command(&case, NOW_MS);
+    command.args(["--id", &case.id, "--scope", "channels:read", "--json"]);
+    let success = run_pasted_browser_mode(command, slack::AUTHORIZE_URL, CODE, true);
+    assert!(success.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&success.stdout).unwrap(),
+        json!({
+            "id":"oauth:slack:work", "account_id":"TFIXTURE:UFIXTURE", "org_name":"Example Workspace",
+            "scopes":["channels:read", "search:read"], "replaced":true,
+        })
+    );
+    assert!(String::from_utf8_lossy(&success.stderr)
+        .contains("user_scope=channels%3Aread%2Csearch%3Aread"));
+
+    case.replies[0]["body"]["scope"] = json!("search:read");
+    let mut command = vault.login_command(&case, NOW_MS);
+    command.args(["--id", &case.id, "--json"]);
+    let refusal = run_pasted_browser_mode(command, slack::AUTHORIZE_URL, CODE, true);
+    assert!(!refusal.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&refusal.stdout).unwrap(),
+        json!({
+            "error":{"code":"scope_not_granted", "class":"permanent", "missing_scopes":["channels:read"]},
+        })
+    );
+    let store = EncryptedStore::open(vault.sqlite(), vault.master_key).unwrap();
+    assert_eq!(store.get(&case.id).unwrap().record_version, 2);
+    let audit = format!("{:?}", store.read_audit(None).unwrap());
+    for forbidden in [SECRET, ACCESS, REFRESH, CODE] {
+        assert!(!audit.contains(forbidden));
+        assert!(!human.contains(forbidden));
+        for output in [&first, &success, &refusal] {
+            assert!(!String::from_utf8_lossy(&output.stdout).contains(forbidden));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(forbidden));
         }
     }
-    let mut sums = String::new();
-    for name in [
-        "README.md",
-        "cli-human.txt",
-        "cli-json.json",
-        "cli-refusal.json",
-        "desktop.json",
-    ] {
-        let bytes = std::fs::read(dir.join(name)).unwrap();
-        sums += &format!("{:x}  {name}\n", Sha256::digest(bytes));
-    }
-    if emit {
-        std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
-    } else {
-        assert_eq!(
-            std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
-            sums
-        );
-    }
+    pin_own_client_samples(
+        "slack-signin-v1",
+        human.as_bytes(),
+        &success.stdout,
+        &refusal.stdout,
+    );
 }
 
 #[test]

@@ -151,7 +151,7 @@ pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     detected_plans_read_only, list_meta_read_only, list_meta_read_only_with_schema,
-    listed_auth_read_only, restore_resurrection_read_only, GoogleWorkspaceMetadata, ListedAuth,
+    listed_auth_read_only, restore_resurrection_read_only, ListedAuth, OwnClientMetadata,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
@@ -254,7 +254,7 @@ pub const AGENT_POLICY_SCHEMA_VERSION: u32 = 51;
 pub const POLICY_ROOT_SCHEMA_VERSION: u32 = 52;
 /// Adds the inventory copy of an MCP OAuth resource URL.
 pub const MCP_RESOURCE_SCHEMA_VERSION: u32 = 68;
-const GOOGLE_WORKSPACE_SCHEMA_VERSION: u32 = 72;
+const OWN_CLIENT_SCHEMA_VERSION: u32 = 72;
 /// Local fleet revokes, recovery pauses, and this computer's signing-key history.
 const FLEET_LOCAL_REVOKE_SCHEMA_VERSION: u32 = 69;
 /// Broker action requests, their approvals, and ordered issuance progress.
@@ -531,7 +531,8 @@ pub struct RecordMeta {
     pub gateway: Option<StoredGatewaySettings>,
     /// The exact resource of a generic MCP login, readable without a master key.
     pub resource: Option<String>,
-    pub google_workspace: Option<GoogleWorkspaceMetadata>,
+    /// Granted scopes and client-ID fingerprint for OAuth using the operator's own app.
+    pub own_client: Option<OwnClientMetadata>,
 }
 
 pub type DetectedPlanListing =
@@ -797,7 +798,7 @@ pub struct ScopedListRow {
     pub provider: Option<String>,
     /// MCP login audience, disclosed only where read or list covers the row.
     pub resource: Option<String>,
-    /// Granted Google Workspace scopes, disclosed only with read or list coverage.
+    /// Granted scopes for Google Workspace or Slack, disclosed with read or list coverage.
     pub scopes: Option<Vec<String>>,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
@@ -952,12 +953,12 @@ pub enum StoreOpError {
     AlreadyExists,
     /// An MCP login tried to use an id already bound to another resource.
     McpIdInUse,
-    WorkspaceIdInUse,
-    WorkspaceClientMismatch,
-    WorkspaceAccountChanged,
-    WorkspaceScopeNotGranted(Vec<String>),
-    WorkspaceRefreshTokenMissing,
-    WorkspaceIdentityMissing,
+    OwnClientIdInUse,
+    OwnClientClientMismatch,
+    OwnClientAccountChanged,
+    OwnClientScopeNotGranted(Vec<String>),
+    OwnClientRefreshTokenMissing,
+    OwnClientIdentityMissing,
     /// A CAS overwrite's `expected_payload_hash` did not match the current record.
     CasMismatch,
     KindMismatch {
@@ -1200,12 +1201,12 @@ impl std::fmt::Display for StoreOpError {
                 stored_kind.as_str()
             ),
             StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
-            StoreOpError::McpIdInUse | StoreOpError::WorkspaceIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
-            StoreOpError::WorkspaceClientMismatch => f.write_str("client_mismatch: use the same Google Desktop client"),
-            StoreOpError::WorkspaceAccountChanged => f.write_str("account_changed: use a different credential id for another Google account"),
-            StoreOpError::WorkspaceScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
-            StoreOpError::WorkspaceRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
-            StoreOpError::WorkspaceIdentityMissing => f.write_str("identity_missing: Google did not return a subject"),
+            StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
+            StoreOpError::OwnClientClientMismatch => f.write_str("client_mismatch: use the same OAuth client"),
+            StoreOpError::OwnClientAccountChanged => f.write_str("account_changed: use a different credential id for another account"),
+            StoreOpError::OwnClientScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
+            StoreOpError::OwnClientRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
+            StoreOpError::OwnClientIdentityMissing => f.write_str("identity_missing: the provider did not return a usable account identity"),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => f.write_str("invalid_category_name"),
             StoreOpError::InvalidServiceName { service } => write!(f, "Provider service {service:?} is invalid; use a non-empty name without colons, whitespace, control characters, '|' or the reserved '-gw-' marker."),
@@ -1348,12 +1349,12 @@ impl StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
-            StoreOpError::McpIdInUse | StoreOpError::WorkspaceIdInUse => Some("id_in_use"),
-            StoreOpError::WorkspaceClientMismatch => Some("client_mismatch"),
-            StoreOpError::WorkspaceAccountChanged => Some("account_changed"),
-            StoreOpError::WorkspaceScopeNotGranted(_) => Some("scope_not_granted"),
-            StoreOpError::WorkspaceRefreshTokenMissing => Some("refresh_token_missing"),
-            StoreOpError::WorkspaceIdentityMissing => Some("identity_missing"),
+            StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
+            StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
+            StoreOpError::OwnClientAccountChanged => Some("account_changed"),
+            StoreOpError::OwnClientScopeNotGranted(_) => Some("scope_not_granted"),
+            StoreOpError::OwnClientRefreshTokenMissing => Some("refresh_token_missing"),
+            StoreOpError::OwnClientIdentityMissing => Some("identity_missing"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => Some("invalid_category_name"),
             StoreOpError::InvalidServiceName { .. } => Some("invalid_service_name"),

@@ -1236,9 +1236,9 @@ pub(super) const MIGRATIONS: &[Migration] = &[
          );",
     },
     Migration {
-        version: GOOGLE_WORKSPACE_SCHEMA_VERSION,
-        statements: "ALTER TABLE credentials ADD COLUMN google_workspace_scopes TEXT; \
-                     ALTER TABLE credentials ADD COLUMN google_workspace_client_fingerprint TEXT;",
+        version: OWN_CLIENT_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN own_client_scopes TEXT; \
+                     ALTER TABLE credentials ADD COLUMN own_client_fingerprint TEXT;",
     },
     Migration {
         version: 73,

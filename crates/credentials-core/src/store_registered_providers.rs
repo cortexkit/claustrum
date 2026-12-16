@@ -590,7 +590,7 @@ mod tests {
             assert_eq!(
                 after[after.len() - 3..],
                 [const { rusqlite::types::Value::Null }; 3],
-                "resource, Workspace scopes and Workspace client fingerprint"
+                "resource, own-client scopes and own-client fingerprint"
             );
         }
         assert_eq!(after.1, before.1, "grant rows stay byte-identical");

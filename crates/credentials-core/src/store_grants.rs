@@ -1258,7 +1258,7 @@ impl EncryptedStore {
                             keys.push((id.clone(), record_version));
                         }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
-                         let scopes = crate::google_workspace::granted_scopes(&record);
+                         let scopes = crate::own_client::granted_scopes(&record);
                          disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource, scopes))
                     } else {
                         None

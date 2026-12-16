@@ -2119,6 +2119,7 @@ fn login_other_picker_lists_every_existing_row_before_other() {
         "Vercel",
         "Figma",
         "Supabase",
+        "Slack",
     ]
     .into_iter()
     .chain(
@@ -2164,6 +2165,7 @@ fn login_other_help_names_login_as_the_provider_key_entry_point() {
     for (verb, expected) in [
         ("put", "Use ck auth login to add a provider key"),
         ("login", "Other API key provider…"),
+        ("login", "your Google Workspace or Slack OAuth client id"),
     ] {
         let output = fixture.command(&[verb, "--help"]).output().unwrap();
         assert!(output.status.success());

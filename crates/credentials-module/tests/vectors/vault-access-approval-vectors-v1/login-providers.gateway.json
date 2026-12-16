@@ -2307,6 +2307,14 @@
         },
         {
           "account_id": "none",
+          "device_option": false,
+          "display_name": "Slack",
+          "id": "oauth:slack",
+          "mode": "browser",
+          "provider": "slack"
+        },
+        {
+          "account_id": "none",
           "device_option": true,
           "display_name": "xAI Grok",
           "id": "oauth:xai",

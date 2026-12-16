@@ -171,7 +171,7 @@ impl EncryptedStore {
                     kind,
                     resource,
                     scopes: (state != RecordState::Corrupt)
-                        .then(|| crate::google_workspace::granted_scopes(&record))
+                        .then(|| crate::own_client::granted_scopes(&record))
                         .flatten(),
                     identity: record.identity,
                     detected_plan: record.detected_plan,

@@ -55,6 +55,7 @@ pub use claustrum_providers::list_auth_method;
 pub mod login_sharing;
 pub use claustrum_model::oauth;
 pub use claustrum_providers::oauth_login;
+pub use claustrum_providers::own_client;
 pub use claustrum_providers::plan_detection;
 pub mod plan_tier;
 mod process_hardening;
@@ -66,6 +67,7 @@ pub mod resolver;
 pub use claustrum_model::secret;
 pub mod settings;
 pub mod signing;
+pub use claustrum_providers::slack;
 pub mod store;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/bot-grants-switch-v1/check.rs"]

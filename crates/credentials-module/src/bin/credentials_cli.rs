@@ -266,7 +266,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 enum CliError {
     PolicyMigrationNotReady,
     Usage(String),
-    Workspace(credentials_core::google_workspace::WorkspaceError),
+    OwnClient(credentials_core::own_client::Error),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
     /// the refused verb, because the remedy differs and a wrong one is worse than
     /// none: an operator told to retry with `--subc` on a verb that has no admin op
@@ -480,7 +480,7 @@ impl std::fmt::Display for CliError {
             CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
-            CliError::Workspace(error) => write!(f, "{error}"),
+            CliError::OwnClient(error) => write!(f, "{error}"),
             // NAME THE FIX, not just the cause. This refusal is the one moment a
             // caller is guaranteed to be reading, and the old text offered only
             // "stop the daemon" -- which is the WORSE of the two remedies and the
@@ -1255,7 +1255,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth incl. MCP, device, keys; picker also enrolls gateways\n\
+           login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
         status              vault health, safety settings, recovery and inventory\n\
@@ -1559,11 +1559,11 @@ fn help_verb(verb: &str) -> String {
              \x20                        match any id chosen in the interactive picker\n\
              \x20 --account <id>         required for Snowflake (id oauth:snowflake:<account>)\n\
              \x20 --provider-id <id>     add a catalog provider id after deposit (repeatable)\n\
-             \x20 --client-id <id>       google-workspace only: your Desktop OAuth client id\n\
-             \x20 --client-secret-file <path|->  google-workspace only: file or stdin (-)\n\
-             \x20 --scope <scope>        google-workspace only: request an extra scope\n\
+             \x20 --client-id <id>       your Google Workspace or Slack OAuth client id\n\
+             \x20 --client-secret-file <path|->  read that client secret from file or stdin (-)\n\
+             \x20 --scope <scope>        Google Workspace or Slack: request an OAuth scope\n\
              \x20                        (repeatable); re-sign-in keeps existing scopes\n\
-             \x20 --json                 google-workspace only: JSON outcome on stdout\n\
+             \x20 --json                 Google Workspace or Slack: JSON outcome on stdout\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
              \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\
              \x20 --approve-on this|other  choose where to approve a browser OAuth login;\n\
@@ -1591,9 +1591,9 @@ fn help_verb(verb: &str) -> String {
              pass --provider and optionally --approve-on and --browser; nothing is\n\
              prompted. github-copilot and kimi always use device authorization.\n\
              \n\
-             Google Workspace needs both client flags on first sign-in and on CLI\n\
-             re-consent while the vault daemon is running. CLI re-consent can omit\n\
-             them when the daemon is stopped. Desktop re-consent reuses the saved\n\
+             Google Workspace and Slack prompt for their own OAuth client on first\n\
+             sign-in unless you give both flags. CLI re-consent while the daemon is\n\
+             running needs both flags. Desktop re-consent reuses the saved\n\
              client. With --client-secret-file -, use a local loopback listener.\n\
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\

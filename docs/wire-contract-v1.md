@@ -870,6 +870,7 @@ Login records with the following refresh adapters carry `hosts` alone, without
 | `xai` | `["api.x.ai"]` |
 | `meta` | `["api.meta.ai"]` |
 | `google-workspace` | `["calendarmcp.googleapis.com", "chatmcp.googleapis.com", "docsmcp.googleapis.com", "drivemcp.googleapis.com", "gmailmcp.googleapis.com", "people.googleapis.com", "sheetsmcp.googleapis.com", "slidesmcp.googleapis.com", "tasksmcp.googleapis.com"]` |
+| `slack` | `["mcp.slack.com"]` |
 
 All three fields are absent for other login providers, no-descriptor catalog rows,
 registered providers without hosts, and non-provider records such as cookies or
@@ -1198,6 +1199,7 @@ report `chatgpt`; antigravity still has `type: "oauth"`.
 | `Oauth` | `openai` | `chatgpt` |
 | `Oauth` | `google` | `oauth` |
 | `Oauth` | `google-workspace` (login id `oauth:google-workspace[:<label>]`) | `oauth` |
+| `Oauth` | `slack` (login id `oauth:slack[:<label>]`) | `oauth` |
 | `Oauth` | `xai` | `oauth` |
 | `Oauth` | `kimi` | `oauth` |
 | `Oauth` | `meta` | `oauth` |
@@ -1217,11 +1219,13 @@ Google Workspace login uses the operator's Desktop OAuth client and the
 `google-workspace` refresh adapter. Its default categories are `connector` and the
 derived family `google-workspace-native`. It has no `serves` or Fusiform provider
 id, and stores Google's `sub` as `account_id`.
-`email` is set only when verified by Google. `credential.list_scoped` and local
-`connectors.list` include `scopes` for these sign-ins: a sorted array of the
+`email` is set only when verified by Google. Slack login uses the operator's
+internal Slack app, the `slack` refresh adapter and the `connector` category.
+`credential.list_scoped` and local `connectors.list` include `scopes` for these
+own-client sign-ins: a sorted array of the
 granted OAuth scopes from the token response. `list_scoped` includes them only
 with `read` or `list` coverage; other records omit the field. `get_scoped` serves
-only the short-lived access token, with the login descriptor in § 5. Neither the
+only the access token, with the login descriptor in § 5. Neither the
 refresh token nor the sealed client is served. A local digest of the client id
 lets the CLI detect a different client before opening a browser; no read reply
 includes the digest.
@@ -5464,7 +5468,7 @@ and the vault's health counts.
 | `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
-| `scopes?` | Sorted granted OAuth scopes on a local Google Workspace sign-in. |
+| `scopes?` | Sorted granted OAuth scopes on a local Google Workspace or Slack sign-in. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
@@ -10145,7 +10149,7 @@ The CLI picker's company gateway and other-API-key flows are not wire inputs.
 `client_id` and `client_secret` as nonempty strings for your own Google Desktop
 OAuth client. On replacement (`replace: true`), omit both to reuse the sealed
 client. `scopes` is an optional array of additional scope strings. These three
-fields are valid only for this provider, on the trusted desktop route described
+fields are valid only for Google Workspace and Slack, on the trusted desktop route described
 above. A different caller receives the existing `operator_carrier_required`
 route error. A partial client pair, wrong types, or these fields on another
 provider are `invalid_params` (permanent). Workspace refuses `connect_ref`,
@@ -10172,6 +10176,31 @@ they do not store a credential or change the prior one on replacement:
 | `account_changed` | permanent | The Google `sub` differs from the one already bound to this id; use another id for the other account. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
+show start, progress, refusals, inventory and CLI output.
+
+**Slack sign-in.** For `provider: "slack"`, use the `client_id` and `client_secret`
+of your own internal Slack app configured for Slack MCP Server. On replacement
+(`replace: true`), omit both to reuse the sealed app client. The same field and
+trusted-route rules as Google Workspace apply. Slack uses `loopback` mode and
+refuses `connect_ref`, `resource` and `device: true`.
+
+The fixed Slack authorization endpoint uses PKCE S256 and requests the union of
+the optional `scopes` array and any previously granted scopes as `user_scope`.
+The union is at most 64 distinct strings matching `[a-z0-9.:_-]{1,128}`.
+The fixed token endpoint uses HTTP Basic client authentication. The vault checks
+Slack's `ok` flag even on HTTP 200 and refuses a grant that omits a requested
+scope (`scope_not_granted`, with sorted `missing_scopes`). A failure does not
+store a token or alter a previous credential.
+
+The stored `account_id` is `<team.id>:<user_id>`, prefixed by `<enterprise.id>:`
+when Slack supplies an enterprise. Missing usable identity yields
+`identity_missing`; `org_name` is the Slack team name when supplied. A different
+team, user, or enterprise for the same credential id yields `account_changed`;
+a different app client yields `client_mismatch`. Without token rotation, the
+access token has no expiry and the vault does not attempt to refresh it. With
+rotation, revoked, expired, or invalid refresh tokens latch `needs_reauth`.
+
+The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-signin-v1/README.md)
 show start, progress, refusals, inventory and CLI output.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.

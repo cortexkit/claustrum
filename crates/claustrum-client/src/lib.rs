@@ -394,7 +394,7 @@ pub struct ListedCredential {
     pub hosts: Option<Vec<String>>,
     /// Exact audience URL for a remote MCP login.
     pub resource: Option<String>,
-    /// Granted Google Workspace scopes; omitted by other providers and older vaults.
+    /// Granted scopes for Google Workspace and Slack; omitted by other providers and older vaults.
     pub scopes: Option<Vec<String>>,
     pub incarnation: Option<String>,
     pub plan_tier_observed_at_ms: Option<i64>,

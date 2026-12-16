@@ -1205,12 +1205,12 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(
             row.pop(),
             Some(rusqlite::types::Value::Null),
-            "Workspace client fingerprint"
+            "own-client fingerprint"
         );
         assert_eq!(
             row.pop(),
             Some(rusqlite::types::Value::Null),
-            "Workspace scopes"
+            "own-client scopes"
         );
         assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "resource");
         assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
@@ -1389,9 +1389,9 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             assert_eq!(
                 row.pop(),
                 Some(Value::Null),
-                "{label}: Workspace client fingerprint"
+                "{label}: own-client fingerprint"
             );
-            assert_eq!(row.pop(), Some(Value::Null), "{label}: Workspace scopes");
+            assert_eq!(row.pop(), Some(Value::Null), "{label}: own-client scopes");
             assert_eq!(row.pop(), Some(Value::Null), "{label}: resource");
             assert_eq!(row.pop(), Some(Value::Integer(0)), "{label}");
             for _ in 0..3 {
@@ -3070,14 +3070,8 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
             false
         ),
         column("resource", "TEXT", false, None, false),
-        column("google_workspace_scopes", "TEXT", false, None, false),
-        column(
-            "google_workspace_client_fingerprint",
-            "TEXT",
-            false,
-            None,
-            false
-        ),
+        column("own_client_scopes", "TEXT", false, None, false),
+        column("own_client_fingerprint", "TEXT", false, None, false),
     ]));
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

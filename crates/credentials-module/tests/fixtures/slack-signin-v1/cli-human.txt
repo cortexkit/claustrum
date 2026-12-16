@@ -1,0 +1,7 @@
+Use this URL in a browser signed into the Slack workspace you want to authorize:
+
+  https://slack.com/oauth/v2_user/authorize?user_scope=search%3Aread&client_id=fixture-slack-cli-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state
+
+Copy the FULL URL from the browser address bar and paste it here, then Enter:
+workspace: Example Workspace
+logged in and stored oauth:slack:work

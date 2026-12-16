@@ -187,41 +187,41 @@ fn mcp_resource_column(schema_version: u32) -> &'static str {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct GoogleWorkspaceMetadata {
+pub struct OwnClientMetadata {
     pub scopes: Vec<String>,
     client_fingerprint: String,
 }
 
-impl std::fmt::Debug for GoogleWorkspaceMetadata {
+impl std::fmt::Debug for OwnClientMetadata {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GoogleWorkspaceMetadata")
+        f.debug_struct("OwnClientMetadata")
             .field("scopes", &self.scopes)
             .finish_non_exhaustive()
     }
 }
 
-impl GoogleWorkspaceMetadata {
+impl OwnClientMetadata {
     pub fn client_matches(&self, client_id: &str) -> bool {
-        self.client_fingerprint == workspace_client_fingerprint(client_id)
+        self.client_fingerprint == own_client_fingerprint(client_id)
     }
 }
 
-pub(super) fn workspace_client_fingerprint(client_id: &str) -> String {
+pub(super) fn own_client_fingerprint(client_id: &str) -> String {
     sha256_hex_of_bytes(client_id.as_bytes())[..16].to_owned()
 }
 
-fn workspace_columns(schema_version: u32) -> &'static str {
-    if schema_version >= GOOGLE_WORKSPACE_SCHEMA_VERSION {
-        "google_workspace_scopes, google_workspace_client_fingerprint"
+fn own_client_columns(schema_version: u32) -> &'static str {
+    if schema_version >= OWN_CLIENT_SCHEMA_VERSION {
+        "own_client_scopes, own_client_fingerprint"
     } else {
         "NULL, NULL"
     }
 }
 
-fn workspace_metadata(
+fn own_client_metadata(
     row: &rusqlite::Row<'_>,
     index: usize,
-) -> rusqlite::Result<Option<GoogleWorkspaceMetadata>> {
+) -> rusqlite::Result<Option<OwnClientMetadata>> {
     let columns = row
         .get::<_, Option<String>>(index)?
         .zip(row.get::<_, Option<String>>(index + 1)?);
@@ -234,7 +234,7 @@ fn workspace_metadata(
                     Box::new(err),
                 )
             })?;
-            Ok(GoogleWorkspaceMetadata {
+            Ok(OwnClientMetadata {
                 scopes,
                 client_fingerprint,
             })
@@ -759,11 +759,11 @@ pub(super) fn list_meta_from_conn(
     let token_end = token_ends_at_column(schema_version);
     let install_pending = super::github_app_store::install_pending_column(schema_version);
     let mcp_resource = mcp_resource_column(schema_version);
-    let workspace = workspace_columns(schema_version);
+    let own_client = own_client_columns(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {workspace} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -796,7 +796,7 @@ pub(super) fn list_meta_from_conn(
                     waiting_for_install: row.get(13)?,
                     gateway: None,
                     resource: row.get(14)?,
-                    google_workspace: workspace_metadata(row, 15)?,
+                    own_client: own_client_metadata(row, 15)?,
                 },
             ))
         })?
@@ -962,7 +962,7 @@ impl EncryptedStore {
                        token_ends_at_column(schema_version),
                         super::github_app_store::install_pending_column(schema_version),
                          mcp_resource_column(schema_version),
-                         workspace_columns(schema_version)),
+                         own_client_columns(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -982,7 +982,7 @@ impl EncryptedStore {
                             waiting_for_install: row.get(10)?,
                             gateway: None,
                              resource: row.get(11)?,
-                             google_workspace: workspace_metadata(row, 12)?,
+                             own_client: own_client_metadata(row, 12)?,
                         })
                     },
                 )

@@ -924,8 +924,8 @@ exact-byte signing apply to both files and stdin.
 Keys minted without `--operator-sign` cannot use this path. Operator signing lets
 any operator script sign any bytes with this key, and each signature is audited.
 Don't enable it on a key whose signatures need a separate approval, such as the
-GitHub permissions root `signing:gh-manifest-root:1`; it would then sign without
-that approval. Replacement is a fresh key and requires `--operator-sign` again.
+root keys `signing:cortexkit-root:1` and `signing:gh-manifest-root:1`; it would
+then sign without that approval. Replacement is a fresh key and requires `--operator-sign` again.
 Older binaries can read the sealed record but drop operator permission if they
 rewrite it. Consumer bus signing, grants and capability handles otherwise retain
 their existing behavior.

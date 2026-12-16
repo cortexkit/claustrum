@@ -1604,9 +1604,9 @@ Pass `--audit-seq` to include `audit_seq` as the first field so a script can
 identify the row in `ck auth audit` and compare its payload hash. The audit row
 is written either way. Refusal exits 1 with a diagnostic on stderr and no
 signature on stdout. Don't enable `operator_sign` on a key whose signatures
-require a separate approval, such as `signing:gh-manifest-root:1`, because this
-path would sign without that approval. Bus `credential.sign` authorization and
-unflagged key behavior are unchanged.
+require a separate approval, such as the root keys `signing:cortexkit-root:1` and
+`signing:gh-manifest-root:1`, because this path would sign without that approval.
+Bus `credential.sign` authorization and unflagged key behavior are unchanged.
 
 ### `admin.signing_public_key` and `ck auth public-key`
 

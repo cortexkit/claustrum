@@ -424,8 +424,29 @@ pub struct ListedCredential {
     /// Where `plan_tier` came from: `operator` (set with `ck auth set-plan`, which wins)
     /// or `detected` (read from the provider). Present only alongside `plan_tier`.
     pub plan_tier_source: Option<String>,
+    pub charge_basis: ChargeBasis,
+    pub charge_basis_source: ChargeBasisSource,
     pub condition: Option<ListedCredentialCondition>,
     pub github_app: Option<ListedGitHubApp>,
+}
+
+/// How use of the sign-in is billed. An absent or unfamiliar value is `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChargeBasis {
+    MeteredApi,
+    SubscriptionIncluded,
+    #[default]
+    Unknown,
+}
+
+/// The rule that supplied the billing basis, if the vault reports a known source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChargeBasisSource {
+    Override,
+    Plan,
+    Method,
+    #[default]
+    Unknown,
 }
 
 /// GitHub App identity recorded by the vault for a listed credential.
@@ -2042,6 +2063,17 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
             .transpose()?,
         plan_tier: decode_optional_string(row, "plan_tier")?,
         plan_tier_source: decode_optional_string(row, "plan_tier_source")?,
+        charge_basis: match decode_optional_string(row, "charge_basis")?.as_deref() {
+            Some("metered_api") => ChargeBasis::MeteredApi,
+            Some("subscription_included") => ChargeBasis::SubscriptionIncluded,
+            _ => ChargeBasis::Unknown,
+        },
+        charge_basis_source: match decode_optional_string(row, "charge_basis_source")?.as_deref() {
+            Some("override") => ChargeBasisSource::Override,
+            Some("plan") => ChargeBasisSource::Plan,
+            Some("method") => ChargeBasisSource::Method,
+            _ => ChargeBasisSource::Unknown,
+        },
         condition: decode_optional_condition(row)?,
         github_app: decode_optional_github_app(row)?,
     })
@@ -3635,6 +3667,52 @@ mod tests {
         assert_eq!(
             no_id.undecodable_credentials,
             ["row 0: id is not a non-empty string"]
+        );
+    }
+
+    #[test]
+    fn charge_basis_decodes_the_recorded_listing_and_tolerates_future_strings() {
+        use ChargeBasis::{MeteredApi, SubscriptionIncluded, Unknown};
+        use ChargeBasisSource::{Method, Override, Plan};
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/charge-basis-v1/scoped.json"
+        ))
+        .unwrap();
+        let mut reply = fixtures["saved_copy"].clone();
+        let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+        assert!(listing.undecodable_credentials.is_empty());
+        for (suffix, basis, source) in [
+            ("override", MeteredApi, Override),
+            ("plan", SubscriptionIncluded, Plan),
+            ("method", SubscriptionIncluded, Method),
+            ("missing-plan", SubscriptionIncluded, Method),
+            ("future", SubscriptionIncluded, Method),
+            ("unknown", Unknown, ChargeBasisSource::Unknown),
+        ] {
+            let row = listing
+                .credentials
+                .iter()
+                .find(|row| row.id.ends_with(&format!(":charge-basis-{suffix}")))
+                .unwrap();
+            assert_eq!(
+                (row.charge_basis, row.charge_basis_source),
+                (basis, source),
+                "{suffix}"
+            );
+        }
+        let first = &mut reply["result"]["credentials"][0];
+        let first_id = first["id"].as_str().unwrap().to_owned();
+        first["charge_basis"] = json!("future_basis");
+        first["charge_basis_source"] = json!("future_source");
+        let listing = decode_list_scoped_reply(reply).unwrap();
+        let row = listing
+            .credentials
+            .iter()
+            .find(|row| row.id == first_id)
+            .unwrap();
+        assert_eq!(
+            (row.charge_basis, row.charge_basis_source),
+            (Unknown, ChargeBasisSource::Unknown)
         );
     }
 

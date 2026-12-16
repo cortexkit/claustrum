@@ -20,6 +20,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("reactivate", json!({"id":id})),
         ("set_plan", json!({"credential_id":id,"plan_tier":"pro"})),
         (
+            "set_charge_basis",
+            json!({"credential_id":id,"charge_basis":"metered_api"}),
+        ),
+        (
             "set_providers",
             json!({"credential_id":id,"mode":"add","provider_ids":[]}),
         ),

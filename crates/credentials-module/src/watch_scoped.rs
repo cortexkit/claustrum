@@ -52,6 +52,8 @@ pub(crate) struct WatchHub {
     pub(crate) policy_snapshot_hook: Mutex<Option<PolicySnapshotHook>>,
     #[cfg(test)]
     pub(crate) bot_grants_clock: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) charge_basis_clock: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 impl Default for WatchHub {
@@ -69,6 +71,8 @@ impl Default for WatchHub {
             policy_snapshot_hook: Mutex::default(),
             #[cfg(test)]
             bot_grants_clock: OnceLock::new(),
+            #[cfg(test)]
+            charge_basis_clock: OnceLock::new(),
         }
     }
 }
@@ -233,6 +237,14 @@ impl WatchHub {
     pub(crate) fn bot_grants_now(&self) -> u64 {
         #[cfg(test)]
         if let Some(clock) = self.bot_grants_clock.get() {
+            return clock();
+        }
+        crate::callosum_fleet::now_ms()
+    }
+
+    pub(crate) fn charge_basis_now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = self.charge_basis_clock.get() {
             return clock();
         }
         crate::callosum_fleet::now_ms()
@@ -411,8 +423,8 @@ impl Subscription {
                         }
                     }
                     let snapshot = snapshot(snapshots, move || match inventory {
-                        Inventory::Scoped { caller, params } => surface.watch_scoped(&caller, &params)
-                            .map(|(view, keys)| (json!({"view":view, "keys":keys}), None, None)),
+                        Inventory::Scoped { caller, params } => surface.watch_scoped_with_expiry(&caller, &params)
+                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), None, expiry)),
                         Inventory::Connectors(_) => crate::connectors::list(surface.store()).and_then(|reply| {
                             reply["version"].as_str().map(|version| (json!({"version":version}), None, None)).ok_or(ReadError::StoreError)
                         }),
@@ -481,7 +493,10 @@ impl Subscription {
                 biased;
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
-                _ = wait_for_expiry(next_expiry_ms, &self.surface.watches) => {}
+                _ = wait_for_expiry(next_expiry_ms, || match self.inventory {
+                    Inventory::Scoped { .. } => self.surface.watches.charge_basis_now(),
+                    _ => self.surface.watches.bot_grants_now(),
+                }) => {}
             }
             tokio::select! {
                 biased;
@@ -557,9 +572,9 @@ impl Subscription {
     }
 }
 
-async fn wait_for_expiry(expiry_ms: Option<u64>, watches: &WatchHub) {
+async fn wait_for_expiry(expiry_ms: Option<u64>, now: impl FnOnce() -> u64) {
     if let Some(expiry_ms) = expiry_ms {
-        let remaining = expiry_ms.saturating_sub(watches.bot_grants_now());
+        let remaining = expiry_ms.saturating_sub(now());
         tokio::time::sleep(Duration::from_millis(remaining)).await;
     } else {
         std::future::pending::<()>().await;

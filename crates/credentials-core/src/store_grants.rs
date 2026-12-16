@@ -1314,6 +1314,7 @@ impl EncryptedStore {
                     providers: registered_providers,
                     gateways,
                     conditions,
+                    charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
                 }))
             })
             .map_err(StoreOpError::from)

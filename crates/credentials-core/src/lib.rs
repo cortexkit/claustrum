@@ -17,6 +17,7 @@
 
 pub mod admin_auth;
 pub mod admin_ops;
+pub mod charge_basis;
 pub use store::admin_approval;
 pub use store::admin_widening;
 pub mod agent_policy;

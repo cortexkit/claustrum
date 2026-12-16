@@ -76,8 +76,12 @@ pub mod admin_widening;
 #[path = "store_grants.rs"]
 mod grants;
 
+#[path = "store_charge_basis.rs"]
+mod charge_basis_store;
 #[path = "store_credentials.rs"]
 mod credentials;
+pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
+const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
@@ -831,6 +835,7 @@ pub struct ScopedInventorySnapshot {
     pub providers: Vec<RegisteredProvider>,
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
     pub conditions: BTreeMap<String, ScopedInventoryCondition>,
+    pub charge_basis: ChargeBasisInventory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -939,6 +944,7 @@ pub enum StoreOpError {
     },
     /// A tier is not a lowercase ASCII identifier of 1–32 characters.
     InvalidPlanTier,
+    ChargeBasisOverrideNotAllowed,
     /// An enrollment display name failed the shared person-facing label validation.
     InvalidDisplayName,
     /// A provider-id write broke one of the provider-id rules. `value` is the id the
@@ -1165,6 +1171,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::ServiceInProviderCatalog { service } => write!(f, "Provider service {service:?} is in the fixed provider catalog and cannot be registered."),
             StoreOpError::InvalidDisplayName => f.write_str("invalid_params/permanent: invalid display_name"),
             StoreOpError::InvalidPlanTier => f.write_str("invalid_plan_tier/permanent: expected [a-z][a-z0-9_]{0,31} and an optional positive, exact-integer since_ms no later than now"),
+            StoreOpError::ChargeBasisOverrideNotAllowed => f.write_str("charge_basis_override_not_allowed/permanent: only saved API keys and gateways can have a charge basis override"),
             // Labelled fields, so a value that happens to spell a rule token (`count`)
             // cannot be read as a second rule.
             StoreOpError::InvalidProviderId { rule, value } => {
@@ -1307,6 +1314,9 @@ impl StoreOpError {
             StoreOpError::ServiceInProviderCatalog { .. } => Some("service_in_provider_catalog"),
             StoreOpError::InvalidDisplayName => Some("invalid_params"),
             StoreOpError::InvalidPlanTier => Some("invalid_plan_tier"),
+            StoreOpError::ChargeBasisOverrideNotAllowed => {
+                Some("charge_basis_override_not_allowed")
+            }
             StoreOpError::InvalidProviderId { .. } => Some("invalid_provider_id"),
             StoreOpError::InvalidGatewaySettings { .. } => Some("invalid_gateway_settings"),
             StoreOpError::GatewayFixed { .. } => Some("gateway_fixed"),
@@ -1458,6 +1468,7 @@ pub struct EncryptedStore {
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
     fenced_out: AtomicBool,
+    catalog_copy_confirmation: Mutex<Option<(u64, u64)>>,
     // How many times this process has turned login sharing on. Write notices
     // coalesce, so a quick off-then-on leaves the setting where it started; a
     // watcher compares this count instead and still sees the turn-on.
@@ -2115,6 +2126,7 @@ impl EncryptedStore {
             key_id,
             audit_key,
             fenced_out: AtomicBool::new(false),
+            catalog_copy_confirmation: Mutex::default(),
             login_sharing_enables: AtomicU64::new(0),
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]

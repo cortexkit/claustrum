@@ -1634,6 +1634,25 @@ mod login_regressions {
     }
 
     #[test]
+    fn charge_basis_help_and_verb_row_describe_the_override() {
+        let help = help_verb("set-charge-basis");
+        for member in [
+            "--id",
+            "--basis",
+            "--clear",
+            "metered_api",
+            "subscription_included",
+            "Careful and Locked",
+        ] {
+            assert!(help.contains(member), "missing {member}: {help}");
+        }
+        assert!(help.lines().all(|line| line.len() <= 80), "{help}");
+        assert!(usage_short()
+            .lines()
+            .any(|line| line.contains("set-charge-basis") && line.contains("charge basis")));
+    }
+
+    #[test]
     fn set_plan_since_parses_dates_offsets_and_epoch_milliseconds() {
         for value in [
             "2025-01-01",

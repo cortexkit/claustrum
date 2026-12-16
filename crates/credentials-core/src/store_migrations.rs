@@ -1218,6 +1218,23 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: 70,
         statements: include_str!("agent_policy_migration.sql"),
     },
+    // Take the usual pre-migration store snapshot before deploying this schema.
+    Migration {
+        version: super::CHARGE_BASIS_SCHEMA_VERSION,
+        statements: "CREATE TABLE credential_charge_basis (\
+            credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(credential_id) ON DELETE CASCADE, \
+            incarnation TEXT NOT NULL, \
+            basis TEXT NOT NULL CHECK (basis IN ('metered_api', 'subscription_included'))\
+         ); \
+         CREATE TRIGGER credential_charge_basis_replace AFTER UPDATE OF incarnation ON credentials \
+            WHEN OLD.incarnation IS NOT NEW.incarnation BEGIN \
+                DELETE FROM credential_charge_basis WHERE credential_id = OLD.credential_id; \
+            END; \
+         CREATE TABLE catalog_charge_basis_copy (\
+            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1), \
+            rates_version INTEGER NOT NULL, fetched_at_ms INTEGER NOT NULL, timelines_json TEXT NOT NULL\
+         );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

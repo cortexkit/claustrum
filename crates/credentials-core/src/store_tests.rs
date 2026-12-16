@@ -5791,7 +5791,7 @@ fn mcp_login_create_and_replace_refuse_an_id_bound_to_another_url() {
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        70,
+        71,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."
@@ -5849,4 +5849,97 @@ fn key_deposit_migration_pins_columns_and_defaults_old_tombstones_to_agent_secre
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation() {
+    use crate::{
+        admin_approval::ApprovalContext,
+        admin_ops::{self, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+        charge_basis::ChargeBasis,
+    };
+    let root = TestTempDir::new("ck-cred-charge-basis-migration");
+    let descriptor = StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: root.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let db = open_sqlite(&descriptor).unwrap();
+    migrate_through_for_test(&db, 70).unwrap();
+    EncryptedStore::migrate(&db).unwrap();
+    let store = EncryptedStore::open(db, MasterKey::from_bytes([32; 32])).unwrap();
+    let id = "apikey:openai:sample";
+    let record =
+        VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture".to_vec(), None);
+    store.create(id, &record).unwrap();
+    let set = || {
+        admin_ops::apply(
+            &store,
+            AdminOpBody::SetChargeBasis {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: id.into(),
+                charge_basis: Some(ChargeBasis::MeteredApi),
+            },
+            "fixture",
+            ApprovalContext::Exempt,
+        )
+        .unwrap()
+    };
+    set();
+    let incarnation = store.credential_incarnation(id).unwrap();
+    assert_eq!(
+        store
+            .charge_basis_inventory()
+            .unwrap()
+            .override_for(id, &incarnation),
+        Some(ChargeBasis::MeteredApi)
+    );
+    store
+        .with_raw_conn(|conn| {
+            for (table, expected) in [
+                (
+                    "credential_charge_basis",
+                    ["credential_id", "incarnation", "basis"].as_slice(),
+                ),
+                (
+                    "catalog_charge_basis_copy",
+                    [
+                        "singleton",
+                        "rates_version",
+                        "fetched_at_ms",
+                        "timelines_json",
+                    ]
+                    .as_slice(),
+                ),
+            ] {
+                let columns = conn
+                    .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
+                    .query_map([table], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(columns, expected);
+            }
+            Ok(())
+        })
+        .unwrap();
+    // An in-place incarnation change must remove the old row, not just hide it.
+    store.force_credential_incarnation_for_test(id, "1234567890abcdef1234567890abcdef");
+    let count = || {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT count(*) FROM credential_charge_basis", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 0);
+    set();
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    store.create(id, &record).unwrap();
+    assert_eq!(count(), 0);
 }

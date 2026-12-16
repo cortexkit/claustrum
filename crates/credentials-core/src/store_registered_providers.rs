@@ -99,6 +99,16 @@ pub fn validate_registered_provider_settings(
 }
 
 impl RegisteredProvider {
+    pub fn fusiform_inventory_id<'a>(
+        catalog: &crate::catalog::InventoryProvider,
+        registered: Option<&'a Self>,
+    ) -> Option<&'a str> {
+        catalog
+            .api_key
+            .and_then(|key| key.fusiform_provider_id)
+            .or(catalog.login_fusiform_provider_id)
+            .or_else(|| registered.and_then(|provider| provider.fusiform_provider_id.as_deref()))
+    }
     pub fn service_for_id<'a>(rows: &'a [Self], id: &str) -> Option<&'a str> {
         crate::catalog::provider(id)
             .or_else(|| Self::for_id(rows, id).map(|row| row.service.as_str()))
@@ -559,7 +569,7 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 70);
+        assert_eq!(newest_migration_version(), 71);
         let after = snapshot(&store);
         assert_eq!(
             after.0.len(),
@@ -937,7 +947,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 70);
+        assert_eq!(newest_migration_version(), 71);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

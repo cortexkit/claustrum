@@ -1064,6 +1064,21 @@ tiers, the five-word `STATE VER CREDENTIAL CATEGORIES PROVIDERS` header is uncha
 Scripts should use `ck auth list --json` rather than parse the human table. It emits one
 versioned JSON inventory, sorted by id, with metadata but no payloads, handles or emails.
 
+### Charge basis for API keys and gateways
+
+Use `ck auth set-charge-basis --id <id> --basis metered_api` for pay-per-use
+billing, or `--basis subscription_included` when usage is covered by a plan.
+Use `--clear` instead of `--basis` to return to Model Catalog's rules. Only a
+saved API key or gateway can have an override. The vault drops the override if
+the credential is removed and created again.
+
+Marking a credential `subscription_included` lets apps skip spend checks. At
+Careful and Locked, the daemon waits for the computer's confirmation before
+making that change, including when requested from the trusted desktop.
+`metered_api` and `--clear` do not require that confirmation. In
+`ck auth list --json`, absent charge-basis fields mean the vault does not know how the
+credential is billed, not that usage is included.
+
 ---
 
 ## 5. Give a consumer access
@@ -1541,6 +1556,16 @@ For scripts, `ck auth status --json` prints one object on stdout: `status`, `ser
 or `unreadable` when a recovery key is kept, otherwise `null`),
 `fleet_recovery_key_id`, and `fleet_recovery_key_conflict`, in that order.
 
+If the vault has a saved Model Catalog copy, status also reports its
+`catalog_copy_rates_version` and `catalog_copy_age_ms`. JSON includes
+`catalog_copy_fetched_at_ms` and `catalog_copy_confirmed_at_ms`; age is measured
+from the last successful fetch or confirmation of the same version. After a
+vault restart or when read offline, the fetch time is used until the running
+vault confirms the version. More than 24 hours without a confirmation adds
+`catalog_copy_stale` (in JSON, a member of `notices`). This is not a degraded
+vault: it still uses the saved copy. Check that the Model Catalog module is
+running and answering; the vault refreshes its copy when it next sees a change.
+
 When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
 reported by the other verified computers, if at least one reported and they all
 agree. It is `null` when no verified peer has reported or the peers disagree.
@@ -1756,6 +1781,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `flow_pins_carried` | Carry approved flow pins to the new key in the replacement transaction. The target is the entry id; `payload_hash` is a keyed fingerprint over the old fingerprint, the new fingerprint, and the number of automations carried, with the three fields separated by newlines. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
+| `set_charge_basis` | Change or clear an API key or gateway billing override; records the old and new basis. |
 | `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |

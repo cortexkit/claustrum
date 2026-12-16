@@ -81,6 +81,47 @@ pub(super) fn cmd_set_plan(global: &GlobalArgs, args: &[String]) -> Result<(), C
     Ok(())
 }
 
+pub(super) fn cmd_set_charge_basis(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+    use credentials_core::charge_basis::ChargeBasis;
+    let id = required(args, "--id")?;
+    let basis = optional(args, "--basis");
+    let clear = args.iter().any(|arg| arg == "--clear");
+    if basis.is_some() == clear
+        || args
+            .iter()
+            .filter(|arg| matches!(arg.as_str(), "--basis" | "--clear"))
+            .count()
+            != 1
+    {
+        return Err(CliError::Usage(
+            "choose exactly one of --basis <value> and --clear".into(),
+        ));
+    }
+    let charge_basis = basis
+        .as_deref()
+        .map(|value| {
+            ChargeBasis::from_wire(value).ok_or_else(|| {
+                CliError::Usage("--basis must be metered_api or subscription_included".into())
+            })
+        })
+        .transpose()?;
+    let reply = commit_admin(
+        global,
+        AdminOpBody::SetChargeBasis {
+            v: ADMIN_OP_SCHEMA_V2,
+            credential_id: id.clone(),
+            charge_basis,
+        },
+    )?;
+    if reply.get("charge_basis") != Some(&serde_json::json!(charge_basis)) {
+        return Err(CliError::StatusReportInvalid(
+            "set-charge-basis returned an invalid result".into(),
+        ));
+    }
+    println!("{id}  {}", charge_basis.map_or("-", ChargeBasis::as_str));
+    Ok(())
+}
+
 pub(super) fn parse_plan_since(value: &str) -> Result<u64, CliError> {
     let invalid = || CliError::Store(StoreOpError::InvalidPlanTier);
     let since = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {

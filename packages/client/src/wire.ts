@@ -867,6 +867,9 @@ export interface ScopedInventoryRow {
    */
   readonly planTier?: string
   readonly planTierSource?: 'operator' | 'detected'
+  /** Absent or unrecognised values decode as `unknown`. */
+  readonly chargeBasis: 'metered_api' | 'subscription_included' | 'unknown'
+  readonly chargeBasisSource: 'override' | 'plan' | 'method' | 'unknown'
   readonly authMethod?: 'apikey' | 'chatgpt' | 'antigravity' | 'oauth' | 'gateway'
   /**
    * Which provider protocol this credential speaks. Absent for static keys.
@@ -1047,6 +1050,15 @@ export function decodeScopedInventory(
     if (planTierSource !== undefined && planTierSource !== 'operator' && planTierSource !== 'detected') {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    const rawChargeBasis = row.charge_basis ?? undefined
+    const rawChargeBasisSource = row.charge_basis_source ?? undefined
+    if (!isOptionalString(rawChargeBasis) || !isOptionalString(rawChargeBasisSource)) {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
+    const chargeBasis = rawChargeBasis === 'metered_api' || rawChargeBasis === 'subscription_included'
+      ? rawChargeBasis : 'unknown'
+    const chargeBasisSource = rawChargeBasisSource === 'override' || rawChargeBasisSource === 'plan' || rawChargeBasisSource === 'method'
+      ? rawChargeBasisSource : 'unknown'
     if (
       authMethod !== undefined &&
       authMethod !== 'apikey' && authMethod !== 'chatgpt' &&
@@ -1089,6 +1101,8 @@ export function decodeScopedInventory(
       authMethod,
       planTier,
       planTierSource,
+      chargeBasis,
+      chargeBasisSource,
       state: row.state,
       refreshAdapter: row.refresh_adapter,
       recordVersion,

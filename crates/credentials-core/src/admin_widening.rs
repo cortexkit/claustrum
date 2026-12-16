@@ -268,6 +268,20 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | RecoveryKeyCreateConfirm { .. }
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
+        SetChargeBasis {
+            credential_id,
+            charge_basis,
+            ..
+        } => {
+            use crate::charge_basis::ChargeBasis;
+            if *charge_basis != Some(ChargeBasis::SubscriptionIncluded) {
+                return Never;
+            }
+            let label = crate::credential_id::parse_credential_id(credential_id).account;
+            let mut names = vec![ChargeBasis::SubscriptionIncluded.as_str(), "for"];
+            names.extend(label.as_deref());
+            Always(item("Set charge basis to", &names, Some(credential_id)))
+        }
         GrantCreateV2 {
             principal_kind,
             principal_id,
@@ -509,6 +523,7 @@ impl AdminOpBody {
             | EnrollLabel { .. }
             | SetIdentity { .. }
             | SetPlan { .. }
+            | SetChargeBasis { .. }
             | ClearCondition { .. }
             | OperatorSign { .. }
             | PolicyRootInit { .. }

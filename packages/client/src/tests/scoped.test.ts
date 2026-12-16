@@ -187,6 +187,28 @@ describe('the client speaks the producer-pinned wire', () => {
     expect(decoded.rows.every((row) => row.planTierSource === undefined)).toBe(true)
   })
 
+  test('charge basis reads recorded rows, and treats future strings as unknown', () => {
+    const fixture = join(import.meta.dir, '../../../../crates/credentials-module/tests/fixtures/charge-basis-v1/scoped.json')
+    const reply = JSON.parse(readFileSync(fixture, 'utf8')).saved_copy
+    const inventory = decodeScopedInventory(reply, () => {})
+    for (const [suffix, chargeBasis, chargeBasisSource] of [
+      ['override', 'metered_api', 'override'], ['plan', 'subscription_included', 'plan'],
+      ['method', 'subscription_included', 'method'], ['missing-plan', 'subscription_included', 'method'],
+      ['future', 'subscription_included', 'method'], ['unknown', 'unknown', 'unknown'],
+    ] as const) {
+      expect(inventory.rows.find(({ id }) => id.endsWith(`:charge-basis-${suffix}`)))
+        .toMatchObject({ chargeBasis, chargeBasisSource })
+    }
+    const first = reply.result.credentials[0]
+    first.charge_basis = 'future_basis'
+    first.charge_basis_source = 'future_source'
+    const decoded = decodeScopedInventory(reply, () => {})
+    expect(decoded.rows).toHaveLength(inventory.rows.length)
+    expect(decoded.rows.find(({ id }) => id === first.id)).toMatchObject({
+      chargeBasis: 'unknown', chargeBasisSource: 'unknown',
+    })
+  })
+
   test('plan tiers accept bounded syntax including digits after underscores, not a vocabulary', () => {
     const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8')) as { operations: (FixtureRow & { reply?: string })[] }
     const response = JSON.parse(fixture.operations.find((entry) => entry.op === 'credential.list_scoped')!.reply!)

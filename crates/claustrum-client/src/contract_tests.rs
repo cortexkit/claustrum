@@ -628,6 +628,8 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     org_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
+                    charge_basis: Default::default(),
+                    charge_basis_source: Default::default(),
                 },
                 ListedCredential {
                     provider: Some("openrouter".into()),
@@ -676,6 +678,8 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     org_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
+                    charge_basis: Default::default(),
+                    charge_basis_source: Default::default(),
                 },
                 ListedCredential {
                     provider: Some("openai".into()),
@@ -704,6 +708,8 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     org_id: None,
                     plan_tier: Some("pro_200".into()),
                     plan_tier_source: Some("detected".into()),
+                    charge_basis: Default::default(),
+                    charge_basis_source: Default::default(),
                 },
                 ListedCredential {
                     provider: None,
@@ -738,6 +744,8 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     org_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
+                    charge_basis: Default::default(),
+                    charge_basis_source: Default::default(),
                 },
                 ListedCredential {
                     provider: Some("anthropic".into()),
@@ -766,6 +774,8 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     org_id: None,
                     plan_tier: Some("max_20x".into()),
                     plan_tier_source: Some("operator".into()),
+                    charge_basis: Default::default(),
+                    charge_basis_source: Default::default(),
                 },
             ],
             grant_tuples: vec![
@@ -974,6 +984,8 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 org_id: None,
                 plan_tier: Some("max_5x".into()),
                 plan_tier_source: Some("detected".into()),
+                charge_basis: Default::default(),
+                charge_basis_source: Default::default(),
             }],
             grant_tuples: vec![ListedGrant {
                 selector_kind: "category".into(),

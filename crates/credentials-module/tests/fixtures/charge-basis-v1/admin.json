@@ -1,0 +1,171 @@
+{
+  "bad_value": {
+    "frame_type": "Error",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": "not_a_basis",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "code": "admin_refused",
+      "message": "admin op body not decodable: unknown variant `not_a_basis`, expected `metered_api` or `subscription_included`"
+    }
+  },
+  "careful_admin_confirmation": {
+    "confirmation": {
+      "op": "operator.confirm",
+      "route_channel": 7,
+      "route_epoch": 1,
+      "summary": "Set charge basis to subscription_included for charge-basis-sample apikey:openai:charge-basis-sample"
+    },
+    "frame_type": "Response",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": "subscription_included",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": "subscription_included"
+      }
+    }
+  },
+  "careful_desktop_confirmed": {
+    "confirmation": {
+      "op": "operator.confirm",
+      "route_channel": 7,
+      "route_epoch": 1,
+      "summary": "Set charge basis to subscription_included for charge-basis-sample apikey:openai:charge-basis-sample"
+    },
+    "frame_type": "Response",
+    "method": "operator.op",
+    "op": {
+      "charge_basis": "subscription_included",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": "subscription_included"
+      }
+    }
+  },
+  "careful_desktop_declined": {
+    "confirmation": {
+      "op": "operator.confirm",
+      "route_channel": 7,
+      "route_epoch": 1,
+      "summary": "Set charge basis to subscription_included for charge-basis-sample apikey:openai:charge-basis-sample"
+    },
+    "frame_type": "Response",
+    "method": "operator.op",
+    "op": {
+      "charge_basis": "subscription_included",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "approval_declined",
+          "message": "The operator declined this charge basis change."
+        }
+      }
+    }
+  },
+  "clear": {
+    "frame_type": "Response",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": null,
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": null
+      }
+    }
+  },
+  "desktop_clear_without_confirmation": {
+    "frame_type": "Response",
+    "method": "operator.op",
+    "op": {
+      "charge_basis": null,
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": null
+      }
+    }
+  },
+  "desktop_metered_without_confirmation": {
+    "frame_type": "Response",
+    "method": "operator.op",
+    "op": {
+      "charge_basis": "metered_api",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": "metered_api"
+      }
+    }
+  },
+  "not_allowed": {
+    "frame_type": "Error",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": "metered_api",
+      "credential_id": "oauth:anthropic:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "code": "admin_refused",
+      "message": "charge_basis_override_not_allowed/permanent"
+    }
+  },
+  "not_found": {
+    "frame_type": "Error",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": "subscription_included",
+      "credential_id": "apikey:openai:charge-basis-absent",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "code": "admin_refused",
+      "message": "not_found/permanent"
+    }
+  },
+  "set": {
+    "frame_type": "Response",
+    "method": "admin.op",
+    "op": {
+      "charge_basis": "metered_api",
+      "credential_id": "apikey:openai:charge-basis-sample",
+      "op": "admin.set_charge_basis",
+      "v": 2
+    },
+    "reply": {
+      "result": {
+        "charge_basis": "metered_api"
+      }
+    }
+  }
+}

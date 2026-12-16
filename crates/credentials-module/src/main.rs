@@ -35,6 +35,7 @@ mod admin_surface;
 mod app_approval_samples;
 mod broker_action;
 mod callosum_fleet;
+mod catalog_copy;
 #[cfg(test)]
 #[path = "../tests/support/claude_token_samples.rs"]
 mod claude_token_samples;
@@ -1148,6 +1149,10 @@ where
         Arc::clone(surface.store()),
         outbound.clone(),
         Arc::clone(routes.phone_requests()),
+    ));
+    let _catalog_guard = AbortOnDrop(catalog_copy::spawn(
+        Arc::clone(surface.store()),
+        outbound.clone(),
     ));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply

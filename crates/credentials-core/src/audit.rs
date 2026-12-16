@@ -212,6 +212,7 @@ pub enum AuditOp {
     ProviderRemove,
     /// An operator assertion of a subscription tier changed or was cleared.
     SetPlan,
+    SetChargeBasis,
     /// A provider observation changed the plan sealed with a long-lived login.
     DetectedPlan,
     LearnOrg,
@@ -399,6 +400,7 @@ impl AuditOp {
             AuditOp::ProviderSet => "provider_set",
             AuditOp::ProviderRemove => "provider_remove",
             AuditOp::SetPlan => "set_plan",
+            AuditOp::SetChargeBasis => "set_charge_basis",
             AuditOp::DetectedPlan => "detected_plan",
             AuditOp::LearnOrg => "learn_org",
             AuditOp::EnrollApprove => "enroll.approve",
@@ -1217,6 +1219,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::ProviderSet => AuditOp::ProviderSet.as_str(),
                 AuditOp::ProviderRemove => AuditOp::ProviderRemove.as_str(),
                 AuditOp::SetPlan => AuditOp::SetPlan.as_str(),
+                AuditOp::SetChargeBasis => AuditOp::SetChargeBasis.as_str(),
                 AuditOp::DetectedPlan => AuditOp::DetectedPlan.as_str(),
                 AuditOp::LearnOrg => AuditOp::LearnOrg.as_str(),
                 AuditOp::EnrollApprove => AuditOp::EnrollApprove.as_str(),
@@ -1267,6 +1270,7 @@ mod vocabulary_documentation_tests {
         assert_documented(section, "audit_log.op", value(AuditOp::Overwrite));
         assert_documented(section, "audit_log.op", value(AuditOp::SetIdentity));
         assert_documented(section, "audit_log.op", value(AuditOp::SetPlan));
+        assert_documented(section, "audit_log.op", value(AuditOp::SetChargeBasis));
         assert_documented(section, "audit_log.op", value(AuditOp::LearnOrg));
         assert_documented(section, "audit_log.op", value(AuditOp::Invalidate));
         assert_documented(section, "audit_log.op", value(AuditOp::RotateMasterKey));

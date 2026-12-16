@@ -58,8 +58,8 @@ mod module_secret_cli;
 mod provider_cli;
 
 use provider_cli::{
-    cmd_clear_condition, cmd_provider, cmd_provider_report, cmd_set_plan, cmd_set_providers,
-    finish_provider_deposit, print_missing_provider_note, provider_set_op,
+    cmd_clear_condition, cmd_provider, cmd_provider_report, cmd_set_charge_basis, cmd_set_plan,
+    cmd_set_providers, finish_provider_deposit, print_missing_provider_note, provider_set_op,
 };
 
 #[cfg(test)]
@@ -723,6 +723,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "set-providers" => cmd_set_providers(&global, &args),
         "provider" => cmd_provider(&global, &args, options),
         "set-plan" => cmd_set_plan(&global, &args),
+        "set-charge-basis" => cmd_set_charge_basis(&global, &args),
         "clear-condition" => cmd_clear_condition(&global, &args),
         "reclassify" => cmd_reclassify(&global, &args),
         "login" => cmd_login(&global, &args),
@@ -865,6 +866,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "set-category" => &["--set", "--add", "--remove"],
         "set-providers" => &["--id"],
         "set-plan" => &["--id", "--tier", "--since"],
+        "set-charge-basis" => &["--id", "--basis"],
         "clear-condition" => &["--id"],
         "login" => &[
             "--provider",
@@ -913,7 +915,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "sign" => &["--audit-seq"],
         "mint-kem-key" => &["--replace"],
         "import" => &["--replace", "--clear-identity"],
-        "set-identity" | "set-plan" => &["--clear"],
+        "set-identity" | "set-plan" | "set-charge-basis" => &["--clear"],
         "reclassify" => &["--from-registry", "--force"],
         "login" => &["--replace", "--no-listener", "--no-browser", "--device"],
         "transfer" => &["--replace"],
@@ -1269,6 +1271,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          set-category        replace/add/remove authorization categories\n\
            set-providers       replace/add/remove catalog provider ids\n\
            set-plan            set/clear a subscription tier and optional start date\n\
+           set-charge-basis    set/clear the charge basis for an API key or gateway\n\
            clear-condition     clear a provider login condition\n\
           reclassify          apply registry category defaults atomically\n\
         mint-handle         mint a capability handle for a credential\n\
@@ -1498,6 +1501,17 @@ fn help_verb(verb: &str) -> String {
              cannot verify an operator override; clear it to use the detected tier.\n\
              A bare date means midnight UTC. The start must be positive and not future.\n\
              --since requires --tier; omitting it clears any previous start date."
+        }
+        "set-charge-basis" => {
+            "ck auth set-charge-basis --id <credential-id>\n\
+             \x20                        (--basis <value> | --clear)\n\
+             \n\
+             \x20 --basis <value>  metered_api or subscription_included\n\
+             \x20 --clear          remove the override and use Model Catalog if known\n\
+             \n\
+             Only API keys and gateways can have an override. Plan-covered usage skips\n\
+             spend checks, so subscription_included requires confirmation at the\n\
+             Careful and Locked safety levels."
         }
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\

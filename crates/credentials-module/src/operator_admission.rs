@@ -20,9 +20,10 @@ use subc_protocol::{
 };
 
 use crate::admin_surface::{
-    encoded_refusal, validate_op, AdminApplyError, AdminDispatch, AdminSurface, MAX_OP_BODY_LEN,
+    encoded_refusal, validate_op, AdminAdmission, AdminApplyError, AdminDispatch,
+    AdminPreparationFailure, AdminSurface, MAX_OP_BODY_LEN,
 };
-use crate::desktop_confirm::require_confirmation;
+use crate::desktop_confirm::{require_confirmation, AdminConfirmRefusal};
 
 pub(crate) const DESKTOP_APP: &str = "alfonso-desktop";
 pub type RouteEpochMap = Mutex<HashMap<u16, u32>>;
@@ -137,14 +138,31 @@ pub async fn execute_operator_op(
             return Some(reply);
         }
     }
-    match admin
-        .dispatch(
+    let (op, admission) = if matches!(op, AdminOpBody::SetChargeBasis { .. }) {
+        if let Err(error) = validate_op(&op) {
+            return Some(apply_refusal(&error));
+        }
+        let (op, approval) = match admin.prepare_admin(op, header.channel, header.epoch).await {
+            Ok(value) => value,
+            Err(AdminPreparationFailure::Store(error)) => return Some(store_refusal(&error)),
+            Err(AdminPreparationFailure::Confirmation(error)) => {
+                bind.while_live(epochs, || ())?;
+                return Some(match error {
+                    AdminConfirmRefusal::Declined(_) => refusal("approval_declined", "permanent"),
+                    AdminConfirmRefusal::Unavailable(_) => {
+                        refusal("approval_unavailable", "transient")
+                    }
+                });
+            }
+        };
+        (
             op,
-            bind.actor(),
-            crate::admin_surface::AdminAdmission::Exempt(Some((bind, epochs))),
+            AdminAdmission::OperatorChargeBasis(approval, bind, epochs),
         )
-        .await
-    {
+    } else {
+        (op, AdminAdmission::Exempt(Some((bind, epochs))))
+    };
+    match admin.dispatch(op, bind.actor(), admission).await {
         AdminDispatch::Local(Ok(result)) => Some(result),
         AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
         AdminDispatch::BindChanged => None,
@@ -204,6 +222,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::Logout { .. }
             | AdminOpBody::Reactivate { .. }
             | AdminOpBody::SetPlan { .. }
+            | AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::SetProviders { .. }
             | AdminOpBody::ClearCondition { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -266,6 +285,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::InvalidServiceName { .. }
         | E::ServiceInProviderCatalog { .. }
         | E::InvalidPlanTier
+        | E::ChargeBasisOverrideNotAllowed
         | E::InvalidDisplayName
         | E::InvalidProviderId { .. }
         | E::InvalidGatewaySettings { .. }
@@ -311,6 +331,11 @@ fn refusal(code: &str, class: &str) -> Value {
         "needs_reauth" => "Sign in again to use this credential.",
         "store_error" => "The vault could not complete the operation.",
         "invalid_plan_tier" => "The plan tier is invalid.",
+        "charge_basis_override_not_allowed" => {
+            "Only saved API keys and gateways can have a charge basis override."
+        }
+        "approval_declined" => "The operator declined this charge basis change.",
+        "approval_unavailable" => "The vault could not confirm this charge basis change.",
         "invalid_provider_id" => "A provider ID is invalid.",
         "declared_grant" => "This grant is managed by its module.",
         "member_grant_sharing_switch" => "This grant is managed by the sharing switch.",
@@ -466,6 +491,12 @@ mod tests {
                 "invalid_plan_tier",
                 P,
                 "The plan tier is invalid.",
+            ),
+            (
+                E::ChargeBasisOverrideNotAllowed,
+                "charge_basis_override_not_allowed",
+                P,
+                "Only saved API keys and gateways can have a charge basis override.",
             ),
             (E::InvalidDisplayName, "invalid_params", P, INVALID),
             (

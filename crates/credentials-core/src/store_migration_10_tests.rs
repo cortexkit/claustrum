@@ -1118,7 +1118,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
-    remove_fleet_record_additions(&mut after);
+    remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1302,7 +1302,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
-        remove_fleet_record_additions(&mut after);
+        remove_fleet_record_and_charge_basis_additions(&mut after);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
         assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1480,7 +1480,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
-    remove_fleet_record_additions(&mut after);
+    remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);
@@ -1547,7 +1547,7 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
-fn remove_fleet_record_additions(tables: &mut TableRows) {
+fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
     use rusqlite::types::Value::{Integer, Null};
 
     assert_eq!(
@@ -1560,6 +1560,8 @@ fn remove_fleet_record_additions(tables: &mut TableRows) {
         "agent_policy_migration_refusals",
         "agent_policy_migration_withdrawals",
         "bot_grant_proposals",
+        "catalog_charge_basis_copy",
+        "credential_charge_basis",
         "grant_card_tombstones",
         "fleet_accepted_grants",
         "fleet_approver_key_removals",

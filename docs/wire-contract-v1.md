@@ -73,6 +73,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `hub_audience_reserved` | permanent | an `account_token` grant for `cortexkit-hub` names any principal other than `reserved:ckbus`; no grant or audit row is written |
 | `enrollment_name_has_grants` | permanent | enrollment approval needs explicit consent to inherit existing name-bound grants; revoke them first or pass `--keep-grants` |
 | `invalid_plan_tier` | permanent | a plan tier set with `ck auth set-plan` is outside `^[a-z][a-z0-9_]{0,31}$` |
+| `charge_basis_override_not_allowed` | permanent | the credential does not authenticate as `apikey` or `gateway` |
 | `report_status_not_credential_death` | permanent | `report_auth_failure` carried a `provider_status` outside {401, 403} |
 | `condition_not_admitted` | permanent | the login or its refresh adapter does not admit the reported condition reason |
 | `condition_status_refused` | permanent | a condition report carried a `provider_status` other than 403 |
@@ -95,7 +96,8 @@ or an operator replacement must resolve that intent before the credential is ser
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
 `invalid_provider_id`, `invalid_credential_id`, `invalid_principal`, `invalid_plan_tier`,
-`enrollment_name_has_grants`, `hub_audience_reserved`, `condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
+`charge_basis_override_not_allowed`, `enrollment_name_has_grants`, `hub_audience_reserved`,
+`condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
 refusals (`StoreOpError::wire_code` in `credentials-core/src/store.rs`). A read never
 produces them. Every other code in the table is a `ReadError` the read surface emits;
 `read_error_wire_codes_are_golden_and_match_the_doc_table` in `read_surface.rs` checks
@@ -1120,6 +1122,23 @@ explicit `null` both mean absent. The TypeScript names for them are `provider`,
 `plan_tier_since_ms`, in each ordinary row.
 Gateway rows additionally carry `base_url` and `headers`.
 
+`charge_basis` (`metered_api` or `subscription_included`) and
+`charge_basis_source` (`override`, `plan` or `method`) are optional. Both are
+omitted when unknown or when the caller can neither `read` nor `list` the row.
+`ck auth list --json` carries the same fields when known. The Rust client uses
+the wire spellings; the TypeScript client uses `chargeBasis` and
+`chargeBasisSource`. Both decode an absent or unrecognised value as unknown.
+Only `subscription_included` means an app may skip its spend check.
+
+The vault uses the credential override first. Otherwise, it looks up the exact
+`(fusiform_provider_id, plan_tier)` in Model Catalog's `plan_charge_basis`
+timeline, then `(fusiform_provider_id, auth_method)` in `charge_basis`. The
+latest claim in force starts at `established_at_ms` inclusive and ends at
+`until_ms` exclusive, if supplied. An unknown basis falls through, just like
+an absent claim; it does not restore an older claim for the same key. The vault
+never infers billing from a price or a display name. It reads a saved copy of
+the claims, not the network, when listing. `credential.get_scoped` is unchanged.
+
 `token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
 a signed integer in Unix milliseconds. It appears only when the vault has an end-date
 row matching the credential's incarnation and record version and the caller may `read`
@@ -1216,7 +1235,12 @@ omitted, never an empty string. After `hosts`, append byte 7 and a length-prefix
 `org_id` string only when `org_id` is present. Rows without `org_id` add no bytes
 and retain the same view framing. After that, append byte 8 and a length-prefixed
 decimal string only when `token_ends_at_ms` is present. Then append byte 9 and a
-length-prefixed `person_id` only when present. Adding the provider-id count and the auth-method
+length-prefixed `person_id` only when present. Then append byte 10 and a length-prefixed
+`resource` only when present, byte 11 and a length-prefixed `charge_basis` only when present,
+and byte 12 and a length-prefixed `charge_basis_source` only when present. A committed
+override or catalog copy wakes `auth.watch_scoped` when a covered row's digest changes.
+The watch also recomputes when a winning claim on a covered row reaches its `until_ms`.
+Notices stay digest-only, and rows with unknown billing add no bytes. Adding the provider-id count and the auth-method
 presence byte changed every nonempty view once, even when provider ids and methods
 were unset. Empty views were unchanged. Subsequent edits move only views whose
 returned rows include that credential. A committed registry
@@ -1559,6 +1583,33 @@ remove the date with the override. A date-only edit retains the same old/new tie
 in this target; the audit format does not embed timestamps. Automatic clears
 use the replacement actor and the same audit format. Manual tier edits never open or
 re-seal the envelope, and never change provider ids or authorization categories.
+
+### `admin.set_charge_basis`
+
+This v2 operation is available through the signed `admin.op` and to a trusted
+desktop through `operator.op`. The offline CLI uses the same apply under the
+single-writer lease. Send `charge_basis` explicitly, including `null` to clear:
+
+```json
+{"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","charge_basis":"metered_api"}
+{"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","charge_basis":null}
+```
+
+Success returns `{"charge_basis":<value or null>}`. Only `metered_api` and
+`subscription_included` may be set. A malformed body refuses at decode
+(`invalid_params` on `operator.op`). A missing id gives `not_found`; a row
+other than a saved API key or gateway gives `charge_basis_override_not_allowed`.
+Both domain refusals are permanent. On the signed carrier they are the
+`code/class` message of an `admin_refused` error. No refusal changes the override.
+
+Setting `subscription_included` lets apps skip spend checks, so it is a widening
+write. At Careful or Locked, both online carriers wait for `operator.confirm`,
+naming the credential id, its label if present, and the new basis. A metered
+value or clear does not prompt. Deleting
+or re-creating the credential drops the old incarnation's override in the same
+transaction. Only actual changes write an HMAC audit row with op
+`set_charge_basis` and target `charge_basis:<credential-id>|<old>|<new>`; an
+absent old or new value is an empty field. Split from the last two delimiters.
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -9418,6 +9469,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.logout` | 1 | `id` |
 | `admin.reactivate` | 1 | `id` |
 | `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
+| `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`) |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids` |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
@@ -9446,8 +9498,8 @@ material is never included in diagnostics or replies.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
 
-Allowed bodies operate vault-wide as on `admin.op`, without an ownership or
-credential-kind filter. `admin.status` returns the full inventory. Success is
+Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
+An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is
 the corresponding `admin.op` result, under `Response.result`. Mutations use the
 existing audit chain and the actor `operator_app:alfonso-desktop`. An epoch
 change before the store-worker hand-off prevents a write. After the hand-off
@@ -9545,6 +9597,9 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `needs_reauth` | Sign in again to use this credential. |
 | `store_error` | The vault could not complete the operation. |
 | `invalid_plan_tier` | The plan tier is invalid. |
+| `charge_basis_override_not_allowed` | Only saved API keys and gateways can have a charge basis override. |
+| `approval_declined` (charge basis) | The operator declined this charge basis change. |
+| `approval_unavailable` (charge basis) | The vault could not confirm this charge basis change. |
 | `invalid_provider_id` | A provider ID is invalid. |
 | `declared_grant` | This grant is managed by its module. |
 | `member_grant_sharing_switch` | This grant is managed by the sharing switch. |

@@ -357,6 +357,10 @@ pub struct ListScopedCredential {
     pub plan_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_tier_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_basis: Option<credentials_core::charge_basis::ChargeBasis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_basis_source: Option<credentials_core::charge_basis::ChargeBasisSource>,
     /// Current end date for a local token the caller may read or list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_ends_at_ms: Option<i64>,
@@ -2501,6 +2505,14 @@ pub(crate) fn list_scoped_view(
             digest_input.push(10);
             push_string(&mut digest_input, resource);
         }
+        if let Some(basis) = credential.charge_basis {
+            digest_input.push(11);
+            push_string(&mut digest_input, basis.as_str());
+        }
+        if let Some(source) = credential.charge_basis_source {
+            digest_input.push(12);
+            push_string(&mut digest_input, source.as_str());
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2516,7 +2528,10 @@ pub(crate) fn project_list_scoped(snapshot: ScopedListSnapshot) -> ListScopedRes
     project_list_scoped_with_providers(snapshot, &[], &HashMap::new(), HashMap::new())
 }
 
-fn project_scoped_inventory(snapshot: ScopedInventorySnapshot) -> ListScopedResult {
+fn project_scoped_inventory(
+    snapshot: ScopedInventorySnapshot,
+    now_ms: u64,
+) -> (ListScopedResult, Option<u64>) {
     let conditions = snapshot
         .conditions
         .into_iter()
@@ -2533,12 +2548,49 @@ fn project_scoped_inventory(snapshot: ScopedInventorySnapshot) -> ListScopedResu
             )
         })
         .collect();
-    project_list_scoped_with_providers(
+    let mut result = project_list_scoped_with_providers(
         snapshot.list,
         &snapshot.providers,
         &snapshot.gateways,
         conditions,
-    )
+    );
+    let mut next_expiry = None;
+    let mut resolved_any = false;
+    for row in &mut result.credentials {
+        if !row
+            .operations
+            .iter()
+            .any(|op| matches!(op.as_str(), "read" | "list"))
+        {
+            continue;
+        }
+        let basis = credentials_core::charge_basis::resolve(
+            snapshot
+                .charge_basis
+                .override_for(&row.id, &row.incarnation),
+            snapshot
+                .charge_basis
+                .catalog
+                .as_ref()
+                .map(|copy| &copy.timelines),
+            row.fusiform_provider_id.as_deref(),
+            row.plan_tier.as_deref(),
+            row.auth_method
+                .as_deref()
+                .and_then(credentials_core::charge_basis::auth_method),
+            now_ms,
+        );
+        if let Some(basis) = basis {
+            row.charge_basis = Some(basis.basis);
+            row.charge_basis_source = Some(basis.source);
+            next_expiry = next_expiry.into_iter().chain(basis.until_ms).min();
+            resolved_any = true;
+        }
+    }
+    if resolved_any {
+        result.view = list_scoped_view(&result.credentials, &result.grant_tuples);
+    }
+    (result, next_expiry)
 }
 
 pub(crate) enum InventoryProviderProjection<'a> {
@@ -2556,13 +2608,7 @@ impl InventoryProviderProjection<'_> {
             Self::Provider {
                 catalog,
                 registered,
-            } => catalog
-                .api_key
-                .and_then(|key| key.fusiform_provider_id)
-                .or(catalog.login_fusiform_provider_id)
-                .or_else(|| {
-                    registered.and_then(|provider| provider.fusiform_provider_id.as_deref())
-                }),
+            } => RegisteredProvider::fusiform_inventory_id(catalog, *registered),
         }
     }
 }
@@ -2717,6 +2763,8 @@ fn project_list_scoped_with_providers(
                 provider_ids: row.provider_ids,
                 plan_tier: row.plan_tier,
                 plan_tier_source: row.plan_tier_source,
+                charge_basis: None,
+                charge_basis_source: None,
                 token_ends_at_ms: row.token_ends_at_ms,
                 auth_method: row.auth_method.map(|method| method.as_str().to_string()),
             }
@@ -4264,7 +4312,7 @@ impl ReadSurface {
             )
         });
         let first_use_operations = list_scoped_first_use_operations(&snapshot.list.rows);
-        let result = project_scoped_inventory(snapshot);
+        let (result, _) = project_scoped_inventory(snapshot, self.watches.charge_basis_now());
         // RECORD THE SUCCESS, because this op's SILENCE WAS INDISTINGUISHABLE FROM ITS
         // ABSENCE, and that cost a consumer a debugging session on 2026-09-20.
         //
@@ -4294,11 +4342,21 @@ impl ReadSurface {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub(crate) fn watch_scoped(
         &self,
         caller: &crate::federation::ingress::ScopedCaller,
         params: &ListScopedParams,
     ) -> Result<(String, String), ReadError> {
+        self.watch_scoped_with_expiry(caller, params)
+            .map(|(view, keys, _)| (view, keys))
+    }
+
+    pub(crate) fn watch_scoped_with_expiry(
+        &self,
+        caller: &crate::federation::ingress::ScopedCaller,
+        params: &ListScopedParams,
+    ) -> Result<(String, String, Option<u64>), ReadError> {
         let (kind, mut snapshot) = self.scoped_inventory(caller, params, true)?;
         let rows_access = TransferKeyAccess::Scoped {
             kind,
@@ -4318,7 +4376,8 @@ impl ReadSurface {
             .retain(|row| !transfer_key_fenced(&row.id, rows_access));
         let mut keys = std::mem::take(&mut snapshot.key_versions);
         keys.retain(|(id, _)| !transfer_key_fenced(id, keys_access));
-        let view = project_scoped_inventory(snapshot).view;
+        let (result, next_expiry) =
+            project_scoped_inventory(snapshot, self.watches.charge_basis_now());
         keys.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         let mut input = b"claustrum.watch_scoped.keys.v1".to_vec();
         input.push(1);
@@ -4329,8 +4388,9 @@ impl ReadSurface {
         }
         let digest = ring::digest::digest(&ring::digest::SHA256, &input);
         Ok((
-            view,
+            result.view,
             base64::engine::general_purpose::STANDARD.encode(digest.as_ref()),
+            next_expiry,
         ))
     }
 
@@ -6147,6 +6207,7 @@ mod error_class_tests {
                 service: String::new(),
             },
             StoreOpError::InvalidPlanTier,
+            StoreOpError::ChargeBasisOverrideNotAllowed,
             StoreOpError::InvalidProviderId {
                 rule,
                 value: String::new(),
@@ -6642,6 +6703,8 @@ mod list_scoped_tests {
             provider_ids: provider_ids.iter().map(|id| (*id).to_string()).collect(),
             plan_tier: None,
             plan_tier_source: None,
+            charge_basis: None,
+            charge_basis_source: None,
             auth_method: auth_method.map(str::to_string),
         };
         let expected = |provider_ids: &[&str], auth_method: Option<&str>| {

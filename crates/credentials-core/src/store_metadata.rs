@@ -494,6 +494,9 @@ pub fn check_replacement_kind_read_only(
 pub struct ListedAuth {
     pub auth_method: Option<crate::ListAuthMethod>,
     pub resource: Option<String>,
+    pub refresh_adapter: Option<String>,
+    pub record_version: u64,
+    pub incarnation: Option<String>,
 }
 
 /// Read the auth methods without a lease, without exposing other record metadata.
@@ -534,29 +537,39 @@ fn listed_auth_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
 ) -> rusqlite::Result<std::collections::BTreeMap<String, ListedAuth>> {
-    let mut stmt =
-        conn.prepare("SELECT credential_id, record_version, envelope FROM credentials")?;
+    let incarnation = if read_schema_version(conn)? >= 33 {
+        "incarnation"
+    } else {
+        "NULL"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT credential_id, record_version, envelope, {incarnation} FROM credentials"
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, i64>(1)? as u64,
             row.get::<_, Vec<u8>>(2)?,
+            row.get::<_, Option<String>>(3)?,
         ))
     })?;
     let mut methods = std::collections::BTreeMap::new();
     for row in rows {
-        let (id, version, envelope) = row?;
+        let (id, version, envelope, incarnation) = row?;
         if gateway::has_settings(conn, &id)? {
             methods.insert(
                 id,
                 ListedAuth {
                     auth_method: Some(crate::ListAuthMethod::Gateway),
                     resource: None,
+                    refresh_adapter: None,
+                    record_version: version,
+                    incarnation,
                 },
             );
             continue;
         }
-        let method = envelope::open(
+        let record = envelope::open(
             key,
             &envelope,
             &RecordBinding {
@@ -565,18 +578,28 @@ fn listed_auth_from_conn(
             },
         )
         .ok()
-        .and_then(|plain| VaultRecord::decode(&plain).ok())
-        .map(|record| ListedAuth {
-            auth_method: crate::list_auth_method::list_auth_method(
+        .and_then(|plain| VaultRecord::decode(&plain).ok());
+        let resource = record.as_ref().and_then(|record| {
+            crate::refresh_adapters::mcp::record_resource(&id, record).map(str::to_owned)
+        });
+        let auth_method = record.as_ref().and_then(|record| {
+            crate::list_auth_method::list_auth_method(
                 record.kind,
                 record.refresh_adapter.as_deref(),
-            ),
-            resource: crate::refresh_adapters::mcp::record_resource(&id, &record)
-                .map(str::to_owned),
+            )
         });
         // Keep unreadable envelopes in the inventory, without claiming an auth method
         // or resource for a record the vault could not open.
-        methods.insert(id, method.unwrap_or_default());
+        methods.insert(
+            id,
+            ListedAuth {
+                auth_method,
+                resource,
+                refresh_adapter: record.and_then(|record| record.refresh_adapter),
+                incarnation,
+                record_version: version,
+            },
+        );
     }
     Ok(methods)
 }

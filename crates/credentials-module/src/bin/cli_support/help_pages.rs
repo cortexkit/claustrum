@@ -28,11 +28,11 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         ),
         "ssh-key allow" => (
             " <id> --target <destination>...",
-            "  --target <destination>  allow [user@]host[:port] (repeatable)\n\nReplace the destinations where agents may use this signing key for SSH.\nEnable local programs first. Put brackets around IPv6 addresses.\nChanging the destinations revokes existing SSH grants for this key.",
+            "  --target <destination>  allow [user@]host[:port] (repeatable)\n\nReplace the destinations where Fonsos may use this signing key for SSH.\nEnable local programs first. Put brackets around IPv6 addresses.\nChanging the destinations revokes existing SSH grants for this key.",
         ),
         "ssh-key deny" => (
             " <id>",
-            "Stop agents from using this signing key for SSH and revoke old SSH grants.",
+            "Stop Fonsos from using this signing key for SSH and revoke old SSH grants.",
         ),
         "transfer init" => (
             " (--self <member> | --replace)",
@@ -63,9 +63,9 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         "member grant" | "member revoke" => (
             " --member <member> --operation <op>\n  [--id <credential> | --category <name>]",
             if path == "member grant" {
-                "  --member <member>  paired member to give access\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  grant remote_read for one login\n  --category <name>  grant remote_read for logins in a category\n\nLet a paired vault read login tokens, send transfers, or use agent secrets.\nThe daemon must be running. Grant again if the member pairs again."
+                "  --member <member>  paired member to give access\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  grant remote_read for one login\n  --category <name>  grant remote_read for logins in a category\n\nLet a paired vault read login tokens, send transfers, or use Fonso secrets.\nThe daemon must be running. Grant again if the member pairs again."
             } else {
-                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  remove remote_read for one login\n  --category <name>  remove remote_read for logins in a category\n\nRemove another vault's grant to read login tokens, send transfers, or\nuse agent secrets."
+                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  remove remote_read for one login\n  --category <name>  remove remote_read for logins in a category\n\nRemove another vault's grant to read login tokens, send transfers, or\nuse Fonso secrets."
             },
         ),
         "member list" => ("", "List the access grants this vault has given to other members."),
@@ -98,28 +98,28 @@ fn secret_help(path: &str) -> Option<String> {
     let (usage, details) = match path {
         "secret put" => (
             " (<name> | --name <name>) --kind <kind> [flags]",
-            "  --kind <kind>           api-key, site-login, or local-program\n  --name <name>           secret name, if not given as the first argument\n  --host <host>           API key: allow requests to this host\n  --rule <host[/prefix]>  API key: allow this host and path (repeatable)\n  --path-prefix <path>    API key: narrow --host to paths with this prefix\n  --location <where>      API key: where to put it (default: bearer header)\n  --origin <https://host> site login: allow sign-in at this origin (repeatable)\n  --program <sudo>        local program that receives the value\n  --use <use>             optional use, which must match the program\n  --target <user>         approved local user (repeatable)\n  --material-file <path>  read the secret from a private file (mode 0600)\n\nStore an agent secret under a new name. Omit --material-file to enter the\nsecret without echoing it. Use --rule or --host with an optional prefix,\nnot both.",
+            "  --kind <kind>           api-key, site-login, or local-program\n  --name <name>           secret name, if not given as the first argument\n  --host <host>           API key: allow requests to this host\n  --rule <host[/prefix]>  API key: allow this host and path (repeatable)\n  --path-prefix <path>    API key: narrow --host to paths with this prefix\n  --location <where>      API key: where to put it (default: bearer header)\n  --origin <https://host> site login: allow sign-in at this origin (repeatable)\n  --program <sudo>        local program that receives the value\n  --use <use>             optional use, which must match the program\n  --target <user>         approved local user (repeatable)\n  --material-file <path>  read the secret from a private file (mode 0600)\n\nStore a Fonso secret under a new name. Omit --material-file to enter the\nsecret without echoing it. Use --rule or --host with an optional prefix,\nnot both.",
         ),
-        "secret list" => ("", "List stored agent secrets, where they can be used, and their grants."),
-        "secret grants" => ("", "List live grants to use agent secrets."),
+        "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants."),
+        "secret grants" => ("", "List live grants to use Fonso secrets."),
         "secret delete" => (
             " (<name> | --name <name>)",
-            "  --name <name>  secret name, instead of giving it as the first argument\n\nDelete an agent secret along with its grants and pending requests.",
+            "  --name <name>  secret name, instead of giving it as the first argument\n\nDelete a Fonso secret along with its grants and pending requests.",
         ),
         "secret revoke" => (
             " --grant-id <id>",
-            "  --grant-id <id>  grant to remove, from ck auth secret grants\n\nRemove one grant without deleting the agent secret.",
+            "  --grant-id <id>  grant to remove, from ck auth secret grants\n\nRemove one grant without deleting the Fonso secret.",
         ),
         "secret home" => (
             " <show|set|unset>",
-            "Show, set, or clear which vault holds the agent secrets.",
+            "Show, set, or clear which vault holds the Fonso secrets.",
         ),
-        "secret home show" => ("", "Show which vault holds agent secrets and this vault's role."),
+        "secret home show" => ("", "Show which vault holds Fonso secrets and this vault's role."),
         "secret home set" => (
             " <member-id|self>",
-            "Choose the paired vault that holds agent secrets, or use self for this vault.\nThe daemon must be running to check another member's id.",
+            "Choose the paired vault that holds Fonso secrets, or use self for this vault.\nThe daemon must be running to check another member's id.",
         ),
-        "secret home unset" => ("", "Clear the configured home for agent secrets."),
+        "secret home unset" => ("", "Clear the configured home for Fonso secrets."),
         _ => return secret_switch_help(path),
     };
     Some(format!("ck auth {path}{usage}\n\n{details}"))
@@ -131,7 +131,7 @@ fn secret_switch_help(path: &str) -> Option<String> {
         .trim_end_matches(" on")
         .trim_end_matches(" off");
     let setting = match path_without_action {
-        "secret phone-gate" => "phone approvals and deposits for agent secrets",
+        "secret phone-gate" => "phone approvals and deposits for Fonso secrets",
         "secret multi-host" => "creation of multi-host, wildcard, or multi-origin secrets",
         "secret basic-auth" => "creation of secrets for HTTP Basic sign-in",
         "secret local-programs" => "secrets for local programs",

@@ -104,7 +104,7 @@ impl std::fmt::Display for PolicyError {
         match self {
             Self::TooLarge => f.write_str("policy_too_large"),
             Self::NotCanonical => f.write_str("policy is not canonical JSON"),
-            reason => write!(f, "invalid agent policy: {reason:?}"),
+            reason => write!(f, "invalid Fonso policy: {reason:?}"),
         }
     }
 }

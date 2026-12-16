@@ -1263,7 +1263,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
             put                 store or generate a secret; enroll gateway keys\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
            public-key          show an existing Ed25519 signing key's public half\n\
-           ssh-key             allow or deny agent SSH use of a signing key\n\
+            ssh-key             allow or deny Fonsos' SSH use of a signing key\n\
            sign                sign payload bytes (use --audit-seq to include row seq)\n\
           mint-kem-key        generate and custody a new X25519 recipient key\n\
          import              import from opencode/pi/gemini-cli/antigravity\n\
@@ -1292,7 +1292,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        remote              add or remove a login homed in another vault\n\
        member              grant another vault remote reads or deliveries\n\
          federation          member setup and config-file sharing status\n\
-           secret              agent secrets; phone, multi-host, basic-auth gates\n\
+           secret              Fonso secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
          recover             recover a vault from a local copy or an Engram backup\n\
@@ -1364,7 +1364,7 @@ fn help_verb(verb: &str) -> String {
         return recovery_cli::help_text(verb).into();
     }
     if verb == "github" {
-        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination agent (move)\n  --agent <agent>     agent whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
+        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination Fonso (move)\n  --agent <agent>     Fonso whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
     }
     if verb == "github bindings" || verb.starts_with("github bindings ") {
         return cli_support::github_bindings_cli::help_text(verb.strip_prefix("github bindings "));
@@ -1820,7 +1820,7 @@ fn help_verb(verb: &str) -> String {
              \x20 --member <member>    the other member (fed-computer:<32 hex>)\n\
              \x20 --operation <op>     remote_read (fetch access tokens for a login homed\n\
              \x20                      here), transfer_deliver (send transfers here) or\n\
-             \x20                      secret_use (forward agent-secret calls here)\n\
+             \x20                      secret_use (forward Fonso secret calls here)\n\
              \x20 --id <credential>    remote_read on one credential\n\
              \x20 --category <name>    remote_read on every credential in a category\n\
              \n\

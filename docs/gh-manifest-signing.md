@@ -103,10 +103,11 @@ blocks only new proposals: already-pending approvals, delivery, reporting, impor
 ceremony signing still work. `ck auth manifest one-tap on|off|status` controls that setting;
 missing is off, and unreadable values are treated as off.
 
-### Agent policy ceremony
+### Fonso policy ceremony
 
-Derive a candidate from the newest manifest and an identities JSON object mapping each
-agent to its active `github_app:<slug>` credential:
+Derive a candidate from the newest manifest and an identities JSON object mapping
+a Fonso (your long-lived AI partner) to its active `github_app:<slug>` credential.
+Include one entry per Fonso:
 
 ```sh
 ck auth policy derive --manifest-version <M> --identities <file> \
@@ -124,9 +125,9 @@ identities. Review the candidate before approving it. The signer still accepts
 policies that cite an earlier release and stay within its rules.
 
 Approve the exact canonical file before signing. The newest manifest must be unpaired
-and its repository-to-agent map must equal the policy's. Once a policy exists, policy
+and its repository-to-Fonso map must equal the policy's. Once a policy exists, policy
 ceremonies may change rules but not bindings or identities. Manifest import is then
-disabled, and manifest ceremonies must keep the head policy's repository-to-agent map.
+disabled, and manifest ceremonies must keep the head policy's repository-to-Fonso map.
 
 Policy signing is separate from general `credential.sign`, which refuses payloads
 starting with `ck-agent-policy/v1` followed by a zero byte. The policy ceremony appends

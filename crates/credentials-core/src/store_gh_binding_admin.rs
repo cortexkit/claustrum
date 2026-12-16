@@ -172,10 +172,10 @@ impl EncryptedStore {
                     .ok_or_else(|| refusal("not_found", "repository has no GitHub binding"))?;
                 if let GitHubBindingChange::Move { to, .. } = change {
                     let destination = policy.bindings.iter().position(|binding| binding.agent == *to)
-                        .ok_or_else(|| refusal("not_found", "destination agent has no GitHub binding; give it its first repository through one-tap approval, then move"))?;
+                        .ok_or_else(|| refusal("not_found", "destination Fonso has no GitHub binding; give it its first repository through one-tap approval, then move"))?;
                     if source == destination {
                         return Err(conflict(
-                            "repository is already bound to the destination agent",
+                            "repository is already bound to the destination Fonso",
                         ));
                     }
                     policy.bindings[destination].resources.push(repo.clone());
@@ -203,7 +203,7 @@ impl EncryptedStore {
                     .bindings
                     .iter()
                     .position(|binding| binding.agent == *agent)
-                    .ok_or_else(|| refusal("not_found", "agent has no GitHub binding"))?;
+                    .ok_or_else(|| refusal("not_found", "Fonso has no GitHub binding"))?;
                 let identity = format!("github_app:{slug}");
                 if policy
                     .bindings
@@ -230,7 +230,7 @@ impl EncryptedStore {
                 {
                     return Err(refusal(
                         "policy_identity_agent_mismatch",
-                        "App is attested to a different agent",
+                        "App is attested to a different Fonso",
                     ));
                 }
                 policy.bindings[index].identity = identity;
@@ -242,7 +242,7 @@ impl EncryptedStore {
         policy.version += 1;
         policy.issued_at_unix_secs = now;
         validate_binding_owners(&policy.bindings)
-            .map_err(|_| conflict("an agent's repositories must share one GitHub owner"))?;
+            .map_err(|_| conflict("a Fonso's repositories must share one GitHub owner"))?;
         validate_signer_rule_sets(&policy)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
         if manifest_projection(&manifest).map_err(|error| conflict(&error.to_string()))?

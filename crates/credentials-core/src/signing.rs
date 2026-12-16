@@ -108,7 +108,7 @@ pub(crate) fn bus_key_purpose(id: &str) -> Option<BusKeyPurpose> {
 /// Ordinary signing keys can sign arbitrary bytes outside reserved signing domains.
 pub fn validate_signing_input(id: &str, payload: &[u8]) -> Result<(), &'static str> {
     if payload.starts_with(crate::agent_policy::AGENT_POLICY_SEPARATOR) {
-        return Err("agent policy payloads require the policy signer");
+        return Err("Fonso policy payloads require the policy signer");
     }
     let base64url = |bytes: &[u8]| {
         !bytes.is_empty()

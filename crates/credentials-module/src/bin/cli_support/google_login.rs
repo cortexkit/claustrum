@@ -1,4 +1,4 @@
-//! CLI driver for the Google-family vault-native login flows.
+//! CLI drivers for Google-family and own-client browser login flows.
 //!
 //! The core crate owns the provider wire helpers; this module owns only the
 //! interactive browser/listener and admin-store integration.
@@ -6,10 +6,10 @@
 use credentials_core::google_login::{
     self as google, GoogleLoginProvider, AUTHORIZE_URL, TOKEN_URL,
 };
-use credentials_core::google_workspace as workspace;
 use credentials_core::oauth_login::{
     build_authorize_url_google, exchange_authorization_code_google, generate_pkce, generate_state,
 };
+use credentials_core::own_client::{self, Error as OwnClientError, Provider as OwnClientProvider};
 use credentials_core::record::{RecordIdentity, VaultRecord};
 
 use super::{
@@ -30,13 +30,13 @@ pub fn default_id(provider: &str) -> Option<&'static str> {
 
 /// Keep custom clients and scope requests off other providers' login paths.
 pub fn validate_client_flags(args: &[String], provider: &str) -> Result<(), CliError> {
-    if provider != workspace::PROVIDER
+    if OwnClientProvider::parse(provider).is_none()
         && ["--client-id", "--client-secret-file", "--scope"]
             .iter()
             .any(|flag| has_flag(args, flag))
     {
         return Err(CliError::Usage(
-            "--client-id, --client-secret-file and --scope require --provider google-workspace"
+            "--client-id, --client-secret-file and --scope require --provider google-workspace or slack"
                 .into(),
         ));
     }
@@ -240,18 +240,19 @@ pub fn cmd_login(
     Ok(())
 }
 
-pub(super) fn cmd_workspace(
+pub(super) fn cmd_own_client(
     global: &GlobalArgs,
     args: &[String],
     id: String,
+    provider: OwnClientProvider,
 ) -> Result<(), CliError> {
     let json = has_flag(args, "--json");
-    let result = workspace_login(global, args, &id, json);
+    let result = own_client_login(global, args, &id, provider, json);
     if let (true, Err(error)) = (json, &result) {
         let (code, class) = match error {
-            CliError::Workspace(error) => (
+            CliError::OwnClient(error) => (
                 error.code(),
-                if matches!(error, workspace::WorkspaceError::Provider) {
+                if matches!(error, OwnClientError::Provider) {
                     "transient"
                 } else {
                     "permanent"
@@ -275,8 +276,8 @@ pub(super) fn cmd_workspace(
         };
         let mut reply = serde_json::json!({"error": {"code": code, "class": class}});
         match error {
-            CliError::Workspace(workspace::WorkspaceError::ScopeNotGranted(missing))
-            | CliError::Store(credentials_core::store::StoreOpError::WorkspaceScopeNotGranted(
+            CliError::OwnClient(OwnClientError::ScopeNotGranted(missing))
+            | CliError::Store(credentials_core::store::StoreOpError::OwnClientScopeNotGranted(
                 missing,
             )) => {
                 reply["error"]["missing_scopes"] = serde_json::json!(missing);
@@ -288,27 +289,34 @@ pub(super) fn cmd_workspace(
     result
 }
 
-fn workspace_login(
+fn own_client_login(
     global: &GlobalArgs,
     args: &[String],
     id: &str,
+    provider: OwnClientProvider,
     json: bool,
 ) -> Result<(), CliError> {
     use super::{browser_login, login_listener, login_shared};
     use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
     use credentials_core::store::{list_meta_read_only, StoreOpError};
 
-    if !login_id_is_valid(workspace::DEFAULT_ID, id) || has_flag(args, "--device") {
-        return Err(CliError::Usage(
-            "Google Workspace requires a browser and an oauth:google-workspace[:<label>] id".into(),
-        ));
+    let wire =
+        credentials_core::catalog::login_provider(provider.name()).expect("own-client catalog row");
+    if !login_id_is_valid(wire.default_id, id) || has_flag(args, "--device") {
+        return Err(CliError::Usage(format!(
+            "{} requires a browser and an {}[:<label>] id",
+            provider.name(),
+            wire.default_id,
+        )));
     }
     let scopes: Vec<_> = args
         .windows(2)
         .filter(|pair| pair[0] == "--scope")
         .map(|pair| pair[1].clone())
         .collect();
-    workspace::requested_scopes(&scopes, &[]).map_err(CliError::Workspace)?;
+    provider
+        .requested_scopes(&scopes, &[])
+        .map_err(CliError::OwnClient)?;
     let client_flags = match (
         optional(args, "--client-id"),
         optional(args, "--client-secret-file"),
@@ -317,11 +325,7 @@ fn workspace_login(
             Some((id, path))
         }
         (None, None) => None,
-        _ => {
-            return Err(CliError::Workspace(
-                workspace::WorkspaceError::ClientRequired,
-            ))
-        }
+        _ => return Err(CliError::OwnClient(OwnClientError::ClientRequired)),
     };
     let path = super::store_path(global);
     let previous = if path.exists() {
@@ -330,8 +334,8 @@ fn workspace_login(
             .into_iter()
             .find(|(row_id, _)| row_id == id)
             .map(|(_, meta)| {
-                meta.google_workspace
-                    .ok_or(CliError::Store(StoreOpError::WorkspaceIdInUse))
+                meta.own_client
+                    .ok_or(CliError::Store(StoreOpError::OwnClientIdInUse))
             })
             .transpose()?
     } else {
@@ -339,17 +343,18 @@ fn workspace_login(
     };
     if let (Some(meta), Some((client_id, _))) = (&previous, &client_flags) {
         if !meta.client_matches(client_id) {
-            return Err(CliError::Store(StoreOpError::WorkspaceClientMismatch));
+            return Err(CliError::Store(StoreOpError::OwnClientClientMismatch));
         }
     }
-    if previous.is_none() && client_flags.is_none() {
-        return Err(CliError::Workspace(
-            workspace::WorkspaceError::ClientRequired,
-        ));
+    use std::io::IsTerminal;
+    let prompt_client = previous.is_none() && client_flags.is_none();
+    if prompt_client && !std::io::stdin().is_terminal() {
+        return Err(CliError::OwnClient(OwnClientError::ClientRequired));
     }
     let previous_scopes = previous.as_ref().map(|meta| meta.scopes.as_slice());
-    workspace::requested_scopes(&scopes, previous_scopes.unwrap_or_default())
-        .map_err(CliError::Workspace)?;
+    provider
+        .requested_scopes(&scopes, previous_scopes.unwrap_or_default())
+        .map_err(CliError::OwnClient)?;
 
     let replace = previous.is_some() || has_flag(args, "--replace");
     let key = preflight_login(
@@ -366,6 +371,16 @@ fn workspace_login(
         }
         let secret = super::credential_cli::read_key_file(&file)?;
         (Some((client_id, secret.into())), None)
+    } else if prompt_client {
+        let client_id = dialoguer::Input::<String>::new()
+            .with_prompt("OAuth app client ID")
+            .interact_text()
+            .map_err(|error| CliError::Io(error.to_string()))?;
+        let secret = dialoguer::Password::new()
+            .with_prompt("OAuth app client secret")
+            .interact()
+            .map_err(|error| CliError::Io(error.to_string()))?;
+        (Some((client_id, secret.into())), None)
     } else {
         let store = super::open_admin_store(global, true, None).map_err(|error| {
             if matches!(error, CliError::DaemonRunning { .. }) {
@@ -376,16 +391,19 @@ fn workspace_login(
         })?;
         (
             None,
-            Some(store.workspace_login_client(id).map_err(CliError::Store)?),
+            Some(
+                store
+                    .own_client_login_client(id, provider)
+                    .map_err(CliError::Store)?,
+            ),
         )
     };
-    let sign_in = workspace::SignIn::new(client, &scopes, previous_scopes, stored_client)
-        .map_err(CliError::Workspace)?;
-    let wire = credentials_core::catalog::login_provider(workspace::PROVIDER)
-        .expect("Workspace catalog row");
+    let sign_in =
+        own_client::SignIn::new(provider, client, &scopes, previous_scopes, stored_client)
+            .map_err(CliError::OwnClient)?;
     #[cfg(all(debug_assertions, feature = "test-support"))]
     let wire = &browser_login::test_wire(wire);
-    let userinfo_endpoint = workspace::USERINFO_URL;
+    let userinfo_endpoint = credentials_core::google_workspace::USERINFO_URL;
     #[cfg(all(debug_assertions, feature = "test-support"))]
     let userinfo_endpoint = browser_login::test_endpoint("userinfo_url", userinfo_endpoint);
 
@@ -412,7 +430,7 @@ fn workspace_login(
     };
     let pkce = generate_pkce().map_err(|error| CliError::Io(format!("csprng: {error}")))?;
     let state = generate_state().map_err(|error| CliError::Io(format!("csprng: {error}")))?;
-    let plan = login_shared::plan_workspace_login_wire(
+    let plan = login_shared::plan_own_client_login_wire(
         wire,
         &sign_in,
         wire.authorize_url,
@@ -432,7 +450,10 @@ fn workspace_login(
         args,
         approve_on,
         &plan.authorize_url,
-        Some("the Google account you want to authorize"),
+        Some(match provider {
+            OwnClientProvider::Workspace => "the Google account you want to authorize",
+            OwnClientProvider::Slack => "the Slack workspace you want to authorize",
+        }),
         print_progress,
     )?;
     let callback = super::tokio_block_on(browser_login::read_callback_with(
@@ -453,10 +474,10 @@ fn workspace_login(
         &pkce.verifier,
         chrono::Utc::now().timestamp_millis(),
     ))
-    .map_err(CliError::Workspace)?;
+    .map_err(CliError::OwnClient)?;
 
     let identity = record.identity.clone();
-    let granted = workspace::granted_scopes(&record).expect("new Workspace grant");
+    let granted = own_client::granted_scopes(&record).expect("new own-client grant");
     let mode = if replace {
         StoreMode::ReplaceUnconditional
     } else {
@@ -473,10 +494,16 @@ fn workspace_login(
         if let Some(email) = identity.email {
             reply["email"] = serde_json::json!(email);
         }
+        if let Some(org_name) = identity.org_name {
+            reply["org_name"] = serde_json::json!(org_name);
+        }
         println!("{reply}");
     } else {
         if let Some(email) = identity.email {
             println!("account: {email}");
+        }
+        if let Some(org_name) = identity.org_name {
+            println!("workspace: {org_name}");
         }
         let action = if replace { "replaced" } else { "stored" };
         println!("logged in and {action} {id}");

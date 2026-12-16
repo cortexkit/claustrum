@@ -214,6 +214,7 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("vercel", "Vercel"),
     ("figma", "Figma"),
     ("supabase", "Supabase"),
+    ("slack", "Slack"),
 ];
 
 /// What the interactive flow decided beyond the provider: an id override (labeled
@@ -852,7 +853,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
 pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
-    // Refuse Workspace-only flags before entering another provider's login flow.
+    // Refuse own-client flags before entering another provider's login flow.
     if let Some(provider) = optional(args, "--provider") {
         google_login::validate_client_flags(args, &provider)?;
     }
@@ -919,9 +920,10 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         None => interactive.provider.clone(),
     };
     google_login::validate_client_flags(args, &provider)?;
-    if provider != credentials_core::google_workspace::PROVIDER && has_flag(args, "--json") {
+    let own_client = credentials_core::own_client::Provider::parse(&provider);
+    if own_client.is_none() && has_flag(args, "--json") {
         return Err(CliError::Usage(
-            "login --json requires --provider google-workspace".into(),
+            "login --json requires --provider google-workspace or slack".into(),
         ));
     }
 
@@ -972,8 +974,8 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         return cmd_other_api_key_login(global, args, choice);
     }
 
-    if provider == credentials_core::google_workspace::PROVIDER {
-        return google_login::cmd_workspace(global, args, target_id);
+    if let Some(provider) = own_client {
+        return google_login::cmd_own_client(global, args, target_id, provider);
     }
 
     if !route_api_key && google_login::is_provider(&provider) {
@@ -1713,6 +1715,16 @@ mod login_regressions {
             assert!(rows.contains(&(key.into(), name.into(), id.into())));
             assert_eq!(default_login_id(key), id);
         }
+    }
+
+    #[test]
+    fn the_login_picker_offers_slack_own_client_sign_in() {
+        assert!(login_picker_rows().contains(&(
+            "slack".into(),
+            "Slack".into(),
+            "oauth:slack".into()
+        )));
+        assert_eq!(default_login_id("slack"), "oauth:slack");
     }
 
     #[test]

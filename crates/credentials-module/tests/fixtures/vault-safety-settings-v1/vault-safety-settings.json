@@ -3301,6 +3301,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "Slack",
+                "id": "oauth:slack",
+                "mode": "browser",
+                "provider": "slack"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Stripe",
                 "id": "oauth:stripe",
                 "mode": "browser",
@@ -6431,6 +6439,14 @@
                 "id": "oauth:notion",
                 "mode": "browser",
                 "provider": "notion"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Slack",
+                "id": "oauth:slack",
+                "mode": "browser",
+                "provider": "slack"
               },
               {
                 "account_id": "none",

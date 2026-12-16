@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
+use credentials_core::google_workspace as workspace;
+use credentials_core::own_client::{self, Provider as OwnClientProvider};
 use credentials_core::refresh_adapters::fixture::FixtureTransport;
 use credentials_core::store::{GrantOperation, SelectorKind};
 use sha2::{Digest, Sha256};
@@ -19,7 +21,7 @@ const ALIAS: &str = "https://www.googleapis.com/auth/userinfo.email";
 const EMAIL: &str = "fixture@example.test";
 
 #[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<String>>>);
+pub(super) struct Logs(pub(super) Arc<Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for Logs {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -253,7 +255,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
     assert_eq!(stored.identity.account_id.as_deref(), Some(GOOGLE_ID));
     assert_eq!(stored.identity.email.as_deref(), Some(EMAIL));
     assert_eq!(
-        workspace::granted_scopes(&stored).unwrap(),
+        own_client::granted_scopes(&stored).unwrap(),
         [GMAIL, ALIAS, "openid"]
     );
 
@@ -293,7 +295,8 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
     let persisted = rig.store.get(workspace::DEFAULT_ID).unwrap();
     assert_eq!(persisted.record_version, stored.record_version + 1);
     assert!(
-        workspace::credential(&persisted)
+        OwnClientProvider::Workspace
+            .credential(&persisted)
             .unwrap()
             .refresh_token
             .expose()

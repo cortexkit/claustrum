@@ -2319,7 +2319,7 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         let outcome = refused(code, class, None);
         return if matches!(
             e,
-            StoreOpError::KindMismatch { .. } | StoreOpError::WorkspaceScopeNotGranted(_)
+            StoreOpError::KindMismatch { .. } | StoreOpError::OwnClientScopeNotGranted(_)
         ) {
             outcome.with_detail(&e.to_string())
         } else {

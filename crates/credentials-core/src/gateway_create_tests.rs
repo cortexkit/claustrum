@@ -735,12 +735,12 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
                     assert_eq!(
                         row.pop(),
                         Some(rusqlite::types::Value::Null),
-                        "Workspace client fingerprint"
+                        "own-client fingerprint"
                     );
                     assert_eq!(
                         row.pop(),
                         Some(rusqlite::types::Value::Null),
-                        "Workspace scopes"
+                        "own-client scopes"
                     );
                     assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "resource");
                     assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));

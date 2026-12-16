@@ -5806,7 +5806,9 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
     });
     store.create_audited(id, &old, login).unwrap();
     store.invalidate(id).unwrap();
-    let (client, secret) = store.workspace_login_client(id).unwrap();
+    let (client, secret) = store
+        .own_client_login_client(id, crate::own_client::Provider::Workspace)
+        .unwrap();
     assert_eq!(client, "fixture-desktop-client");
     assert!(secret.expose() == "fixture-private-workspace-client");
 
@@ -5830,10 +5832,10 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
         .unwrap()
         .1;
     assert_eq!(meta.categories, ["connector", "google-workspace-native"]);
-    let workspace_meta = meta.google_workspace.unwrap();
-    assert!(workspace_meta.client_matches("fixture-desktop-client"));
-    assert!(!workspace_meta.client_matches("different-client"));
-    assert_eq!(workspace_meta.scopes, ["email", calendar, "openid"]);
+    let own_client_meta = meta.own_client.unwrap();
+    assert!(own_client_meta.client_matches("fixture-desktop-client"));
+    assert!(!own_client_meta.client_matches("different-client"));
+    assert_eq!(own_client_meta.scopes, ["email", calendar, "openid"]);
     let audit = store.read_audit(None).unwrap();
 
     // The browser for this candidate started before the other sign-in granted Calendar.
@@ -5841,7 +5843,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
     stale.oauth.as_mut().unwrap().refresh_token = "new-but-incomplete-token".to_owned().into();
     assert!(
         matches!(store.overwrite_unconditional_audited(id, &stale, login),
-        Err(StoreOpError::WorkspaceScopeNotGranted(missing)) if missing == [calendar])
+        Err(StoreOpError::OwnClientScopeNotGranted(missing)) if missing == [calendar])
     );
     assert_eq!(store.get(id).unwrap(), row);
     assert_eq!(store.read_audit(None).unwrap(), audit);

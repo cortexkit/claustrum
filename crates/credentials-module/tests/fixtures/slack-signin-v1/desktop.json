@@ -1,0 +1,378 @@
+{
+  "connectors_list": {
+    "added_at_ms": 1755000000000,
+    "category": "connector",
+    "groups": [
+      "connector",
+      "slack-native"
+    ],
+    "id": "oauth:slack",
+    "identity": "Example Workspace",
+    "incarnation": "00000000000000000000000000000000",
+    "kind": "account",
+    "name": "Slack",
+    "permissions": [],
+    "scopes": [
+      "channels:read",
+      "search:read"
+    ],
+    "setup": [
+      {
+        "state": "done",
+        "step": "sign_in",
+        "where": "computer"
+      }
+    ],
+    "status": {
+      "state": "ok"
+    }
+  },
+  "first_sign_in": {
+    "complete": {
+      "body": {
+        "result": {}
+      },
+      "frame": "Response"
+    },
+    "start": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "04040404040404040404040404040404",
+          "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response"
+    },
+    "watch": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "oauth:slack",
+          "identity": {
+            "account_id": "EFIXTURE:TFIXTURE:UFIXTURE",
+            "org_name": "Example Workspace"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "reconsent_with_rotation": {
+    "complete": {
+      "body": {
+        "result": {}
+      },
+      "frame": "Response"
+    },
+    "start": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "08080808080808080808080808080808",
+          "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response"
+    },
+    "watch": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "event": "done",
+          "id": "oauth:slack",
+          "identity": {
+            "account_id": "EFIXTURE:TFIXTURE:UFIXTURE",
+            "org_name": "Example Workspace"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "refusals": {
+    "different_client": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "07070707070707070707070707070707",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-other-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "client_mismatch"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "different_team": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "05050505050505050505050505050505",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "account_changed"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "different_user": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "06060606060606060606060606060606",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "account_changed"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "missing_scope": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "missing_scopes": [
+              "search:read"
+            ],
+            "reason": "scope_not_granted"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "missing_team": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "identity_missing"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "missing_user": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "identity_missing"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "ok_false": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "00000000000000000000000000000000",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=fixture-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "callback_invalid"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  }
+}

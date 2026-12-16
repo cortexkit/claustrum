@@ -451,9 +451,9 @@ pub(crate) fn plan_login_wire(
     })
 }
 
-pub(crate) fn plan_workspace_login_wire(
+pub(crate) fn plan_own_client_login_wire(
     wire: &LoginProvider,
-    sign_in: &credentials_core::google_workspace::SignIn,
+    sign_in: &credentials_core::own_client::SignIn,
     authorize_endpoint: &str,
     redirect_uri: String,
     challenge: &str,

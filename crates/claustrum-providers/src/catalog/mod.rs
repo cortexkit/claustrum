@@ -3,7 +3,7 @@
 //! `categories` is authorization data: a mistaken value can widen a category grant.
 //! `serves` is advisory consumer metadata: it never participates in authorization.
 
-use crate::{google_login as google, google_workspace as workspace, refresh_adapters};
+use crate::{google_login as google, google_workspace as workspace, refresh_adapters, slack};
 use std::borrow::Cow;
 use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
@@ -866,6 +866,31 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
             "slidesmcp.googleapis.com",
             "tasksmcp.googleapis.com",
         ],
+        default_provider_ids: &[],
+    },
+    LoginProvider {
+        key: "slack",
+        connector_display_name: Some("Slack"),
+        connector_category: None,
+        fusiform_provider_id: None,
+        authorize_url: slack::AUTHORIZE_URL,
+        token_url: slack::TOKEN_URL,
+        client_id: "",
+        redirect_uri: slack::REDIRECT_URI,
+        scopes: &[],
+        extra_authorize_params: &[],
+        adapter_name: slack::PROVIDER,
+        default_id: slack::DEFAULT_ID,
+        exchange: ExchangeWire::RfcForm,
+        needs_oidc_nonce: false,
+        exchange_echoes_challenge: false,
+        paste_prompt: "Copy the FULL URL from the browser address bar and paste it here, then Enter:",
+        code_redirect_uri: None,
+        code_paste_prompt: None,
+        device: None,
+        categories: &[CredentialCategory::Connector],
+        serves: &[],
+        hosts: &["mcp.slack.com"],
         default_provider_ids: &[],
     },
     LoginProvider {
@@ -3439,7 +3464,7 @@ mod tests {
         // 46 additional media and speech APIs,
         // and 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
         assert_eq!(API_KEY_PROVIDERS.len(), 361);
-        assert_eq!(LOGIN_PROVIDERS.len(), 22);
+        assert_eq!(LOGIN_PROVIDERS.len(), 23);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
         let login_categories: Vec<_> = LOGIN_PROVIDERS
@@ -3466,6 +3491,7 @@ mod tests {
                 ("oauth:meta", vec!["llm-provider"]),
                 ("oauth:google", vec!["llm-provider"]),
                 ("oauth:google-workspace", vec!["connector"]),
+                ("oauth:slack", vec!["connector"]),
                 ("antigravity:google", vec!["llm-provider"]),
                 ("oauth:cursor", vec!["llm-provider"]),
                 ("oauth:devin", vec![]),
@@ -5168,6 +5194,7 @@ mod source_ownership_tests {
                 ("oauth:meta", vec!["meta"]),
                 ("oauth:google", vec!["google"]),
                 ("oauth:google-workspace", vec![]),
+                ("oauth:slack", vec![]),
                 ("antigravity:google", vec!["google", "anthropic", "openai"]),
                 ("oauth:cursor", vec!["anthropic", "openai", "google", "xai"]),
                 ("oauth:devin", vec![]),

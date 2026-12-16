@@ -22,11 +22,11 @@ use credentials_core::gateway::{
     GATEWAY_KINDS,
 };
 use credentials_core::google_login::GoogleLoginProvider;
-use credentials_core::google_workspace::{
-    self as workspace, SignIn as WorkspaceSignIn, WorkspaceError,
-};
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
+};
+use credentials_core::own_client::{
+    Error as OwnClientError, Provider as OwnClientProvider, SignIn as OwnClientSignIn,
 };
 use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
@@ -128,7 +128,7 @@ enum Refusal {
     Retired,
     NotFound,
     ProviderRequired,
-    ScopeNotAllowed,
+    ScopeNotAllowed(OwnClientProvider),
 }
 
 impl Refusal {
@@ -211,10 +211,15 @@ impl Refusal {
                 "permanent",
                 "The vault cannot tell which provider signs in to this id; name the provider.",
             ),
-            Self::ScopeNotAllowed => (
+            Self::ScopeNotAllowed(provider) => (
                 "scope_not_allowed",
                 "permanent",
-                "Request at most 64 allowed Google Workspace scopes.",
+                match provider {
+                    OwnClientProvider::Workspace => {
+                        "Request at most 64 allowed Google Workspace scopes."
+                    }
+                    OwnClientProvider::Slack => "Request at most 64 allowed Slack scopes.",
+                },
             ),
             Self::Retired | Self::NotFound => return uniform_not_found(),
         };
@@ -302,11 +307,12 @@ enum Selection {
     Browser(
         &'static LoginProvider,
         Option<mcp::Resource>,
-        Option<WorkspaceInput>,
+        Option<OwnClientInput>,
     ),
 }
 
-struct WorkspaceInput {
+struct OwnClientInput {
+    provider: OwnClientProvider,
     client: Option<(String, SecretString)>,
     scopes: Vec<String>,
 }
@@ -318,7 +324,7 @@ impl StartParams {
         sessions: &LoginSessions,
     ) -> Result<(Target, Selection), Refusal> {
         let provider = self.provider.as_deref().ok_or(Refusal::InvalidParams)?;
-        let workspace = if provider == workspace::PROVIDER {
+        let own_client = if let Some(provider) = OwnClientProvider::parse(provider) {
             let client = match (self.client_id, self.client_secret) {
                 (Some(id), Some(secret))
                     if !id.trim().is_empty() && !secret.expose().trim().is_empty() =>
@@ -329,8 +335,14 @@ impl StartParams {
                 _ => return Err(Refusal::InvalidParams),
             };
             let scopes = self.scopes.unwrap_or_default();
-            workspace::requested_scopes(&scopes, &[]).map_err(|_| Refusal::ScopeNotAllowed)?;
-            Some(WorkspaceInput { client, scopes })
+            provider
+                .requested_scopes(&scopes, &[])
+                .map_err(|_| Refusal::ScopeNotAllowed(provider))?;
+            Some(OwnClientInput {
+                provider,
+                client,
+                scopes,
+            })
         } else {
             if self.client_id.is_some() || self.client_secret.is_some() || self.scopes.is_some() {
                 return Err(Refusal::InvalidParams);
@@ -378,7 +390,7 @@ impl StartParams {
             let default = default.ok_or(Refusal::ProviderUnknown)?;
             if !login_id_is_valid(default, &id)
                 || self.account_id.is_some()
-                || (workspace.is_some() && device)
+                || (own_client.is_some() && device)
                 || (resource.is_some()
                     && credentials_core::store::validate_deposit_credential_id(&id).is_err())
             {
@@ -393,7 +405,7 @@ impl StartParams {
             if login_shared::uses_device_login(wire, device) {
                 Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
             } else {
-                Selection::Browser(wire, resource, workspace)
+                Selection::Browser(wire, resource, own_client)
             }
         };
         Ok((
@@ -445,7 +457,7 @@ struct Browser {
     state: String,
     verifier: SecretString,
     challenge: String,
-    workspace: Option<WorkspaceSignIn>,
+    own_client: Option<OwnClientSignIn>,
 }
 
 enum InputMode {
@@ -1417,41 +1429,46 @@ async fn start(
             tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
             Ok(json!({"session": key.id, "mode": "key"}))
         }
-        Selection::Browser(wire, resource, workspace_input) => {
+        Selection::Browser(wire, resource, own_client_input) => {
             let mcp_target = match (wire.exchange, resource.as_ref()) {
                 (ExchangeWire::HostedMcp(profile), _) => Some(McpTarget::Hosted(profile)),
                 (ExchangeWire::GenericMcp, Some(resource)) => Some(McpTarget::Generic(resource)),
                 _ => None,
             };
-            let (reply, deadline, path) = if let Some(input) = workspace_input {
+            let (reply, deadline, path) = if let Some(input) = own_client_input {
                 let previous = existing
                     .as_ref()
-                    .map(|meta| meta.google_workspace.as_ref().ok_or(Refusal::IdInUse))
+                    .map(|meta| meta.own_client.as_ref().ok_or(Refusal::IdInUse))
                     .transpose()?;
                 let stored_client = if previous.is_some() && input.client.is_none() {
                     let id = target.id.clone();
+                    let provider = input.provider;
                     Some(tokio::select! {
                         biased;
                         _ = abort.changed() => return Err(Refusal::Retired),
-                        result = tokio::task::spawn_blocking(move || store.workspace_login_client(&id)) => {
-                            result.map_err(|_| Refusal::StartFailed)?.map_err(|_| Refusal::StartFailed)?
+                        result = tokio::task::spawn_blocking(move || store.own_client_login_client(&id, provider)) => {
+                            result.map_err(|_| Refusal::StartFailed)?.map_err(|error| match error {
+                                StoreOpError::OwnClientIdInUse => Refusal::IdInUse,
+                                _ => Refusal::StartFailed,
+                            })?
                         }
                     })
                 } else {
                     None
                 };
-                let sign_in = WorkspaceSignIn::new(
+                let sign_in = OwnClientSignIn::new(
+                    input.provider,
                     input.client,
                     &input.scopes,
                     previous.map(|meta| meta.scopes.as_slice()),
                     stored_client,
                 )
                 .map_err(|error| match error {
-                    WorkspaceError::ScopeNotAllowed => Refusal::ScopeNotAllowed,
+                    OwnClientError::ScopeNotAllowed => Refusal::ScopeNotAllowed(input.provider),
                     _ => Refusal::InvalidParams,
                 })?;
                 bind.while_live(&routes.0, || {
-                    start_workspace_browser(sessions, key, target, wire, sign_in)
+                    start_own_client_browser(sessions, key, target, wire, sign_in)
                 })
                 .ok_or(Refusal::Retired)??
             } else if let Some(mcp_target) = mcp_target {
@@ -1480,7 +1497,7 @@ async fn start(
                     state,
                     verifier,
                     challenge: pkce.challenge,
-                    workspace: None,
+                    own_client: None,
                 };
                 bind.while_live(&routes.0, || {
                     publish_browser(sessions, key, target, browser, Some(listener))
@@ -1549,12 +1566,12 @@ async fn start(
     }
 }
 
-fn start_workspace_browser(
+fn start_own_client_browser(
     sessions: &LoginSessions,
     key: &SessionKey,
     target: Target,
     wire: &'static LoginProvider,
-    sign_in: WorkspaceSignIn,
+    sign_in: OwnClientSignIn,
 ) -> Result<(Value, Instant, Option<String>), Refusal> {
     let listener = sessions.bind(wire.redirect_uri).ok_or(Refusal::PortBusy)?;
     let port = listener
@@ -1564,7 +1581,7 @@ fn start_workspace_browser(
     let redirect = login_shared::bound_redirect(wire.redirect_uri, port);
     let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
     let state = generate_state().map_err(|_| Refusal::StartFailed)?;
-    let plan = login_shared::plan_workspace_login_wire(
+    let plan = login_shared::plan_own_client_login_wire(
         wire,
         &sign_in,
         wire.authorize_url,
@@ -1579,7 +1596,7 @@ fn start_workspace_browser(
         state,
         verifier: pkce.verifier.into(),
         challenge: pkce.challenge,
-        workspace: Some(sign_in),
+        own_client: Some(sign_in),
     };
     publish_browser(sessions, key, target, browser, Some(listener))
 }
@@ -1618,7 +1635,7 @@ fn start_browser(
         state,
         verifier,
         challenge: pkce.challenge,
-        workspace: None,
+        own_client: None,
     };
     publish_browser(sessions, key, target, browser, listener)
 }
@@ -1847,7 +1864,7 @@ struct PreparedRecord {
 
 enum PrepareError {
     Reason(&'static str),
-    Workspace(WorkspaceError),
+    OwnClient(OwnClientError),
 }
 
 impl From<&'static str> for PrepareError {
@@ -1860,10 +1877,10 @@ impl PrepareError {
     fn event(self) -> Value {
         match self {
             Self::Reason(reason) => failure(reason),
-            Self::Workspace(WorkspaceError::ScopeNotGranted(missing)) => {
+            Self::OwnClient(OwnClientError::ScopeNotGranted(missing)) => {
                 missing_scope_event(missing)
             }
-            Self::Workspace(error) => failure(error.code()),
+            Self::OwnClient(error) => failure(error.code()),
         }
     }
 }
@@ -1890,12 +1907,12 @@ async fn prepare_record(
                 code: code.expose().clone(),
                 state: browser.state.clone(),
             };
-            if let Some(sign_in) = browser.workspace {
+            if let Some(sign_in) = browser.own_client {
                 let record = sign_in
                     .exchange(
                         http.as_ref(),
                         browser.wire.token_url,
-                        workspace::USERINFO_URL,
+                        credentials_core::google_workspace::USERINFO_URL,
                         &browser.plan.redirect_uri,
                         &callback,
                         &browser.state,
@@ -1903,7 +1920,7 @@ async fn prepare_record(
                         sessions.clock().now_ms(),
                     )
                     .await
-                    .map_err(PrepareError::Workspace)?;
+                    .map_err(PrepareError::OwnClient)?;
                 return Ok(PreparedRecord { record, key, notes });
             }
             let tokens = login_shared::exchange_code_with_pkce(
@@ -2153,19 +2170,19 @@ fn commit_locked(
     })();
     match result {
         Err(DepositError::Store(AdminApplyError::Store(
-            StoreOpError::McpIdInUse | StoreOpError::WorkspaceIdInUse,
+            StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse,
         ))) => return failure("id_in_use"),
         Err(DepositError::Store(AdminApplyError::Store(
-            StoreOpError::WorkspaceScopeNotGranted(missing),
+            StoreOpError::OwnClientScopeNotGranted(missing),
         ))) => {
             return missing_scope_event(missing);
         }
         Err(DepositError::Store(AdminApplyError::Store(
-            error @ (StoreOpError::WorkspaceClientMismatch
-            | StoreOpError::WorkspaceAccountChanged
-            | StoreOpError::WorkspaceRefreshTokenMissing
-            | StoreOpError::WorkspaceIdentityMissing),
-        ))) => return failure(error.wire_code().expect("Workspace refusals have codes")),
+            error @ (StoreOpError::OwnClientClientMismatch
+            | StoreOpError::OwnClientAccountChanged
+            | StoreOpError::OwnClientRefreshTokenMissing
+            | StoreOpError::OwnClientIdentityMissing),
+        ))) => return failure(error.wire_code().expect("own-client refusals have codes")),
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
         }

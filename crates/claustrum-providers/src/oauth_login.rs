@@ -484,6 +484,28 @@ pub(crate) enum FormClientAuth<'a> {
     Basic(&'a str),
 }
 
+pub(crate) fn basic_client_auth(
+    client_id: &str,
+    secret: &crate::secret::SecretString,
+) -> crate::secret::SecretString {
+    use crate::secret::SecretString;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    // RFC 6749 encodes each credential as a form value before Basic auth.
+    let secret: SecretString = url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
+        .collect::<String>()
+        .into();
+    let pair: SecretString = format!(
+        "{}:{}",
+        url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
+        secret.expose()
+    )
+    .into();
+    let mut header = String::from("Basic ");
+    STANDARD.encode_string(pair.expose().as_bytes(), &mut header);
+    header.into()
+}
+
 impl<'a> FormClientAuth<'a> {
     pub(crate) fn apply(
         self,

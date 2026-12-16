@@ -497,6 +497,33 @@ different Google account. The same account must use the same Desktop client:
 `--json` writes the outcome on stdout and browser instructions on stderr. No CLI outcome
 includes the client or tokens.
 
+**Slack MCP.** The official server is `https://mcp.slack.com/mcp`; the vault lists
+only `mcp.slack.com` as a destination for the Slack access token. Each person
+signs in using their own app; Slack does not register one for you during sign-in.
+
+1. Create an internal Slack app in the workspace you want to authorize.
+2. In the app settings, under **Agents**, turn on **Slack MCP Server**.
+3. Under **OAuth & Permissions**, add `http://localhost` and `http://127.0.0.1`
+   as redirect URLs. The vault uses an available loopback port and callback path.
+
+Use the Slack plugin's declared `connector.auth.scopes`, one `--scope` per value.
+For example, for a plugin requesting `search:read`:
+
+```sh
+chmod 600 /secure/path/slack-client-secret
+ck auth login --provider slack --client-id YOUR_SLACK_CLIENT_ID \
+  --client-secret-file /secure/path/slack-client-secret --scope search:read
+```
+
+The file contains only the client secret. Use `--client-secret-file -` with
+`--approve-on this` to read it from stdin. With an interactive terminal and no
+client flags, the CLI prompts for the app credentials on first sign-in.
+Desktop and CLI with the daemon stopped can reuse the sealed app on re-sign-in;
+CLI with the daemon running needs both client flags again. To add scopes, sign in
+to the same id; the vault asks for the new and previously granted scopes together.
+Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
+token rotation is optional. If Slack revokes a rotating token, sign in again.
+
 ### Import an existing login
 
 `import` bootstraps from another tool's files. Run it with no flags to pick from detected

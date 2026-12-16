@@ -34,6 +34,9 @@ mod mcp_tests;
 #[path = "google_workspace_samples.rs"]
 mod workspace_samples;
 
+#[path = "slack_signin_samples.rs"]
+mod slack_signin_samples;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -1662,6 +1665,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         ("stripe", "Stripe"),
         ("vercel", "Vercel"),
         ("google-workspace", "Google Workspace"),
+        ("slack", "Slack"),
         ("figma", "Figma"),
         ("supabase", "Supabase"),
     ] {

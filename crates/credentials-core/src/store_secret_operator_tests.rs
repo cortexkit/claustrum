@@ -236,7 +236,7 @@ fn operator_put_is_create_only_for_live_and_corrupt_rows() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "name_exists: an agent secret already holds this name; delete it first"
+        "name_exists: a Fonso secret already uses this name; delete it first"
     );
     store
         .store

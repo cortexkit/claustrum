@@ -61,7 +61,7 @@ fn default_app_name(display_name: &str) -> Result<String, CliError> {
     }
     if name.is_empty() {
         return Err(usage(
-            "The agent name has no letters or digits usable in a GitHub App name. Pass --name.",
+            "The Fonso's name has no letters or digits usable in a GitHub App name. Pass --name.",
         ));
     }
     Ok(format!("{}{suffix}", name.trim_end_matches('-')))
@@ -74,7 +74,7 @@ async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<St
         request: json!({"method": method, "params": params}),
     };
     let unavailable = || {
-        CliError::Io("Could not read agent names from Agents and Projects. Check that the module is running and re-run the command.".into())
+        CliError::Io("Could not read Fonso names from Agents and Projects. Check that the module is running and re-run the command.".into())
     };
     let reply = outbound
         .call(
@@ -104,10 +104,10 @@ async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<St
         .map_err(|_| unavailable())?;
     Err(CliError::Io(
         match reply["status"].as_str() {
-            Some("retired") => "The agent is retired. Use the id of a live agent.",
-            Some("merged") => "The agent was merged. Use the id of the surviving agent.",
-            Some("unknown") => "The agent id is unknown. Check the id and re-run the command.",
-            Some("live") => "The agent is not in the live agent list yet. Re-run the command.",
+            Some("retired") => "The Fonso is retired. Use the ID of a live Fonso.",
+            Some("merged") => "The Fonso was merged. Use the ID of the surviving Fonso.",
+            Some("unknown") => "The Fonso ID is unknown. Check the ID and re-run the command.",
+            Some("live") => "The Fonso is not in the live list yet. Re-run the command.",
             _ => return Err(unavailable()),
         }
         .into(),
@@ -227,7 +227,7 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                 |agent| {
                     let Some(path) = &global.subc_conn else {
                         return Err(CliError::Io(
-                            "Agent lookup requires a running daemon.".into(),
+                            "Fonso lookup requires a running daemon.".into(),
                         ));
                     };
                     let outbound = OutboundClient::new(path, None);
@@ -432,7 +432,7 @@ fn run_create(
     if matches!(completion, RouteCommit::Indeterminate(_)) {
         let guidance = match result(commit(prepare())).ok().and_then(|reply| serde_json::from_value(reply).ok()) {
             Some(Prepared::Pending { .. } | Prepared::Installed { .. }) => {
-                format!("The vault could not confirm whether this request attempted a write. An App is saved for this agent. Check GitHub and `ck auth list`, then re-run `ck auth github-app create --agent {}`.", args.agent)
+                format!("The vault could not confirm whether this request attempted a write. An App is saved for this Fonso. Check GitHub and `ck auth list`, then re-run `ck auth github-app create --agent {}`.", args.agent)
             }
             _ => format!("github_app_conversion_unknown: The vault could not confirm whether it attempted a write. Check GitHub for the App named {name:?} and check `ck auth list` before starting again."),
         };
@@ -603,8 +603,8 @@ fn remaining_install_time(deadline: Instant, now: Instant) -> Option<Duration> {
 
 fn identity_failure(code: &str, rerun: &str) -> CliError {
     let reason = match code {
-        "gone" => "Agents and Projects says the agent is gone (retired or merged). Check the agent's status before retrying.",
-        "github_identity_conflict" => "The agent already has a different GitHub identity. Nothing was overwritten. Resolve the conflict in Agents and Projects.",
+        "gone" => "Agents and Projects says the Fonso is gone (retired or merged). Check the Fonso's status before retrying.",
+        "github_identity_conflict" => "The Fonso already has a different GitHub identity. Nothing was overwritten. Resolve the conflict in Agents and Projects.",
         "caller_forbidden" => "Agents and Projects did not allow the vault to write the identity. Check the vault's route configuration.",
         "multiple_installations" => "GitHub reports more than one installation. Remove the extra installations before retrying.",
         "bot_user_unavailable" => "GitHub did not confirm the App's bot user. Check the App on GitHub before retrying.",
@@ -655,23 +655,24 @@ pub(super) fn help(verb: &str) -> &'static str {
         "github-app create" => {
             "ck auth github-app create --agent <id> [--org <login>] [--name <name>]\n\
             \x20 [--no-relay] [--browser open|copy|show] [--no-browser] [--approve-on this]\n\n\
-            \x20 --agent <id>        agent registry id\n\
+            \x20 --agent <id>        registry ID of your Fonso\n\
             \x20 --org <login>       register the App in a GitHub organization\n\
-            \x20 --name <name>       override the default <agent-name>-alfonso\n\
+            \x20 --name <name>       override the default <fonso-name>-alfonso\n\
             \x20 --no-relay          create without webhook relay delivery\n\
             \x20 --browser <action>  open, copy or show the create and install URLs\n\
             \x20 --no-browser        show the URL without opening a browser\n\
             \x20 --approve-on this   approve on this computer (the only supported place)\n\n\
             NOTES\n\
-            Create a private GitHub App for the agent. Approve the form in a browser\n\
-            on this computer. You may paste the full callback URL in the terminal.\n\
+            Create a private GitHub App for a Fonso (your long-lived AI partner).\n\
+            Approve the form in a browser on this computer. You may paste the full\n\
+            callback URL in the terminal.\n\
             The running daemon stores the App key and registers its webhook with the\n\
             relay unless you use --no-relay. The CLI sees neither secret. Creation also\n\
             grants Service Connections exact policy_token access to the App, so it can\n\
             mint limited GitHub tokens for this bot.\n\
             Install the App on GitHub. It stays hidden from consumers until GitHub\n\
-            confirms the install; the vault then records the agent's GitHub identity.\n\
-            Re-run for the same agent to finish installation or retry the identity\n\
+            confirms the install; the vault then records the Fonso's GitHub identity.\n\
+            Re-run for the same Fonso to finish installation or retry the identity\n\
             write. No second App is created."
         }
         "github-app relay-retry" => {
@@ -690,7 +691,7 @@ pub(super) fn help(verb: &str) -> &'static str {
         }
         _ => {
             "ck auth github-app <command> [flags]\n\n\
-            \x20 create                 Create and install a private App for an agent.\n\
+            \x20 create                 Create and install a private App for a Fonso.\n\
             \x20 relay-retry            Retry registration of a saved App's relay slot.\n\
             \x20 rotate-webhook-secret  Rotate or resume rotation of the webhook secret.\n\n\
             Run `ck auth help github-app <command>` for details."

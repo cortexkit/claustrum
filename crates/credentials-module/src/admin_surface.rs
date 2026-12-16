@@ -4366,7 +4366,7 @@ mod tests {
             AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
         let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(body).unwrap());
         assert!(matches!(r.admin.execute(5, body, &tag).await,
-            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored agent policy"));
+            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored Fonso policy"));
         assert_eq!(r.store.audit_tip().unwrap(), tip);
     }
 

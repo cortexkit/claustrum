@@ -1,20 +1,20 @@
 # Credential Vault
 
-The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks you before an agent may use a secret.
+The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks your permission before a Fonso (your long-lived AI partner) can use a secret.
 
 ## What it does
 
 - **Holds your credentials.** Logins, API keys, connection strings, cookies and other secrets live in one encrypted store, not in each tool's files.
 - **Keeps logins working.** Only the vault refreshes OAuth tokens, and refresh tokens never leave it, so two tools can't race each other into a provider revoking the login.
 - **Gives each module only what you allow.** A module or plugin can use a credential only if a grant covers it, and each grant allows one action, such as reading a token or signing.
-- **Lets agents use secrets without seeing them.** After you approve, the vault puts the password or API key into the agent's request.
+- **Lets Fonsos use secrets without seeing them.** After you approve, the vault puts the password or API key into the Fonso's request.
 - **Shares logins with your paired computers**, without the refresh token leaving the vault that holds the login.
 
 Modules that use it:
 
 - **Model Runner** calls models with your logins and keys; **AI Model Routing** sees their names, plans and state, never values; **Usage Limits** receives quota readings the vault vouches for.
 - **Third-Party Harnesses** sign-in plugins let OpenCode, Pi and Claude Code use your model logins.
-- **Agent Foundational Toolkit**, **Browser and Computer Use** and **Automations** use agent secrets you approved; **Service Connections** uses GitHub App keys.
+- **Agent Foundational Toolkit**, **Browser and Computer Use** and **Automations** use Fonso secrets you approved; **Service Connections** uses GitHub App keys.
 - **Context and Memory Manager** and **Agents and Projects** sign and seal shared records with vault keys.
 - **Connected Devices** pairs your computers and carries approvals; **Approvals** shows the vault's approval cards.
 
@@ -62,7 +62,7 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 
 **Who gets what.** Modules and plugins get only what a grant allows, and no grant implies another. Signing and encryption keys never leave the vault; modules ask it to sign or open instead. A refusal looks the same whether a credential doesn't exist or isn't granted, so it never reveals what you store. Changes need the master key, which `ck auth` uses for you, or your approval.
 
-**Approvals.** Agent secrets are released only after you approve on your approving device; today that is a paired phone running the production app. New plugins and added access for a module or plugin also need your approval, at the terminal or on your approving device.
+**Approvals.** Fonso secrets are released only after you approve on your approving device; today that is a paired phone running the production app. New plugins and added access for a module or plugin also need your approval, at the terminal or on your approving device.
 
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
 
@@ -107,7 +107,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `enroll` | List, approve, deny or revoke plugins | `ck auth enroll approve --request-id <id> --grant-requested` |
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
-| `secret` | Manage agent secrets and their grants | `ck auth secret list` |
+| `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check the audit log hasn't been altered | `ck auth verify-audit` |
 

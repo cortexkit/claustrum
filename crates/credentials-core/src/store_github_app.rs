@@ -12,7 +12,8 @@ use crate::record::{CredentialKind, VaultRecord};
 use crate::refresh_adapters::github_app::{GithubAppAdapter, ADAPTER_NAME};
 use crate::secret::SecretString;
 
-pub(super) const AGENT_EXISTS: &str = "github_app_agent_exists: an App already holds this agent";
+pub(super) const AGENT_EXISTS: &str =
+    "github_app_agent_exists: this Fonso already has a GitHub App";
 const COMPANION_PREFIX: &str = "opaque:github-app-webhook:";
 const INSTALL_PENDING_SCHEMA: u32 = 66;
 

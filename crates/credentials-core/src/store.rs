@@ -1112,7 +1112,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
             StoreOpError::SecretLocalProgramsDisabled => f.write_str("secret_local_programs_disabled: secret.local_programs is off or unreadable; enable it with ck auth secret local-programs on"),
-            StoreOpError::SecretNameExists => f.write_str("name_exists: an agent secret already holds this name; delete it first"),
+            StoreOpError::SecretNameExists => f.write_str("name_exists: a Fonso secret already uses this name; delete it first"),
             // These three print the same `code/class: detail` text the daemon's admin
             // route answers with, so the online and offline `ck auth secret` paths agree.
             StoreOpError::SecretHomeElsewhere { home_member } => write!(

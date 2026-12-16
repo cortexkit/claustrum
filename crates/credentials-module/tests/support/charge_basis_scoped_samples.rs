@@ -97,7 +97,7 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
     ))).await;
     assert_eq!(refused, Err("invalid plan.prices reply"));
     assert!(crate::catalog_copy::poll_once(&rig.store, offline()).await.is_err());
-    assert_eq!(rig.store.catalog_copy_version().unwrap(), Some(1));
+    assert_eq!(rig.store.catalog_copy().unwrap().unwrap().rates_version, 1);
 
     rig.dispatch(2, 3, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
     let saved_reply: serde_json::Value = serde_json::from_slice(&rig.next().await.body).unwrap();

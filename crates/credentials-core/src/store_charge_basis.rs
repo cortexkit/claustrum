@@ -140,13 +140,14 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
-    pub fn catalog_copy_version(&self) -> Result<Option<u64>, StoreOpError> {
+    /// Read the version and fetch time together, without decoding the saved claims.
+    pub fn catalog_copy_stamp(&self) -> Result<Option<(u64, u64)>, StoreOpError> {
         self.store
             .with_read(|conn| {
                 conn.query_row(
-                    "SELECT rates_version FROM catalog_charge_basis_copy WHERE singleton = 1",
+                    "SELECT rates_version, fetched_at_ms FROM catalog_charge_basis_copy WHERE singleton = 1",
                     [],
-                    |row| get_sql_uint(row, 0),
+                    |row| Ok((get_sql_uint(row, 0)?, get_sql_uint(row, 1)?)),
                 )
                 .optional()
             })

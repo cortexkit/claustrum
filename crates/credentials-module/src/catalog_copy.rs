@@ -13,6 +13,7 @@ use crate::federation::{management_surface, OutboundClient, RouteCall};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const CALL_DEADLINE: Duration = Duration::from_secs(2);
+const CATALOG_COPY_REFRESH_LIMIT_MS: u64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Deserialize)]
 struct Status {
@@ -300,7 +301,18 @@ struct Concurrency {
 
 pub(crate) async fn poll_once<F, E>(
     store: &EncryptedStore,
+    call: impl FnMut(&'static str, Value) -> F,
+) -> Result<(), &'static str>
+where
+    F: Future<Output = Result<Value, E>>,
+{
+    poll_once_with_clock(store, call, crate::callosum_fleet::now_ms).await
+}
+
+async fn poll_once_with_clock<F, E>(
+    store: &EncryptedStore,
     mut call: impl FnMut(&'static str, Value) -> F,
+    now_ms: impl Fn() -> u64,
 ) -> Result<(), &'static str>
 where
     F: Future<Output = Result<Value, E>>,
@@ -310,9 +322,14 @@ where
         .map_err(|_| "catalog.status unavailable")?;
     let rates_version = decode_status(status).ok_or("invalid catalog.status reply")?;
     let saved = store
-        .catalog_copy_version()
-        .map_err(|_| "could not read saved catalog version")?;
-    if saved != Some(rates_version) {
+        .catalog_copy_stamp()
+        .map_err(|_| "could not read saved catalog version and fetch time")?;
+    // plan.prices leaves out future claims. Their start does not bump the version,
+    // so an unchanged version can only confirm a copy fetched within the last day.
+    if saved.is_none_or(|(version, fetched_at_ms)| {
+        version != rates_version
+            || now_ms().saturating_sub(fetched_at_ms) > CATALOG_COPY_REFRESH_LIMIT_MS
+    }) {
         let reply = call("plan.prices", json!({}))
             .await
             .map_err(|_| "plan.prices unavailable")?;
@@ -320,12 +337,12 @@ where
         store
             .save_catalog_copy(&CatalogCopy {
                 rates_version,
-                fetched_at_ms: crate::callosum_fleet::now_ms(),
+                fetched_at_ms: now_ms(),
                 timelines,
             })
             .map_err(|_| "could not save catalog copy")?;
     }
-    store.confirm_catalog_copy(rates_version, crate::callosum_fleet::now_ms());
+    store.confirm_catalog_copy(rates_version, now_ms());
     Ok(())
 }
 
@@ -409,5 +426,131 @@ mod tests {
         assert_eq!(decode_prices(reply.clone()).unwrap().counts(), (17, 10));
         reply["prices"][0]["source_ref"] = json!(true);
         assert!(decode_prices(reply).is_none());
+    }
+
+    #[tokio::test]
+    async fn charge_basis_refetches_aged_prices_even_when_the_version_is_unchanged() {
+        use credentials_core::{
+            charge_basis::{resolve, CatalogCopyStatus, ChargeBasis},
+            ListAuthMethod,
+        };
+        use std::future::ready;
+
+        let (_, store, _, _root) = crate::tests::tmp_surface_with_store(149);
+        let first_fetch = 1_000;
+        let transition = first_fetch + 1;
+        let at_limit = first_fetch + 24 * 60 * 60 * 1_000;
+        let refetch = at_limit + 1;
+        let status = json!({"rates_version":17});
+        let source =
+            json!({"ref":"https://example.invalid/billing", "quote":"Fixture billing evidence"});
+        let before = json!({
+            "resolved_at_ms":first_fetch, "tier_vocabulary":"exact keys", "unit_policy":"fixture units", "prices":[],
+            "charge_basis":[{"provider_id":"openai", "auth_method":"apikey", "basis":"metered_api", "established_at_ms":1, "source":source}],
+            "plan_charge_basis":[],
+        });
+        let mut after = before.clone();
+        after["resolved_at_ms"] = json!(refetch);
+        after["charge_basis"][0]["until_ms"] = json!(transition);
+        after["charge_basis"].as_array_mut().unwrap().push(json!({
+            "provider_id":"openai", "auth_method":"apikey", "basis":"subscription_included",
+            "established_at_ms":transition, "source":source,
+        }));
+
+        let read_basis = |copy: &CatalogCopy, now| {
+            resolve(
+                None,
+                Some(&copy.timelines),
+                Some("openai"),
+                None,
+                Some(ListAuthMethod::Apikey),
+                now,
+            )
+            .unwrap()
+            .basis
+        };
+        poll_once_with_clock(
+            &store,
+            |method, _| {
+                ready(Ok::<_, ()>(if method == "catalog.status" {
+                    status.clone()
+                } else {
+                    before.clone()
+                }))
+            },
+            || first_fetch,
+        )
+        .await
+        .unwrap();
+        poll_once_with_clock(
+            &store,
+            |method, _| {
+                assert_eq!(
+                    method, "catalog.status",
+                    "exactly 24 hours is not older than the limit"
+                );
+                ready(Ok::<_, ()>(status.clone()))
+            },
+            || at_limit,
+        )
+        .await
+        .unwrap();
+        let saved = store.catalog_copy().unwrap().unwrap();
+        assert_eq!(saved.fetched_at_ms, first_fetch);
+        assert_eq!(store.catalog_copy_confirmed_at_ms(&saved), at_limit);
+        assert!(CatalogCopyStatus::new(&saved, at_limit, at_limit)
+            .notices
+            .is_empty());
+        assert_eq!(read_basis(&saved, at_limit), ChargeBasis::MeteredApi);
+
+        poll_once_with_clock(
+            &store,
+            |method, params| {
+                ready(Ok::<_, ()>(if method == "catalog.status" {
+                    status.clone()
+                } else {
+                    assert_eq!((method, params), ("plan.prices", json!({})));
+                    after.clone()
+                }))
+            },
+            || refetch,
+        )
+        .await
+        .unwrap();
+        let saved = store.catalog_copy().unwrap().unwrap();
+        assert_eq!(
+            read_basis(&saved, refetch),
+            ChargeBasis::SubscriptionIncluded
+        );
+        assert_eq!(saved.rates_version, 17);
+        assert_eq!(saved.fetched_at_ms, refetch);
+        assert_eq!(store.catalog_copy_confirmed_at_ms(&saved), refetch);
+
+        let next_refetch = refetch + (refetch - first_fetch);
+        let invalid = poll_once_with_clock(
+            &store,
+            |method, _| {
+                ready(Ok::<_, ()>(if method == "catalog.status" {
+                    status.clone()
+                } else {
+                    json!({})
+                }))
+            },
+            || next_refetch,
+        )
+        .await;
+        assert_eq!(invalid, Err("invalid plan.prices reply"));
+        let saved = store.catalog_copy().unwrap().unwrap();
+        assert_eq!(
+            read_basis(&saved, next_refetch),
+            ChargeBasis::SubscriptionIncluded
+        );
+        assert_eq!(saved.fetched_at_ms, refetch);
+        let confirmed_at_ms = store.catalog_copy_confirmed_at_ms(&saved);
+        assert_eq!(confirmed_at_ms, refetch);
+        assert_eq!(
+            CatalogCopyStatus::new(&saved, confirmed_at_ms, next_refetch).notices,
+            ["catalog_copy_stale"]
+        );
     }
 }

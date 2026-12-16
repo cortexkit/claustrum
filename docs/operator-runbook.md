@@ -1564,7 +1564,10 @@ vault restart or when read offline, the fetch time is used until the running
 vault confirms the version. More than 24 hours without a confirmation adds
 `catalog_copy_stale` (in JSON, a member of `notices`). This is not a degraded
 vault: it still uses the saved copy. Check that the Model Catalog module is
-running and answering; the vault refreshes its copy when it next sees a change.
+running and answering. The vault fetches prices when the version changes or
+the last fetch is more than 24 hours old. A claim can come into effect without
+a version change. Once a fetch is due, a status reply alone does not confirm
+the copy; the prices fetch must succeed.
 
 When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
 reported by the other verified computers, if at least one reported and they all

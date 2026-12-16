@@ -1,0 +1,1545 @@
+//! Whole-list sync through the daemon's hub workers and the in-process hub.
+#![forbid(unsafe_code)]
+
+#[path = "federation/support.rs"]
+mod support;
+
+use std::{
+    future::{poll_fn, Future},
+    panic::Location,
+    path::Path,
+    sync::Arc,
+    task::Poll,
+};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
+use credentials_core::{
+    agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
+    audit::{AuditCtx, AuditOp},
+    deposit_cookie::DepositCookieOutcome,
+    fleet::RECORD_KEY_ID,
+    plan_detection::DetectedPlan,
+    record::{CredentialKind, VaultRecord},
+    secret::Secret,
+    signing::public_key_ed25519,
+    store::{
+        EncryptedStore, SetCategoryMode, StoreOpError, SyncApplyOutcome, SyncReadContext,
+        SyncRejection, SyncResolve,
+    },
+    test_support::TestTempDir,
+};
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{json, Value};
+use support::{
+    poll_until_ready, temp_root, wait_for_signal, HomeStore, Reply, SharedCallosumStandIn,
+    VaultFixture, TARGET_MODULE,
+};
+
+const KEY: &str = "apikey:openrouter";
+const AGENT: &str = "sync-fixture-secret";
+const READ: &str = "callosum.paired_devices_read";
+const WATCH: &str = "callosum.paired_devices_watch";
+const KEYS: &str = "callosum.peer_keys_watch";
+const PAIR: &str = "pair:1";
+
+struct Vault {
+    tasks: Option<RunningVault>,
+    fixture: VaultFixture,
+    callosum: SharedCallosumStandIn,
+    store: Arc<EncryptedStore>,
+    sql: Connection,
+    fp: String,
+    box_id: String,
+    fleet_public: String,
+}
+
+#[derive(Clone)]
+struct Peer {
+    fp: String,
+    box_id: String,
+    fleet_public: String,
+    pairing: &'static str,
+    listed: bool,
+    mapped: bool,
+}
+
+impl Vault {
+    async fn new(root: &Path, index: usize) -> Self {
+        let fp = format!("{:032x}", index + 16);
+        let box_id = format!("{:032x}", index + 1);
+        let root = root.join(format!("vault-{index}"));
+        std::fs::create_dir(&root).unwrap();
+        let callosum = SharedCallosumStandIn::start(&root).await;
+        let fixture = VaultFixture::new(&root, "data", &fp, &callosum);
+        let store = HomeStore::open(&fixture.data_dir).store;
+        store
+            .set_federation_self_member_audited(
+                &fixture.member.member_id,
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .set_federation_member_mapping_audited(
+                true,
+                AuditCtx::admin(AuditOp::FederationGateSet),
+            )
+            .unwrap();
+        store.ensure_fleet_keys(0).unwrap();
+        let meta = store.meta(RECORD_KEY_ID).unwrap();
+        let signer = store
+            .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
+            .unwrap();
+        let fleet_public =
+            public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap())
+                .unwrap()
+                .public_key_hex;
+        let sql = Connection::open(fixture.store_path()).unwrap();
+        Self {
+            tasks: None,
+            fixture,
+            callosum,
+            store,
+            sql,
+            fp,
+            box_id,
+            fleet_public,
+        }
+    }
+
+    fn peer(&self) -> Peer {
+        Peer {
+            fp: self.fp.clone(),
+            box_id: self.box_id.clone(),
+            fleet_public: self.fleet_public.clone(),
+            pairing: PAIR,
+            listed: true,
+            mapped: true,
+        }
+    }
+
+    fn answer(&self, peers: &[Peer]) -> Value {
+        let devices: Vec<_> = peers
+            .iter()
+            .map(|p| {
+                json!({
+                    "class": "computer", "fingerprint": p.fp, "pairing_id": p.pairing,
+                    "shares": [{"share":"vault", "enabled":p.listed}]
+                })
+            })
+            .collect();
+        let keys: Vec<_> = peers
+            .iter()
+            .filter(|p| p.mapped)
+            .map(|p| {
+                json!({
+                    "class": "computer", "fingerprint": p.fp, "pairing_id": p.pairing,
+                    "machine_id": p.box_id,
+                    "key_record": {"keys": {"fleet_record_ed25519": {"pub": p.fleet_public}}}
+                })
+            })
+            .collect();
+        let body = json!({"self":{"static_public_key_hex":"00".repeat(32)}, "devices":devices, "peers":keys});
+        self.callosum
+            .answer(TARGET_MODULE, READ, Reply::Ok(body.clone()));
+        self.callosum
+            .answer(TARGET_MODULE, WATCH, Reply::Watch(body.clone()));
+        self.callosum
+            .answer(TARGET_MODULE, KEYS, Reply::Watch(body.clone()));
+        body
+    }
+
+    async fn view(&self, peers: &[Peer]) {
+        let body = self.answer(peers);
+        wait_until(|| self.callosum.saw_method(WATCH) && self.callosum.saw_method(KEYS)).await;
+        assert_eq!(self.callosum.watch_snapshot(Some(body)).await, 2);
+    }
+
+    fn connect(&mut self, hub: &HubFixture) {
+        assert!(self.tasks.is_none());
+        self.tasks = Some(hub.start_vault(
+            Arc::clone(&self.store),
+            self.fixture.outbound.clone(),
+            &self.box_id,
+        ));
+    }
+
+    fn disconnect(&mut self) {
+        assert!(self.tasks.take().is_some());
+    }
+
+    fn sharing(&self, enabled: bool) {
+        self.store
+            .set_login_sharing_audited(enabled, "sync-federation-test")
+            .unwrap();
+    }
+
+    fn create(&self, name: &str, value: &str) {
+        self.store.create(name, &key(value)).unwrap();
+    }
+
+    fn edit(&self, name: &str, value: &str) {
+        self.store
+            .overwrite_unconditional_audited(name, &key(value), AuditCtx::admin(AuditOp::Put))
+            .unwrap();
+    }
+
+    fn delete(&self, name: &str) {
+        self.store
+            .remove_audited(name, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+    }
+
+    fn has(&self, name: &str, value: Option<&str>) -> bool {
+        match (self.store.get(name), value) {
+            (Ok(row), Some(value)) => row.payload.expose() == value.as_bytes(),
+            (Err(StoreOpError::NotFound), None) => true,
+            (Ok(_), None) => false,
+            (Err(StoreOpError::NotFound), Some(_)) => false,
+            (Err(other), _) => panic!("unexpected store error for {name}: {other}"),
+        }
+    }
+
+    fn backing(&self, name: &str) -> Option<String> {
+        self.sql
+            .query_row(
+                "SELECT item_id FROM sync_name_backing WHERE name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn owned(&self, name: &str) -> Vec<(String, i64)> {
+        self.sql
+            .prepare("SELECT item_id, version FROM sync_owned_items WHERE name=?1 ORDER BY item_id")
+            .unwrap()
+            .query_map([name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn floor(&self, writer: &Vault) -> u64 {
+        self.sql
+            .query_row(
+                "SELECT floor FROM sync_retained_lists WHERE fingerprint=?1 AND stream_key=?2",
+                [&writer.fp, &writer.fleet_public],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap()
+            .map_or(0, |value| value.parse().unwrap())
+    }
+
+    fn delivered(&self, reader: &Vault) -> u64 {
+        self.sql
+            .query_row(
+                "SELECT delivered_generation FROM sync_peers WHERE fingerprint=?1 AND stream_key=?2",
+                [&reader.fp, &reader.fleet_public],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap()
+            .map_or(0, |value| value.parse().unwrap())
+    }
+
+    fn row_version(&self, name: &str) -> u64 {
+        self.store.get(name).unwrap().record_version
+    }
+
+    fn notes(&self) -> i64 {
+        self.sql
+            .query_row("SELECT count(*) FROM sync_replace_notes", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn set_item_time(&self, name: &str, time: i64) {
+        assert_eq!(
+            self.sql
+                .execute(
+                    "UPDATE sync_owned_items SET created_at_ms=?2 WHERE name=?1",
+                    rusqlite::params![name, time]
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    fn remembered(&self, item_id: &str, version: i64, cause: &str) -> bool {
+        self.sql.query_row("SELECT EXISTS(SELECT 1 FROM sync_deletion_memory WHERE item_id=?1 AND version=?2 AND cause=?3)",
+            rusqlite::params![item_id, version, cause], |r| r.get(0)).unwrap()
+    }
+
+    fn retained(&self, peer: &Vault) -> Option<String> {
+        self.sql
+            .query_row(
+                "SELECT floor FROM sync_retained_lists WHERE fingerprint=?1",
+                [&peer.fp],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn mapped(&self, peer: &Vault) -> bool {
+        self.sql.query_row("SELECT EXISTS(SELECT 1 FROM settings, json_each(settings.value)
+            WHERE settings.name='sync.status_bindings' AND json_extract(json_each.value, '$[0]')=?1)", [&peer.fp], |r| r.get(0)).unwrap()
+    }
+
+    fn ended(&self, peer: &Vault) -> bool {
+        self.sql
+            .query_row(
+                "SELECT removal_ended FROM sync_peers WHERE fingerprint=?1",
+                [&peer.fp],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+            .unwrap_or(false)
+    }
+
+    fn applied(&self, name: &str, writer: &Vault) -> i64 {
+        self.sql.query_row("SELECT count(*) FROM audit_log WHERE op='sync_apply' AND credential_id=?1 AND actor=?2",
+            [name, &format!("sync:{}", writer.box_id)], |r| r.get(0)).unwrap()
+    }
+
+    fn secret_incarnation(&self) -> Option<String> {
+        self.sql
+            .query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name=?1",
+                [AGENT],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn scoped_secret(&self, prefix: &str, material: &str) {
+        let material = SecretMaterial::ApiKey(Secret::new(material.as_bytes().to_vec()));
+        self.store
+            .secret_put_audited(
+                &SecretPut {
+                    name: AGENT.into(),
+                    kind: "agent_api_key".into(),
+                    host: Some("x.test".into()),
+                    path_prefix: Some(prefix.into()),
+                    location: Some("header:X-Api-Key".into()),
+                    origin: None,
+                    rules: None,
+                    origins: None,
+                    program: None,
+                    r#use: None,
+                    targets: None,
+                    material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+                },
+                "operator",
+            )
+            .unwrap();
+    }
+
+    fn local_program_secret(&self) {
+        self.store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let material = SecretMaterial::LocalProgram(Secret::new("fixture password".into()));
+        self.store
+            .secret_put_audited(
+                &SecretPut {
+                    name: AGENT.into(),
+                    kind: "local_program".into(),
+                    host: None,
+                    path_prefix: None,
+                    location: None,
+                    origin: None,
+                    rules: None,
+                    origins: None,
+                    program: Some("sudo".into()),
+                    r#use: Some("sudo_password".into()),
+                    targets: Some(json!([{"user":"root"}])),
+                    material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+                },
+                "operator",
+            )
+            .unwrap();
+    }
+
+    fn delete_secret(&self) {
+        self.store
+            .secret_operator_delete_audited(AGENT, "operator")
+            .unwrap();
+    }
+
+    fn add_secret_dependents(&self, incarnation: &str) {
+        self.sql.execute("INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+            scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256)
+            VALUES ('grant', ?1, ?2, 'owner', 'head', 'ref', 'scope', 'once', 0, 0, 'hash')", [AGENT, incarnation]).unwrap();
+        self.sql.execute("INSERT INTO secret_pending_requests (request_id, request_kind, secret_name, incarnation,
+            member_id, statement_bytes, statement_sha256, request_expires_at_ms)
+            VALUES ('req', 'delete', ?1, ?2, 'member', x'00', 'hash', 0)", [AGENT, incarnation]).unwrap();
+    }
+
+    fn secret_dependents(&self, incarnation: &str) -> (i64, i64) {
+        self.sql.query_row("SELECT (SELECT count(*) FROM secret_grants WHERE secret_name=?1 AND incarnation=?2),
+            (SELECT count(*) FROM secret_pending_requests WHERE secret_name=?1 AND incarnation=?2)", [AGENT, incarnation],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    }
+}
+
+fn outgoing(hub: &HubFixture, writer: &Vault, reader: &Vault) -> Value {
+    hub.open_sync_entry(&writer.box_id, &reader.box_id, &reader.store)
+        .unwrap()
+}
+
+struct Rig<const N: usize> {
+    vaults: [Vault; N],
+    hub: HubFixture,
+    _root: TestTempDir,
+}
+
+impl<const N: usize> Rig<N> {
+    async fn new(name: &str) -> Self {
+        let root = temp_root(name);
+        let mut vaults = Vec::new();
+        for i in 0..N {
+            vaults.push(Vault::new(&root, i).await);
+        }
+        Self {
+            vaults: vaults.try_into().ok().unwrap(),
+            hub: HubFixture::default(),
+            _root: root,
+        }
+    }
+
+    async fn mesh(&mut self, count: usize) {
+        self.form(&(0..count).collect::<Vec<_>>()).await;
+    }
+
+    async fn form(&mut self, indices: &[usize]) {
+        let peers: Vec<_> = indices.iter().map(|&i| self.vaults[i].peer()).collect();
+        for &i in indices {
+            let vault = &mut self.vaults[i];
+            let roster: Vec<_> = peers.iter().filter(|p| p.fp != vault.fp).cloned().collect();
+            if vault.tasks.is_some() {
+                vault.view(&roster).await;
+            } else {
+                vault.answer(&roster);
+                vault.connect(&self.hub);
+            }
+        }
+        wait_until(|| {
+            indices.iter().all(|&i| {
+                let v = &self.vaults[i];
+                indices
+                    .iter()
+                    .filter(|&&j| j != i)
+                    .all(|&j| v.floor(&self.vaults[j]) > 0 && v.delivered(&self.vaults[j]) > 0)
+            })
+        })
+        .await;
+    }
+}
+
+fn key(value: &str) -> VaultRecord {
+    VaultRecord::new_static(
+        CredentialKind::ApiKey,
+        "sync fixture",
+        value.as_bytes().to_vec(),
+        None,
+    )
+}
+
+#[track_caller]
+fn wait_until(mut observed: impl FnMut() -> bool) -> impl Future<Output = ()> {
+    let caller = Location::caller();
+    async move {
+        poll_until_ready(poll_fn(|_| {
+            if observed() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
+        .await
+        .unwrap_or_else(|| panic!("sync observation at {caller} did not arrive"));
+    }
+}
+
+#[track_caller]
+fn values<'a>(
+    vaults: &'a [&Vault],
+    name: &'a str,
+    expected: Option<&'a str>,
+) -> impl Future<Output = ()> + 'a {
+    wait_until(move || vaults.iter().all(|v| v.has(name, expected)))
+}
+
+#[tokio::test]
+async fn sync_basic_ownership_edit_delete_and_offline_return() {
+    let mut rig = Rig::<3>::new("sync-basic").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    let before = a.delivered(b);
+    let before_c = a.delivered(c);
+    let floor = a.floor(b);
+    a.create(KEY, "first");
+    values(&[b, c], KEY, Some("first")).await;
+    let first = a.backing(KEY).unwrap();
+    assert_eq!(a.owned(KEY), [(first.clone(), 1)]);
+    for reader in [&*b, &*c] {
+        assert_eq!(reader.backing(KEY).as_deref(), Some(first.as_str()));
+        assert_eq!(reader.store.categories(KEY).unwrap(), ["llm-provider"]);
+        assert_eq!(reader.applied(KEY, a), 1);
+        assert!(reader.owned(KEY).is_empty());
+    }
+    // The returned held feedback drives a complete round, without changing A's list.
+    wait_until(|| a.floor(b) > floor).await;
+    assert_eq!(a.delivered(b), before + 1);
+    assert_eq!(a.delivered(c), before_c + 1);
+    a.tasks.as_ref().unwrap().replace_connection();
+    wait_until(|| {
+        b.floor(a) >= before + 2
+            && c.floor(a) >= before_c + 2
+            && a.delivered(b) >= before + 2
+            && a.delivered(c) >= before_c + 2
+    })
+    .await;
+    assert_eq!(a.delivered(b), before + 2);
+    assert_eq!(a.delivered(c), before_c + 2);
+
+    c.disconnect();
+    b.edit(KEY, "second");
+    values(&[a], KEY, Some("second")).await;
+    assert_eq!(a.applied(KEY, b), 1);
+    let second = b.backing(KEY).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(b.owned(KEY), [(second.clone(), 1)]);
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    assert!(c.has(KEY, Some("first")));
+    c.connect(&rig.hub);
+    values(&[c], KEY, Some("second")).await;
+    assert_eq!(c.backing(KEY), Some(second));
+
+    a.disconnect();
+    c.delete(KEY);
+    values(&[b, c], KEY, None).await;
+    b.disconnect();
+    a.connect(&rig.hub);
+    values(&[a], KEY, None).await;
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.backing(KEY).is_none());
+
+    b.connect(&rig.hub);
+    let offline = "fixture-offline-for-edit-and-delete";
+    a.create(offline, "before-disconnect");
+    values(&[b, c], offline, Some("before-disconnect")).await;
+    a.disconnect();
+    b.edit(offline, "edit-while-disconnected");
+    values(&[c], offline, Some("edit-while-disconnected")).await;
+    c.delete(offline);
+    values(&[b, c], offline, None).await;
+    b.disconnect();
+    a.connect(&rig.hub);
+    values(&[a], offline, None).await;
+    wait_until(|| a.owned(offline).is_empty()).await;
+}
+
+#[tokio::test]
+async fn sync_sharing_pause_preserves_incoming_floor_and_resume_republishes() {
+    let mut rig = Rig::<2>::new("sync-sharing-toggle").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "initial-a");
+    b.create("fixture-b", "initial-b");
+    values(&[b], KEY, Some("initial-a")).await;
+    values(&[a], "fixture-b", Some("initial-b")).await;
+    let before = rig.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
+    a.sharing(false);
+    wait_until(|| rig.hub.sync_revision(&a.box_id, &b.box_id).unwrap() > before).await;
+    assert_eq!(
+        rig.hub.open_sync_entry(&a.box_id, &b.box_id, &b.store),
+        Some(json!({"kind":"ended"}))
+    );
+    let floor = a.floor(b);
+    let version = a.row_version("fixture-b");
+    let b_before = b.delivered(a);
+    a.edit(KEY, "while-paused-a");
+    b.edit("fixture-b", "while-paused-b");
+    wait_until(|| b.delivered(a) > b_before).await;
+    assert_eq!(a.floor(b), floor);
+    assert_eq!(a.row_version("fixture-b"), version);
+    assert!(a.has("fixture-b", Some("initial-b")));
+    assert!(b.has(KEY, Some("initial-a")));
+
+    a.sharing(true);
+    values(&[a], "fixture-b", Some("while-paused-b")).await;
+    values(&[b], KEY, Some("while-paused-a")).await;
+    assert!(a.floor(b) > floor);
+}
+
+#[tokio::test]
+async fn sync_kind_change_and_ineligibility_retire_without_reusing_ids() {
+    let mut rig = Rig::<3>::new("sync-kind-change").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &rig.vaults;
+    a.create(KEY, "api-material");
+    values(&[b, c], KEY, Some("api-material")).await;
+    let original = a.backing(KEY).unwrap();
+    let opaque = VaultRecord::new_static(
+        CredentialKind::Opaque,
+        "sync fixture",
+        b"opaque".to_vec(),
+        None,
+    );
+    let before = a.delivered(b);
+    assert!(matches!(
+        a.store
+            .overwrite_unconditional_audited(KEY, &opaque, AuditCtx::admin(AuditOp::Put)),
+        Err(StoreOpError::KindMismatch { .. })
+    ));
+    assert_eq!(a.owned(KEY), [(original.clone(), 1)]);
+    a.delete(KEY);
+    values(&[b, c], KEY, None).await;
+    assert_eq!(
+        a.delivered(b),
+        before + 1,
+        "refused replacement must not publish"
+    );
+    a.store.create(KEY, &opaque).unwrap();
+    values(&[b, c], KEY, Some("opaque")).await;
+    let fresh = a.backing(KEY).unwrap();
+    assert_ne!(fresh, original);
+    assert_eq!(a.owned(KEY), [(fresh.clone(), 1)]);
+    for reader in [b, c] {
+        assert_eq!(reader.backing(KEY).as_deref(), Some(fresh.as_str()));
+        assert!(reader.remembered(&original, 1, "omission"));
+        assert_eq!(reader.store.get(KEY).unwrap().kind, CredentialKind::Opaque);
+    }
+    // At the authenticated-list boundary, a correctly addressed list with an
+    // ineligible value still cannot advance the reader's floor or change its row.
+    let mut invalid = outgoing(&rig.hub, a, b);
+    let floor = b.floor(a);
+    invalid["generation"] = json!((floor + 42).to_string());
+    invalid["items"][0]["value"]["kind"] = json!("oauth");
+    let context = SyncReadContext {
+        fingerprint: &a.fp,
+        stream_key: &a.fleet_public,
+        writer_box: &a.box_id,
+        own_box: &b.box_id,
+        generation: floor + 42,
+    };
+    assert_eq!(
+        b.store
+            .apply_current_sync_list(&context, &serde_json::to_vec(&invalid).unwrap())
+            .unwrap(),
+        Some(SyncApplyOutcome::Rejected(SyncRejection::InvalidList))
+    );
+    assert_eq!(b.floor(a), floor);
+    assert_eq!(b.backing(KEY).as_deref(), Some(fresh.as_str()));
+    let mut ineligible = opaque;
+    ineligible.refresh_adapter = Some("fixture-adapter".into());
+    a.store
+        .overwrite_unconditional_audited(KEY, &ineligible, AuditCtx::admin(AuditOp::Import))
+        .unwrap();
+    values(&[b, c], KEY, None).await;
+    assert!(a.has(KEY, Some("opaque")));
+    assert!(a.store.get(KEY).unwrap().refresh_adapter.is_some());
+    assert!(a.owned(KEY).is_empty());
+
+    a.scoped_secret("/first", "agent-material");
+    wait_until(|| b.secret_incarnation().is_some() && c.secret_incarnation().is_some()).await;
+    let old = a.backing(AGENT).unwrap();
+    a.delete_secret();
+    a.local_program_secret();
+    wait_until(|| b.secret_incarnation().is_none() && c.secret_incarnation().is_none()).await;
+    assert!(a.secret_incarnation().is_some());
+    assert!(a.owned(AGENT).is_empty());
+    assert!(b.remembered(&old, 1, "omission"));
+    assert!(c.remembered(&old, 1, "omission"));
+}
+
+#[tokio::test]
+async fn sync_importer_rolls_back_the_row_item_and_exact_note_together() {
+    let mut rig = Rig::<3>::new("sync-importer").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    let ctx = || AuditCtx::admin(AuditOp::Import);
+    a.store
+        .create_audited(KEY, &key("initial-import"), ctx())
+        .unwrap();
+    values(&[b, c], KEY, Some("initial-import")).await;
+    a.store
+        .overwrite_unconditional_audited(KEY, &key("second-import"), ctx())
+        .unwrap();
+    values(&[b, c], KEY, Some("second-import")).await;
+    let [(original, version)]: [(String, i64); 1] = a.owned(KEY).try_into().unwrap();
+    assert_eq!(version, 2);
+
+    let before = b.delivered(c);
+    b.store
+        .overwrite_unconditional_audited(KEY, &key("second-import"), ctx())
+        .unwrap();
+    assert!(b.owned(KEY).is_empty());
+    assert_eq!(b.notes(), 0);
+    b.sql.execute_batch("CREATE TRIGGER stop_import BEFORE INSERT ON audit_log WHEN NEW.op='import' BEGIN SELECT RAISE(ABORT, 'fixture import rollback'); END;").unwrap();
+    assert!(b
+        .store
+        .overwrite_unconditional_audited(KEY, &key("peer-edit"), ctx())
+        .is_err());
+    assert!(b.has(KEY, Some("second-import")));
+    assert_eq!(b.backing(KEY).as_deref(), Some(original.as_str()));
+    assert!(b.owned(KEY).is_empty());
+    assert_eq!(b.notes(), 0);
+    assert!(!b.remembered(&original, 2, "note"));
+    b.sql.execute_batch("DROP TRIGGER stop_import").unwrap();
+
+    // Keep the owner offline so the exact note remains in the list seen by C.
+    a.disconnect();
+    b.store
+        .overwrite_unconditional_audited(KEY, &key("peer-edit"), ctx())
+        .unwrap();
+    values(&[c], KEY, Some("peer-edit")).await;
+    assert_eq!(b.delivered(c), before + 1);
+    let note: (String, i64, String, bool) = b
+        .sql
+        .query_row(
+            "SELECT item_id, version, owner, handover FROM sync_replace_notes",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(note, (original.clone(), 2, a.box_id.clone(), false));
+    assert!(c.remembered(&original, 2, "note"));
+    let new_id = b.backing(KEY).unwrap();
+    assert_ne!(new_id, original);
+    assert_eq!(b.owned(KEY), [(new_id, 1)]);
+}
+
+#[tokio::test]
+async fn sync_note_free_list_overtakes_the_owners_omission() {
+    let mut rig = Rig::<3>::new("sync-note-partial-omission").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &rig.vaults;
+    a.create(KEY, "before-note");
+    values(&[b, c], KEY, Some("before-note")).await;
+    let original = a.backing(KEY).unwrap();
+    let old_a_to_c = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
+    let old_row = c.row_version(KEY);
+    let old_b_floor = c.floor(b);
+    let mut omission = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
+    b.edit(KEY, "after-note");
+    values(&[c], KEY, Some("after-note")).await;
+    wait_for_signal(omission.wait_parked()).await;
+    wait_until(|| b.remembered(&original, 1, "omission")).await;
+    let ack = json!({"item_id":original,"version":1,"owner":a.box_id});
+    wait_until(|| {
+        outgoing(&rig.hub, c, b)["for_you"]["notes_done"]
+            .as_array()
+            .unwrap()
+            .contains(&ack)
+    })
+    .await;
+    // Model the sender's note pruning after C acknowledges and B sees the omission.
+    // The test checks the reader's deletion memory, not the sender's pruning policy.
+    b.sql
+        .execute(
+            "DELETE FROM sync_replace_notes WHERE item_id=?1 AND version=1",
+            [&original],
+        )
+        .unwrap();
+    b.create("fixture-note-pruned", "unrelated");
+    wait_until(|| {
+        let list = outgoing(&rig.hub, b, c);
+        list["notes"].as_array().unwrap().is_empty()
+            && list["generation"].as_str().unwrap().parse::<u64>().unwrap() <= c.floor(b)
+            && c.floor(b) > old_b_floor
+    })
+    .await;
+    assert_eq!(
+        rig.hub.sync_revision(&a.box_id, &c.box_id),
+        Some(old_a_to_c)
+    );
+    assert!(c.remembered(&original, 1, "note"));
+    assert!(c.has(KEY, Some("after-note")));
+    assert_eq!(c.row_version(KEY), old_row + 1);
+    let floor = c.floor(a);
+    wait_for_signal(omission.deliver()).await;
+    wait_until(|| c.floor(a) > floor).await;
+    assert_eq!(c.row_version(KEY), old_row + 1);
+}
+
+#[tokio::test]
+async fn sync_future_version_and_unseen_item_are_acknowledged_before_delivery() {
+    for seen_older in [true, false] {
+        let mut rig = Rig::<3>::new("sync-note-delayed-item").await;
+        rig.mesh(3).await;
+        let [a, b, c] = &rig.vaults;
+        if seen_older {
+            a.create(KEY, "older-version");
+            values(&[b, c], KEY, Some("older-version")).await;
+        }
+        let mut delayed = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
+        if seen_older {
+            a.edit(KEY, "delayed-version");
+        } else {
+            a.create(KEY, "delayed-version");
+        }
+        wait_for_signal(delayed.wait_parked()).await;
+        values(&[b], KEY, Some("delayed-version")).await;
+        let id = a.backing(KEY).unwrap();
+        let version = if seen_older { 2 } else { 1 };
+        assert_eq!(a.owned(KEY), [(id.clone(), version)]);
+        if seen_older {
+            assert!(c.has(KEY, Some("older-version")));
+        } else {
+            assert!(c.has(KEY, None));
+        }
+        b.edit(KEY, "replacement");
+        values(&[c], KEY, Some("replacement")).await;
+        assert!(c.remembered(&id, version, "note"));
+        let ack = json!({"item_id":id,"version":version,"owner":a.box_id});
+        wait_until(|| {
+            outgoing(&rig.hub, c, b)["for_you"]["notes_done"]
+                .as_array()
+                .unwrap()
+                .contains(&ack)
+        })
+        .await;
+        let old_floor = c.floor(a);
+        let row = c.row_version(KEY);
+        wait_for_signal(delayed.deliver()).await;
+        wait_until(|| c.floor(a) > old_floor).await;
+        assert!(c.has(KEY, Some("replacement")));
+        assert_eq!(
+            c.row_version(KEY),
+            row,
+            "applying the delayed list must not materialize its hidden item"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sync_row_replacement_keeps_local_observations_only_for_unchanged_payload() {
+    let mut rig = Rig::<3>::new("sync-local-observations").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &rig.vaults;
+    a.create(KEY, "account-one");
+    values(&[b, c], KEY, Some("account-one")).await;
+    let item = a.backing(KEY).unwrap();
+    let outgoing_before = b.delivered(c);
+    let mut local = b.store.get(KEY).unwrap();
+    local.identity.account_id = Some("account-one".into());
+    local.detected_plan = Some(DetectedPlan::observed(Some("pro".into()), Some("pro")));
+    b.store
+        .overwrite_unconditional_audited(KEY, &local, AuditCtx::admin(AuditOp::Put))
+        .unwrap();
+    assert!(b.owned(KEY).is_empty());
+    assert_eq!(b.notes(), 0);
+    assert_eq!(b.backing(KEY).as_deref(), Some(item.as_str()));
+    assert!(c.store.get(KEY).unwrap().identity.is_empty());
+    let observed = b.store.get(KEY).unwrap();
+    assert!(observed.detected_plan.is_some());
+    let incarnation = b.store.credential_incarnation(KEY).unwrap();
+
+    a.store
+        .set_categories_audited(
+            KEY,
+            SetCategoryMode::Set,
+            &["monitoring".into()],
+            AuditCtx::admin(AuditOp::SetCategory),
+        )
+        .unwrap();
+    wait_until(|| b.store.categories(KEY).unwrap() == ["monitoring"]).await;
+    assert_eq!(
+        b.delivered(c),
+        outgoing_before,
+        "the local observation did not change B's outgoing list"
+    );
+    let metadata = b.store.get(KEY).unwrap();
+    assert_eq!(metadata.identity, observed.identity);
+    assert_eq!(metadata.detected_plan, observed.detected_plan);
+    assert_eq!(
+        metadata.detected_plan_tier_observed_at_ms,
+        observed.detected_plan_tier_observed_at_ms
+    );
+
+    // Eligible static keys have an envelope expiry but no long-lived OAuth token end.
+    // A replacement must clear a stale token-end row rather than carry it to the new version.
+    let seed_stale_end = || {
+        b.sql.execute("INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms)
+        SELECT credential_id, incarnation, record_version, 42 FROM credentials WHERE credential_id=?1", [KEY]).unwrap()
+    };
+    let has_token_end = || {
+        b.sql
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM credential_token_ends WHERE credential_id=?1)",
+                [KEY],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(seed_stale_end(), 1);
+    let mut changed = key("account-two");
+    changed.expires_at_ms = Some(1_800_000_000_000);
+    a.store
+        .overwrite_unconditional_audited(KEY, &changed, AuditCtx::admin(AuditOp::Put))
+        .unwrap();
+    values(&[b, c], KEY, Some("account-two")).await;
+    let next = b.store.get(KEY).unwrap();
+    assert!(next.identity.is_empty());
+    assert!(next.detected_plan.is_none());
+    assert!(next.detected_plan_tier_observed_at_ms.is_none());
+    assert_eq!(next.expires_at_ms, changed.expires_at_ms);
+    assert_eq!(b.store.credential_incarnation(KEY).unwrap(), incarnation);
+    assert!(!has_token_end());
+    assert_eq!(seed_stale_end(), 1);
+    a.delete(KEY);
+    values(&[b, c], KEY, None).await;
+    assert!(!has_token_end());
+}
+
+#[tokio::test]
+async fn sync_cookie_does_not_transfer_or_clear_deposit_creators() {
+    const COOKIE: &str = "cookie:x.test:fixture";
+    const CREATOR: &str = "reserved:fixture-depositor";
+    let mut rig = Rig::<2>::new("sync-cookie-creator").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    let deposit = |vault: &Vault, material: &str| {
+        vault.store.deposit_cookie(
+            COOKIE,
+            &Secret::new(material.to_owned()),
+            "fixture-consent",
+            None,
+            CREATOR,
+        )
+    };
+    assert_eq!(
+        deposit(a, "session=one").unwrap(),
+        DepositCookieOutcome::Created { record_version: 1 }
+    );
+    values(&[b], COOKIE, Some("session=one")).await;
+    assert!(matches!(
+        deposit(b, "session=refused"),
+        Err(StoreOpError::DepositCookieNotPermitted)
+    ));
+    assert!(b.has(COOKIE, Some("session=one")));
+    b.store
+        .overwrite_unconditional_audited(
+            COOKIE,
+            &VaultRecord::new_cookie("fixture", b"session=two".to_vec()),
+            AuditCtx::admin(AuditOp::Put),
+        )
+        .unwrap();
+    values(&[a], COOKIE, Some("session=two")).await;
+    assert_eq!(
+        deposit(a, "session=three").unwrap(),
+        DepositCookieOutcome::Replaced { record_version: 3 }
+    );
+    values(&[b], COOKIE, Some("session=three")).await;
+}
+
+#[tokio::test]
+async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear_them() {
+    let mut rig = Rig::<3>::new("sync-secret-row-effects").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    c.scoped_secret("/first", "same-material");
+    wait_until(|| a.secret_incarnation().is_some() && b.secret_incarnation().is_some()).await;
+    let source = c.backing(AGENT).unwrap();
+    let originals = [
+        a.secret_incarnation().unwrap(),
+        b.secret_incarnation().unwrap(),
+    ];
+    for (vault, incarnation) in [(&*a, &originals[0]), (&*b, &originals[1])] {
+        vault.add_secret_dependents(incarnation);
+        assert_eq!(vault.secret_dependents(incarnation), (1, 1));
+    }
+    c.disconnect();
+    a.view(&[b.peer()]).await;
+    b.view(&[a.peer()]).await;
+    wait_until(|| {
+        [a.backing(AGENT), b.backing(AGENT)]
+            .iter()
+            .all(|id| id.as_ref().is_some_and(|id| id != &source))
+    })
+    .await;
+    for (vault, incarnation) in [(&*a, &originals[0]), (&*b, &originals[1])] {
+        assert_eq!(vault.secret_incarnation().as_ref(), Some(incarnation));
+        assert_eq!(vault.secret_dependents(incarnation), (1, 1));
+    }
+    wait_until(|| a.owned(AGENT).len() + b.owned(AGENT).len() == 1).await;
+    for (prefix, material) in [("/changed", "same-material"), ("/changed", "new-material")] {
+        let prior = b.secret_incarnation().unwrap();
+        a.sharing(false);
+        wait_until(|| outgoing(&rig.hub, a, b)["kind"] == "ended").await;
+        a.delete_secret();
+        a.scoped_secret(prefix, material);
+        a.sharing(true);
+        wait_until(|| b.secret_incarnation().is_some_and(|id| id != prior)).await;
+        let next = b.secret_incarnation().unwrap();
+        assert_eq!(b.secret_dependents(&prior), (0, 0));
+        assert_eq!(
+            b.secret_dependents(&next),
+            (0, 0),
+            "grants are local, not copied"
+        );
+        b.add_secret_dependents(&next);
+    }
+    let prior = b.secret_incarnation().unwrap();
+    a.delete_secret();
+    wait_until(|| b.secret_incarnation().is_none()).await;
+    assert_eq!(b.secret_dependents(&prior), (0, 0));
+}
+
+#[tokio::test]
+async fn sync_removal_hands_over_and_sends_ended_without_the_former_key_entry() {
+    let mut rig = Rig::<4>::new("sync-removal-ended").await;
+    rig.mesh(3).await;
+    let [a, b, c, _] = &mut rig.vaults;
+    c.create(KEY, "departing-value");
+    values(&[a, b], KEY, Some("departing-value")).await;
+    let source = c.backing(KEY).unwrap();
+    let a_version = a.row_version(KEY);
+    let b_version = b.row_version(KEY);
+    let before = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
+    let mut unmapped = c.peer();
+    unmapped.mapped = false;
+    c.disconnect();
+    a.view(&[b.peer(), unmapped.clone()]).await;
+    b.view(&[a.peer(), unmapped]).await;
+    wait_until(|| !a.mapped(c) && !b.mapped(c)).await;
+    a.create("fixture-unmapped", "still-connected");
+    values(&[b], "fixture-unmapped", Some("still-connected")).await;
+    assert_eq!(rig.hub.sync_revision(&a.box_id, &c.box_id), Some(before));
+    assert_eq!(a.row_version(KEY), a_version);
+    assert_eq!(b.row_version(KEY), b_version);
+    assert!(a.owned(KEY).is_empty());
+
+    // Reset removes C's key and lists from the hub. A and B have already saved
+    // C's verified public key and can still seal an end marker for C.
+    rig.hub.reset_sync();
+    assert_eq!(rig.hub.sync_revision(&a.box_id, &c.box_id), None);
+    a.view(&[b.peer()]).await;
+    b.view(&[a.peer()]).await;
+    wait_until(|| a.ended(c) && b.ended(c)).await;
+    for writer in [&*a, &*b] {
+        assert_eq!(outgoing(&rig.hub, writer, c), json!({"kind":"ended"}));
+        assert!(writer.remembered(&source, 1, "handover"));
+    }
+    wait_until(|| a.owned(KEY).len() + b.owned(KEY).len() == 1).await;
+    let keeper = a.backing(KEY).unwrap();
+    assert_ne!(keeper, source);
+    assert_eq!(a.row_version(KEY), a_version);
+    assert_eq!(b.row_version(KEY), b_version);
+
+    rig.form(&[0, 1, 3]).await;
+    let [a, b, c, d] = &rig.vaults;
+    values(&[a, b, d], KEY, Some("departing-value")).await;
+    for reader in [a, b, d] {
+        assert_eq!(reader.backing(KEY).as_deref(), Some(keeper.as_str()));
+        assert!(reader
+            .store
+            .sync_conflict_for("credential", KEY)
+            .unwrap()
+            .is_none());
+    }
+    for writer in [a, b] {
+        assert!(outgoing(&rig.hub, writer, d)["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({
+                "owner": c.box_id, "item_id": source, "version": 1, "handover": true
+            })));
+    }
+}
+
+#[tokio::test]
+async fn sync_removal_preserves_an_equal_owned_item_or_keeps_a_different_candidate() {
+    for same in [true, false] {
+        let mut rig = Rig::<3>::new("sync-removal-own-name").await;
+        rig.mesh(2).await;
+        let [a, c, _] = &mut rig.vaults;
+        // A's first list with its item must not reach C. Otherwise the equal-item
+        // merge might retire C's item before removal can exercise the shortcut.
+        let mut blocked = rig.hub.hold_sync_write(&a.box_id, &c.box_id);
+        a.create(KEY, "from-a");
+        wait_for_signal(blocked.wait_parked()).await;
+        let c_value = if same { "from-a" } else { "from-c" };
+        c.create(KEY, c_value);
+        let source = c.backing(KEY).unwrap();
+        let prior = a.floor(c);
+        wait_until(|| {
+            outgoing(&rig.hub, c, a)["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["item_id"] == source)
+        })
+        .await;
+        c.disconnect();
+        wait_for_signal(blocked.deliver()).await;
+        wait_until(|| a.floor(c) > prior).await;
+        let [(a_item, version)]: [(String, i64); 1] = a.owned(KEY).try_into().unwrap();
+        assert_eq!(version, 1);
+        a.view(&[]).await;
+        wait_until(|| a.ended(c)).await;
+        if same {
+            assert_eq!(a.owned(KEY), [(a_item.clone(), 1)]);
+        } else {
+            assert_eq!(a.owned(KEY).len(), 2);
+        }
+        assert!(a.remembered(&source, 1, "handover"));
+
+        rig.form(&[0, 2]).await;
+        let [a, _, d] = &rig.vaults;
+        if same {
+            values(&[d], KEY, Some("from-a")).await;
+            assert_eq!(d.backing(KEY), Some(a_item));
+        } else {
+            let candidates = |v: &Vault| v.store.sync_conflict_for("credential", KEY).unwrap();
+            wait_until(|| candidates(d).is_some()).await;
+            assert_eq!(candidates(a), candidates(d));
+            assert_eq!(candidates(d).unwrap().candidates.len(), 2);
+            a.store
+                .resolve_sync_candidate(
+                    &SyncResolve {
+                        id: format!("credential:{KEY}"),
+                        keep: a_item.clone(),
+                    },
+                    "operator",
+                )
+                .unwrap();
+            values(&[a, d], KEY, Some("from-a")).await;
+            wait_until(|| candidates(d).is_none()).await;
+            assert_eq!(a.owned(KEY), [(a_item.clone(), 2)]);
+            assert_eq!(d.backing(KEY), Some(a_item));
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_stale_handover_cannot_resurrect_a_deleted_item_or_an_old_version() {
+    for deleted in [true, false] {
+        let mut rig = Rig::<4>::new("sync-stale-handover").await;
+        rig.mesh(3).await;
+        let [a, b, c, _] = &mut rig.vaults;
+        c.create(KEY, "first-source");
+        values(&[a, b], KEY, Some("first-source")).await;
+        let source = c.backing(KEY).unwrap();
+        let mut delayed = rig.hub.hold_sync_write(&c.box_id, &b.box_id);
+        if deleted {
+            c.delete(KEY);
+            values(&[a], KEY, None).await;
+        } else {
+            c.edit(KEY, "last-source");
+            values(&[a], KEY, Some("last-source")).await;
+        }
+        wait_for_signal(delayed.wait_parked()).await;
+        assert!(b.has(KEY, Some("first-source")));
+        c.disconnect();
+        drop(delayed);
+        b.disconnect();
+        a.view(&[b.peer()]).await;
+        wait_until(|| a.ended(c)).await;
+        if deleted {
+            assert!(a.remembered(&source, 1, "omission"));
+        }
+        b.answer(&[a.peer()]);
+        b.connect(&rig.hub);
+        wait_until(|| b.ended(c)).await;
+        let expected = (!deleted).then_some("last-source");
+        values(&[a, b], KEY, expected).await;
+        wait_until(|| b.owned(KEY).is_empty()).await;
+        assert_eq!(a.owned(KEY).len(), usize::from(!deleted));
+        rig.form(&[0, 1, 3]).await;
+        let [a, b, _, d] = &rig.vaults;
+        values(&[a, b, d], KEY, expected).await;
+        assert_eq!(d.backing(KEY), a.backing(KEY));
+        assert!(d
+            .store
+            .sync_conflict_for("credential", KEY)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn sync_unlisted_peer_gets_ended_and_cannot_change_rows_or_floors() {
+    let mut rig = Rig::<3>::new("sync-unlisted-recipient").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &rig.vaults;
+    let old_a = rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap();
+    let mut unlisted = c.peer();
+    unlisted.listed = false;
+    a.view(&[b.peer(), unlisted]).await;
+    wait_until(|| rig.hub.sync_revision(&a.box_id, &c.box_id).unwrap() > old_a).await;
+    assert_eq!(outgoing(&rig.hub, a, c), json!({"kind":"ended"}));
+    let floor = a.floor(c);
+    a.create(KEY, "listed-recipient-only");
+    c.create("fixture-unlisted", "unlisted-writer");
+    values(&[b], KEY, Some("listed-recipient-only")).await;
+    values(&[b], "fixture-unlisted", Some("unlisted-writer")).await;
+    wait_until(|| c.delivered(a) > floor).await;
+    assert!(a.has("fixture-unlisted", None));
+    assert!(c.has(KEY, None));
+    assert_eq!(outgoing(&rig.hub, a, c), json!({"kind":"ended"}));
+    assert_eq!(a.floor(c), floor);
+
+    a.view(&[b.peer(), c.peer()]).await;
+    values(&[a], "fixture-unlisted", Some("unlisted-writer")).await;
+    values(&[c], KEY, Some("listed-recipient-only")).await;
+    assert!(a.floor(c) > floor);
+}
+
+#[tokio::test]
+async fn sync_bucket_reset_republishes_and_offline_peer_catches_up() {
+    let mut rig = Rig::<3>::new("sync-bucket-reset").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    a.create(KEY, "before-reset");
+    values(&[b, c], KEY, Some("before-reset")).await;
+    let floor = b.floor(a);
+    let row = b.row_version(KEY);
+    c.disconnect();
+    rig.hub.reset_sync();
+    wait_until(|| b.floor(a) > floor).await;
+    assert_eq!(b.row_version(KEY), row);
+    a.edit(KEY, "after-reset");
+    values(&[b], KEY, Some("after-reset")).await;
+    assert!(c.has(KEY, Some("before-reset")));
+    c.connect(&rig.hub);
+    values(&[c], KEY, Some("after-reset")).await;
+    assert_eq!(c.backing(KEY), a.backing(KEY));
+}
+
+#[tokio::test]
+async fn sync_box_move_preserves_items_and_in_flight_notes_match_the_old_box() {
+    let mut rig = Rig::<4>::new("sync-box-move").await;
+    const TIE: &str = "fixture-box-move-tie";
+    let [a, b, _, _] = &rig.vaults;
+    a.create(TIE, "tie-from-a");
+    b.create(TIE, "tie-from-b");
+    a.set_item_time(TIE, 100);
+    b.set_item_time(TIE, 100);
+    rig.mesh(3).await;
+    let [a, b, c, d] = &mut rig.vaults;
+    let duplicate = || c.store.sync_conflict_for("credential", TIE).unwrap();
+    let b_tied = b.backing(TIE).unwrap();
+    let tied = duplicate().unwrap().candidates;
+    assert_eq!(tied.len(), 2);
+    assert!(tied.iter().all(|candidate| candidate.created_at_ms == 100));
+    let tie_winner = c.backing(TIE).unwrap();
+    let tie_row = c.row_version(TIE);
+    b.create(KEY, "live-at-old-box");
+    b.create("fixture-stays-b", "before-move");
+    a.create("fixture-on-a", "before-note");
+    values(&[a, c], KEY, Some("live-at-old-box")).await;
+    values(&[a, c], "fixture-stays-b", Some("before-move")).await;
+    values(&[b, c], "fixture-on-a", Some("before-note")).await;
+    let previous_box = b.box_id.clone();
+    let id = b.backing(KEY).unwrap();
+    let survives = b.backing("fixture-stays-b").unwrap();
+    let before = c.row_version(KEY);
+    let before_stays = c.row_version("fixture-stays-b");
+    let floor = c.floor(b);
+    a.disconnect();
+    a.edit(KEY, "late-note-for-old-box");
+    b.edit("fixture-on-a", "b-outstanding-note");
+    values(&[c], "fixture-on-a", Some("b-outstanding-note")).await;
+    assert_eq!(b.notes(), 1);
+
+    b.disconnect();
+    b.box_id = format!("{:032x}", 10);
+    c.view(&[a.peer(), b.peer()]).await;
+    a.answer(&[b.peer(), c.peer()]);
+    b.connect(&rig.hub);
+    wait_until(|| {
+        c.floor(b) > floor
+            && rig.hub.sync_revision(&b.box_id, &c.box_id).is_some()
+            && duplicate().is_some_and(|conflict| {
+                conflict
+                    .candidates
+                    .iter()
+                    .any(|entry| entry.item_id == b_tied && entry.owner == b.box_id)
+            })
+    })
+    .await;
+    let sent = outgoing(&rig.hub, b, c);
+    assert!(sent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["item_id"] == id
+            && entry["owner"] == b.box_id
+            && entry["version"] == 1));
+    assert_eq!(sent["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(c.backing(KEY).as_deref(), Some(id.as_str()));
+    assert_eq!(
+        c.backing("fixture-stays-b").as_deref(),
+        Some(survives.as_str())
+    );
+    assert_eq!(c.row_version(KEY), before);
+    assert_eq!(c.row_version("fixture-stays-b"), before_stays);
+    assert_eq!(c.backing(TIE), Some(tie_winner));
+    assert_eq!(c.row_version(TIE), tie_row);
+
+    a.connect(&rig.hub);
+    values(&[b, c], KEY, Some("late-note-for-old-box")).await;
+    assert!(b.remembered(&id, 1, "note"));
+    wait_until(|| b.owned(KEY).is_empty()).await;
+    b.edit("fixture-stays-b", "after-move");
+    values(&[a, c], "fixture-stays-b", Some("after-move")).await;
+    assert_eq!(b.owned("fixture-stays-b"), [(survives, 2)]);
+
+    d.box_id = previous_box;
+    rig.form(&[0, 1, 2, 3]).await;
+    let [_, b, c, d] = &rig.vaults;
+    let first = outgoing(&rig.hub, d, c);
+    assert!(first["items"].as_array().unwrap().is_empty());
+    assert!(first["notes"].as_array().unwrap().is_empty());
+    assert!(d.owned("fixture-stays-b").is_empty());
+    assert_ne!(d.fp, b.fp);
+    d.create("fixture-new-occupant", "new-box-owner");
+    values(&[b, c], "fixture-new-occupant", Some("new-box-owner")).await;
+}
+
+#[tokio::test]
+async fn sync_re_pair_continues_same_key_stream_and_changed_key_starts_a_fresh_floor() {
+    let mut rig = Rig::<3>::new("sync-repair-stream").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    b.create(KEY, "initial");
+    for (before, after) in [("initial", "second"), ("second", "third")] {
+        values(&[a, c], KEY, Some(before)).await;
+        b.edit(KEY, after);
+    }
+    values(&[a, c], KEY, Some("third")).await;
+    let before = a.floor(b);
+    let old_row = a.row_version(KEY);
+    let original = b.backing(KEY).unwrap();
+    let mut paired_a = a.peer();
+    let mut paired_b = b.peer();
+    paired_a.pairing = "pair:2";
+    paired_b.pairing = "pair:2";
+    a.view(&[paired_b.clone(), c.peer()]).await;
+    b.view(&[paired_a.clone(), c.peer()]).await;
+    c.view(&[a.peer(), paired_b.clone()]).await;
+    b.tasks.as_ref().unwrap().replace_connection();
+    wait_until(|| a.floor(b) > before).await;
+    assert_eq!(a.row_version(KEY), old_row);
+    assert_eq!(a.backing(KEY).as_deref(), Some(original.as_str()));
+    b.edit(KEY, "same-key-repair");
+    b.create("fixture-new-after-repair", "new");
+    values(&[a, c], KEY, Some("same-key-repair")).await;
+    values(&[a, c], "fixture-new-after-repair", Some("new")).await;
+    assert_eq!(b.owned(KEY), [(original.clone(), 4)]);
+    for vault in [&*a, &*b, &*c] {
+        let unchanged: bool = vault.sql.query_row(
+            "SELECT abandon_id IS NULL AND NOT EXISTS(SELECT 1 FROM sync_conditions WHERE reason='list_rejected') FROM sync_state",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert!(
+            unchanged,
+            "same-key re-pair is not restore evidence or a rejection"
+        );
+    }
+
+    // Replace the real fleet signer while keeping the fingerprint, store and box.
+    let old_stream = b.fleet_public.clone();
+    b.disconnect();
+    b.delete(RECORD_KEY_ID);
+    b.store.ensure_fleet_keys(0).unwrap();
+    let meta = b.store.meta(RECORD_KEY_ID).unwrap();
+    let signer = b
+        .store
+        .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
+        .unwrap();
+    b.fleet_public =
+        public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap())
+            .unwrap()
+            .public_key_hex;
+    assert_ne!(b.fleet_public, old_stream);
+    paired_b.fleet_public.clone_from(&b.fleet_public);
+    a.view(&[paired_b.clone(), c.peer()]).await;
+    c.view(&[a.peer(), paired_b]).await;
+    b.answer(&[paired_a, c.peer()]);
+    let mut held = rig.hub.hold_sync_write(&b.box_id, &a.box_id);
+    let retained = a.retained(b).unwrap();
+    b.connect(&rig.hub);
+    wait_for_signal(held.wait_parked()).await;
+    wait_until(|| {
+        a.sql
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_peers WHERE fingerprint=?1 AND stream_key=?2)",
+                [&b.fp, &b.fleet_public],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    })
+    .await;
+    assert_eq!(a.floor(b), 0);
+    assert_eq!(a.retained(b).as_deref(), Some(retained.as_str()));
+    assert!(a.has(KEY, Some("same-key-repair")));
+    wait_for_signal(held.deliver()).await;
+    wait_until(|| a.floor(b) > 0).await;
+    assert_eq!(a.backing(KEY).as_deref(), Some(original.as_str()));
+    b.edit(KEY, "changed-key");
+    values(&[a, c], KEY, Some("changed-key")).await;
+    assert_eq!(b.owned(KEY), [(original, 5)]);
+}
+
+#[tokio::test]
+async fn sync_note_survives_unmapping_and_a_removed_owner_cannot_revive_after_400_days() {
+    for maps_back in [true, false] {
+        let mut rig = Rig::<4>::new("sync-note-owner-unmapped").await;
+        rig.mesh(3).await;
+        let [a, b, c, _] = &mut rig.vaults;
+        a.create(KEY, "will-be-deleted");
+        values(&[b, c], KEY, Some("will-be-deleted")).await;
+        let original = a.backing(KEY).unwrap();
+        a.disconnect();
+        let mut unmapped = a.peer();
+        unmapped.mapped = false;
+        b.view(&[unmapped.clone(), c.peer()]).await;
+        c.view(&[unmapped, b.peer()]).await;
+        wait_until(|| !b.mapped(a) && !c.mapped(a)).await;
+        b.delete(KEY);
+        values(&[c], KEY, None).await;
+        let ack = json!({"item_id":original,"version":1,"owner":a.box_id});
+        wait_until(|| {
+            outgoing(&rig.hub, c, b)["for_you"]["notes_done"]
+                .as_array()
+                .unwrap()
+                .contains(&ack)
+        })
+        .await;
+        assert_eq!(b.notes(), 1);
+        if maps_back {
+            rig.mesh(3).await;
+            values(&[&rig.vaults[0]], KEY, None).await;
+            rig.mesh(4).await;
+        } else {
+            // Age the stored timestamps without a real-time wait. Both readers
+            // still retain the removed writer's pre-delete list.
+            const DAY_MS: i64 = 86_400_000;
+            for reader in [&*b, &*c] {
+                assert!(reader.remembered(&original, 1, "note"));
+                reader
+                    .sql
+                    .execute(
+                        "UPDATE sync_deletion_memory SET seen_at_ms=seen_at_ms-?1 WHERE item_id=?2",
+                        rusqlite::params![401 * DAY_MS, &original],
+                    )
+                    .unwrap();
+            }
+            b.view(&[c.peer()]).await;
+            c.view(&[b.peer()]).await;
+            wait_until(|| b.ended(a) && c.ended(a)).await;
+            assert!(b.owned(KEY).is_empty());
+            assert!(c.owned(KEY).is_empty());
+            rig.form(&[1, 2, 3]).await;
+        }
+        let [_, b, c, d] = &rig.vaults;
+        assert!(d.has(KEY, None));
+        assert!(b.has(KEY, None));
+        assert!(c.has(KEY, None));
+        assert!(d.backing(KEY).is_none());
+    }
+}
+
+#[tokio::test]
+async fn sync_edit_of_a_handover_item_survives_a_delayed_newer_copy() {
+    let mut rig = Rig::<4>::new("sync-edit-stale-handover").await;
+    rig.mesh(3).await;
+    let [a, b, c, _] = &mut rig.vaults;
+    c.create(KEY, "source-one");
+    values(&[a, b], KEY, Some("source-one")).await;
+    let source = c.backing(KEY).unwrap();
+    let mut missing = rig.hub.hold_sync_write(&c.box_id, &b.box_id);
+    c.edit(KEY, "source-two");
+    wait_for_signal(missing.wait_parked()).await;
+    values(&[a], KEY, Some("source-two")).await;
+    c.disconnect();
+    drop(missing);
+    let mut newer_copy = rig.hub.hold_sync_write(&a.box_id, &b.box_id);
+    a.view(&[b.peer()]).await;
+    b.view(&[a.peer()]).await;
+    wait_for_signal(newer_copy.wait_parked()).await;
+    wait_until(|| b.ended(c) && b.owned(KEY).len() == 1).await;
+    let [(copy, _version)]: [(String, i64); 1] = b.owned(KEY).try_into().unwrap();
+    assert_ne!(copy, source);
+    b.edit(KEY, "edited-copy");
+    assert_eq!(b.owned(KEY), [(copy.clone(), 2)]);
+    let floor = b.floor(a);
+    wait_for_signal(newer_copy.deliver()).await;
+    wait_until(|| b.floor(a) > floor).await;
+    assert_eq!(b.owned(KEY), [(copy.clone(), 2)]);
+
+    rig.form(&[0, 1, 3]).await;
+    let [a, b, _, d] = &rig.vaults;
+    let live_edit = |vault: &Vault| {
+        vault.backing(KEY).as_deref() == Some(copy.as_str())
+            || vault
+                .store
+                .sync_conflict_for("credential", KEY)
+                .unwrap()
+                .is_some_and(|conflict| {
+                    conflict
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.item_id == copy && candidate.owner == b.box_id)
+                })
+    };
+    wait_until(|| [a, b, d].iter().all(|vault| live_edit(vault))).await;
+    assert!(!d.remembered(&copy, 2, "note"));
+}
+
+#[tokio::test]
+async fn sync_edit_retires_both_owned_candidates_when_a_peer_value_is_served() {
+    let mut rig = Rig::<3>::new("sync-edit-multiple-owned").await;
+    for (vault, value, time) in [
+        (&rig.vaults[0], "a-original", 20),
+        (&rig.vaults[1], "b-earliest", 10),
+        (&rig.vaults[2], "c-source", 30),
+    ] {
+        vault.create(KEY, value);
+        vault.set_item_time(KEY, time);
+    }
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    values(&[a, b, c], KEY, Some("b-earliest")).await;
+    let b_item = b.backing(KEY).unwrap();
+    let a_original = a.owned(KEY)[0].0.clone();
+    c.disconnect();
+    // Let A hand over independently while B retains C's list, then edit the
+    // three-candidate name before B can create a competing copy of C's item.
+    a.view(&[b.peer()]).await;
+    wait_until(|| a.ended(c) && a.owned(KEY).len() == 2).await;
+    assert_eq!(a.backing(KEY).as_deref(), Some(b_item.as_str()));
+    let inherited = a
+        .owned(KEY)
+        .into_iter()
+        .find(|(id, _)| id != &a_original)
+        .unwrap()
+        .0;
+    a.edit(KEY, "one-local-edit");
+    values(&[b], KEY, Some("one-local-edit")).await;
+    wait_until(|| b.owned(KEY).is_empty()).await;
+    let [(fresh, version)]: [(String, i64); 1] = a.owned(KEY).try_into().unwrap();
+    assert_eq!(version, 1);
+    assert_ne!(fresh, a_original);
+    assert_ne!(fresh, inherited);
+    assert_ne!(fresh, b_item);
+    assert_eq!(b.backing(KEY), Some(fresh));
+    assert!(b
+        .store
+        .sync_conflict_for("credential", KEY)
+        .unwrap()
+        .is_none());
+}

@@ -90,16 +90,19 @@ pub async fn record_pairing_snapshots_for_test(
 pub mod hub_test_support {
     use std::{future::ready, sync::Arc};
 
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use credentials_core::store::EncryptedStore;
 
     use crate::federation::{
         hub::{
-            stand_in::{StandIn, StandInClient},
-            Hub, SHARED_LOGINS,
+            stand_in::{DelayedWrite, StandIn, StandInClient},
+            Hub, HubOperation, SHARED_LOGINS,
         },
         OutboundClient,
     };
     use crate::hub_tasks::{self, AbortOnDrop};
+
+    const SYNC_BUCKET: &str = "vault-synced-items";
 
     pub fn record_manifest_report(
         store: &EncryptedStore,
@@ -170,6 +173,61 @@ pub mod hub_test_support {
                 .entry(SHARED_LOGINS, &format!("{home_box}.{member_box}"))
                 .unwrap()
                 .is_some()
+        }
+
+        pub fn sync_revision(&self, writer_box: &str, recipient_box: &str) -> Option<u64> {
+            let key = format!("{writer_box}.{recipient_box}");
+            self.0
+                .entry(SYNC_BUCKET, &key)
+                .unwrap()
+                .map(|entry| entry.revision)
+        }
+
+        /// Open a captured entry with the recipient's key, even after its pairing is gone.
+        pub fn open_sync_entry(
+            &self,
+            writer_box: &str,
+            recipient_box: &str,
+            recipient: &EncryptedStore,
+        ) -> Option<serde_json::Value> {
+            let key = format!("{writer_box}.{recipient_box}");
+            let entry = self.0.entry(SYNC_BUCKET, &key).unwrap()?;
+            assert_eq!(entry.operation, HubOperation::Put);
+            let envelope: serde_json::Value = serde_json::from_slice(&entry.value).unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+            let decode = |field: &str| STANDARD.decode(body[field].as_str().unwrap()).unwrap();
+            let plaintext = recipient
+                .open_sync_entry(
+                    &decode("enc_b64"),
+                    &decode("ciphertext_b64"),
+                    body["aad"].as_str().unwrap().as_bytes(),
+                )
+                .expect("hub entry opens with the recipient's sync key");
+            Some(serde_json::from_slice(plaintext.as_ref()).unwrap())
+        }
+
+        pub fn hold_sync_write(&self, writer_box: &str, recipient_box: &str) -> HeldSyncWrite {
+            HeldSyncWrite(
+                self.0
+                    .delay_next_write(SYNC_BUCKET, &format!("{writer_box}.{recipient_box}")),
+            )
+        }
+
+        pub fn reset_sync(&self) {
+            self.0.reset_bucket(SYNC_BUCKET, &[]);
+        }
+    }
+
+    pub struct HeldSyncWrite(DelayedWrite);
+
+    impl HeldSyncWrite {
+        pub async fn wait_parked(&mut self) {
+            self.0.wait_parked().await;
+        }
+
+        pub async fn deliver(self) {
+            self.0.deliver().await.unwrap();
         }
     }
 

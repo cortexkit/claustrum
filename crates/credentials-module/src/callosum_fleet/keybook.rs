@@ -144,7 +144,8 @@ pub(super) struct PairedDesktopApproval {
 
 pub(super) struct DecodedDevices {
     pub(super) fleet_snapshot: DeviceSnapshot,
-    // Keep desktop keys out of the phone consent key path, even on counting rows.
+    // Keep desktop keys out of the phone consent key path, even when the row also feeds a
+    // DeviceObservation (it has `fleet_since_ms`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) desktop_approvals: Vec<PairedDesktopApproval>,
 }

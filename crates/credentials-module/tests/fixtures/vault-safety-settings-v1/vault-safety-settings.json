@@ -3252,6 +3252,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "Google Workspace",
+                "id": "oauth:google-workspace",
+                "mode": "browser",
+                "provider": "google-workspace"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Kimi",
                 "id": "oauth:kimi",
                 "mode": "device",
@@ -6374,6 +6382,14 @@
                 "id": "oauth:figma",
                 "mode": "browser",
                 "provider": "figma"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "Google Workspace",
+                "id": "oauth:google-workspace",
+                "mode": "browser",
+                "provider": "google-workspace"
               },
               {
                 "account_id": "none",

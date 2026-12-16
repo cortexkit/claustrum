@@ -1639,8 +1639,12 @@ mod get_scoped_tests {
             module_id: "descriptor-reader".into(),
         };
         for (id, adapter, descriptor) in cases {
+            // The store refuses a Google Workspace login without the person's own
+            // client, the identity scopes and a subject, so give that row what a
+            // real sign-in records. Its read then carries the subject as account_id.
+            let workspace = adapter == Some(credentials_core::google_workspace::PROVIDER);
             let record = if let Some(adapter) = adapter {
-                VaultRecord::new_oauth(
+                let mut record = VaultRecord::new_oauth(
                     "test",
                     adapter,
                     credentials_core::oauth::OAuthCredential {
@@ -1648,12 +1652,23 @@ mod get_scoped_tests {
                         refresh_token: "test-refresh".to_owned().into(),
                         expires_at_ms: None,
                         token_url: String::new(),
-                        client_id: None,
-                        client_secret: None,
-                        scopes: Vec::new(),
+                        client_id: workspace.then(|| "test-client".to_owned()),
+                        client_secret: workspace.then(|| "test-client-secret".to_owned().into()),
+                        scopes: if workspace {
+                            credentials_core::google_workspace::IDENTITY_SCOPES
+                                .iter()
+                                .map(|scope| (*scope).to_owned())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
                     },
                     b"k".to_vec(),
-                )
+                );
+                if workspace {
+                    record.identity.account_id = Some("test-subject".to_owned());
+                }
+                record
             } else {
                 let kind = if id.starts_with("cookie:") {
                     CredentialKind::Cookie
@@ -1686,11 +1701,11 @@ mod get_scoped_tests {
                     },
                 )
                 .await;
-            assert_eq!(
-                serde_json::to_value(outcome).unwrap(),
-                golden_reply(id, 1, descriptor),
-                "{id}"
-            );
+            let mut expected = golden_reply(id, 1, descriptor);
+            if workspace {
+                expected["account_id"] = json!("test-subject");
+            }
+            assert_eq!(serde_json::to_value(outcome).unwrap(), expected, "{id}");
         }
 
         // Even a catalog API key has no descriptor on the handle-authorized surface.

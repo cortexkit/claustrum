@@ -3430,7 +3430,7 @@ are required; the last four are arrays, empty when there is nothing to report.
 | Member | Shape and meaning |
 |---|---|
 | `floor` | Highest generation of the recipient's list this writer applied, using the generation encoding above or `"0"` if none. |
-| `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds. |
+| `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds, leaving out items its deletion memory suppresses (memory at or above the held version). |
 | `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. |
 | `notes_done` | The recipient's replace notes, each in the note shape above, whose target is in this writer's deletion memory at or above the note's version. |
 | `regressed` | `[{item_id, version, kind}]`: items that caused this writer to reject the recipient's latest list as `history_regressed`. `kind: "held"` reports the version this writer holds; `kind: "deleted"` reports the version at which the recipient had omitted the id. |

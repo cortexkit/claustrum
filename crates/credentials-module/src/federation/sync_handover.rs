@@ -115,7 +115,7 @@ async fn finish_one(
     let prior = hub.entry(SYNC_BUCKET, &name).await.map_err(|_| ())?;
     let observed = prior.as_ref().and_then(|entry| {
         outgoing_generation(
-            (own_box, &identity.hybrid_id),
+            own_box,
             (&target.box_id, public),
             &identity.fleet_key,
             entry,
